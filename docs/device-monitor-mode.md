@@ -31,6 +31,27 @@ v74 behaviour that uploaded the log every 60 s and blew the Particle data-operat
 4. One `daily_review` row per device per day (re-running overwrites), one `review_finding` row per
    finding. Findings can be acknowledged / resolved from the Findings tab. They never expire.
 
+## The saved unified stream (2026-11-17)
+
+The merged timeline is the record that matters, so it is now stored, not only rebuilt on page load.
+
+- Collection `device_timeline_days` (`DeviceTimelineDay`), **no TTL**. One document per monitored
+  device per day: `entries[]` oldest first, each `{t, src: fw|ev|hook|crash, text, approx?, d}`,
+  plus `counts`, `firmwareVersions`, `windowFrom/To`, `reviewId`, `mergeVersion`.
+- Written by the 07:30 UTC job for **every** monitored unit, suspects and controls, before the
+  model is asked anything, so a failed review cannot lose it. Re-running a day replaces it.
+- The window is by time RECEIVED. A firmware line uploaded late (an error log that only went out
+  at the next boot) is in the day it arrived, carrying its true time.
+- Line times: `src/lib/server/log-anchor.ts`. One upload often holds two or three boots; each boot
+  gets its own time origin (upload time for the newest, the device's `Time:` line or the previous
+  upload for older ones). Lines that could only be placed approximately carry `approx: true`.
+  Audit of 2026-11-16: with the old single-origin rule 20 of 32 publish lines were more than 10 s
+  from their cloud event (up to 2 h); with per-boot origins 0 of 26, all within 7 s.
+- Firmware lines mentioning password / ssid / credential / token are never stored.
+- Review hardening shipped with it: reply budget 2,500 -> 6,000 tokens with one retry at double
+  (a cut-off tool call was the "payload malformed" failure), and an unparseable evidence date from
+  the model is dropped instead of failing the whole day.
+
 ## Operating notes
 
 - Model: `DEVICE_MONITOR_MODEL` env var, default `claude-sonnet-4-6`. Cost is written on each review

@@ -5,6 +5,7 @@
  * (device-monitor-review.ts). Spec: docs/BIMS-UNIFIED-TIMELINE-SPEC.md.
  */
 import { connectDB, DeviceLog, DeviceCrash, WebhookLog, DeviceEvent } from '$lib/server/db';
+import { anchorLogLines, type AnchorCarry } from '$lib/server/log-anchor';
 
 export interface TimelineEntry {
 	timestamp: string;
@@ -42,28 +43,36 @@ export async function buildDeviceTimeline(particleDeviceId: string, dateFrom: Da
 	// Only emit a session header when bootCount changes.
 	let lastBootCount: number | null = null;
 
-	for (const log of logs) {
-		const uploadTime = new Date(log.uploadedAt).getTime();
-		const maxMs = log.logLines?.length > 0 ? Math.max(...log.logLines.map((l: any) => l.ms ?? 0)) : 0;
+	// The upload just before the window seeds the per-boot origin, so the first upload in the
+	// window can still place the tail of a boot whose start it does not contain.
+	const seed = (await DeviceLog.findOne({ deviceId: particleDeviceId, uploadedAt: { $lt: dateFrom } })
+		.sort({ uploadedAt: -1 })
+		.select('uploadedAt logLines')
+		.lean()) as any;
+	let carry: AnchorCarry | null = seed ? anchorLogLines(seed.logLines, seed.uploadedAt, null).carry : null;
 
-		// Per-chunk anchor: the last line in this chunk was written at ~uploadedAt,
-		// so the chunk's time origin is (uploadedAt - maxMs). Each line's wall-clock
-		// is then (uploadedAt - maxMs + line.ms). This correctly interleaves firmware
-		// lines with webhook/event timestamps that use server wall-clock time.
-		const chunkOrigin = uploadTime - maxMs;
+	for (const log of logs) {
+		// One upload can hold more than one boot (the tail of the last session, then the new one).
+		// anchorLogLines() gives every line its own wall-clock time per boot; see log-anchor.ts.
+		const anchored = anchorLogLines(log.logLines, log.uploadedAt, carry);
+		carry = anchored.carry;
 
 		if (log.bootCount !== lastBootCount) {
 			const displayName = log.deviceName || log.deviceId;
 			const fwLabel = log.firmwareVersion != null ? `v${log.firmwareVersion}` : 'unknown';
 			const bootLabel = log.bootCount != null ? `#${log.bootCount}` : 'unknown';
-			const minMs = log.logLines?.length > 0 ? Math.min(...log.logLines.map((l: any) => l.ms ?? 0)) : 0;
+			// The header belongs to the newest boot in the upload: just before its first line.
+			const lastSeg = anchored.segments - 1;
+			const firstOfBoot = anchored.lines.find((l) => l.segment === lastSeg && l.ms > 0);
+			const headerAt = firstOfBoot ? firstOfBoot.at - 1 : new Date(log.uploadedAt).getTime();
 
 			timeline.push({
-				timestamp: new Date(chunkOrigin + minMs).toISOString(),
+				timestamp: new Date(headerAt).toISOString(),
 				source: 'firmware',
 				data: {
 					ms: 0,
-					message: `======== SESSION START ========\nBoot ${bootLabel} | ${displayName} | Firmware: ${fwLabel}`,
+					message: `======== SESSION START ========
+Boot ${bootLabel} | ${displayName} | Firmware: ${fwLabel}`,
 					sessionId: log.sessionId,
 					isSessionHeader: true,
 					firmwareVersion: log.firmwareVersion,
@@ -75,14 +84,21 @@ export async function buildDeviceTimeline(particleDeviceId: string, dateFrom: Da
 			lastBootCount = log.bootCount;
 		}
 
-		if (log.logLines) {
-			for (const line of log.logLines) {
-				timeline.push({
-					timestamp: new Date(chunkOrigin + (line.ms || 0)).toISOString(),
-					source: 'firmware',
-					data: { ms: line.ms, message: line.message, sessionId: log.sessionId, firmwareVersion: log.firmwareVersion }
-				});
-			}
+		for (const line of anchored.lines) {
+			timeline.push({
+				timestamp: new Date(line.at).toISOString(),
+				source: 'firmware',
+				data: {
+					ms: line.ms,
+					message: line.message,
+					sessionId: log.sessionId,
+					firmwareVersion: log.firmwareVersion,
+					bootCount: log.bootCount,
+					// boot segment inside the upload (0 = oldest) and whether the time is a best guess
+					segment: line.segment,
+					...(line.approx ? { approxTime: true } : {})
+				}
+			});
 		}
 	}
 

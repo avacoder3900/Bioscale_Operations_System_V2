@@ -29,11 +29,12 @@ async function run(request: Request, url: URL) {
 	const hours = Number(url.searchParams.get('hours') ?? 24) || 24;
 	const model = url.searchParams.get('model') ?? undefined;
 	const dryRun = url.searchParams.get('dry') === '1';
-	const { results, monitored } = await runDailyReview({ spuId, hours, model, dryRun });
+	const { results, monitored, timelinesSaved } = await runDailyReview({ spuId, hours, model, dryRun });
 	return json({
 		ok: true,
 		monitored,
 		reviewed: results.length,
+		timelinesSaved,
 		durationMs: Date.now() - startedAt,
 		results: results.map((r) => (dryRun ? r : { ...r, prompt: undefined }))
 	});

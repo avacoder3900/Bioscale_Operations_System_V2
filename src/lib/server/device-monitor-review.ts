@@ -12,8 +12,9 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import mongoose from 'mongoose';
-import { connectDB, Spu, DeviceFinding, generateId } from '$lib/server/db';
-import { buildDeviceTimeline, timelineToText } from '$lib/server/device-timeline';
+import { connectDB, Spu, DeviceFinding, DeviceTimelineDay, generateId } from '$lib/server/db';
+import { buildDeviceTimeline, timelineToText, type DeviceTimeline } from '$lib/server/device-timeline';
+import { toSnapshotEntries, safeDate, TIMELINE_MERGE_VERSION } from '$lib/server/timeline-snapshot';
 
 export const DEFAULT_REVIEW_MODEL = process.env.DEVICE_MONITOR_MODEL ?? 'claude-sonnet-4-6';
 
@@ -253,6 +254,8 @@ function buildPrompt(args: {
 	].join('\n');
 }
 
+const REVIEW_MAX_TOKENS = 6000;
+
 let _client: Anthropic | null = null;
 function getClient(): Anthropic | null {
 	if (_client) return _client;
@@ -265,19 +268,32 @@ function getClient(): Anthropic | null {
 async function askClaude(prompt: string, model: string): Promise<{ verdict: ReviewVerdict; inputTokens: number; outputTokens: number }> {
 	const client = getClient();
 	if (!client) throw new Error('ANTHROPIC_API_KEY not configured on the server');
-	const res = await client.messages.create({
-		model,
-		max_tokens: 2500,
-		system: SYSTEM_PROMPT,
-		tools: [REVIEW_TOOL as any],
-		tool_choice: { type: 'tool', name: 'report_review' },
-		messages: [{ role: 'user', content: prompt }]
-	});
-	const call = res.content.find((b: any) => b.type === 'tool_use') as any;
-	if (!call) throw new Error('model returned no report_review call');
-	const v = call.input as ReviewVerdict;
-	if (!v || !v.status || !Array.isArray(v.findings)) throw new Error('report_review payload malformed');
-	return { verdict: v, inputTokens: res.usage?.input_tokens ?? 0, outputTokens: res.usage?.output_tokens ?? 0 };
+	// A busy day (several findings with quoted evidence) did not fit in the old 2,500-token
+	// budget: the tool call was cut off mid-JSON and the whole day was lost as "payload
+	// malformed" - on exactly the days with the most to report. Give it room, notice a cut-off,
+	// and try once more before giving up.
+	let inputTokens = 0;
+	let outputTokens = 0;
+	let lastError = 'report_review payload malformed';
+	for (const maxTokens of [REVIEW_MAX_TOKENS, REVIEW_MAX_TOKENS * 2]) {
+		const res = await client.messages.create({
+			model,
+			max_tokens: maxTokens,
+			system: SYSTEM_PROMPT,
+			tools: [REVIEW_TOOL as any],
+			tool_choice: { type: 'tool', name: 'report_review' },
+			messages: [{ role: 'user', content: prompt }]
+		});
+		inputTokens += res.usage?.input_tokens ?? 0;
+		outputTokens += res.usage?.output_tokens ?? 0;
+		const call = res.content.find((b: any) => b.type === 'tool_use') as any;
+		const v = call?.input as ReviewVerdict | undefined;
+		if (v && v.status && Array.isArray(v.findings)) return { verdict: v, inputTokens, outputTokens };
+		lastError = !call
+			? 'model returned no report_review call'
+			: `report_review payload malformed (stop_reason ${res.stop_reason}, ${res.usage?.output_tokens ?? '?'} of ${maxTokens} output tokens)`;
+	}
+	throw new Error(lastError);
 }
 
 // ---------- persistence ----------
@@ -342,7 +358,7 @@ async function persist(args: {
 				detail: f.detail,
 				recommendation: f.recommendation,
 				confidence: f.confidence,
-				evidence: (f.evidence ?? []).slice(0, 10).map((e) => ({ source: e.source, at: e.at ? new Date(e.at) : undefined, text: String(e.text).slice(0, 500) })),
+				evidence: (f.evidence ?? []).slice(0, 10).map((e) => ({ source: e.source, at: safeDate(e.at), text: String(e.text).slice(0, 500) })),
 				windowFrom: args.from,
 				windowTo: args.to,
 				model: args.model
@@ -356,11 +372,56 @@ async function persist(args: {
 	return reviewId;
 }
 
+// ---------- the saved unified stream ----------
+
+/**
+ * Save the merged timeline of one device for one received-at window as its permanent
+ * device_timeline_days document (see the model). Independent of the model call: it is written
+ * for suspects and controls alike, before any review, so a failed review cannot lose it.
+ * Never throws.
+ */
+export async function saveTimelineDay(
+	spu: MonitoredSpu,
+	from: Date,
+	to: Date,
+	prebuilt?: DeviceTimeline
+): Promise<{ ok: boolean; dayKey: string; entries: number; error?: string }> {
+	const dayKey = dayKeyOf(to);
+	try {
+		await connectDB();
+		const tl = prebuilt ?? (await buildDeviceTimeline(spu.deviceId, from, to));
+		const snap = toSnapshotEntries(tl.timeline);
+		await DeviceTimelineDay.updateOne(
+			{ deviceId: spu.deviceId, dayKey },
+			{
+				$set: {
+					spuId: spu._id,
+					udi: spu.udi,
+					role: spu.role,
+					windowFrom: from,
+					windowTo: to,
+					entries: snap.entries,
+					counts: { ...snap.counts, uploads: tl.logs.length },
+					truncated: snap.truncated,
+					firmwareVersions: snap.firmwareVersions,
+					mergeVersion: TIMELINE_MERGE_VERSION,
+					builtAt: new Date()
+				},
+				$setOnInsert: { _id: generateId(), deviceId: spu.deviceId, dayKey }
+			},
+			{ upsert: true }
+		);
+		return { ok: true, dayKey, entries: snap.entries.length };
+	} catch (err) {
+		return { ok: false, dayKey, entries: 0, error: err instanceof Error ? err.message : String(err) };
+	}
+}
+
 // ---------- entry points ----------
 
 export async function reviewDevice(
 	spu: MonitoredSpu,
-	opts: { from: Date; to: Date; model?: string; controls?: MonitoredSpu[]; dryRun?: boolean }
+	opts: { from: Date; to: Date; model?: string; controls?: MonitoredSpu[]; dryRun?: boolean; saveTimeline?: boolean }
 ): Promise<ReviewResult> {
 	const started = Date.now();
 	const model = opts.model ?? DEFAULT_REVIEW_MODEL;
@@ -368,6 +429,8 @@ export async function reviewDevice(
 	await connectDB();
 	try {
 		const tl = await buildDeviceTimeline(spu.deviceId, opts.from, opts.to);
+		// The stream is saved before the model is asked anything (dry runs save nothing).
+		if (!opts.dryRun && opts.saveTimeline !== false) await saveTimelineDay(spu, opts.from, opts.to, tl);
 		const { text: timelineText, kept, dropped } = timelineToText(tl.timeline);
 		const recs = await loadRecords(spu.deviceId, opts.from, opts.to);
 		const controls: { udi: string; recs: RecordSummary[] }[] = [];
@@ -416,6 +479,7 @@ export async function reviewDevice(
 		const costUsd = price ? Number(((inputTokens * price.input + outputTokens * price.output) / 1e6).toFixed(4)) : null;
 		const durationMs = Date.now() - started;
 		const reviewId = await persist({ spu, dayKey, from: opts.from, to: opts.to, verdict, inputCounts, model: nothing ? 'none' : model, inputTokens, outputTokens, costUsd, durationMs });
+		if (opts.saveTimeline !== false) await DeviceTimelineDay.updateOne({ deviceId: spu.deviceId, dayKey }, { $set: { reviewId } }).catch(() => {});
 		return { spuId: spu._id, udi: spu.udi, deviceId: spu.deviceId, dayKey, status: verdict.status, summary: verdict.summary, findingCount: verdict.findings.length, reviewId, inputCounts, model, costUsd, durationMs };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
@@ -432,7 +496,7 @@ export async function reviewDevice(
 	}
 }
 
-export async function runDailyReview(opts: { to?: Date; hours?: number; spuId?: string; model?: string; dryRun?: boolean } = {}): Promise<{ results: ReviewResult[]; monitored: number }> {
+export async function runDailyReview(opts: { to?: Date; hours?: number; spuId?: string; model?: string; dryRun?: boolean } = {}): Promise<{ results: ReviewResult[]; monitored: number; timelinesSaved?: number }> {
 	const to = opts.to ?? new Date();
 	const from = new Date(to.getTime() - (opts.hours ?? 24) * 3600 * 1000);
 	const all = await listMonitoredSpus();
@@ -441,8 +505,18 @@ export async function runDailyReview(opts: { to?: Date; hours?: number; spuId?: 
 	// A control with no suspects to compare against still gets reviewed on its own.
 	const extraControls = opts.spuId ? controls.filter((c) => c._id === opts.spuId) : targets.length === 0 ? controls : [];
 	const results: ReviewResult[] = [];
-	for (const spu of [...targets, ...extraControls]) {
+	const reviewed = [...targets, ...extraControls];
+	for (const spu of reviewed) {
 		results.push(await reviewDevice(spu, { from, to, model: opts.model, controls, dryRun: opts.dryRun }));
 	}
-	return { results, monitored: all.length };
+	// Controls are not reviewed, but their stream is kept all the same: the comparison a later
+	// analysis wants is exactly what the healthy units did that day.
+	let timelinesSaved = opts.dryRun ? 0 : reviewed.length;
+	if (!opts.dryRun && !opts.spuId) {
+		for (const spu of all.filter((s) => !reviewed.some((r) => r._id === s._id))) {
+			const r = await saveTimelineDay(spu, from, to);
+			if (r.ok) timelinesSaved++;
+		}
+	}
+	return { results, monitored: all.length, timelinesSaved };
 }

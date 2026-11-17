@@ -183,6 +183,8 @@ export { BimsAnomaly } from './bims-anomaly.js';
 
 // Device monitor mode (firmware v103 monitor_flag + daily Claude review) — persistent verdicts
 export { DeviceFinding } from './device-finding.js';
+// The unified per-device stream, saved one document per day (no TTL)
+export { DeviceTimelineDay } from './device-timeline-day.js';
 
 // Ask BIMS — per-question cost telemetry (Phase 6.5; powers /admin/ask-bims/cost)
 export { AskBimsCostLog } from './ask-bims-cost-log.js';
