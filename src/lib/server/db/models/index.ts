@@ -233,3 +233,7 @@ export { Ot2MoveSync } from './ot2-move-sync.js';
 export { RobotArmUnitRun } from './robot-arm-unit-run.js';
 // Chute barcode scans after a trapdoor fire (2026-11-16).
 export { RobotArmChuteScan } from './robot-arm-chute-scan.js';
+// Metrology tool: 2-axis SPU rig, saved test programs and runs (2026-11-17).
+export { MetrologyTool } from './metrology-tool.js';
+export { MetrologyProgram } from './metrology-program.js';
+export { MetrologyRun } from './metrology-run.js';

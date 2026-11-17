@@ -28007,3 +28007,32 @@ What this deployment is for: EOD notes filed by title initials + Journal per-per
   check-in table. Verified live 09:22 CST: MCP voice_memos_list now returns `initials`; webhook still 401s
   a bad key. Full unit suite 1455 pass / 1 fail (ot2-protocol.run.test.ts, fails on master alone too).
   Next: pick the roster on /kanban/eod; existing 9 memos unchanged (all jacob, initials null).
+
+2026-11-17 — feat/metrology-tool — Metrology tool: 2-axis SPU rig setup, jog/calibrate, saved test programs, runs
+Two SPU boards make a 2-axis metrology tool: the board on the tool's PCB drives X and is the BLE
+master, a second SPU drives Y as the follower. Firmware carries only the motion primitives; paths,
+calibration and recorded points live in BIMS so every test is saved.
+- Firmware (separate repo brevitest-device-SPU_Firmware_v72_AV, branch metrology-base on top of
+  master v109, local only): new "metro" cloud function (role/home/move/jog/xy/pos/speed/travel/sleep/
+  stop) + "metro_status" variable; X local + Y over a direct BLE link; one axis at a time; absolute
+  positions, backlash take-up, stop lands mid-move. Compiled clean for msom / Device OS 6.3.3;
+  not yet on hardware. FIRMWARE_VERSION left at 109.
+- Models (new): metrology_tools (X/Y Particle device + calibration: per-axis scale, soft travel,
+  step delay, settle), metrology_programs (grid or point list per surface, revisioned),
+  metrology_runs (program / manual / calibration runs, points appended as measured, path +
+  calibration snapshotted at start). Indexes declared but NOT yet created: run
+  scripts/ensure-indexes.ts --apply before relying on them.
+- src/lib/metrology.ts (shared path expansion + error text), src/lib/server/metrology.ts (Particle
+  calls, real-um <-> firmware-um via scale, soft-limit checks).
+- API: /api/metrology/[toolId] (status poll, motion, connect, settings, disconnect),
+  /api/metrology/[toolId]/runs (start), /runs/[runId] (add point, finish, CSV).
+- Pages: /equipment/metrology (tool list + add) and /equipment/metrology/[toolId] with Setup &
+  Calibrate (connect X+Y, live position/limit, jog, limit-switch repeatability test saved as a
+  calibration run, distance calibration -> axis scale, tool settings), Test Programs (create/edit/
+  archive, run with per-point reading entry or pause-only), Manual Jog & Record (record points with
+  readings, save the session as a new program), Run History (view, CSV). Equipment tab added.
+  Permissions: equipment:read / equipment:write. Audited: tool create, connect, calibration, scale,
+  program create/edit/archive, run start/finish.
+Checked: vitest src/lib/server/metrology.test.ts 9 pass; npm run check 14 errors, none in these files
+(same pre-existing r2.ts, research-proxy.ts, AskBimsWidget, assembly/[sessionId],
+validation/magnetometer). Not yet looked at in a browser; nothing pushed.

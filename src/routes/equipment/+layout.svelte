@@ -13,7 +13,8 @@
 		{ href: '/equipment/decks-trays', label: 'Decks & Trays' },
 		{ href: '/equipment/fridges-ovens', label: 'Fridges & Ovens' },
 		{ href: '/equipment/temperature-probes', label: 'Temperature Probes' },
-		{ href: '/equipment/robots', label: 'Opentrons Robots' }
+		{ href: '/equipment/robots', label: 'Opentrons Robots' },
+		{ href: '/equipment/metrology', label: 'Metrology Tools' }
 	];
 
 	function isActive(href: string, currentPath: string): boolean {
