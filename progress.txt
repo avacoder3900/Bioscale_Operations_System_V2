@@ -28442,3 +28442,28 @@ Retrieve this exact code: git checkout master at commit 1bbe3887
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: Build SPUs — no-lot parts by own barcode, Record Without Scan on every part, pink Tools And Supplies bullets.
 No data changes needed after the deploy.
+
+================================================================================
+2026-11-23 — feat/line-controller — Line Controller program: charter, 14 PRDs, HA register, reassembly guide (docs only)
+================================================================================
+Why: Jacob asked for a due-diligence review of the filling-line controls (Nick Cox's handoff) and then chose to build the
+long-term line architecture on a separate branch now and reassemble it later, without touching the production line. A red
+team (same day) argued "not before A4M, one cell first"; production stays untouched until after Dec 11, and everything on this
+branch is off by default behind LINE_CONTROLLER_ENABLED.
+Review findings that shaped it (read-only, production Movement Log Nov 3–19, 63 arm loops): handshakes ~9–10 s/cart on the
+cable link; step logic on the Pi would save ~6.6 s/cart, a full OT-2 API rewrite only 0–1.3 s/cart more; homing 26% of a
+one-cart loop; 52 non-completed loops mostly operator stops (20), NO TIP DETECTED (7), cart checks (6), deploy errors (6).
+What (all new, under docs/line/):
+- README.md — charter: ground rules (new code in new dirs, no production writes, flag off, tests, no hard-coded cartridge
+  geometry, weekly rebase), shared contracts (event envelope, Line API v1, driver interface, job package), work packages.
+- CONTRACT-DECISIONS.md — reconciles the PRDs' proposed contract changes; overrides README §3 and PRDs where they differ;
+  lists 13 decisions for humans (B1–B13) and 7 production bugs found (fix on master on separate branches).
+- prds/LINE-00..13 — architecture, cloud event readiness, device identity (Ed25519), Line API v1, controller core,
+  driver interface + log-replay simulator, OT-2 / arm / station-Pico drivers, operator panel + e-stop, lease-aware BIMS
+  pages, lab software deploys, validation plan (draft for QA), bench experiments E0–E18.
+- HARDWARE-ASSUMPTIONS.md — 75 entries (HA-01..75); HA-25 marked doubtful (stop likely drops the tip and homes).
+- REASSEMBLY.md — files touched, merge order, collections/indexes, flags, cut-over stages with rollback, rebase log.
+No code, no schema, no index, no deploy. npm run check not run (docs only).
+Production bugs to fix on master (CONTRACT-DECISIONS §10): reagent deckNumber after finalize (0 of 11 since Nov 10),
+wax consumption double-debit in advanceCartsToWaxFilled, finalizeReagentRun race, consumeCarts lost update, attachCart
+without a backing precondition, wax Deck Removed after a failed run, clearStaleProtocolRun stopping a paused fill run.
