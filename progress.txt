@@ -28769,3 +28769,16 @@ pulls the Pi's rows in), Movement Log device Video with groups Stream / Viewer /
 Fallback, moves API ?device=video. Panel posts Viewer Start / End (with the reason it stopped) /
 JPEG Fallback; page close goes by sendBeacon.
 npm run check: 16 errors, none in changed files. Unit tests: 423 robot-arm tests pass.
+
+================================================================================
+2026-12-03 — master — production deployment: PR #141 (arm camera video + Pi heat in the Movement Log)
+================================================================================
+PR #141 (feat/arm-video-log → master) merged 2026-12-03.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 4b6d9ab7
+Retrieve this exact code: git checkout master at commit 4b6d9ab7
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Movement Log device Video (arm camera streams, viewers, Pi heat
+  samples, refusals, JPEG fallbacks). Verified: GET /api/robot-arm/moves?device=video read 11 rows
+  from arm-pi (service start, refused login, test stream start / samples / end, cool-down).
