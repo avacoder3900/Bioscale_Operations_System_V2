@@ -15,6 +15,8 @@ import {
 	completeSection,
 	partScanOptions,
 	recordWithoutScan,
+	recordSerial,
+	changeSerial,
 	registerBucket,
 	reopenSection,
 	startBuild,
@@ -199,6 +201,29 @@ export const actions: Actions = {
 		const stepId = str(form.get('stepId'));
 		if (!buildId || sectionNumber == null || !stepId) return fail(400, { error: 'Step reference missing. Reload the page.' });
 		return respond(async () => answerQuestion({ buildId, sectionNumber, stepId, answer: str(form.get('answer')) }, await operatorFrom(form, locals)));
+	},
+
+	recordSerial: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const form = await request.formData();
+		const buildId = str(form.get('buildId'));
+		const sectionNumber = num(form.get('sectionNumber'));
+		const stepId = str(form.get('stepId'));
+		const field = str(form.get('field'));
+		if (!buildId || sectionNumber == null || !stepId || !field) return fail(400, { error: 'Step reference missing. Reload the page.' });
+		return respond(async () => recordSerial({ buildId, sectionNumber, stepId, field, serial: str(form.get('serial')) }, await operatorFrom(form, locals)));
+	},
+
+	changeSerial: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const form = await request.formData();
+		const buildId = str(form.get('buildId'));
+		const stepId = str(form.get('stepId'));
+		const field = str(form.get('field'));
+		if (!buildId || !stepId || !field) return fail(400, { error: 'Step reference missing. Reload the page.' });
+		return respond(async () => changeSerial({ buildId, stepId, field, reason: reasonFrom(form) }, await operatorFrom(form, locals)));
 	},
 
 	changeAnswer: async ({ request, locals }) => {

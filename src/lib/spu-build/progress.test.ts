@@ -11,6 +11,8 @@ import {
 	partsProgress,
 	requiredSections,
 	sectionConfirmed,
+	serialFor,
+	serialsLeft,
 	findStepForPart,
 	firstOpenSection,
 	liveScan,
@@ -238,5 +240,41 @@ describe('Yes/No questions and procedures', () => {
 		const done = { ...b, completedSteps: [{ stepId: 'c1' }] };
 		expect(currentStep(sec, done, wiQ)?._id).toBe('h5');
 		expect(firstOpenSection(wiQ, { ...done, completedSteps: [{ stepId: 'c1' }, { stepId: 'h1' }, { stepId: 'h4' }, { stepId: 'h5' }] })?._id).toBe('proc');
+	});
+});
+
+describe('DHR serial numbers', () => {
+	const wiS: WiLike = {
+		sections: [
+			{
+				_id: 'secS', number: 1, type: 'subassembly', title: 'Bottom', steps: [
+					{ _id: 'm1', stepNumber: 1, title: 'Attach pulley to stepper motor', dhrFields: ['Stepper Motor'], materials: [{ _id: 'mo', kind: 'part', partDefinitionId: 'pdo', partNumber: 'PT-SPU-016', name: 'Stepper Motor' }] },
+					{ _id: 'm2', stepNumber: 2, title: 'Insert the Stage Board', dhrFields: ['Stage Board'], branch: { question: 'Is the shield fitted?', noSectionId: 'nowhere' } },
+					{ _id: 'm3', stepNumber: 3, title: 'Next', materials: [{ _id: 'mz', kind: 'part', partDefinitionId: 'pdz', partNumber: 'PT-Z', name: 'Z' }] }
+				]
+			}
+		]
+	};
+	const sec = wiS.sections[0];
+	const motor = { stepId: 'm1', materialId: 'mo' };
+
+	it('needs the serial number after the parts are scanned, and blocks later steps until it is typed', () => {
+		expect(stepNeed(sec.steps[0], {}, wiS)?.kind).toBe('parts');
+		const scanned = { scans: [motor] };
+		expect(stepNeed(sec.steps[0], scanned, wiS)).toEqual({ kind: 'serial', fields: ['Stepper Motor'] });
+		expect(serialsLeft(sec.steps[0], scanned)).toEqual(['Stepper Motor']);
+		expect(currentStep(sec, scanned, wiS)?._id).toBe('m1');
+		const hit = findStepForPart(sec, scanned, { partNumber: 'PT-Z' }, wiS);
+		expect(hit.kind === 'out-of-order' && hit.current._id).toBe('m1');
+	});
+
+	it('a recorded serial satisfies the step; a step with a question needs its serial before the answer', () => {
+		const b = { scans: [motor], serials: [{ stepId: 'm1', field: 'Stepper Motor', serial: 'SM-123' }] };
+		expect(serialFor(b, 'm1', 'Stepper Motor')).toBe('SM-123');
+		expect(stepNeed(sec.steps[0], b, wiS)).toBeNull();
+		expect(currentStep(sec, b, wiS)?._id).toBe('m2');
+		expect(stepNeed(sec.steps[1], b, wiS)).toEqual({ kind: 'serial', fields: ['Stage Board'] });
+		const withBoard = { ...b, serials: [...b.serials, { stepId: 'm2', field: 'Stage Board', serial: 'SB-9' }] };
+		expect(stepNeed(sec.steps[1], withBoard, wiS)?.kind).toBe('answer');
 	});
 });
