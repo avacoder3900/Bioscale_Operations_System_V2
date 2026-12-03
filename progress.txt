@@ -28721,3 +28721,15 @@ column (load passes serialNumber; part-number cell no longer links when there is
 part). Actions recordSerial / changeSerial on build/+page.server.ts.
 
 npm run check: 15 errors (all pre-existing). No mutation tests run against the shared DB.
+
+================================================================================
+2026-12-03 — master — production deployment: PR #140 (Assign UDI hotfix + DHR serial numbers)
+================================================================================
+PR #140 (feat/build-spu-udi → master) merged at 2026-12-03 22:23 UTC.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit def72b9e
+Retrieve this exact code: git checkout master at commit def72b9e
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: fixes Assign UDI / Start New Build (assembly.operator cast error);
+  serial-number inputs on DHR steps in Build SPUs, mirrored into SPU Parts Traceability.
