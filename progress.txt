@@ -27158,7 +27158,7 @@ The user asked for all three of the device-only logs worth having (not waiting f
    previous run's last 60 journal lines (previous boot's journal for a power loss; "journal not readable" said
    when the user cannot read it). robot-arm-change-log.ts listArmChanges passes journal / crash for those rows.
 Tests: run-history.test.ts 7 (new), drive-log.test.ts 8 (2 new), test_bims_changes.py 10 (new),
-test_loop_driver.py 7; src/lib/robot-arm + server arm/ot2 378 pass. npm run check 13 errors (baseline), none in these.
+test_loop_driver.py 7; src/lib/robot-arm + server arm/ot2 378 pass. npm run check 15 errors (master baseline after the rebase onto f685ef88; the two in calibrate/tip-rack and tube-rack are master's), none in these.
 Pi side (bims_changes.py) waits for arm-pi: unplugged by the user at ~15:30 UTC.
 Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/ELR3hMPxvrjhH6Tf2YqiunPtftE5
 Source: branch master @ commit c608b315
@@ -28594,3 +28594,28 @@ Retrieve this exact code: git checkout master at commit 45f9bda3
 What this deployment is for: Build SPUs names each build by the next UDI (one after the
   highest existing SPU) and creates its SPU Inventory record on start; Start New Build and
   Assign UDI on the board; bold photo captions; /assembly retired → Build SPUs.
+
+================================================================================
+2026-12-03 — feat/arm-solenoid-names — Robot Arm: Solenoid A is Bottom Solenoid, Solenoid B is Top Solenoid
+================================================================================
+Alejandro renamed the two trapdoor solenoids: B (GPIO 27) is now Top Solenoid, A (GPIO 17) is now Bottom Solenoid.
+A rename of what the operator sees; the stored ids 'A' / 'B' in move sets (FireSpec.solenoid), the Pi's pins and
+the Pi's API are unchanged, so saved move sets and sequences keep working.
+- robot-arm/animation.ts: SOLENOIDS labels 'Bottom Solenoid' (A, 17) and 'Top Solenoid' (B, 27). Every label on the
+  Teach pages comes from here through solenoidLabel / FIRE_TARGETS: the move-set step list ("Fire Top Solenoid"),
+  the step editor's Target select, the Fire Step buttons, the step strip and the curves chart. The two error
+  messages for a bad fire target now say "the bottom solenoid, the top solenoid or the conveyor belt".
+- components/robot-arm/SolenoidPanel.svelte: the pin chips and the Test Fire buttons showed the bare id ("A · GPIO
+  17", "Test Fire A"); they now show the label ("Bottom Solenoid · GPIO 17", "Test Fire Bottom Solenoid"), and the
+  selected fire step's Test Fire button uses the label for solenoids like it already did for the belt.
+- teach/moveset/[id]/+page.svelte: the Fire Step buttons read "Fire Bottom Solenoid" / "Fire Top Solenoid" / "Fire
+  Conveyor Belt" (they printed the id letter for solenoids).
+- robot-arm-animate-actions.ts: the same error wording.
+- move-log.ts: the Movement Log and the GPIO rows label pins through the same table, so fire rows read "Bottom
+  Solenoid 100 ms" from now on (older rows are rebuilt from the Pi's pin numbers at read time, so they rename too).
+- chute-scan.ts: the scan line and the chute warning said "After Solenoid A" from the Pi's id; a solenoidName helper
+  on the same SOLENOIDS table makes them "After Bottom Solenoid" / "after Top Solenoid" (unknown ids stay as sent).
+Not touched: the Pi (services/robot-arm) never names the solenoids A/B in anything BIMS shows; docs mention only
+"trapdoor solenoids".
+Tests: src/lib/robot-arm all pass (move-log and chute-scan test expectations renamed). npm run check 15 errors (master baseline after the rebase onto f685ef88; the two in calibrate/tip-rack and tube-rack are master's),
+none in these files.

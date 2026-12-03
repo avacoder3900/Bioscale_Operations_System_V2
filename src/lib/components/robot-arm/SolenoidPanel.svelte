@@ -128,7 +128,7 @@
 			{#each SOLENOIDS as s (s.id)}
 				<span class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono" style="border-color: var(--color-tron-border); color: {pinOn(s.pin) ? '#fbbf24' : 'var(--color-tron-text-secondary)'}" title="{s.label} on GPIO {s.pin}">
 					<span class="inline-block h-1.5 w-1.5 rounded-full" style="background: {pinOn(s.pin) ? '#f59e0b' : 'var(--color-tron-border)'}"></span>
-					{s.id} · GPIO {s.pin}
+					{s.label} · GPIO {s.pin}
 				</span>
 			{/each}
 			{/if}
@@ -172,7 +172,7 @@
 				<button type="button" class="min-h-[38px] rounded px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40" style={blue}
 					disabled={!armReachable || !!firing || (!belt && !!status?.busy)} onclick={() => fire(step.solenoid, step.pulseMs)}
 					title={belt ? "Run the belt for this step's pulse now. The arm does not move." : "Pulse this step's solenoid now. The arm does not move."}>
-					{firing ? (belt ? 'Starting…' : 'Firing…') : `Test Fire ${belt ? solenoidLabel(step.solenoid) : step.solenoid} · ${step.pulseMs} ms`}
+					{firing ? (belt ? 'Starting…' : 'Firing…') : `Test Fire ${solenoidLabel(step.solenoid)} · ${step.pulseMs} ms`}
 				</button>
 			{:else}
 				<label class="text-[11px]" style={muted}>Pulse (ms)
@@ -184,7 +184,7 @@
 					<button type="button" class="min-h-[38px] rounded px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40" style={blue}
 						disabled={!armReachable || !!firing || !!status?.busy} onclick={() => fire(s.id, pulseMs)}
 						title="Pulse {s.label} (GPIO {s.pin}) now. The arm does not move.">
-						{firing === s.id ? 'Firing…' : `Test Fire ${s.id}`}
+						{firing === s.id ? 'Firing…' : `Test Fire ${s.label}`}
 					</button>
 				{/each}
 			{/if}

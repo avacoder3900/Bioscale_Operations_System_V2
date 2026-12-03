@@ -89,10 +89,12 @@ export type FireTarget = Solenoid | 'conveyor';
 /**
  * The two trapdoor solenoids on the arm Pi's GPIO (BCM numbers, as in
  * ~/solenoid.py and the Pi's SOLENOID_GPIO_PINS). Drop order: A first.
+ * Ids A and B are stored in move sets; the operator sees them as Bottom
+ * Solenoid (A, GPIO 17) and Top Solenoid (B, GPIO 27) (Alejandro, 2026-12-03).
  */
 export const SOLENOIDS: { id: Solenoid; pin: number; label: string }[] = [
-	{ id: 'A', pin: 17, label: 'Solenoid A' },
-	{ id: 'B', pin: 27, label: 'Solenoid B' }
+	{ id: 'A', pin: 17, label: 'Bottom Solenoid' },
+	{ id: 'B', pin: 27, label: 'Top Solenoid' }
 ];
 /** The conveyor belt as a fire target. Its pulse can be long (conveyor.py caps at 10 min). */
 export const CONVEYOR_FIRE: { id: 'conveyor'; pin: number; label: string } = { id: 'conveyor', pin: 22, label: 'Conveyor Belt' };
@@ -159,7 +161,7 @@ export const DEFAULT_SCAN_DELAY_MS = 0;
 export const MIN_SCAN_DELAY_MS = 0;
 export const MAX_SCAN_DELAY_MS = 10000;
 
-/** A fire step may scan the chute only when it drops a cartridge (solenoid A or B). */
+/** A fire step may scan the chute only when it drops a cartridge (the bottom or top solenoid). */
 export function canScanAfter(s: FireTarget): boolean {
 	return isSolenoid(s);
 }
@@ -182,7 +184,7 @@ export function isFireTarget(v: unknown): v is FireTarget {
  */
 export function solenoidPin(s: FireTarget): number {
 	const t = FIRE_TARGETS.find((x) => x.id === s);
-	if (!t) throw new Error(`a fire step targets "${String(s)}", which is not a solenoid (A, B) or the conveyor — open the move set and fix or delete that step`);
+	if (!t) throw new Error(`a fire step targets "${String(s)}", which is not a solenoid (A = Bottom, B = Top) or the conveyor — open the move set and fix or delete that step`);
 	return t.pin;
 }
 
@@ -475,7 +477,7 @@ export function cleanKeyframes(input: unknown): Keyframe[] {
 
 function cleanFireStep(k: any, i: number): Keyframe {
 	const solenoid = k.fire?.solenoid;
-	if (!isFireTarget(solenoid)) throw new Error(`step ${i + 1}: pick solenoid A, B or the conveyor belt`);
+	if (!isFireTarget(solenoid)) throw new Error(`step ${i + 1}: pick the bottom solenoid, the top solenoid or the conveyor belt`);
 	const pulseMs = Math.round(Number(k.fire?.pulseMs ?? DEFAULT_PULSE_MS));
 	const max = maxPulseMs(solenoid);
 	if (!Number.isFinite(pulseMs) || pulseMs < MIN_PULSE_MS || pulseMs > max)

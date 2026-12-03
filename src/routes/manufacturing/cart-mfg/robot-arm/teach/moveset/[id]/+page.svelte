@@ -6,7 +6,7 @@
 	 * live. Play, Stop and Save as a recording on the Pi.
 	 *
 	 * Fire steps (2026-10-28): a step can instead fire a cartridge trapdoor
-	 * solenoid (A or B). It sits in the list like a pose, in blue; the arm
+	 * solenoid (Bottom or Top). It sits in the list like a pose, in blue; the arm
 	 * holds where it is for the pulse plus the wait after it. The strip above
 	 * the list shows where each fire lands in the animation.
 	 */
@@ -506,7 +506,7 @@
 			<div class="flex flex-wrap items-center gap-2">
 				<span class="text-[11px]" style={muted}>Fire Step {selected != null && kfs[selected] ? `After Step ${selected + 1}` : 'At The End'}:</span>
 				{#each FIRE_TARGETS as s (s.id)}
-					<button type="button" onclick={() => addFire(s.id)} class="rounded px-3 py-1 text-sm font-semibold" style={cyan} title="Add a step that fires {s.label} (GPIO {s.pin})">Fire {s.id === 'conveyor' ? s.label : s.id}</button>
+					<button type="button" onclick={() => addFire(s.id)} class="rounded px-3 py-1 text-sm font-semibold" style={cyan} title="Add a step that fires {s.label} (GPIO {s.pin})">Fire {s.label}</button>
 				{/each}
 			</div>
 			<button type="submit" class="{btn} w-full" style={green} disabled={!dirty}>{dirty ? 'Save Move Set' : 'Saved'}</button>
