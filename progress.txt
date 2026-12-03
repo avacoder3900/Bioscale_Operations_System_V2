@@ -28619,3 +28619,7 @@ Not touched: the Pi (services/robot-arm) never names the solenoids A/B in anythi
 "trapdoor solenoids".
 Tests: src/lib/robot-arm all pass (move-log and chute-scan test expectations renamed). npm run check 15 errors (master baseline after the rebase onto f685ef88; the two in calibrate/tip-rack and tube-rack are master's),
 none in these files.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/8dA1NkCxUFgQ42exishDHd2ZYWFr
+Source: branch master @ commit 75df6762
+Retrieve this exact code: git checkout 75df6762
+What this deployment is for: Robot Arm pages say Bottom Solenoid (A, GPIO 17) and Top Solenoid (B, GPIO 27) (Vercel status success 2026-12-03 15:45 local).
