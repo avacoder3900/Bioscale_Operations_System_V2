@@ -44,8 +44,8 @@ describe('describeArmMove', () => {
 
 describe('Conveyor Belt and Trapdoor Solenoid fires', () => {
 	it('each fire is a row naming what fired and for how long', () => {
-		expect(describeArmMove('POST', '/gpio/pulse', { pin: 17, ms: 100 }, null)).toMatchObject({ kind: 'fire', what: 'Solenoid A 100 ms' });
-		expect(describeArmMove('POST', '/gpio/sequence', { pins: [17, 27], ms: 100, gap_ms: 500 }, null)?.what).toBe('Solenoid A, Solenoid B 100 ms, Gap 500 ms');
+		expect(describeArmMove('POST', '/gpio/pulse', { pin: 17, ms: 100 }, null)).toMatchObject({ kind: 'fire', what: 'Bottom Solenoid 100 ms' });
+		expect(describeArmMove('POST', '/gpio/sequence', { pins: [17, 27], ms: 100, gap_ms: 500 }, null)?.what).toBe('Bottom Solenoid, Top Solenoid 100 ms, Gap 500 ms');
 		expect(describeArmMove('POST', '/conveyor/pulse', { ms: 600, delay_ms: 0 }, null)).toMatchObject({ kind: 'conveyor', what: '600 ms' });
 		expect(describeArmMove('POST', '/conveyor/pulse', { ms: 600, delay_ms: 250 }, null)?.what).toBe('600 ms After 250 ms');
 		expect(describeArmMove('POST', '/conveyor/stop', undefined, null)?.kind).toBe('conveyor_stop');
@@ -55,7 +55,7 @@ describe('Conveyor Belt and Trapdoor Solenoid fires', () => {
 	it('a fires-only play lists its fires', () => {
 		const e = describeArmMove('POST', '/fires/play', { title: 'Drop', fires: [{ t: 0, pin: 22, ms: 600 }, { t: 0.7, pin: 27, ms: 100 }] }, null);
 		expect(e?.kind).toBe('fires_play');
-		expect(e?.what).toBe('Drop  Conveyor Belt 600 ms At 0 s, Solenoid B 100 ms At 0.7 s');
+		expect(e?.what).toBe('Drop  Conveyor Belt 600 ms At 0 s, Top Solenoid 100 ms At 0.7 s');
 	});
 	it('fires are their own kinds (no servo readings around them)', () => {
 		for (const k of ['fire', 'fire_sequence', 'conveyor', 'conveyor_stop', 'fires_play', 'fires_stop']) expect(FIRE_KINDS.has(k)).toBe(true);
@@ -76,7 +76,7 @@ describe('play frames', () => {
 		expect(f.rateHz).toBe(30);
 		expect(f.t).toEqual([0, 0.033, 0.067]);
 		expect(f.goals[2]).toEqual([2020, 1000, 2980, 901, 550, 2100]);
-		expect(f.fires).toEqual([{ t: 0.033, pin: 17, ms: 100, label: 'Solenoid A' }]);
+		expect(f.fires).toEqual([{ t: 0.033, pin: 17, ms: 100, label: 'Bottom Solenoid' }]);
 	});
 	it('the older positions{} format, and junk lines skipped', () => {
 		const f = playFramesFromJsonl('not json\n{"t":0,"positions":{"1":5,"3":7}}\n')!;

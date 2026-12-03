@@ -27158,7 +27158,7 @@ The user asked for all three of the device-only logs worth having (not waiting f
    previous run's last 60 journal lines (previous boot's journal for a power loss; "journal not readable" said
    when the user cannot read it). robot-arm-change-log.ts listArmChanges passes journal / crash for those rows.
 Tests: run-history.test.ts 7 (new), drive-log.test.ts 8 (2 new), test_bims_changes.py 10 (new),
-test_loop_driver.py 7; src/lib/robot-arm + server arm/ot2 378 pass. npm run check 13 errors (baseline), none in these.
+test_loop_driver.py 7; src/lib/robot-arm + server arm/ot2 378 pass. npm run check 15 errors (master baseline after the rebase onto f685ef88; the two in calibrate/tip-rack and tube-rack are master's), none in these.
 Pi side (bims_changes.py) waits for arm-pi: unplugged by the user at ~15:30 UTC.
 Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/ELR3hMPxvrjhH6Tf2YqiunPtftE5
 Source: branch master @ commit c608b315
@@ -28582,6 +28582,106 @@ New assignUdi service/action + "Assign UDI <next>" button on the board for build
 before this change (build 1 → BT-M01-0000-0259 when Alejandro clicks it; the one after is
 0260). Preview verified on the dev server: 0259.
 
+================================================================================
+2026-12-03 — master — production deployment: PR #138 (Build SPUs allocates UDIs; SPU Assembly tab retired)
+================================================================================
+PR #138 (feat/build-spu-udi → master) merged at 2026-12-03 21:09 UTC.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 45f9bda3
+Retrieve this exact code: git checkout master at commit 45f9bda3
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Build SPUs names each build by the next UDI (one after the
+  highest existing SPU) and creates its SPU Inventory record on start; Start New Build and
+  Assign UDI on the board; bold photo captions; /assembly retired → Build SPUs.
+
+================================================================================
+2026-12-03 — feat/arm-solenoid-names — Robot Arm: Solenoid A is Bottom Solenoid, Solenoid B is Top Solenoid
+================================================================================
+Alejandro renamed the two trapdoor solenoids: B (GPIO 27) is now Top Solenoid, A (GPIO 17) is now Bottom Solenoid.
+A rename of what the operator sees; the stored ids 'A' / 'B' in move sets (FireSpec.solenoid), the Pi's pins and
+the Pi's API are unchanged, so saved move sets and sequences keep working.
+- robot-arm/animation.ts: SOLENOIDS labels 'Bottom Solenoid' (A, 17) and 'Top Solenoid' (B, 27). Every label on the
+  Teach pages comes from here through solenoidLabel / FIRE_TARGETS: the move-set step list ("Fire Top Solenoid"),
+  the step editor's Target select, the Fire Step buttons, the step strip and the curves chart. The two error
+  messages for a bad fire target now say "the bottom solenoid, the top solenoid or the conveyor belt".
+- components/robot-arm/SolenoidPanel.svelte: the pin chips and the Test Fire buttons showed the bare id ("A · GPIO
+  17", "Test Fire A"); they now show the label ("Bottom Solenoid · GPIO 17", "Test Fire Bottom Solenoid"), and the
+  selected fire step's Test Fire button uses the label for solenoids like it already did for the belt.
+- teach/moveset/[id]/+page.svelte: the Fire Step buttons read "Fire Bottom Solenoid" / "Fire Top Solenoid" / "Fire
+  Conveyor Belt" (they printed the id letter for solenoids).
+- robot-arm-animate-actions.ts: the same error wording.
+- move-log.ts: the Movement Log and the GPIO rows label pins through the same table, so fire rows read "Bottom
+  Solenoid 100 ms" from now on (older rows are rebuilt from the Pi's pin numbers at read time, so they rename too).
+- chute-scan.ts: the scan line and the chute warning said "After Solenoid A" from the Pi's id; a solenoidName helper
+  on the same SOLENOIDS table makes them "After Bottom Solenoid" / "after Top Solenoid" (unknown ids stay as sent).
+Not touched: the Pi (services/robot-arm) never names the solenoids A/B in anything BIMS shows; docs mention only
+"trapdoor solenoids".
+Tests: src/lib/robot-arm all pass (move-log and chute-scan test expectations renamed). npm run check 15 errors (master baseline after the rebase onto f685ef88; the two in calibrate/tip-rack and tube-rack are master's),
+none in these files.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/8dA1NkCxUFgQ42exishDHd2ZYWFr
+Source: branch master @ commit 75df6762
+Retrieve this exact code: git checkout 75df6762
+What this deployment is for: Robot Arm pages say Bottom Solenoid (A, GPIO 17) and Top Solenoid (B, GPIO 27) (Vercel status success 2026-12-03 15:45 local).
+
+2026-12-03 — feat/arm-video-h264 — arm camera live view as H.264 video (480p / 720p / 1080p)
+================================================================================
+Alejandro: the arm camera reached ~2 fps at Full Res and ~5 fps at Fit in BIMS. Measured from the
+workstation over the Pi's Funnel route: the Pi captures ~30 fps (324 frames in ~11 s, GET /cameras),
+so the camera is fine. The live view pulled one JPEG at a time: Fit (960 px, ~60 KB) was held back by
+the round trip (1.9 fps; 6.2 with 3 requests in flight, 10.5 with 6), Full Res (~205 KB) by the link
+(~4.5 Mbit/s; 1.6 fps, never above 2.7). 1080p JPEG at 30 fps would need ~48 Mbit/s.
+
+Built: H.264 video, encoded on the Pi only while a viewer is connected (no hardware encoder on the
+Pi 5, so x264 ultrafast/zerolatency, 2 threads, Constrained Baseline, keyframe every 2 s, bitrate
+ceiling 0.9 / 1.8 / 3.5 Mbit/s at 30 fps for 480p / 720p / 1080p). Image processing keeps its 1080p
+raw frames; the encoder reads the same frames, no JPEG round trip.
+- services/robot-arm/src/server/video.py (NEW): GET /cameras/{name}/video.h264?res=&fps= (Annex-B
+  stream, CORS *, one ffmpeg per viewer, killed on disconnect, max 3), GET /cameras/video/status.
+  Heat guards: no new stream at >= 82 C, an open stream ends at >= 84 C (env VIDEO_REFUSE_C /
+  VIDEO_STOP_C).
+- services/robot-arm/src/server/cameras.py: _Frame keeps the raw YUYV after bgr(); raw_frame().
+- services/robot-arm/scripts/install_video_router.py: md5-guarded install; mounts the router with
+  the same Depends as the Pi's snapshot.jpg route (refuses if it cannot find one); reports ffmpeg.
+- src/lib/robot-arm/h264-stream.ts (+ test): Annex-B splitter, codec string from the SPS, WebCodecs
+  player drawing onto a canvas.
+- RobotArmCameraPanel.svelte: Resolution menu is now 480p / 720p / 1080p (was Fit / Full Res),
+  default 720p; direct fps menu 5/10/15/30, default 15. Direct mode plays video; JPEG frames show
+  until the first video frame and come back if video fails 3 times in a row (Pi without video.py,
+  no ffmpeg, too hot, browser without WebCodecs). Health strip: "H.264 720p direct from the Pi ...
+  fps of max N · x.x Mbit/s", or the video error.
+
+Tested on the workstation with a fake 1080p camera + real ffmpeg 9 (x264): all three sizes stream,
+~90 frames per 6 s at the 15 fps cap, ffmpeg decodes them, encoders gone after disconnect; headless
+Chrome played 480p / 720p / 1080p cross-origin at ~28 fps (30 cap) and drew the picture.
+
+Bitrate menu (Alejandro, same day): Auto Bitrate / 0.5 / 1 / 2 / 3 / 4 / 6 / 8 Mbit/s next to
+Resolution. Auto = CRF 25 under the ceiling; a number = x264 target bitrate (?kbps=200..8000).
+
+INSTALLED on arm-pi 2026-12-03 (Alejandro approved; no session active): ffmpeg 7.1.4 with libx264
+was already there; Pi cameras.py md5 was the expected 2feb7b36...; installer guarded the route with
+require_view_access (no key -> 401). Backups *.bak-pre-video (app.py, cameras.py). Restarted
+robot-arm. Measured on the Pi, real frames, 10 s windows (CPU = service + ffmpeg, % of one core;
+the service alone was 23 % before):
+  480p 15 fps: 15.0 fps, 0.45 Mbit/s, 17 %, 68 C     720p 15: 15.0 fps, 0.90 Mbit/s, 28 %, 71 C
+  720p 30 fps: 29.7 fps, 1.7 Mbit/s, 51 %, 72 C      1080p 15: 15.0 fps, 1.8 Mbit/s, 45 %, 72 C
+  1080p 30 fps: 29.7 fps, 3.5 Mbit/s, 72 %, 71 C
+Auto sits at its ceiling on the real scene. Delivered to the workstation over the ts.net route
+(frames counted by decoding): 720p30 29.2 fps, 1080p15 14.8 fps, 1080p30 29.3 fps (was 1.6-2.7 fps
+as Full Res JPEG). Not yet measured: temperature over a long (>10 min) stream.
+npm run check: 16 errors, all in files this branch does not touch.
+
+================================================================================
+2026-12-03 — master — production deployment: PR #139 (arm camera live view as H.264 video)
+================================================================================
+PR #139 (feat/arm-video-h264 → master) merged 2026-12-03.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 3f234a9d
+Retrieve this exact code: git checkout master at commit 3f234a9d
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: arm camera live view plays H.264 video from arm-pi (video.py,
+  installed the same day) with Resolution 480p/720p/1080p, fps and Bitrate menus; JPEG fallback.
 Hotfix (same branch, after PR #138 shipped): Assign UDI / Start New Build 500'd ("Something went
 wrong recording that") because Spu.create wrote assembly.operator as the operator's display
 name while the schema's operatorRef is { _id, username } (cast error; confirmed with

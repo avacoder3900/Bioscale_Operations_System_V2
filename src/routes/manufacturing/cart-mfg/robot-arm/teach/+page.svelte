@@ -8,7 +8,7 @@
 	 * and sequences. `?edit=<poseId>` opens that pose in the editor.
 	 * "select" in the library ticks many poses to archive at once; the
 	 * archived list restores many, or deletes unused ones for good.
-	 * Under the pose editor, the trapdoor solenoids: test fire A or B (fire
+	 * Under the pose editor, the trapdoor solenoids: test fire Bottom or Top (fire
 	 * steps themselves are added in the move-set editor).
 	 */
 	import { enhance } from '$app/forms';
