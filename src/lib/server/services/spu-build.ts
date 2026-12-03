@@ -265,7 +265,7 @@ async function createSpuForBuild(op: BuildOperator, wi: any, startedAt: Date): P
 			workInstructionVersion: wi.currentVersion,
 			workInstructionTitle: wi.title,
 			startedAt,
-			operator: op.name
+			operator: { _id: op.user._id, username: op.user.username }
 		},
 		createdBy: op.user._id
 	});

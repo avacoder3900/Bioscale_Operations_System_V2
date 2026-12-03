@@ -28581,3 +28581,10 @@ index + collision probe still protect against races) and peekNextSpuUdi reads th
 New assignUdi service/action + "Assign UDI <next>" button on the board for builds that started
 before this change (build 1 → BT-M01-0000-0259 when Alejandro clicks it; the one after is
 0260). Preview verified on the dev server: 0259.
+
+Hotfix (same branch, after PR #138 shipped): Assign UDI / Start New Build 500'd ("Something went
+wrong recording that") because Spu.create wrote assembly.operator as the operator's display
+name while the schema's operatorRef is { _id, username } (cast error; confirmed with
+validateSync). Now stores { _id: op.user._id, username: op.user.username }. Nothing was
+half-written in production: no SPU exists for 0259, build 1 is unchanged; the three UDI
+allocations the failed clicks consumed are reclaimed by the floor-sync rule (next is still 0259).
