@@ -123,12 +123,14 @@ const spuBuildSchema = new Schema({
 	scans: { type: [scanSchema], default: [] },
 	answers: { type: [answerSchema], default: [] },
 	corrections: { type: [correctionSchema], default: [] },
-	spuId: { type: String, default: null }          // link to the Spu record once one exists
+	spuId: { type: String, default: null },         // the Spu record created when the build started
+	udi: { type: String, default: null }            // that SPU's UDI (BT-M01-0000-0260) — the build's name
 }, { timestamps: true });
 
 spuBuildSchema.index({ buildNumber: 1 }, { unique: true });
 spuBuildSchema.index({ bucketCode: 1 }, { unique: true, partialFilterExpression: { status: 'in_progress' } });
 spuBuildSchema.index({ status: 1, completedAt: -1 });
+spuBuildSchema.index({ udi: 1 }, { sparse: true });
 spuBuildSchema.index({ status: 1, cancelledAt: -1 });
 
 export const SpuBuild =

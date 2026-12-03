@@ -73,6 +73,11 @@ export function bucketLabel(b: { bucketNumber?: number | null; bucketCode?: stri
 	return n != null ? `Bucket ${n}` : `Bucket ${b.bucketCode ?? '?'}`;
 }
 
+/** The build's name: its SPU UDI ("BT-M01-0000-0260"); builds from before UDIs were allocated fall back to "SPU 7". */
+export function buildLabel(b: { udi?: string | null; buildNumber?: number | null }): string {
+	return b.udi?.trim() || `SPU ${b.buildNumber ?? '?'}`;
+}
+
 export function sectionLabel(section: { type: string; number: number; title?: string | null }): string {
 	if (section.type === 'setup') return 'Setup';
 	if (section.type === 'procedure') return section.title?.trim() || 'Procedure';

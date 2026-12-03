@@ -28533,3 +28533,51 @@ Source: branch master @ commit 183cc28b (merge of PR #137, feat/arm-gpio-events 
 Retrieve this exact code: git checkout master at commit 183cc28b
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: arm Pi GPIO pin changes in the Movement Log (GPIO filter, warnings, live Solenoid card)
+
+================================================================================
+2026-12-03 — feat/build-spu-udi — Build SPUs allocates the next UDI and creates the SPU record; SPU Assembly tab retired; labelled step photos
+================================================================================
+Asked by Alejandro: (1) in Build SPUs the step photos carry no labels although the
+instructions say "image (a)", "image (b)"; (2) a new build should be named with the next UDI
+in the series and show up in SPU Inventory right away — the Allocate UDI / Start New Build
+behaviour of the old SPU Assembly tab — and that tab should go.
+
+UDI + SPU record (src/lib/server/services/spu-build.ts startBuild): before the SpuBuild is
+created, generateNextSpuUdi() (the same counter + max-scan allocator the old tab used,
+src/lib/server/services/udi-generator.ts; real format is BT-M01-0000-NNNN) allocates the UDI
+and an Spu is created {status:'assembling', assemblyStatus:'in_progress', transition reason
+'auto_created_build_spu', assembly.{workInstructionId/Version/Title, startedAt, operator,
+sessionId = build id}}. SpuBuild gains `udi` (sparse index, created with ensure-indexes
+--apply) and fills `spuId`. If the build row can't be created (bucket raced at another
+station), the SPU is retired so the number isn't left as "assembling". Build completion →
+SPU 'validating'/'completed'; reopen → back to 'assembling'; cancel → 'retired' (reason
+'build_cancelled: …'). New peekNextSpuUdi() shows "Next UDI" without consuming one; loadBoard
+returns it. New `buildLabel(b)` ($lib/spu-build/progress.ts) = UDI, falling back to "SPU 7"
+for builds from before this change; every "SPU N" on the board, messages, corrections and
+inventory-transaction notes now use it.
+
+Start New Build: build/+page.server.ts `startBuild` action (bucketId) and a form on the board
+(Next UDI, free-bucket picker, Start New Build) for stations without a scanner; scanning an
+empty bucket still starts a build the same way. Wording updated ("Builds In Progress").
+
+Photos: both pages (/spu/assembly-wi and /build) show each photo's caption in bold under it
+(captions already carry the letters, e.g. "a) Magnet Chain", set from chat/edit mode). A first
+cut prefixed a positional "Image (a)"; Alejandro asked for the caption alone, bold.
+
+SPU Assembly tab retired: nav entry removed (Barcodes now sits under SPU Assembly WI via
+sectionPaths), SpuMfgTabs first tab → Build SPUs, /assembly → 301 /spu/assembly-wi/build
+(index page deleted), /spu/mfg → 302 same. /assembly/[sessionId] and /assembly/complete stay
+for historical sessions linked from parts/inventory pages.
+
+Verified read-only on the dev server: Build SPUs page renders with next UDI BT-M01-0000-0261,
+WI page shows "Image (a)" captions, redirects OK; no mutation tests were run against the shared
+database. npm run check: 15 errors, all pre-existing (none in changed files).
+
+Follow-up (same branch): the "Next UDI" preview said 0261 while the highest SPU in inventory is
+0258 — the SPU_BT_M01 counter had drifted to 260 from numbers handed out that never became
+SPUs. Rule is now "next UDI = one after the highest existing SPU": generateNextSpuUdi re-syncs
+the counter to that floor in both directions (it is only a concurrency lock; the unique udi
+index + collision probe still protect against races) and peekNextSpuUdi reads the floor only.
+New assignUdi service/action + "Assign UDI <next>" button on the board for builds that started
+before this change (build 1 → BT-M01-0000-0259 when Alejandro clicks it; the one after is
+0260). Preview verified on the dev server: 0259.

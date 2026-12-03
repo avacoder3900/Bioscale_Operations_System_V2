@@ -16,8 +16,8 @@
 	// stay lit while you are on one of its subroutes.
 	const navItems: { href: string; label: string; icon: string; exact?: boolean }[] = [
 		{
-			href: '/assembly',
-			label: 'SPU Assembly',
+			href: '/spu/assembly-wi/build',
+			label: 'Build SPUs',
 			icon: 'M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z'
 		},
 		{
@@ -43,8 +43,8 @@
 	     child. "SPU Manufacturing" no longer exists as a nav concept. -->
 	<SpuBreadcrumb
 		trail={currentLabel === 'Barcodes'
-			? [{ label: 'SPU Assembly', href: '/assembly' }, { label: 'Barcodes' }]
-			: [{ label: 'SPU Assembly' }]}
+			? [{ label: 'Build SPUs', href: '/spu/assembly-wi/build' }, { label: 'Barcodes' }]
+			: [{ label: 'Build SPUs' }]}
 	/>
 {/if}
 

@@ -77,16 +77,7 @@
 					exact: true,
 					icon: 'M4 6h16M4 10h16M4 14h16M4 18h16'
 				},
-				{
-					href: '/assembly',
-					label: 'SPU Assembly',
-					icon: 'M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z',
-					// Barcodes is part of the assembly process (child page for now).
-					// NOTE: not '/spu/mfg' itself — that prefix would also claim the
-					// servicing subroute; the /spu/mfg redirect lands here anyway.
-					sectionPaths: ['/spu/mfg/barcodes']
-				},
-				{ href: '/spu/assembly-wi', label: 'SPU Assembly WI', icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' },
+				{ href: '/spu/assembly-wi', label: 'SPU Assembly WI', sectionPaths: ['/spu/mfg/barcodes'], icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' },
 				{
 					href: '/spu/mfg/servicing',
 					label: 'SPU Servicing',
