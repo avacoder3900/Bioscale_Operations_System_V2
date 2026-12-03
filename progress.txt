@@ -28670,3 +28670,15 @@ Auto sits at its ceiling on the real scene. Delivered to the workstation over th
 (frames counted by decoding): 720p30 29.2 fps, 1080p15 14.8 fps, 1080p30 29.3 fps (was 1.6-2.7 fps
 as Full Res JPEG). Not yet measured: temperature over a long (>10 min) stream.
 npm run check: 16 errors, all in files this branch does not touch.
+
+================================================================================
+2026-12-03 — master — production deployment: PR #139 (arm camera live view as H.264 video)
+================================================================================
+PR #139 (feat/arm-video-h264 → master) merged 2026-12-03.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 3f234a9d
+Retrieve this exact code: git checkout master at commit 3f234a9d
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: arm camera live view plays H.264 video from arm-pi (video.py,
+  installed the same day) with Resolution 480p/720p/1080p, fps and Bitrate menus; JPEG fallback.
