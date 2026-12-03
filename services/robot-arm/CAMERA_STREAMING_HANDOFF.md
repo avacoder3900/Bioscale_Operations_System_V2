@@ -148,3 +148,12 @@ Also on the Pi (installer `scripts/install_vision_quality.py`, run with `--check
   "Camera settings". Saved set `calibrations/camera_controls.json`.
 - `scripts/measure_tag_jitter.py`: the before/after measurement; run it on the Pi before and after any
   camera or detector change.
+
+## H.264 video (2026-12-03, branch `feat/arm-video-h264`)
+
+JPEG pulling topped out at ~2.7 fps for 1080p over the public route (~205 KB a frame on a ~4.5 Mbit/s
+link). The live view now plays H.264 when the Pi offers it: `src/server/video.py` (installer
+`scripts/install_video_router.py`), `GET /cameras/{name}/video.h264?res=480p|720p|1080p&fps=N`,
+software x264 run only while someone watches, one ffmpeg per viewer (max 3), heat guards at 82 / 84 C.
+BIMS decodes it with WebCodecs (`src/lib/robot-arm/h264-stream.ts`) and falls back to JPEG frames.
+`GET /cameras/video/status` lists open streams with measured fps and bitrate.

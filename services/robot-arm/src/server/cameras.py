@@ -151,7 +151,7 @@ class _Frame:
                 elif raw is not None:
                     self._gray = cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY)
             gray = self._gray
-        if gray is None:  # raw already consumed by bgr()
+        if gray is None:  # a BGR capture (no raw YUYV plane)
             img = self.bgr()
             gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
             with self._lock:
@@ -172,8 +172,22 @@ class _Frame:
                     self._bgr = cv2.cvtColor(raw, cv2.COLOR_YUV2BGR_YUYV)
                 else:
                     self._bgr = self._raw
-                self._raw = None  # the raw copy is no longer needed
+                # The raw copy is kept (2026-12-03): the H.264 encoder (video.py)
+                # takes the YUYV bytes as they came from the driver, even after a
+                # JPEG viewer has converted the same frame. Only the newest frame
+                # or two are alive, so this is a few MB.
             return self._bgr
+
+    def raw_frame(self) -> tuple[str, Any]:
+        """``("yuyv", (h, w, 2) array)`` as captured, or ``("bgr", (h, w, 3))``
+        when the backend ignored CONVERT_RGB=0. Never converts anything."""
+        with self._lock:
+            raw = self._raw if self._raw is not None else self._bgr
+            fmt = self._fmt if self._raw is not None else "bgr"
+        if fmt == "yuyv" and raw.ndim == 2:
+            w, h = self.shape
+            raw = raw.reshape(h, w, 2)
+        return fmt, raw
 
     @property
     def jpeg(self) -> bytes:
