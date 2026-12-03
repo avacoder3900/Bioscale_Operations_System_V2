@@ -6,6 +6,8 @@ Install H.264 live video (2026-12-03) onto the robot-arm service on arm-pi:
               GET /cameras/video/status (ffmpeg/libx264 found? open streams, fps, bitrate)
   cameras.py  _Frame keeps the raw YUYV frame after a JPEG conversion, and
               _Frame.raw_frame() hands it to the encoder
+  video_log.py  NEW (second install, same day): every stream, refusal and heat sample in
+              ~/.bims-arm/video-events.jsonl; GET /cameras/video/events feeds BIMS's Movement Log
 
 Needs ffmpeg with libx264 on the Pi (`ffmpeg -hide_banner -encoders | grep libx264`);
 on Raspberry Pi OS: `sudo apt install -y ffmpeg`. The installer only reports it.
@@ -19,12 +21,13 @@ Usage, from the robot-arm project root on arm-pi, with video.py and cameras.py s
 
 Safety: cameras.py is replaced only when its md5 is the 2026-10-23 version this change was
 written against (or this version: re-run). Anything else stops the install so a human can
-diff first. Backups end in .bak-pre-video.
+diff first. Backups end in .bak-pre-video (-2, -3 ... when an earlier one exists).
 
 app.py edit (idempotent): `from . import video as pi_video` after the `from fastapi import`
 statement, and at the end of the module
-    app.include_router(pi_video.router, dependencies=[_fastapi.Depends(<view dep>)])
-where <view dep> is the dependency the existing snapshot.jpg route uses (it accepts the
+    app.include_router(pi_video.router, dependencies=[_fastapi.Depends(pi_video.guard(<view dep>))])
+(guard() is <view dep> itself, and logs the requests it refuses; a line from the first
+install with the bare dependency is rewritten to the guarded one) where <view dep> is the dependency the existing snapshot.jpg route uses (it accepts the
 camera token in ?token=, x-api-key or the arm_view cookie). Refuses if it cannot find one:
 the video route must never be open without the same access as snapshot.jpg.
 
@@ -57,13 +60,26 @@ APP = SERVER / "app.py"
 
 # cameras.py as vendored in the repo since 2026-10-23 (install_vision_quality.py's version).
 KNOWN_BEFORE = {"cameras.py": {"2feb7b36a43547851b62e33cba2a2430"}}
-MODULES = ("video.py", "cameras.py")
+MODULES = ("video.py", "video_log.py", "cameras.py")
+# This feature's own files: any earlier version of them is replaced.
+OWN_FILES = ("video.py", "video_log.py")
+BARE_INCLUDE_RE = re.compile(r"app\.include_router\(pi_video\.router, dependencies=\[_fastapi\.Depends\((\w+)\)\]\)")
 
 IMPORT_LINE = "from . import video as pi_video\n"
 FASTAPI_ALIAS = "import fastapi as _fastapi\n"
 FASTAPI_IMPORT_RE = re.compile(r"^from fastapi import \([^)]*\)\n|^from fastapi import [^\n]*\n", re.M)
 SNAPSHOT_ROUTE_RE = re.compile(r"""["']/cameras/\{name\}/snapshot\.jpg["']""")
 DEPENDS_RE = re.compile(r"Depends\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)")
+
+
+def backup_path(p: Path) -> Path:
+    """<file>.bak-pre-video, or -2, -3 ... so an earlier install's backup is never overwritten."""
+    b = p.with_suffix(".py.bak-pre-video")
+    n = 2
+    while b.exists():
+        b = p.with_suffix(f".py.bak-pre-video-{n}")
+        n += 1
+    return b
 
 
 def md5(p: Path) -> str:
@@ -122,7 +138,7 @@ def main() -> int:
         h_cur, h_new = md5(cur), md5(new)
         if h_cur == h_new:
             plan.append((m, "already installed"))
-        elif m == "video.py" or h_cur in KNOWN_BEFORE.get(m, set()):
+        elif m in OWN_FILES or h_cur in KNOWN_BEFORE.get(m, set()):
             plan.append((m, "replace (known previous version)"))
         elif a.force:
             plan.append((m, f"replace (--force; current md5 {h_cur} unknown)"))
@@ -146,8 +162,16 @@ def main() -> int:
             app_new = app_new[: mm.end()] + line + app_new[mm.end():]
             print("[app.py] import: will add")
 
-    if "include_router(pi_video.router" in app_src:
-        print("[app.py] include_router: already present")
+    bare = BARE_INCLUDE_RE.search(app_new)
+    if "pi_video.guard(" in app_src:
+        print("[app.py] include_router: already present (guarded)")
+    elif bare:
+        guarded = f"app.include_router(pi_video.router, dependencies=[_fastapi.Depends(pi_video.guard({bare.group(1)}))])"
+        app_new = app_new.replace(bare.group(0), guarded)
+        print(f"[app.py] include_router: will wrap {bare.group(1)} in pi_video.guard (logs refused requests)")
+    elif "include_router(pi_video.router" in app_src:
+        print("[app.py] include_router: present in a form this installer does not know; add pi_video.guard by hand")
+        blocked = True
     else:
         dep = view_dependency(app_src)
         if dep is None:
@@ -155,7 +179,7 @@ def main() -> int:
             print("          refusing to expose video without the same access. Include it by hand with that dependency.")
             blocked = True
         else:
-            include = f"app.include_router(pi_video.router, dependencies=[_fastapi.Depends({dep})])\n"
+            include = f"app.include_router(pi_video.router, dependencies=[_fastapi.Depends(pi_video.guard({dep}))])\n"
             k = app_new.find("\nif __name__ ==")
             if k != -1:
                 app_new = app_new[: k + 1] + include + "\n" + app_new[k + 1:]
@@ -177,15 +201,16 @@ def main() -> int:
         if what.startswith("replace") or what == "new file":
             cur = SERVER / m
             if cur.exists():
-                shutil.copy2(cur, cur.with_suffix(".py.bak-pre-video"))
+                shutil.copy2(cur, backup_path(cur))
             shutil.copy2(src / m, cur)
             written.append(cur)
             print(f"wrote {cur}")
     if app_new != app_src:
-        APP.with_suffix(".py.bak-pre-video").write_text(app_src, encoding="utf-8", newline="\n")
+        app_backup = backup_path(APP)
+        app_backup.write_text(app_src, encoding="utf-8", newline="\n")
         APP.write_text(app_new, encoding="utf-8", newline="\n")
         written.append(APP)
-        print(f"wrote {APP} (backup app.py.bak-pre-video)")
+        print(f"wrote {APP} (backup {app_backup.name})")
     if written:
         report_install("video", written)
     print("\nNow: sudo systemctl restart robot-arm  (only with no arm session active)")

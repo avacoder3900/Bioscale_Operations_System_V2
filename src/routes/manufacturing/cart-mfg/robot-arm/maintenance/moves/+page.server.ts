@@ -4,6 +4,7 @@ import { connectDB, OpentronsRobot } from '$lib/server/db';
 import { countArmMoves, listArmMoves, listMoveKinds, type ArmMoveRow } from '$lib/server/robot-arm-move-log';
 import { syncOt2Robot, type Ot2SyncResult } from '$lib/server/ot2-move-log';
 import { syncGpioEvents, type GpioSyncResult } from '$lib/server/robot-arm-gpio-events';
+import { syncVideoEvents, type VideoSyncResult } from '$lib/server/robot-arm-video-events';
 import { summarizeServoMoves, type ServoMoveSummary } from '$lib/robot-arm/move-log';
 import { moveGroup } from '$lib/robot-arm/move-types';
 import { summarizeTiming, type TimingRow } from '$lib/robot-arm/ot2-move-log';
@@ -11,7 +12,7 @@ import type { PageServerLoad } from './$types';
 
 /** Window choices, in minutes; 0 = all time. */
 const WINDOWS = [60, 1440, 10080, 0];
-const DEVICES = ['arm', 'ot2', 'link', 'gpio'] as const;
+const DEVICES = ['arm', 'ot2', 'link', 'gpio', 'video'] as const;
 /** Newest rows shown unless another number or All is picked. */
 const DEFAULT_COUNT = 100;
 
@@ -45,14 +46,18 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	let ot2: Ot2SyncResult[] = [];
 	// The arm Pi's pin changes too (2026-11-24), alongside.
 	let gpio: GpioSyncResult | null = null;
+	// And the arm camera's video streams and the Pi's heat (2026-12-03).
+	let video: VideoSyncResult | null = null;
 	try {
 		await connectDB();
 		const gpioRead = device === null || device === 'gpio' ? syncGpioEvents({ timeoutMs: 4000 }) : Promise.resolve(null);
-		if (device !== 'arm' && device !== 'gpio') {
+		const videoRead = device === null || device === 'video' ? syncVideoEvents({ timeoutMs: 4000 }) : Promise.resolve(null);
+		if (device !== 'arm' && device !== 'gpio' && device !== 'video') {
 			const robots = (await OpentronsRobot.find({ isActive: { $ne: false } }).select('_id').lean()) as { _id: string }[];
 			ot2 = await Promise.all(robots.map((r) => syncOt2Robot(String(r._id), { budgetMs: 6000 })));
 		}
 		gpio = await gpioRead;
+		video = await videoRead;
 		[moves, total, kinds] = await Promise.all([
 			listArmMoves({ ...filter, limit: count === 'all' ? null : count }),
 			countArmMoves(filter),
@@ -63,5 +68,5 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	} catch (err) {
 		movesError = err instanceof Error ? err.message : String(err);
 	}
-	return { moves, total, kinds, summary, timing, ot2, gpio, movesError, minutes, servo, device, group, kind, count };
+	return { moves, total, kinds, summary, timing, ot2, gpio, video, movesError, minutes, servo, device, group, kind, count };
 };

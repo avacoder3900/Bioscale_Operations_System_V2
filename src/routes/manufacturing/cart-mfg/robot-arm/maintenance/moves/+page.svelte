@@ -116,14 +116,15 @@
 		{ minutes: 10080, title: 'Last 7 Days' },
 		{ minutes: 0, title: 'All Time' }
 	];
-	const devices: { device: 'arm' | 'ot2' | 'link' | 'gpio' | null; title: string }[] = [
+	const devices: { device: 'arm' | 'ot2' | 'link' | 'gpio' | 'video' | null; title: string }[] = [
 		{ device: null, title: 'All' },
 		{ device: 'arm', title: 'Robot Arm' },
 		{ device: 'ot2', title: 'Opentron' },
 		{ device: 'link', title: 'Link' },
-		{ device: 'gpio', title: 'GPIO' }
+		{ device: 'gpio', title: 'GPIO' },
+		{ device: 'video', title: 'Video' }
 	];
-	const DEVICE_TITLES = { arm: 'Robot Arm', ot2: 'Opentron', link: 'Link', gpio: 'GPIO' } as const;
+	const DEVICE_TITLES = { arm: 'Robot Arm', ot2: 'Opentron', link: 'Link', gpio: 'GPIO', video: 'Video' } as const;
 	const servos = [1, 2, 3, 4, 5, 6];
 
 	const jointTitle = (sid: number) =>
@@ -132,7 +133,7 @@
 	interface View {
 		minutes: number;
 		servo: number | null;
-		device: 'arm' | 'ot2' | 'link' | 'gpio' | null;
+		device: 'arm' | 'ot2' | 'link' | 'gpio' | 'video' | null;
 		group: string | null;
 		kind: string | null;
 		count: number | 'all';
@@ -152,7 +153,7 @@
 	}
 
 	/** A device keeps the type only when the type is that device's. */
-	function deviceHref(device: 'arm' | 'ot2' | 'link' | 'gpio' | null): string {
+	function deviceHref(device: 'arm' | 'ot2' | 'link' | 'gpio' | 'video' | null): string {
 		const g = moveGroup(data.group);
 		const keepGroup = !!device && g?.device === device;
 		const keepKind = !!device && !!data.kind && data.kinds.some((k) => k.device === device && k.kind === data.kind);
@@ -267,7 +268,7 @@
 				<a href={href({ minutes: w.minutes })} class={data.minutes === w.minutes ? on : off}>{w.title}</a>
 			{/each}
 		</div>
-		{#if data.device !== 'ot2' && data.device !== 'gpio'}
+		{#if data.device !== 'ot2' && data.device !== 'gpio' && data.device !== 'video'}
 			<div class="flex flex-wrap items-center gap-2">
 				<span class={label}>Servo</span>
 				<a href={href({ servo: null })} class={!data.servo ? on : off}>All Servos</a>
@@ -306,6 +307,9 @@
 			<p class="text-xs" style="color: var(--color-tron-text-secondary)">More Opentron {robotShort(r.robot)} Commands Load On Refresh</p>
 		{/if}
 	{/each}
+	{#if data.video?.error && data.device === 'video'}
+		<p class="text-xs" style="color: var(--color-tron-text-secondary)">Video Log Not Read: {data.video.error}</p>
+	{/if}
 	{#if data.gpio?.error}
 		<p class="text-xs" style="color: var(--color-tron-text-secondary)">GPIO Not Read: {data.gpio.error}</p>
 	{/if}
@@ -352,7 +356,7 @@
 			</section>
 		{/if}
 
-		{#if data.device !== 'ot2' && data.device !== 'gpio'}
+		{#if data.device !== 'ot2' && data.device !== 'gpio' && data.device !== 'video'}
 			<section class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
 				<table class="w-full text-left text-xs">
 					<thead style="color: var(--color-tron-text-secondary)">
@@ -407,6 +411,8 @@
 											<span class="{badge} border-[var(--color-tron-border)]" style="color: var(--color-tron-text-secondary)">Link</span>
 										{:else if m.device === 'gpio'}
 											<span class="{badge} border-[var(--color-tron-border)]" style="color: var(--color-tron-text)">GPIO</span>
+										{:else if m.device === 'video'}
+											<span class="{badge} border-[var(--color-tron-border)]" style="color: var(--color-tron-text)">Video</span>
 										{:else}
 											<span class="{badge} border-[var(--color-tron-orange)] text-[var(--color-tron-orange)]">Robot Arm</span>
 										{/if}
@@ -464,7 +470,7 @@
 									</td>
 									<td class="whitespace-nowrap pr-3 font-mono">{took(m)}</td>
 									<td class="pr-3">
-										{#if m.device === 'gpio'}
+										{#if m.device === 'gpio' || m.device === 'video'}
 											{#if m.ok}<span class="text-green-300">Logged</span>
 											{:else}<span class="text-yellow-300">⚠</span><span class="ml-1" style="color: var(--color-tron-text-secondary)">{m.error}</span>{/if}
 										{:else if m.ok}

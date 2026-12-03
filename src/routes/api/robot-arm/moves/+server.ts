@@ -6,7 +6,8 @@
  *         timing: [{ device, kind, count, totalS, avgS, maxS }] }
  *
  * device: 'arm', 'ot2' (the OT-2's commands) or 'link' (BIMS → OT-2 hops), 2026-11-06; 'gpio' (the arm Pi's
- * pin changes, read from the Pi first, 2026-11-24); all when left out.
+ * pin changes, read from the Pi first, 2026-11-24); 'video' (arm camera streams and Pi heat, read from the
+ * Pi first, 2026-12-03); all when left out.
  * group: a type group from $lib/robot-arm/move-types; kind: one exact type.
  * total: how many rows match, past the limit.
  *
@@ -24,6 +25,7 @@ import { countArmMoves, getArmMoveFrames, getArmMoveInPlay, getArmMoveTrace, lis
 import { summarizeServoMoves } from '$lib/robot-arm/move-log';
 import { summarizeTiming } from '$lib/robot-arm/ot2-move-log';
 import { syncGpioEvents } from '$lib/server/robot-arm-gpio-events';
+import { syncVideoEvents } from '$lib/server/robot-arm-video-events';
 
 export const GET: RequestHandler = async ({ request, url }) => {
 	if (!isAgentApiKey(request)) return json({ error: 'Unauthorized' }, { status: 401 });
@@ -36,12 +38,16 @@ export const GET: RequestHandler = async ({ request, url }) => {
 	const minutes = Number(url.searchParams.get('minutes')) || null;
 	const servo = Number(url.searchParams.get('servo')) || null;
 	const d = url.searchParams.get('device');
-	const device: 'arm' | 'ot2' | 'link' | 'gpio' | null = d === 'arm' || d === 'ot2' || d === 'link' || d === 'gpio' ? d : null;
+	const device: 'arm' | 'ot2' | 'link' | 'gpio' | 'video' | null =
+		d === 'arm' || d === 'ot2' || d === 'link' || d === 'gpio' || d === 'video' ? d : null;
 	const group = url.searchParams.get('group');
 	const kind = url.searchParams.get('kind');
 	const limit = Number(url.searchParams.get('limit')) || 500;
 	const filter = { sinceMinutes: minutes, servo, device, group, kind };
-	const gpio = device === 'gpio' || (!device && !servo && (!group || group.startsWith('gpio:'))) ? await syncGpioEvents({ timeoutMs: 4000 }) : null;
+	const [gpio, video] = await Promise.all([
+		device === 'gpio' || (!device && !servo && (!group || group.startsWith('gpio:'))) ? syncGpioEvents({ timeoutMs: 4000 }) : null,
+		device === 'video' || (!device && !servo && (!group || group.startsWith('video:'))) ? syncVideoEvents({ timeoutMs: 4000 }) : null
+	]);
 	const [moves, total] = await Promise.all([listArmMoves({ ...filter, limit }), countArmMoves(filter)]);
-	return json({ moves, total, summary: summarizeServoMoves(moves), timing: summarizeTiming(moves), ...(gpio ? { gpio } : {}) });
+	return json({ moves, total, summary: summarizeServoMoves(moves), timing: summarizeTiming(moves), ...(gpio ? { gpio } : {}), ...(video ? { video } : {}) });
 };

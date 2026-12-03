@@ -31,6 +31,10 @@ or the arm_view cookie):
       Whether ffmpeg/libx264 are present, the open streams with their measured
       fps and bitrate, the stream cap and the SoC temperature.
 
+Every stream, refusal and heat sample is logged by video_log.py (2026-12-03):
+  GET /cameras/video/events?since=<iso>&limit=500  -> {events, boot_id, now}
+BIMS reads it into the Movement Log (device 'video').
+
 Heat guards (the Pi is fanless): no new stream at or above VIDEO_REFUSE_C
 (default 82 C); an open stream ends at or above VIDEO_STOP_C (default 84 C),
 and the browser falls back to JPEG frames. At most VIDEO_MAX_STREAMS (3)
@@ -40,6 +44,8 @@ encoders at once.
 from __future__ import annotations
 
 import asyncio
+import functools
+import inspect
 import os
 import re
 import shutil
@@ -48,9 +54,9 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 try:  # pragma: no cover - the Pi package layout
@@ -58,7 +64,13 @@ try:  # pragma: no cover - the Pi package layout
 except Exception:  # pragma: no cover - standalone import
     _cameras = None  # type: ignore
 
+try:  # pragma: no cover - the Pi package layout
+    from . import video_log as _vlog  # type: ignore
+except Exception:  # pragma: no cover - standalone import
+    import video_log as _vlog  # type: ignore
+
 router = APIRouter()
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 
 
 def _env_float(key: str, default: float) -> float:
@@ -135,22 +147,86 @@ _streams: dict[int, "_Stream"] = {}
 _streams_lock = threading.Lock()
 _next_id = 0
 
+# Why a stream ended, as logged (code) and as shown (detail).
+END_TITLES = {
+    "viewer_closed": "viewer closed the stream",
+    "heat_stop": "Pi too hot",
+    "camera_stopped": "camera stopped producing frames",
+    "camera_format_changed": "camera format changed",
+    "encoder_exited": "encoder exited",
+    "viewer_gone": "nobody read the stream for 30 s",
+}
+# An encoder nobody has read for this long is ended (a viewer that vanished
+# before its response started never runs the cleanup in the route).
+UNREAD_S = 30.0
+
+
+def _clean_id(v: Optional[str]) -> Optional[str]:
+    return v if v and _ID_RE.match(v) else None
+
+
+def _camera_exposure(worker: Any) -> Optional[dict]:
+    """Exposure / gain as the camera reports them now. Read only, never written."""
+    try:
+        from . import camera_controls  # type: ignore
+    except Exception:
+        return None
+    device = getattr(worker, "device", None)
+    if not device:
+        return None
+    try:
+        ctrls = camera_controls.read_controls(device)
+    except Exception:
+        return None
+    want = ("auto_exposure", "exposure_time_absolute", "gain", "exposure_dynamic_framerate", "white_balance_automatic")
+    out = {c["id"]: c.get("value") for c in ctrls if isinstance(c, dict) and c.get("id") in want}
+    return out or None
+
 
 class _Stream:
-    def __init__(self, camera: str, res: str, fps: int, worker: Any, kbps: Optional[int] = None) -> None:
+    def __init__(self, camera: str, res: str, fps: int, worker: Any, kbps: Optional[int] = None,
+                 view: Optional[str] = None, client: Optional[str] = None, route: Optional[str] = None) -> None:
+        self.sid = _vlog.BOOT_ID + "-" + os.urandom(3).hex()
         self.camera = camera
         self.res = res
         self.fps = fps
         self.kbps = kbps  # None = Auto (CRF under MAX_KBPS)
+        self.view = view
+        self.client = client
+        self.route = route
         self.worker = worker
         self.started_at = time.time()
+        self._t0 = time.monotonic()
         self.frames_in = 0
         self.bytes_out = 0
-        self.ended: Optional[str] = None
+        self.write_wait_s = 0.0
+        self.ended: Optional[str] = None  # an END_TITLES code
+        self.ended_detail: Optional[str] = None
+        self.out_size: Optional[list[int]] = None
+        self.temp_start = _temp_c()
+        self.temp_peak = self.temp_start
+        self._logged_end = False
+        self.last_read = time.monotonic()
+        self.on_dead: Optional[Callable[[], None]] = None
+        self._cpu = _vlog.CpuMeter()
+        self._cpu_t0: Optional[tuple[float, int]] = None
         self._stop = threading.Event()
         self._proc: Optional[subprocess.Popen] = None
         self._stderr: deque[str] = deque(maxlen=20)
         self._recent: deque[tuple[float, int, int]] = deque(maxlen=64)  # (t, frames_in, bytes_out)
+
+    @property
+    def pid(self) -> Optional[int]:
+        return self._proc.pid if self._proc is not None and self._proc.poll() is None else None
+
+    def observe_temp(self, t: Optional[float]) -> None:
+        if t is not None and (self.temp_peak is None or t > self.temp_peak):
+            self.temp_peak = t
+
+    def _end(self, code: str, detail: Optional[str] = None) -> None:
+        if self.ended is None:
+            self.ended = code
+            self.ended_detail = detail or END_TITLES.get(code, code)
 
     # The first frame decides the input format and size; a change later (the
     # camera reopened at another size) ends the stream and the browser reconnects.
@@ -162,12 +238,15 @@ class _Stream:
         width, height = first.shape
         self._in = (fmt, width, height)
         out_h = min(RESOLUTIONS[self.res], height)
+        out_w = round(width * out_h / height / 2) * 2
+        self.out_size = [out_w, out_h]
         if self.kbps:
             kbps = self.kbps
             rate = ["-b:v", f"{kbps}k", "-maxrate", f"{kbps}k", "-bufsize", f"{kbps}k"]
         else:
             kbps = max(200, round(MAX_KBPS[self.res] * max(self.fps, 10) / 30))
             rate = ["-crf", str(CRF), "-maxrate", f"{kbps}k", "-bufsize", f"{kbps}k"]
+        self.kbps_ceiling = kbps
         info = _ffmpeg()
         vf = f"scale=-2:{out_h}:flags=fast_bilinear,format=yuv420p" if out_h != height else "format=yuv420p"
         cmd = [
@@ -186,6 +265,8 @@ class _Stream:
         self._proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
         )
+        t = _vlog.proc_ticks(self._proc.pid)
+        self._cpu_t0 = (time.monotonic(), t or 0)
         threading.Thread(target=self._drain_stderr, name=f"video-err-{self.camera}", daemon=True).start()
         # The first frame goes in before the feeder starts: one writer at a time.
         self._feed_frame(fmt, raw)
@@ -195,7 +276,12 @@ class _Stream:
         proc = self._proc
         if proc is None or proc.stdin is None:
             raise BrokenPipeError
+        w0 = time.monotonic()
         proc.stdin.write(memoryview(raw).cast("B") if raw.flags["C_CONTIGUOUS"] else raw.tobytes())
+        # Time spent here beyond a moment = the encoder waiting on the viewer's network.
+        waited = time.monotonic() - w0
+        if waited > 0.005:
+            self.write_wait_s += waited
         self.frames_in += 1
 
     def _feed(self, last_seq: int) -> None:
@@ -210,26 +296,33 @@ class _Stream:
                 next_t = max(next_t + interval, time.monotonic())
                 frame = self.worker.wait_frame(timeout_s=5.0, after_seq=last_seq)
                 if frame is None:
-                    self.ended = "camera stopped producing frames"
+                    self._end("camera_stopped")
                     break
                 last_seq = frame.seq
                 fmt, raw = frame.raw_frame()
                 if (fmt, *frame.shape) != self._in:
-                    self.ended = "camera format changed"
+                    self._end("camera_format_changed")
                     break
                 self._feed_frame(fmt, raw)
                 now = time.monotonic()
+                if now - self.last_read > UNREAD_S:
+                    self._end("viewer_gone")
+                    break
                 if now - last_temp_check > 5.0:
                     last_temp_check = now
                     t = _temp_c()
+                    self.observe_temp(t)
                     if t is not None and t >= STOP_C:
-                        self.ended = f"Pi at {t} C; video stopped"
+                        self._end("heat_stop", f"Pi at {t} C; video stopped")
                         break
         except (BrokenPipeError, OSError, ValueError):
-            if self.ended is None:
-                self.ended = "encoder exited"
+            if self.ended is None and not self._stop.is_set():
+                last = self._stderr[-1] if self._stderr else None
+                self._end("encoder_exited", f"encoder exited{': ' + last if last else ''}")
         finally:
             self.close()
+            if self.ended == "viewer_gone" and self.on_dead is not None:
+                self.on_dead()
 
     def _drain_stderr(self) -> None:
         proc = self._proc
@@ -246,22 +339,34 @@ class _Stream:
             chunk = os.read(proc.stdout.fileno(), 65536)
         except OSError:
             return b""
+        self.last_read = time.monotonic()
         if chunk:
             self.bytes_out += len(chunk)
             self._recent.append((time.monotonic(), self.frames_in, self.bytes_out))
         return chunk
+
+    def _encoder_cpu_total(self) -> Optional[float]:
+        """Encoder CPU % of one core over the whole stream (read before the process is reaped)."""
+        if self._proc is None or self._cpu_t0 is None:
+            return None
+        t = _vlog.proc_ticks(self._proc.pid)
+        if t is None:
+            return None
+        dt = time.monotonic() - self._cpu_t0[0]
+        return round(100.0 * (t - self._cpu_t0[1]) / _vlog._TICK_HZ / dt, 1) if dt > 0.5 else None
 
     def close(self) -> None:
         self._stop.set()
         proc = self._proc
         if proc is None:
             return
-        for pipe in (proc.stdin,):
-            try:
-                if pipe:
-                    pipe.close()
-            except OSError:
-                pass
+        if not hasattr(self, "_cpu_total"):
+            self._cpu_total = self._encoder_cpu_total()
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except OSError:
+            pass
         try:
             proc.terminate()
             proc.wait(timeout=2)
@@ -271,14 +376,64 @@ class _Stream:
             except Exception:
                 pass
 
-    def status(self) -> dict[str, Any]:
-        fps = kbps = None
+    def _rates(self) -> tuple[Optional[float], Optional[int]]:
         if len(self._recent) >= 2:
             (t0, f0, b0), (t1, f1, b1) = self._recent[0], self._recent[-1]
             if t1 - t0 > 0.5:
-                fps = round((f1 - f0) / (t1 - t0), 1)
-                kbps = round((b1 - b0) * 8 / 1000 / (t1 - t0))
+                return round((f1 - f0) / (t1 - t0), 1), round((b1 - b0) * 8 / 1000 / (t1 - t0))
+        return None, None
+
+    def snapshot(self) -> dict[str, Any]:
+        """For the 60 s heat samples: this stream right now."""
+        fps, kbps = self._rates()
         return {
+            "sid": self.sid, "res": self.res, "fps_cap": self.fps, "kbps_setting": self.kbps,
+            "seconds": round(time.monotonic() - self._t0), "measured_fps": fps, "measured_kbps": kbps,
+            "encoder_cpu_pct": self._cpu.read([self.pid]) if self.pid else None,
+            "write_wait_s": round(self.write_wait_s, 1),
+        }
+
+    def log_start(self) -> None:
+        with _streams_lock:
+            open_n = len(_streams)
+        _vlog.record(
+            "stream_start", sid=self.sid, view=self.view, client=self.client, route=self.route,
+            camera=self.camera, res=self.res, fps_cap=self.fps, kbps_setting=self.kbps,
+            kbps_ceiling=getattr(self, "kbps_ceiling", None), out_size=self.out_size,
+            camera_controls=_camera_exposure(self.worker),
+            **_vlog.pi_state([s.pid for s in _open() if s.pid], open_n, meters=False),
+        )
+
+    def log_end(self) -> None:
+        if self._logged_end:
+            return
+        self._logged_end = True
+        secs = time.monotonic() - self._t0
+        fps_cap = min(self.fps, int(getattr(self.worker.spec, "fps", 30) or 30))
+        expected = secs * fps_cap
+        temp_end = _temp_c()
+        rise = None
+        if self.temp_start is not None and temp_end is not None and secs >= 30:
+            rise = round((temp_end - self.temp_start) / (secs / 60.0), 2)
+        _vlog.record(
+            "stream_end", sid=self.sid, view=self.view, client=self.client, route=self.route,
+            camera=self.camera, res=self.res, fps_cap=self.fps, kbps_setting=self.kbps,
+            reason=self.ended or "viewer_closed", reason_detail=self.ended_detail or END_TITLES["viewer_closed"],
+            seconds=round(secs, 1), frames=self.frames_in, bytes=self.bytes_out,
+            avg_fps=round(self.frames_in / secs, 1) if secs > 0 else None,
+            avg_kbps=round(self.bytes_out * 8 / 1000 / secs) if secs > 0 else None,
+            frames_short=max(0, round(expected - self.frames_in)),
+            write_wait_s=round(self.write_wait_s, 1),
+            encoder_cpu_pct=getattr(self, "_cpu_total", None),
+            temp_start=self.temp_start, temp_peak=self.temp_peak, temp_end=temp_end, temp_rise_c_per_min=rise,
+            stderr=list(self._stderr)[-2:] or None,
+        )
+        _vlog.stream_ended()
+
+    def status(self) -> dict[str, Any]:
+        fps, kbps = self._rates()
+        return {
+            "sid": self.sid,
             "camera": self.camera,
             "res": self.res,
             "fps_cap": self.fps,
@@ -289,23 +444,60 @@ class _Stream:
             "bytes_out": self.bytes_out,
             "measured_fps": fps,
             "measured_kbps": kbps,
+            "temp_peak": self.temp_peak,
             "ended": self.ended,
             "stderr": list(self._stderr)[-3:],
         }
 
 
+def _open() -> list[_Stream]:
+    with _streams_lock:
+        return list(_streams.values())
+
+
+_vlog.set_streams_provider(_open)
+try:
+    _vlog.start()
+except Exception:  # the log must never stop the service from starting
+    pass
+
+
 _CORS = {"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 
 
-def _refuse(status: int, message: str) -> JSONResponse:
+def _refuse(status: int, message: str, reason: str, **settings: Any) -> JSONResponse:
+    _vlog.refused("stream_refused", reason, detail=message, status=status, **settings)
     return JSONResponse({"error": message}, status_code=status, headers=_CORS)
+
+
+def guard(dep: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap the service's view-access dependency so refused video requests are
+    logged (auth_refused, at most one row a minute with a count). Same
+    signature, so FastAPI still reads token / x-api-key / cookie from it."""
+    if inspect.iscoroutinefunction(dep):
+        @functools.wraps(dep)
+        async def wrapped_async(*a: Any, **kw: Any) -> Any:
+            try:
+                return await dep(*a, **kw)
+            except HTTPException as exc:
+                _vlog.refused("auth_refused", str(exc.status_code), detail=str(exc.detail))
+                raise
+        return wrapped_async
+
+    @functools.wraps(dep)
+    def wrapped(*a: Any, **kw: Any) -> Any:
+        try:
+            return dep(*a, **kw)
+        except HTTPException as exc:
+            _vlog.refused("auth_refused", str(exc.status_code), detail=str(exc.detail))
+            raise
+    return wrapped
 
 
 @router.get("/cameras/video/status")
 def video_status() -> JSONResponse:
     info = _ffmpeg()
-    with _streams_lock:
-        streams = [s.status() for s in _streams.values()]
+    streams = [s.status() for s in _open()]
     return JSONResponse(
         {
             "available": bool(info["path"] and info["libx264"]),
@@ -318,7 +510,16 @@ def video_status() -> JSONResponse:
             "stop_c": STOP_C,
             "temp_c": _temp_c(),
             "streams": streams,
+            "boot_id": _vlog.BOOT_ID,
         },
+        headers=_CORS,
+    )
+
+
+@router.get("/cameras/video/events")
+def video_events(since: Optional[str] = None, limit: int = Query(500, ge=1, le=3000)) -> JSONResponse:
+    return JSONResponse(
+        {"events": _vlog.events(since, limit), "boot_id": _vlog.BOOT_ID, "now": _vlog._iso()},
         headers=_CORS,
     )
 
@@ -329,30 +530,39 @@ async def video_stream(
     res: str = Query("720p"),
     fps: int = Query(15, ge=1, le=60),
     kbps: Optional[int] = Query(None, ge=200, le=8000),
+    view: Optional[str] = Query(None, max_length=40),
+    client: Optional[str] = Query(None, max_length=40),
+    route: Optional[str] = Query(None, max_length=40),
 ):
     global _next_id
+    view, client, route = _clean_id(view), _clean_id(client), _clean_id(route)
+    settings = {"camera": name, "res": res, "fps_cap": fps, "kbps_setting": kbps, "view": view, "client": client, "route": route}
     if res not in RESOLUTIONS:
-        return _refuse(400, f"res must be one of {', '.join(RESOLUTIONS)}")
+        return _refuse(400, f"res must be one of {', '.join(RESOLUTIONS)}", "bad_resolution", **settings)
     info = _ffmpeg()
     if not info["path"]:
-        return _refuse(503, "ffmpeg is not installed on the Pi")
+        return _refuse(503, "ffmpeg is not installed on the Pi", "no_ffmpeg", **settings)
     if not info["libx264"]:
-        return _refuse(503, "this ffmpeg has no libx264 encoder")
+        return _refuse(503, "this ffmpeg has no libx264 encoder", "no_libx264", **settings)
     t = _temp_c()
     if t is not None and t >= REFUSE_C:
-        return _refuse(503, f"Pi at {t} C; video refused until it cools below {REFUSE_C} C")
+        return _refuse(503, f"Pi at {t} C; video refused until it cools below {REFUSE_C} C", "too_hot", **settings)
     worker = _worker(name)
     if worker is None:
-        return _refuse(404, f"no camera named {name!r}")
+        return _refuse(404, f"no camera named {name!r}", "no_camera", **settings)
     fps = max(1, min(int(fps), int(getattr(worker.spec, "fps", 30) or 30)))
 
     with _streams_lock:
         if len(_streams) >= MAX_STREAMS:
-            return _refuse(429, f"{MAX_STREAMS} video streams already open")
-        _next_id += 1
-        sid = _next_id
-        stream = _Stream(name, res, fps, worker, kbps)
-        _streams[sid] = stream
+            full = True
+        else:
+            full = False
+            _next_id += 1
+            sid = _next_id
+            stream = _Stream(name, res, fps, worker, kbps, view, client, route)
+            _streams[sid] = stream
+    if full:
+        return _refuse(429, f"{MAX_STREAMS} video streams already open", "max_streams", **settings)
 
     def _forget() -> None:
         stream.close()
@@ -363,10 +573,12 @@ async def video_stream(
         await asyncio.to_thread(stream.start)
     except HTTPException as exc:
         _forget()
-        return _refuse(exc.status_code, str(exc.detail))
+        return _refuse(exc.status_code, str(exc.detail), "no_frame", **settings)
     except Exception as exc:  # ffmpeg failed to start
         _forget()
-        return _refuse(500, f"encoder failed to start: {exc}")
+        return _refuse(500, f"encoder failed to start: {exc}", "encoder_failed", **settings)
+    stream.on_dead = lambda: (_forget(), stream.log_end())
+    await asyncio.to_thread(stream.log_start)
 
     async def body():
         # Cancelled when the viewer disconnects; finally kills the encoder, so
@@ -379,5 +591,6 @@ async def video_stream(
                 yield chunk
         finally:
             _forget()
+            stream.log_end()
 
     return StreamingResponse(body(), media_type="video/h264", headers=_CORS)
