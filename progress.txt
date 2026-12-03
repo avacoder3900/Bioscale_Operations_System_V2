@@ -28560,9 +28560,9 @@ Start New Build: build/+page.server.ts `startBuild` action (bucketId) and a form
 (Next UDI, free-bucket picker, Start New Build) for stations without a scanner; scanning an
 empty bucket still starts a build the same way. Wording updated ("Builds In Progress").
 
-Photos: both pages (/spu/assembly-wi and /build) show a figcaption per photo: "Image (a)"
-letter by position, plus the caption when one is set; the WI lightbox title matches. No new
-data — letters are positional, so "image (a)" in the text is the first photo.
+Photos: both pages (/spu/assembly-wi and /build) show each photo's caption in bold under it
+(captions already carry the letters, e.g. "a) Magnet Chain", set from chat/edit mode). A first
+cut prefixed a positional "Image (a)"; Alejandro asked for the caption alone, bold.
 
 SPU Assembly tab retired: nav entry removed (Barcodes now sits under SPU Assembly WI via
 sectionPaths), SpuMfgTabs first tab → Build SPUs, /assembly → 301 /spu/assembly-wi/build

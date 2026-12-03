@@ -742,7 +742,7 @@
 														<a href={im.url} target="_blank" rel="noopener" class="block overflow-hidden rounded border border-[var(--color-tron-border)] bg-black/30">
 															<img src={im.url} alt={im.alt || im.caption || `Step ${step.stepNumber} photo ${i + 1}`} loading="lazy" class="h-32 w-full object-contain" />
 														</a>
-														<figcaption class="mt-0.5 text-xs text-[var(--color-tron-text-secondary)]"><span class="font-semibold text-[var(--color-tron-text)]">Image ({String.fromCharCode(97 + i)})</span>{#if im.caption} · {im.caption}{/if}</figcaption>
+														{#if im.caption}<figcaption class="mt-1 text-sm font-bold text-[var(--color-tron-text)]">{im.caption}</figcaption>{/if}
 													</figure>
 												{/each}
 											</div>
