@@ -112,3 +112,12 @@ export async function generateNextSpuUdi(actor?: { _id: string; username: string
 
 	return udi;
 }
+
+/** The UDI the next allocation will most likely return, without consuming it (for "Next UDI" previews). */
+export async function peekNextSpuUdi(): Promise<string> {
+	await connectDB();
+	const highest = await highestExistingUdi();
+	const counter = (await GeneratedBarcode.findOne({ prefix: PREFIX_KEY }).select('sequence').lean()) as any;
+	const seq = Math.max(highest?.seq ?? 0, counter?.sequence ?? 0) + 1;
+	return formatUdi(highest?.group3 ?? '0000', seq);
+}

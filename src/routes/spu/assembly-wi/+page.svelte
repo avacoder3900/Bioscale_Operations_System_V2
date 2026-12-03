@@ -672,10 +672,10 @@
 								<div class="grid grid-cols-2 gap-2">
 									{#each step.images as im, i (im._id)}
 										<figure class="group relative">
-											<button class="block w-full overflow-hidden rounded border border-[var(--color-tron-border)] bg-black/30" onclick={() => (lightbox = { url: im.url, caption: im.caption || im.alt || `Step ${step.stepNumber} · image ${i + 1}` })}>
+											<button class="block w-full overflow-hidden rounded border border-[var(--color-tron-border)] bg-black/30" onclick={() => (lightbox = { url: im.url, caption: `Image (${String.fromCharCode(97 + i)})${im.caption ? ` · ${im.caption}` : ''}` })}>
 												<img src={im.url} alt={im.alt || `Step ${step.stepNumber} image ${i + 1}`} loading="lazy" class="h-36 w-full object-contain transition group-hover:scale-[1.02]" />
 											</button>
-											{#if im.caption}<figcaption class="mt-0.5 text-[10px] text-[var(--color-tron-text-secondary)]">{im.caption}</figcaption>{/if}
+											<figcaption class="mt-0.5 text-[10px] text-[var(--color-tron-text-secondary)]"><span class="font-semibold text-[var(--color-tron-text)]">Image ({String.fromCharCode(97 + i)})</span>{#if im.caption} · {im.caption}{/if}</figcaption>
 											{#if editMode}
 												<div class="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
 													<form method="POST" action="?/updateImage" use:enhance={afterSubmit()} class="flex flex-1 gap-1">

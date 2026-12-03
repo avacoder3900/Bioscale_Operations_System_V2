@@ -53,6 +53,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 			: null,
 		builds: board.builds,
 		nextBuildNumber: board.nextBuildNumber,
+		nextUdi: board.nextUdi,
 		buckets: board.buckets,
 		nextBucketNumber: board.nextBucketNumber,
 		stock,
@@ -143,6 +144,16 @@ export const actions: Actions = {
 			// a brand-new bucket says so; one that was already registered just starts
 			return { ...started, message: added.kind === 'ok' ? `${added.message} ${started.message}` : started.message };
 		});
+	},
+
+	// "Start New Build" without a scanner: pick a free bucket, the next UDI is allocated and the SPU record created.
+	startBuild: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const form = await request.formData();
+		const bucketId = str(form.get('bucketId')).trim();
+		if (!bucketId) return fail(400, { error: 'Pick the bucket the SPU will be built in.' });
+		return respond(async () => startBuild({ bucketId }, await operatorFrom(form, locals)));
 	},
 
 	// Everything from the scan bar: buckets (open / new) and bag lot labels. See handleScan().
