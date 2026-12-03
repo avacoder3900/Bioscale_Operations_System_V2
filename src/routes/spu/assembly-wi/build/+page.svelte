@@ -18,6 +18,8 @@
 		partsProgress,
 		scanKey,
 		sectionConfirmed,
+		serialFor,
+		serialsLeft,
 		stepTitle,
 		tabLabel,
 		toolsOf,
@@ -60,11 +62,12 @@
 	onMount(() => (ready = true));
 
 	// ── corrections (undo a scan, reopen a section, cancel a build) ───────────
-	type CorrectionKind = 'scan' | 'section' | 'cancel' | 'answer';
+	type CorrectionKind = 'scan' | 'section' | 'cancel' | 'answer' | 'serial';
 	const REASONS: Record<CorrectionKind, string[]> = {
 		scan: ['Wrong bag scanned', 'Scanned for the wrong SPU', 'Part not used', 'Other'],
 		section: ['Confirmed by mistake', 'Work has to be redone', 'Other'],
 		answer: ['Answered by mistake', 'Other'],
+		serial: ['Typed wrong', 'Part replaced', 'Other'],
 		cancel: ['Started by mistake', 'Wrong bucket', 'Build abandoned', 'Other']
 	};
 	let correcting = $state<{ kind: CorrectionKind; id: string } | null>(null);
@@ -735,8 +738,9 @@
 									<h4 class="flex-[1_1_20rem] font-semibold text-[var(--color-tron-text)]">Step {step.stepNumber}. {stepTitle(step)}</h4>
 									<div class="flex items-center gap-2">
 										{#if step.requiresEsd}<span class="rounded-full border border-red-500/40 bg-red-900/20 px-2.5 py-0.5 text-xs font-semibold text-red-300">ESD</span>{/if}
+										{#each step.dhrFields ?? [] as f}<span class="rounded-full border border-[var(--color-tron-border)] px-2.5 py-0.5 text-xs font-semibold {serialFor(active, step._id, f) ? 'text-green-300' : 'text-[var(--color-tron-text-secondary)]'}">DHR: {f} S/N</span>{/each}
 										<span class="rounded-full border px-2.5 py-0.5 text-xs font-semibold {confirmed || (parts.length && !left) ? toneClass.done : isCurrent ? toneClass.active : toneClass.idle}">
-											{confirmed ? 'Done' : step.branch && !left ? (answerFor(active, step._id) ? `Answered ${answerFor(active, step._id) === 'yes' ? 'Yes' : 'No'}` : isCurrent ? 'Answer Now' : 'Question') : !parts.length ? 'No parts to scan' : !left ? 'Parts scanned' : isCurrent ? `Scan now · ${left} of ${parts.length} left` : `${left} part${left === 1 ? '' : 's'} to scan`}
+											{confirmed ? 'Done' : !left && serialsLeft(step, active).length ? (isCurrent ? 'Enter Serial Number' : `${serialsLeft(step, active).length} serial number${serialsLeft(step, active).length === 1 ? '' : 's'} to enter`) : step.branch && !left ? (answerFor(active, step._id) ? `Answered ${answerFor(active, step._id) === 'yes' ? 'Yes' : 'No'}` : isCurrent ? 'Answer Now' : 'Question') : !parts.length ? 'No parts to scan' : !left ? 'Parts scanned' : isCurrent ? `Scan now · ${left} of ${parts.length} left` : `${left} part${left === 1 ? '' : 's'} to scan`}
 										</span>
 									</div>
 								</div>
@@ -862,6 +866,50 @@
 									</form>
 								{/if}
 
+								{#if (step.dhrFields ?? []).length}
+									{@const pendingFields = serialsLeft(step, active)}
+									<div class="mt-3 rounded border px-4 py-3 {isCurrent && !left && pendingFields.length ? 'border-[var(--color-tron-cyan)]/50 bg-[var(--color-tron-cyan)]/5' : 'border-[var(--color-tron-border)] bg-[var(--color-tron-bg)]'}">
+										<p class="font-semibold text-[var(--color-tron-text)]">Serial Numbers For The DHR</p>
+										{#each step.dhrFields ?? [] as f (f)}
+											{@const rec = (active.serials ?? []).find((x: any) => x.stepId === step._id && x.field === f)}
+											{#if rec}
+												<div class="mt-2 flex flex-wrap items-center gap-3 text-sm">
+													<span class="text-[var(--color-tron-text)]">{f}:</span>
+													<span class="font-mono font-semibold text-green-300">{rec.serial}</span>
+													<span class="text-[var(--color-tron-text-secondary)]">{rec.operator?.name} · {fmt(rec.recordedAt)}</span>
+													{#if canCorrect && !isCorrecting('serial', `${step._id}:${f}`)}
+														<button type="button" onclick={() => startCorrection('serial', `${step._id}:${f}`)} class="rounded border border-[var(--color-tron-border)] px-3 py-1 text-xs font-semibold text-[var(--color-tron-text-secondary)] hover:text-[var(--color-tron-text)]">Change</button>
+													{/if}
+												</div>
+												{#if canCorrect && isCorrecting('serial', `${step._id}:${f}`)}
+													<form method="POST" action="?/changeSerial" use:enhance={correctionEnhance} class="mt-2 space-y-3 rounded border border-amber-500/40 bg-amber-900/10 px-4 py-3">
+														{@render who()}
+														<input type="hidden" name="buildId" value={active._id} />
+														<input type="hidden" name="stepId" value={step._id} />
+														<input type="hidden" name="field" value={f} />
+														<p class="text-sm text-[var(--color-tron-text)]">Clear the {f} serial number {rec.serial} and enter it again?{#if confirmed} {tabLabel(section)} will need confirming again.{/if}</p>
+														<div class="flex flex-wrap items-end gap-3">{@render reasonFields('serial')}</div>
+														<div class="flex flex-wrap gap-2"><button type="submit" disabled={busy || !reasonOk} class="min-h-11 rounded bg-amber-400 px-4 font-semibold text-black hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">Clear Serial Number</button>{@render keepButton('Keep It')}</div>
+													</form>
+												{/if}
+											{:else if isCurrent && !left}
+												<form method="POST" action="?/recordSerial" use:enhance={actionEnhance} class="mt-2 flex flex-wrap items-end gap-2">
+													{@render who()}
+													<input type="hidden" name="buildId" value={active._id} />
+													<input type="hidden" name="sectionNumber" value={section.number} />
+													<input type="hidden" name="stepId" value={step._id} />
+													<input type="hidden" name="field" value={f} />
+													<label class="flex min-w-[16rem] flex-1 flex-col gap-1 text-sm font-semibold text-[var(--color-tron-text)]">{f} Serial Number
+														<input name="serial" type="text" autocomplete="off" required maxlength="64" class="min-h-12 w-full rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg)] px-4 font-mono text-lg text-[var(--color-tron-text)] focus:border-[var(--color-tron-cyan)] focus:outline-none" />
+													</label>
+													<button type="submit" disabled={busy} class="min-h-12 rounded bg-[var(--color-tron-cyan)] px-5 font-semibold text-black hover:opacity-90 disabled:opacity-50">Record</button>
+												</form>
+											{:else}
+												<p class="mt-2 text-sm text-[var(--color-tron-text-secondary)]">{f}: not entered yet{#if left} · scan the parts first{/if}</p>
+											{/if}
+										{/each}
+									</div>
+								{/if}
 								{#if step.branch}
 									<!-- Yes/No question: Yes = step done; No = do its procedure first -->
 									{@const ans = answerFor(active, step._id)}
@@ -947,8 +995,10 @@
 										<input type="hidden" name="buildId" value={active._id} />
 										<input type="hidden" name="sectionNumber" value={section.number} />
 										<p class="text-sm text-[var(--color-tron-text)]">
-											{#if current}
+											{#if current && sectionPartsLeft}
 												Scan every part above to finish {tabLabel(section)}: {sectionPartsLeft} left, starting with step {current.stepNumber}.
+											{:else if current}
+												Finish step {current.stepNumber} above before confirming {tabLabel(section)}.
 											{:else}
 												{partsProgress([section], active).total ? `Every part for ${tabLabel(section)} is scanned. ` : ''}Confirm {tabLabel(section)} once every step above is done.
 											{/if}
