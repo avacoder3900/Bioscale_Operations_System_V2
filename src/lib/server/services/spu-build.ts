@@ -19,6 +19,8 @@ import {
 	scanKey,
 	scannedKeys,
 	sectionConfirmed,
+	serialFor,
+	serialsLeft,
 	sectionsUsingPart,
 	SLOT_HOLDING_STATUSES,
 	stepNeed,
@@ -283,9 +285,129 @@ export async function assignUdi(input: { buildId: string }, op: BuildOperator): 
 	const r = await SpuBuild.updateOne({ _id: build._id, udi: null }, { $set: { udi, spuId, lastActivityAt: new Date(), lastActivityBy: op.name } });
 	if (!r.modifiedCount) { await abandonSpu(spuId, op, 'udi_assigned_elsewhere'); return warn(`SPU ${build.buildNumber} was just given a UDI at another station. Reload the page.`); }
 	await Spu.updateOne({ _id: spuId }, { $set: { 'assembly.sessionId': String(build._id) } });
+	await syncSerialsToSpu(build, spuId);
 	if (build.status === 'completed') await setSpuStatus({ spuId }, op, 'validating', 'completed', 'build_completed', { 'assembly.completedAt': build.completedAt ?? new Date() });
 	await audit('UPDATE', build, op, { operation: 'spu_build_assign_udi', udi, spuId, wasBuildNumber: build.buildNumber });
 	return { kind: 'ok', message: `SPU ${build.buildNumber} is now ${udi}. It is in SPU Inventory.`, buildId: String(build._id) };
+}
+
+// ── DHR serial numbers ──────────────────────────────────────────────────────
+//
+// Steps whose WI text says "Enter <X> Serial Number in DHR" carry dhrFields.
+// The operator types each serial on the build card; it is stored on the build
+// and mirrored into Spu.parts (marker barcodeData "dhr:<stepId>:<field>") so
+// the SPU's Full Document → Parts Traceability shows it.
+
+const SERIAL_MAX = 64;
+
+function cleanSerial(raw: string | null | undefined): string {
+	const v = (raw ?? '').trim().replace(/\s+/g, ' ');
+	if (!v) throw new BuildError('Type the serial number first.');
+	if (v.length > SERIAL_MAX) throw new BuildError(`Serial numbers are at most ${SERIAL_MAX} characters.`);
+	return v;
+}
+
+function dhrMarker(stepId: string, field: string): string {
+	return `dhr:${stepId}:${field}`;
+}
+
+/** The step material whose name matches the DHR field (so the SPU part row carries a part number). */
+function materialForField(step: WiStep, field: string): WiMaterial | null {
+	const f = field.toLowerCase();
+	return (step.materials ?? []).find((m) => m.kind === 'part' && (m.name.toLowerCase().includes(f) || f.includes(m.name.toLowerCase()))) ?? null;
+}
+
+/** Mirror every recorded serial onto the SPU record's parts list (replace the dhr-marked rows). */
+async function syncSerialsToSpu(build: any, spuId: string | null | undefined) {
+	if (!build || !spuId) return;
+	const serials: any[] = build.serials ?? [];
+	const scans: any[] = (build.scans ?? []).filter((x: any) => x.status === 'recorded');
+	try {
+		const spu = await Spu.findById(spuId).select('parts finalizedAt').lean() as any;
+		if (!spu || spu.finalizedAt) return;
+		const parts: any[] = (spu.parts ?? []).filter((pt: any) => !String(pt.barcodeData ?? '').startsWith('dhr:'));
+		for (const r of serials) {
+			const lot = scans.find((x: any) => x.stepId === r.stepId && (r.partDefinitionId ? x.partDefinitionId === r.partDefinitionId : r.partNumber && x.partNumber === r.partNumber));
+			parts.push({
+				_id: generateId(),
+				partDefinitionId: r.partDefinitionId ?? undefined,
+				partNumber: r.partNumber ?? undefined,
+				partName: r.field,
+				lotNumber: lot?.lotLabel ?? undefined,
+				serialNumber: r.serial,
+				scannedAt: r.recordedAt,
+				scannedBy: { _id: r.operator?.userId, username: r.operator?.username },
+				barcodeData: dhrMarker(r.stepId, r.field)
+			});
+		}
+		await Spu.updateOne({ _id: spuId }, { $set: { parts } });
+	} catch (e) {
+		console.error('[spu-build] syncSerialsToSpu', e);
+	}
+}
+
+export async function recordSerial(input: { buildId: string; sectionNumber: number; stepId: string; field: string; serial: string }, op: BuildOperator): Promise<BuildOutcome> {
+	const serial = cleanSerial(input.serial);
+	const build = await loadOpenBuild(input.buildId);
+	const wi = await requireWi();
+	const section = sectionOrThrow(wi, input.sectionNumber);
+	const step = findStep(section, { stepId: input.stepId }) as WiStep | null;
+	if (!step) throw new BuildError('That step is no longer in this section. Reload the page.');
+	const field = (step.dhrFields ?? []).find((f) => f === input.field);
+	if (!field) throw new BuildError(`Step ${step.stepNumber} has no "${input.field}" serial number to record. Reload the page.`);
+	if (serialFor(build, step._id, field)) return warn(`The ${field} serial number on step ${step.stepNumber} is already recorded. Use Change to replace it.`);
+	const current = currentStep(section, build, wi);
+	if (current && current._id !== step._id) throw new BuildError(`Finish step ${current.stepNumber} first: ${whatStepNeeds(current, build, wi)}.`);
+	const need = stepNeed(step, build, wi);
+	if (need?.kind === 'parts') throw new BuildError(`Scan step ${step.stepNumber}'s parts first (${need.parts.map(partLabel).join(', ')}), then enter the serial number.`);
+
+	const m = materialForField(step, field);
+	const now = new Date();
+	const r = await SpuBuild.updateOne(
+		{ _id: build._id, status: 'in_progress', serials: { $not: { $elemMatch: { stepId: step._id, field } } } },
+		{
+			$push: { serials: { stepId: step._id, sectionNumber: section.number, stepNumber: step.stepNumber, field, serial, partNumber: m?.partNumber ?? null, partDefinitionId: m?.partDefinitionId ?? null, operator: operatorDoc(op), recordedAt: now } },
+			$set: { lastActivityAt: now, lastActivityBy: op.name }
+		}
+	);
+	if (!r.modifiedCount) return warn(`The ${field} serial number on step ${step.stepNumber} was just recorded at another station.`);
+	await audit('UPDATE', build, op, { operation: 'spu_build_serial', step: `${tabLabel(section)} step ${step.stepNumber}`, field, serial, partNumber: m?.partNumber ?? null });
+	const fresh = await SpuBuild.findById(build._id).select('scans answers serials completedSteps spuId udi').lean() as any;
+	await syncSerialsToSpu(fresh, fresh?.spuId);
+	const left = fresh ? serialsLeft(step, fresh) : [];
+	const next = fresh ? currentStep(section, fresh, wi) : null;
+	return { kind: 'ok', message: `${field} serial number ${serial} recorded on ${buildLabel(build)}.${left.length ? ` Still needed: ${left.join(', ')}.` : next && next._id !== step._id ? ` Next: step ${next.stepNumber}.` : ''}` };
+}
+
+export async function changeSerial(input: { buildId: string; stepId: string; field: string; reason: string }, op: BuildOperator): Promise<BuildOutcome> {
+	const reason = cleanReason(input.reason);
+	const build = await SpuBuild.findById(input.buildId).lean() as any;
+	if (!build) throw new BuildError('That build no longer exists. Reload the page.');
+	if (build.status === 'cancelled') throw new BuildError(`${buildLabel(build)} was cancelled. Nothing to change.`);
+	const rec = (build.serials ?? []).find((x: any) => x.stepId === input.stepId && x.field === input.field);
+	if (!rec) return warn(`That serial number isn't recorded on ${buildLabel(build)}. Nothing changed.`);
+	await assertBucketFree(build);
+
+	const wi = await getDeviceAssemblyWI();
+	const home = wi?.sections.find((x: any) => x.steps.some((st: any) => st._id === input.stepId)) ?? null;
+	const sectionStepIds: string[] = home ? home.steps.map((st: any) => st._id) : [input.stepId];
+	const sectionWasDone = (build.completedSteps ?? []).some((c: any) => sectionStepIds.includes(c.stepId));
+	const where = await stepLabel(rec.sectionNumber, rec.stepNumber);
+	const now = new Date();
+	const r = await SpuBuild.updateOne(
+		{ _id: build._id, status: { $ne: 'cancelled' }, serials: { $elemMatch: { stepId: input.stepId, field: input.field } } },
+		{
+			$pull: { serials: { stepId: input.stepId, field: input.field }, completedSteps: { stepId: { $in: sectionStepIds } } },
+			$set: { lastActivityAt: now, lastActivityBy: op.name },
+			$push: { corrections: { _id: generateId(), kind: 'change_serial', stepId: input.stepId, sectionNumber: rec.sectionNumber, stepNumber: rec.stepNumber, summary: `Cleared the ${rec.field} serial number ${rec.serial} on ${where}`, reason, operator: operatorDoc(op), at: now } }
+		}
+	);
+	if (!r.modifiedCount) return warn(`That serial number isn't recorded on ${buildLabel(build)}. Nothing changed.`);
+	const reopened = sectionWasDone ? await reopenIfCompleted(build, op, reason) : false;
+	await audit('UPDATE', build, op, { operation: 'spu_build_change_serial', step: where, field: rec.field, was: rec.serial, reason });
+	const fresh = await SpuBuild.findById(build._id).select('scans serials spuId').lean() as any;
+	await syncSerialsToSpu(fresh, fresh?.spuId);
+	return { kind: 'ok', message: `${rec.field} serial number cleared on ${where}. Enter it again.${sectionWasDone && home ? ` ${tabLabel(home)} needs confirming again.` : ''}${reopened ? ` ${buildLabel(build)} is back in progress.` : ''}` };
 }
 
 /** Move the build's SPU record to a new status, recording the transition (no-op for builds without an SPU). */
@@ -517,6 +639,7 @@ function whatStepNeeds(step: WiStep, build: any, wi: any): string {
 	const need = stepNeed(step, build, wi);
 	if (!need) return 'nothing';
 	if (need.kind === 'parts') return `scan ${need.parts.map(partLabel).join(', ')}`;
+	if (need.kind === 'serial') return `enter the ${need.fields.map((f) => `${f} serial number`).join(' and ')}`;
 	if (need.kind === 'answer') return `answer "${need.question}"`;
 	const proc = wi.sections.find((x: any) => x._id === need.sectionId);
 	return `finish ${proc ? tabLabel(proc) : 'its procedure'} and confirm it`;
@@ -637,7 +760,7 @@ async function applyPart(
 	}
 
 	// Say where to go next: the rest of this step, the next step, or the section's confirm button.
-	const fresh = await SpuBuild.findById(build._id).select('scans answers completedSteps').lean() as any;
+	const fresh = await SpuBuild.findById(build._id).select('scans answers serials completedSteps').lean() as any;
 	const next = fresh ? currentStep(section, fresh, wi) : null;
 	const label = tabLabel(section);
 	const tail = !next
@@ -752,7 +875,7 @@ export async function answerQuestion(
 	if (answer === 'no') {
 		return { kind: 'ok', message: `No: do ${tabLabel(proc)} now, then come back to ${tabLabel(section)} step ${step.stepNumber}.`, openSection: proc.number };
 	}
-	const fresh = await SpuBuild.findById(build._id).select('scans answers completedSteps').lean() as any;
+	const fresh = await SpuBuild.findById(build._id).select('scans answers serials completedSteps').lean() as any;
 	const next = fresh ? currentStep(section, fresh, wi) : null;
 	const label = tabLabel(section);
 	return { kind: 'ok', message: `Yes: step ${step.stepNumber} is done.${next ? ` Next: step ${next.stepNumber}.` : ` Confirm ${label} complete at the end of its steps.`}` };
@@ -792,12 +915,13 @@ export async function changeAnswer(input: { buildId: string; stepId: string; rea
 }
 
 async function completeBuildIfDone(build: any, wi: any, op: BuildOperator, now: Date): Promise<boolean> {
-	const after = await SpuBuild.findById(build._id).select('completedSteps status answers').lean() as any;
+	const after = await SpuBuild.findById(build._id).select('completedSteps status answers serials').lean() as any;
 	const { done, total } = buildProgress(wi, after);
 	if (total === 0 || done < total) return false;
 	const closed = await SpuBuild.updateOne({ _id: build._id, status: 'in_progress' }, { $set: { status: 'completed', completedAt: now } });
 	if (closed.modifiedCount) {
 		await audit('UPDATE', build, op, { operation: 'spu_build_complete', steps: total });
+		await syncSerialsToSpu(await SpuBuild.findById(build._id).select('scans serials spuId').lean(), build.spuId);
 		await setSpuStatus(build, op, 'validating', 'completed', 'build_completed', { 'assembly.completedAt': now });
 	}
 	return closed.modifiedCount > 0;

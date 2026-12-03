@@ -28588,3 +28588,36 @@ name while the schema's operatorRef is { _id, username } (cast error; confirmed 
 validateSync). Now stores { _id: op.user._id, username: op.user.username }. Nothing was
 half-written in production: no SPU exists for 0259, build 1 is unchanged; the three UDI
 allocations the failed clicks consumed are reclaimed by the floor-sync rule (next is still 0259).
+
+================================================================================
+2026-12-03 — feat/build-spu-udi — Build SPUs: serial-number fields for DHR steps, mirrored into SPU Parts Traceability
+================================================================================
+Asked by Alejandro: WI steps that say "Enter <X> Serial Number in DHR" (step.dhrFields, e.g.
+"Stepper Motor", "Stage Board") need a field on the build card to type that serial, and the
+value must show on the SPU's Full Document tab under Parts Traceability.
+
+Rules ($lib/spu-build/progress.ts): WiStep.dhrFields, BuildLike.serials, serialFor(),
+serialsLeft(); stepNeed() returns { kind:'serial', fields } after the step's parts are scanned
+and before its Yes/No question, so currentStep gating, out-of-order part scans and the section
+confirm button all wait for the serials. Two new unit tests (22 pass).
+
+Model (spu-build.ts): serials[] { stepId, sectionNumber, stepNumber, field, serial, partNumber,
+partDefinitionId, operator, recordedAt }; correction kind 'change_serial'.
+
+Service (services/spu-build.ts): recordSerial (validates the field exists on the step, parts
+scanned first, current-step order, 64-char max; audit 'spu_build_serial'), changeSerial
+(reason required; clears the serial, un-confirms the section, reopens a completed build; audit
+'spu_build_change_serial'). syncSerialsToSpu mirrors every recorded serial into Spu.parts as
+{ partNumber/partDefinitionId from the step material whose name matches the field, partName =
+field, lotNumber from the matching scan, serialNumber, scannedAt/By, barcodeData
+"dhr:<stepId>:<field>" as the marker } — called after record/change, on build completion, and
+from assignUdi (so build 1's serials land once it gets its UDI). Skips finalized SPUs.
+
+UI: build card shows "DHR: <field> S/N" chips (green once recorded), a "Serial Numbers For The
+DHR" panel with one input per field on the current step (after parts), recorded values with
+who/when and a Change control with reason picker; status pill "Enter Serial Number"; confirm
+panel wording covers non-part needs. SPU detail page: Parts Traceability gets a "Serial #"
+column (load passes serialNumber; part-number cell no longer links when there is no catalog
+part). Actions recordSerial / changeSerial on build/+page.server.ts.
+
+npm run check: 15 errors (all pre-existing). No mutation tests run against the shared DB.
