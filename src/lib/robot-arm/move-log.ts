@@ -85,7 +85,7 @@ const KIND_TITLES: Record<ArmMoveKind, string> = {
 /** Conveyor Belt and Trapdoor Solenoid rows: GPIO, no servo moves, so no servo readings around them. */
 export const FIRE_KINDS = new Set<string>(['fire', 'fire_sequence', 'conveyor', 'conveyor_stop', 'fires_play', 'fires_stop']);
 
-/** "Solenoid A" for BCM 17, "Conveyor Belt" for 22, "GPIO 5" for anything else. */
+/** "Bottom Solenoid" for BCM 17, "Conveyor Belt" for 22, "GPIO 5" for anything else. */
 const pinLabel = (pin: unknown): string => FIRE_TARGETS.find((t) => t.pin === pin)?.label ?? `GPIO ${String(pin)}`;
 
 /** Arm kinds by name; an OT-2 row's kind is its commandType ("moveToWell" → "Move To Well"). */

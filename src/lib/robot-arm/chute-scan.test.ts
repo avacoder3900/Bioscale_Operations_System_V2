@@ -26,16 +26,16 @@ describe('chute scans', () => {
 		expect(scans[2]).toMatchObject({ ok: false, code: null, error: 'no barcode read' });
 		expect(parseChuteScansBody(null).scans).toEqual([]);
 		expect(parseChuteScansBody({ scans: [{ ok: false, error: 'scanner not plugged in', scanner_missing: true }] }).scans[0].scannerMissing).toBe(true);
-		expect(chuteScanLine({ ok: false, code: null, error: 'scanner not plugged in', solenoid: 'A', scannerMissing: true })).toBe('Chute Barcode Scan After Solenoid A  Skipped: scanner not plugged in');
+		expect(chuteScanLine({ ok: false, code: null, error: 'scanner not plugged in', solenoid: 'A', scannerMissing: true })).toBe('Chute Barcode Scan After Bottom Solenoid  Skipped: scanner not plugged in');
 	});
 
 	it('lines and warning text', () => {
-		expect(chuteScanLine({ ok: true, code: LABEL, error: null, solenoid: 'A' })).toBe(`Chute Barcode Scan After Solenoid A  ${LABEL}`);
-		expect(chuteScanLine({ ok: false, code: null, error: 'no barcode read', solenoid: 'B' })).toBe('Chute Barcode Scan After Solenoid B  Failed: no barcode read');
+		expect(chuteScanLine({ ok: true, code: LABEL, error: null, solenoid: 'A' })).toBe(`Chute Barcode Scan After Bottom Solenoid  ${LABEL}`);
+		expect(chuteScanLine({ ok: false, code: null, error: 'no barcode read', solenoid: 'B' })).toBe('Chute Barcode Scan After Top Solenoid  Failed: no barcode read');
 		const now = new Date('2026-11-16T18:02:00Z');
 		expect(
 			chuteWarningText({ _id: 's', at: '2026-11-16T18:00:00Z', code: null, error: 'no barcode read', solenoid: 'A', title: 'Drop A', failedCount: 1 }, now)
-		).toBe('Chute Scan Failed: no barcode read after Solenoid A in Drop A, 2 min ago');
+		).toBe('Chute Scan Failed: no barcode read after Bottom Solenoid in Drop A, 2 min ago');
 		expect(
 			chuteWarningText({ _id: 's', at: '2026-11-16T18:01:50Z', code: 'abc', error: 'not a whole cartridge label', solenoid: null, title: null, failedCount: 3 }, now)
 		).toBe('Chute Scan Failed: not a whole cartridge label (abc), 10 s ago · 3 failed scans');
