@@ -203,31 +203,7 @@ export async function startBuild(input: { bucketId?: string | null; bucketCode?:
 
 	// The SPU itself: the next UDI in the series and its inventory record, so the
 	// unit shows up on the SPU Inventory page the moment the build starts.
-	const now0 = new Date();
-	const udi = await generateNextSpuUdi(op.user);
-	const spuId = generateId();
-	await Spu.create({
-		_id: spuId,
-		udi,
-		status: 'assembling',
-		assemblyStatus: 'in_progress',
-		statusTransitions: [{
-			_id: generateId(),
-			from: null,
-			to: 'assembling',
-			changedBy: { _id: op.user._id, username: op.user.username },
-			changedAt: now0,
-			reason: 'auto_created_build_spu'
-		}],
-		assembly: {
-			workInstructionId: String(wi._id),
-			workInstructionVersion: wi.currentVersion,
-			workInstructionTitle: wi.title,
-			startedAt: now0,
-			operator: op.name
-		},
-		createdBy: op.user._id
-	});
+	const { udi, spuId } = await createSpuForBuild(op, wi, new Date());
 
 	// buildNumber is unique: if two stations start at the same moment, the loser retries with the next number.
 	for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -265,6 +241,51 @@ export async function startBuild(input: { bucketId?: string | null; bucketCode?:
 	}
 	await abandonSpu(spuId, op, 'build_start_failed');
 	throw new BuildError('Could not assign an SPU number. Try again.');
+}
+
+/** Allocate the next UDI and create the SPU inventory record for a build. */
+async function createSpuForBuild(op: BuildOperator, wi: any, startedAt: Date): Promise<{ udi: string; spuId: string }> {
+	const udi = await generateNextSpuUdi(op.user);
+	const spuId = generateId();
+	await Spu.create({
+		_id: spuId,
+		udi,
+		status: 'assembling',
+		assemblyStatus: 'in_progress',
+		statusTransitions: [{
+			_id: generateId(),
+			from: null,
+			to: 'assembling',
+			changedBy: { _id: op.user._id, username: op.user.username },
+			changedAt: startedAt,
+			reason: 'auto_created_build_spu'
+		}],
+		assembly: {
+			workInstructionId: String(wi._id),
+			workInstructionVersion: wi.currentVersion,
+			workInstructionTitle: wi.title,
+			startedAt,
+			operator: op.name
+		},
+		createdBy: op.user._id
+	});
+	return { udi, spuId };
+}
+
+/** Give a build that started before UDIs were allocated its SPU: the next UDI in the series plus the inventory record. */
+export async function assignUdi(input: { buildId: string }, op: BuildOperator): Promise<BuildOutcome> {
+	const build = await SpuBuild.findById(input.buildId).lean() as any;
+	if (!build) throw new BuildError('That build no longer exists. Reload the page.');
+	if (build.udi) return warn(`${bucketLabel(build)} is already ${build.udi}.`);
+	if (build.status === 'cancelled') throw new BuildError(`SPU ${build.buildNumber} was cancelled, so it gets no UDI.`);
+	const wi = await requireWi();
+	const { udi, spuId } = await createSpuForBuild(op, wi, build.startedAt ?? new Date());
+	const r = await SpuBuild.updateOne({ _id: build._id, udi: null }, { $set: { udi, spuId, lastActivityAt: new Date(), lastActivityBy: op.name } });
+	if (!r.modifiedCount) { await abandonSpu(spuId, op, 'udi_assigned_elsewhere'); return warn(`SPU ${build.buildNumber} was just given a UDI at another station. Reload the page.`); }
+	await Spu.updateOne({ _id: spuId }, { $set: { 'assembly.sessionId': String(build._id) } });
+	if (build.status === 'completed') await setSpuStatus({ spuId }, op, 'validating', 'completed', 'build_completed', { 'assembly.completedAt': build.completedAt ?? new Date() });
+	await audit('UPDATE', build, op, { operation: 'spu_build_assign_udi', udi, spuId, wasBuildNumber: build.buildNumber });
+	return { kind: 'ok', message: `SPU ${build.buildNumber} is now ${udi}. It is in SPU Inventory.`, buildId: String(build._id) };
 }
 
 /** Move the build's SPU record to a new status, recording the transition (no-op for builds without an SPU). */

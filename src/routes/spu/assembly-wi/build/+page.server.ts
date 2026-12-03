@@ -7,6 +7,7 @@ import { BadgeError, badgeHolderCan, resolveBadge } from '$lib/server/services/b
 import {
 	BuildError,
 	answerQuestion,
+	assignUdi,
 	cancelBuild,
 	changeAnswer,
 	handleScan,
@@ -154,6 +155,16 @@ export const actions: Actions = {
 		const bucketId = str(form.get('bucketId')).trim();
 		if (!bucketId) return fail(400, { error: 'Pick the bucket the SPU will be built in.' });
 		return respond(async () => startBuild({ bucketId }, await operatorFrom(form, locals)));
+	},
+
+	// Builds from before UDIs were allocated: give one its number and SPU record.
+	assignUdi: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const form = await request.formData();
+		const buildId = str(form.get('buildId')).trim();
+		if (!buildId) return fail(400, { error: 'Build reference missing.' });
+		return respond(async () => assignUdi({ buildId }, await operatorFrom(form, locals)));
 	},
 
 	// Everything from the scan bar: buckets (open / new) and bag lot labels. See handleScan().

@@ -28572,3 +28572,12 @@ for historical sessions linked from parts/inventory pages.
 Verified read-only on the dev server: Build SPUs page renders with next UDI BT-M01-0000-0261,
 WI page shows "Image (a)" captions, redirects OK; no mutation tests were run against the shared
 database. npm run check: 15 errors, all pre-existing (none in changed files).
+
+Follow-up (same branch): the "Next UDI" preview said 0261 while the highest SPU in inventory is
+0258 — the SPU_BT_M01 counter had drifted to 260 from numbers handed out that never became
+SPUs. Rule is now "next UDI = one after the highest existing SPU": generateNextSpuUdi re-syncs
+the counter to that floor in both directions (it is only a concurrency lock; the unique udi
+index + collision probe still protect against races) and peekNextSpuUdi reads the floor only.
+New assignUdi service/action + "Assign UDI <next>" button on the board for builds that started
+before this change (build 1 → BT-M01-0000-0259 when Alejandro clicks it; the one after is
+0260). Preview verified on the dev server: 0259.

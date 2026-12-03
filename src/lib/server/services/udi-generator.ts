@@ -54,8 +54,13 @@ export async function generateNextSpuUdi(actor?: { _id: string; username: string
 	const group3 = highest?.group3 ?? '0000';
 	const startFloor = highest?.seq ?? 0;
 
+	// The next UDI is always the one after the highest SPU that exists. The
+	// counter is only a lock against two stations allocating at once, so it is
+	// re-synced to that floor in BOTH directions: numbers that were handed out
+	// but never became an SPU (deleted drafts, aborted builds) are reused rather
+	// than leaving gaps in the series.
 	await GeneratedBarcode.updateOne(
-		{ prefix: PREFIX_KEY, sequence: { $lt: startFloor } },
+		{ prefix: PREFIX_KEY, sequence: { $ne: startFloor } },
 		{ $set: { sequence: startFloor } },
 		{ upsert: false }
 	);
@@ -117,7 +122,5 @@ export async function generateNextSpuUdi(actor?: { _id: string; username: string
 export async function peekNextSpuUdi(): Promise<string> {
 	await connectDB();
 	const highest = await highestExistingUdi();
-	const counter = (await GeneratedBarcode.findOne({ prefix: PREFIX_KEY }).select('sequence').lean()) as any;
-	const seq = Math.max(highest?.seq ?? 0, counter?.sequence ?? 0) + 1;
-	return formatUdi(highest?.group3 ?? '0000', seq);
+	return formatUdi(highest?.group3 ?? '0000', (highest?.seq ?? 0) + 1);
 }

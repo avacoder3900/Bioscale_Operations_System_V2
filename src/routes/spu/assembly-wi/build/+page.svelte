@@ -594,7 +594,16 @@
 									{@const pp = partsProgress(requiredSections(wiLike, b), b)}
 									<tr class="border-t border-[var(--color-tron-border)]">
 										<td class="whitespace-nowrap px-4 py-3.5 font-semibold text-[var(--color-tron-text)]">{bucketLabel(b)}</td>
-										<td class="whitespace-nowrap px-4 py-3.5 font-semibold text-[var(--color-tron-text)]">{buildLabel(b)}</td>
+										<td class="whitespace-nowrap px-4 py-3.5 font-semibold text-[var(--color-tron-text)]">
+											{buildLabel(b)}
+											{#if !b.udi && b.status !== 'cancelled' && data.canBuild && operator}
+												<form method="POST" action="?/assignUdi" use:enhance={registerEnhance} class="mt-1">
+													{@render who()}
+													<input type="hidden" name="buildId" value={b._id} />
+													<button type="submit" disabled={busy} title="Allocates {data.nextUdi} to this build and adds it to SPU Inventory" class="rounded border border-[var(--color-tron-cyan)]/50 px-2 py-0.5 text-xs font-semibold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-50">Assign UDI {data.nextUdi}</button>
+												</form>
+											{/if}
+										</td>
 										<td class="whitespace-nowrap px-4 py-3.5"><span class="inline-block rounded-full border px-2.5 py-0.5 text-xs font-semibold {toneClass[status.tone]}">{status.label}</span></td>
 										<td class="min-w-[11rem] px-4 py-3.5">
 											<div class="h-2 overflow-hidden rounded bg-[var(--color-tron-border)]"><div class="h-2 bg-[var(--color-tron-cyan)]" style="width: {p.total ? Math.round((p.done / p.total) * 100) : 0}%"></div></div>
