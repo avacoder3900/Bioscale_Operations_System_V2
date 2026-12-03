@@ -13,6 +13,7 @@
  * JSONL the Pi replays; and the Conveyor Belt and Trapdoor Solenoid fires
  * are rows of their own.
  */
+import { VIDEO_KIND_TITLES } from './video-events';
 import { DEFAULT_JOINT_NAMES } from './recording-cleanup';
 import { camelTitle } from './ot2-move-log';
 import { FIRE_TARGETS } from './animation';
@@ -98,7 +99,7 @@ const GPIO_KIND_TITLES: Record<string, string> = {
 	gpio_stuck: 'Stuck On'
 };
 
-export const kindTitle = (k: string): string => KIND_TITLES[k as ArmMoveKind] ?? GPIO_KIND_TITLES[k] ?? camelTitle(k);
+export const kindTitle = (k: string): string => KIND_TITLES[k as ArmMoveKind] ?? GPIO_KIND_TITLES[k] ?? VIDEO_KIND_TITLES[k] ?? camelTitle(k);
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null);
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);

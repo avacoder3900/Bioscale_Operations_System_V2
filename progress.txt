@@ -28733,3 +28733,39 @@ Retrieve this exact code: git checkout master at commit def72b9e
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: fixes Assign UDI / Start New Build (assembly.operator cast error);
   serial-number inputs on DHR steps in Build SPUs, mirrored into SPU Parts Traceability.
+
+
+================================================================================
+2026-12-03 — feat/arm-video-log — arm camera video and Pi heat in the Movement Log (device Video)
+================================================================================
+Alejandro asked for a record of which video stream was open and what the Pi's temperature did (the
+live status forgets a stream once it closes; his 480p run of ~80 s left nothing behind). Built all
+five groups we listed:
+1. Cost to the Pi: temperature start / peak / end and rise in C/min per stream; encoder CPU separate
+   from the service's; clock and throttle flags; a sample every 60 s while streaming, every 60 s for
+   5 min after (cool-down), and every 10 min otherwise (baseline).
+2. Context in every sample: arm session open, wax-fill loop running, depth stream, AprilTag
+   detection, number of video streams.
+3. Delivery: frames encoded vs frames short of the cap, seconds the encoder waited on the network,
+   delivered bitrate; the route (Tailscale / Cloudflare tunnel / public); the Pi's Wi-Fi signal.
+   Browser side: frames drawn, first-frame time, keyframe waits, bytes.
+4. End reasons (Viewer Closed / Viewer Gone / Heat Stop / Camera Stopped / Encoder Exited, with
+   ffmpeg's last line), refused starts (too hot, too many streams, no ffmpeg ...), refused logins
+   (one row a minute with a count), and the panel's fall-back to JPEG.
+5. Who and where: the BIMS user and page on each viewer row; a view id per panel visit and a client
+   id per stream attempt, carried to the Pi, so Pi rows show the user too; the camera's exposure and
+   gain at stream start (read only).
+
+Pi: services/robot-arm/src/server/video_log.py (NEW; ring + ~/.bims-arm/video-events.jsonl rotated
+at 2 MB; GET /cameras/video/events), video.py (stream ids, end reasons, refusals, guard() around the
+view-access dependency, an unread-stream watchdog: an encoder nobody reads for 30 s ends itself),
+install_video_router.py (adds video_log.py, rewraps the include line, never overwrites an earlier
+backup). INSTALLED on arm-pi 2026-12-03 22:35 UTC with no session and no loop running; app.py backup
+app.py.bak-pre-video-2. A 70 s 480p15 test stream on the Pi logged start / 2 samples / end
+(14.8 fps, 0.45 Mbit/s, encoder 18 % of a core, 65.5 -> 68.3 C, +2.4 C/min).
+BIMS: $lib/robot-arm/video-events.ts (+ tests), $lib/server/robot-arm-video-events.ts (sync,
+attaches the viewer's user to Pi rows), POST /api/robot-arm/video-log (browser rows; a Viewer End
+pulls the Pi's rows in), Movement Log device Video with groups Stream / Viewer / Heat / Refused Or
+Fallback, moves API ?device=video. Panel posts Viewer Start / End (with the reason it stopped) /
+JPEG Fallback; page close goes by sendBeacon.
+npm run check: 16 errors, none in changed files. Unit tests: 423 robot-arm tests pass.

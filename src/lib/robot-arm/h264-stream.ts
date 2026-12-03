@@ -125,8 +125,17 @@ export interface VideoStats {
 	bytes: number;
 }
 
+/** Counted while a stream plays, for the video log; the caller owns the object. */
+export interface VideoPlayStats {
+	framesDrawn: number;
+	/** Times the player fell behind and dropped frames until the next keyframe. */
+	keyframeWaits: number;
+	bytes: number;
+}
+
 export interface VideoStreamOptions {
 	url: string;
+	stats?: VideoPlayStats;
 	signal: AbortSignal;
 	/** Where to draw. Called per frame, so the canvas may mount after the stream starts. */
 	canvas: () => HTMLCanvasElement | null;
@@ -170,6 +179,7 @@ export async function playH264Stream(opts: VideoStreamOptions): Promise<void> {
 			if (done) return;
 			if (decodeError) throw decodeError;
 			bytes += value.length;
+			if (opts.stats) opts.stats.bytes = bytes;
 			for (const unit of splitter.push(value)) {
 				if (!decoder) {
 					if (!unit.key || !unit.sps) continue; // wait for SPS + keyframe
@@ -190,6 +200,7 @@ export async function playH264Stream(opts: VideoStreamOptions): Promise<void> {
 								canvas.getContext('2d')?.drawImage(frame, 0, 0, w, h);
 							}
 							frame.close();
+							if (opts.stats) opts.stats.framesDrawn += 1;
 							opts.onFrame({ width: w, height: h, bytes });
 						},
 						error: (e) => {
@@ -200,7 +211,10 @@ export async function playH264Stream(opts: VideoStreamOptions): Promise<void> {
 				}
 				// Falling behind (slow device): skip to the next keyframe rather
 				// than showing an ever older picture.
-				if (decoder.decodeQueueSize > 4) needKey = true;
+				if (decoder.decodeQueueSize > 4 && !needKey) {
+					needKey = true;
+					if (opts.stats) opts.stats.keyframeWaits += 1;
+				}
 				if (needKey && !unit.key) continue;
 				needKey = false;
 				decoder.decode(

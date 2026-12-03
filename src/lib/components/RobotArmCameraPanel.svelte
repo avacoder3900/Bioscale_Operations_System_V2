@@ -46,6 +46,7 @@
 		VIDEO_RESOLUTIONS,
 		playH264Stream,
 		videoSupported,
+		type VideoPlayStats,
 		type VideoResolution
 	} from '$lib/robot-arm/h264-stream';
 
@@ -494,6 +495,86 @@
 		videoGaveUp = false;
 	});
 
+	// --- video log (2026-12-03) ------------------------------------------------
+	// Each video attempt is posted to the Movement Log (device 'video'): who,
+	// which page and route, the settings, and at the end why it stopped, how
+	// long, first-frame time, frames drawn, keyframe waits and bytes. The Pi
+	// logs the encoder's side of the same stream under the same `client` id.
+	const newId = () =>
+		(typeof crypto !== 'undefined' && 'randomUUID' in crypto
+			? crypto.randomUUID()
+			: `${Date.now()}${Math.random()}`
+		)
+			.replace(/[^A-Za-z0-9]/g, '')
+			.slice(0, 16);
+	/** One visit to the panel (this mount); groups the attempts across setting changes. */
+	const viewId = newId();
+
+	interface Attempt {
+		client: string;
+		camera: string;
+		res: string;
+		fps: number;
+		kbps: number | null;
+		route: string | null;
+		startedAt: number;
+		firstFrameMs: number | null;
+		stats: VideoPlayStats;
+		ended: boolean;
+	}
+	/** Plain variable: read by the pagehide handler, never rendered. */
+	let liveAttempt: Attempt | null = null;
+
+	function postVideoLog(body: Record<string, unknown>, beacon = false) {
+		const data = JSON.stringify({ view: viewId, page: location.pathname, ...body });
+		try {
+			if (beacon && navigator.sendBeacon) {
+				navigator.sendBeacon('/api/robot-arm/video-log', new Blob([data], { type: 'application/json' }));
+				return;
+			}
+			void fetch('/api/robot-arm/video-log', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: data,
+				keepalive: true
+			}).catch(() => {});
+		} catch {
+			// Logging must never break the view.
+		}
+	}
+
+	function attemptFields(a: Attempt) {
+		return { client: a.client, camera: a.camera, res: a.res, fps: a.fps, kbps: a.kbps, route: a.route };
+	}
+
+	function endAttempt(a: Attempt, reason: string, error: string | null = null, beacon = false) {
+		if (a.ended) return;
+		a.ended = true;
+		if (liveAttempt === a) liveAttempt = null;
+		postVideoLog(
+			{
+				event: 'view_end',
+				...attemptFields(a),
+				reason,
+				error,
+				durationMs: Date.now() - a.startedAt,
+				firstFrameMs: a.firstFrameMs,
+				framesDrawn: a.stats.framesDrawn,
+				keyframeWaits: a.stats.keyframeWaits,
+				bytes: a.stats.bytes
+			},
+			beacon
+		);
+	}
+
+	$effect(() => {
+		const onHide = () => {
+			if (liveAttempt) endAttempt(liveAttempt, 'page_closed', null, true);
+		};
+		window.addEventListener('pagehide', onHide);
+		return () => window.removeEventListener('pagehide', onHide);
+	});
+
 	$effect(() => {
 		const name = selected;
 		const active = running;
@@ -506,6 +587,7 @@
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let localFailures = 0;
+		let current: Attempt | null = null;
 
 		async function attempt() {
 			if (cancelled) return;
@@ -516,17 +598,36 @@
 			if (cancelled || !c) return;
 			videoState = 'trying';
 			let rateFrom = { t: Date.now(), bytes: 0 };
+			const a: Attempt = {
+				client: newId(),
+				camera: name,
+				res,
+				fps: capFps,
+				kbps: kbps || null,
+				route: untrack(() => route),
+				startedAt: Date.now(),
+				firstFrameMs: null,
+				stats: { framesDrawn: 0, keyframeWaits: 0, bytes: 0 },
+				ended: false
+			};
+			current = a;
+			liveAttempt = a;
+			postVideoLog({ event: 'view_start', ...attemptFields(a) });
 			const url =
 				`${c.origin}/cameras/${encodeURIComponent(name)}/video.h264` +
 				`?token=${encodeURIComponent(c.token)}&res=${res}&fps=${capFps}` +
-				(kbps ? `&kbps=${kbps}` : '');
+				(kbps ? `&kbps=${kbps}` : '') +
+				`&view=${viewId}&client=${a.client}` +
+				(a.route ? `&route=${a.route}` : '');
 			try {
 				await playH264Stream({
 					url,
 					signal: controller.signal,
+					stats: a.stats,
 					canvas: () => canvasEl,
 					onFrame: ({ width, height, bytes }) => {
 						if (cancelled) return;
+						if (a.firstFrameMs === null) a.firstFrameMs = Date.now() - a.startedAt;
 						if (untrack(() => videoState) !== 'on') {
 							videoState = 'on';
 							videoError = null;
@@ -546,15 +647,23 @@
 				if (cancelled) return;
 				// The Pi ended the stream (camera reopened, heat guard): try again.
 				localFailures += 1;
+				endAttempt(a, 'stream_ended');
 			} catch (err) {
 				if (cancelled) return;
 				localFailures += 1;
 				videoError = err instanceof Error ? err.message : String(err);
+				endAttempt(a, 'error', videoError);
 			}
 			videoState = 'off';
 			videoKbps = null;
 			if (localFailures >= VIDEO_MAX_FAILURES) {
 				videoGaveUp = true;
+				postVideoLog({
+					event: 'view_fallback',
+					...attemptFields(a),
+					error: untrack(() => videoError),
+					failures: localFailures
+				});
 				return;
 			}
 			timer = setTimeout(attempt, 1000 * localFailures);
@@ -565,6 +674,21 @@
 			cancelled = true;
 			controller.abort();
 			clearTimeout(timer);
+			// Why this attempt stopped, read from the state that changed.
+			if (current && !current.ended) {
+				const why = untrack(() =>
+					!tabVisible
+						? 'tab_hidden'
+						: paused
+							? 'paused'
+							: collapsed
+								? 'panel_hidden'
+								: resolution !== res || directFps !== capFps || bitrate !== kbps || selected !== name
+									? 'settings_changed'
+									: 'left_page'
+				);
+				endAttempt(current, why);
+			}
 			videoState = 'off';
 			videoKbps = null;
 		};
