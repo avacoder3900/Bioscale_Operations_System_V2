@@ -28581,3 +28581,16 @@ index + collision probe still protect against races) and peekNextSpuUdi reads th
 New assignUdi service/action + "Assign UDI <next>" button on the board for builds that started
 before this change (build 1 → BT-M01-0000-0259 when Alejandro clicks it; the one after is
 0260). Preview verified on the dev server: 0259.
+
+================================================================================
+2026-12-03 — master — production deployment: PR #138 (Build SPUs allocates UDIs; SPU Assembly tab retired)
+================================================================================
+PR #138 (feat/build-spu-udi → master) merged at 2026-12-03 21:09 UTC.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 45f9bda3
+Retrieve this exact code: git checkout master at commit 45f9bda3
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Build SPUs names each build by the next UDI (one after the
+  highest existing SPU) and creates its SPU Inventory record on start; Start New Build and
+  Assign UDI on the board; bold photo captions; /assembly retired → Build SPUs.
