@@ -42,6 +42,12 @@
 	import type { CameraStatus } from '$lib/server/robot-arm-client';
 	import RotatedFrame from '$lib/components/robot-arm/RotatedFrame.svelte';
 	import { cameraRotation } from '$lib/robot-arm/camera-rotation.svelte';
+	import {
+		VIDEO_RESOLUTIONS,
+		playH264Stream,
+		videoSupported,
+		type VideoResolution
+	} from '$lib/robot-arm/h264-stream';
 
 	interface Props {
 		cameras: CameraStatus[];
@@ -64,14 +70,17 @@
 	const SIZES = { S: 320, M: 480, L: 640 };
 	type SizeKey = keyof typeof SIZES;
 	const SIZE_KEYS = Object.keys(SIZES) as SizeKey[];
-	// Pixels requested from the Pi, separate from the size drawn on screen.
-	// 'fit' = just enough for the drawn size (times pixel ratio): light frames
-	// for a live glance. 'full' = the camera's whole frame (1920x1080 at the
-	// stored quality 80, ~140 KB vs ~27 KB) at the same drawn size, so zooming
-	// in or going fullscreen shows real pixels (Alejandro, 2026-10-23: "I
-	// definitely want it to be full resolution when zooming in").
-	const RESOLUTIONS = { fit: 'fit', full: 'full' } as const;
-	type ResolutionKey = keyof typeof RESOLUTIONS;
+	// Pixels requested from the Pi, separate from the size drawn on screen
+	// (2026-12-03, Alejandro: 480p / 720p / 1080p). Direct mode plays H.264
+	// video at this size (video.py on the Pi); JPEG frames, the fallback, are
+	// fetched at the same width (1080p = the camera's whole frame).
+	type ResolutionKey = VideoResolution;
+	const JPEG_WIDTH: Record<ResolutionKey, number | null> = { '480p': 854, '720p': 1280, '1080p': null };
+	// Consecutive video failures before this mount settles on JPEG frames.
+	const VIDEO_MAX_FAILURES = 3;
+	// Video bitrate in kbit/s; 0 = Auto (constant quality under the Pi's
+	// per-resolution ceiling). A number is the target the Pi encodes at.
+	const BITRATE_OPTIONS: number[] = [0, 500, 1000, 2000, 3000, 4000, 6000, 8000];
 	const STORAGE_KEY = 'bims.armCamera.v1';
 
 	// A frame older than this is called out. The Pi has its own staleness
@@ -91,9 +100,10 @@
 	// a one-shot seed captures an empty list on first paint and never recovers.
 	let selected = $state('');
 	let fps = $state<number>(5);
-	let directFps = $state<number>(30);
+	let directFps = $state<number>(15);
+	let bitrate = $state<number>(0);
 	let size = $state<SizeKey>('M');
-	let resolution = $state<ResolutionKey>('fit');
+	let resolution = $state<ResolutionKey>('720p');
 	let collapsed = $state(false);
 	let paused = $state(false);
 
@@ -202,11 +212,12 @@
 			if (!raw) return;
 			const saved = JSON.parse(raw);
 			if (typeof saved.fps === 'number' && FPS_OPTIONS.includes(saved.fps)) fps = saved.fps;
+			if (typeof saved.bitrate === 'number' && BITRATE_OPTIONS.includes(saved.bitrate)) bitrate = saved.bitrate;
 			if (typeof saved.directFps === 'number' && DIRECT_FPS_OPTIONS.includes(saved.directFps)) {
 				directFps = saved.directFps;
 			}
 			if (saved.size in SIZES) size = saved.size;
-			if (saved.resolution in RESOLUTIONS) resolution = saved.resolution;
+			if (VIDEO_RESOLUTIONS.includes(saved.resolution)) resolution = saved.resolution;
 			if (typeof saved.collapsed === 'boolean') collapsed = saved.collapsed;
 			// Remembered, not applied: the camera list may still be empty at this
 			// point. The reconcile effect applies it once we know what exists.
@@ -231,7 +242,7 @@
 	});
 
 	$effect(() => {
-		const snapshot = JSON.stringify({ fps, directFps, size, resolution, collapsed, selected });
+		const snapshot = JSON.stringify({ fps, directFps, bitrate, size, resolution, collapsed, selected });
 		try {
 			localStorage.setItem(STORAGE_KEY, snapshot);
 		} catch {
@@ -348,13 +359,10 @@
 		return 'public';
 	}
 
-	// The frame's own width is SIZES[size] on screen, rotated or not (see
-	// viewportMaxWidth), times the display's pixel density. Fullscreen and
-	// resolution 'full' get the whole frame. A Pi build without q/w ignores them.
+	// JPEG frames are fetched at the chosen resolution's width; 1080p gets the
+	// whole frame. A Pi build without q/w ignores them.
 	function liveWidth(): number | null {
-		if (isFullscreen || resolution === 'full') return null;
-		const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
-		return Math.max(320, Math.min(1920, Math.round(SIZES[size] * dpr)));
+		return JPEG_WIDTH[resolution];
 	}
 
 	function liveFrameUrl(origin: string, name: string, token: string): string {
@@ -416,7 +424,7 @@
 		const name = selected;
 		const active = running;
 		const minInterval = 1000 / directFps;
-		if (transport !== 'direct' || !name || !active) return;
+		if (transport !== 'direct' || !name || !active || videoState === 'on') return;
 
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout>;
@@ -464,6 +472,101 @@
 		return () => {
 			cancelled = true;
 			clearTimeout(timer);
+		};
+	});
+
+	// --- direct mode: H.264 video (preferred) ---------------------------------
+	// Plays /cameras/{name}/video.h264 at the chosen resolution and fps. JPEG
+	// frames keep coming until the first video frame is drawn, and come back
+	// whenever video stops; after VIDEO_MAX_FAILURES failures in a row (Pi
+	// without video.py, no ffmpeg, Pi too hot, browser without WebCodecs) this
+	// mount stays on JPEG frames. Changing resolution or fps gives video a new try.
+	let videoState = $state<'off' | 'trying' | 'on'>('off');
+	let videoError = $state<string | null>(null);
+	let videoKbps = $state<number | null>(null);
+	let videoGaveUp = $state(false);
+	let canvasEl = $state<HTMLCanvasElement | null>(null);
+
+	$effect(() => {
+		void resolution;
+		void directFps;
+		void bitrate;
+		videoGaveUp = false;
+	});
+
+	$effect(() => {
+		const name = selected;
+		const active = running;
+		const res = resolution;
+		const capFps = directFps;
+		const kbps = bitrate;
+		if (transport !== 'direct' || !name || !active || videoGaveUp || !videoSupported()) return;
+
+		const controller = new AbortController();
+		let cancelled = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let localFailures = 0;
+
+		async function attempt() {
+			if (cancelled) return;
+			const before = untrack(() => cred);
+			if (!before) return;
+			if (before.expiresAt - Date.now() < 60_000) await refreshToken();
+			const c = untrack(() => cred);
+			if (cancelled || !c) return;
+			videoState = 'trying';
+			let rateFrom = { t: Date.now(), bytes: 0 };
+			const url =
+				`${c.origin}/cameras/${encodeURIComponent(name)}/video.h264` +
+				`?token=${encodeURIComponent(c.token)}&res=${res}&fps=${capFps}` +
+				(kbps ? `&kbps=${kbps}` : '');
+			try {
+				await playH264Stream({
+					url,
+					signal: controller.signal,
+					canvas: () => canvasEl,
+					onFrame: ({ width, height, bytes }) => {
+						if (cancelled) return;
+						if (untrack(() => videoState) !== 'on') {
+							videoState = 'on';
+							videoError = null;
+							localFailures = 0;
+						}
+						const ns = untrack(() => naturalSize);
+						if (!ns || ns[0] !== width || ns[1] !== height) naturalSize = [width, height];
+						noteFrame();
+						failures = 0;
+						const now = Date.now();
+						if (now - rateFrom.t >= 2000) {
+							videoKbps = Math.round(((bytes - rateFrom.bytes) * 8) / (now - rateFrom.t));
+							rateFrom = { t: now, bytes };
+						}
+					}
+				});
+				if (cancelled) return;
+				// The Pi ended the stream (camera reopened, heat guard): try again.
+				localFailures += 1;
+			} catch (err) {
+				if (cancelled) return;
+				localFailures += 1;
+				videoError = err instanceof Error ? err.message : String(err);
+			}
+			videoState = 'off';
+			videoKbps = null;
+			if (localFailures >= VIDEO_MAX_FAILURES) {
+				videoGaveUp = true;
+				return;
+			}
+			timer = setTimeout(attempt, 1000 * localFailures);
+		}
+
+		attempt();
+		return () => {
+			cancelled = true;
+			controller.abort();
+			clearTimeout(timer);
+			videoState = 'off';
+			videoKbps = null;
 		};
 	});
 
@@ -569,7 +672,7 @@
 				<span class="h-2 w-2 shrink-0 rounded-full bg-red-500" title="Reconnecting"></span>
 			{:else if stale}
 				<span class="h-2 w-2 shrink-0 rounded-full bg-amber-500" title="Stale"></span>
-			{:else if !collapsed && running && displaySrc}
+			{:else if !collapsed && running && (displaySrc || videoState === 'on')}
 				<span class="h-2 w-2 shrink-0 rounded-full bg-green-500" title="Live"></span>
 			{:else if !collapsed}
 				<span
@@ -619,7 +722,16 @@
 					class="relative overflow-hidden rounded border bg-black"
 					style="border-color: var(--color-tron-border); max-width: {viewportMaxWidth}px"
 				>
-					{#if displaySrc}
+					{#if videoState === 'on'}
+						<RotatedFrame width={frameDims[0]} height={frameDims[1]} rotation={cameraRotation.deg}>
+							<canvas
+								bind:this={canvasEl}
+								aria-label="Live video from arm camera {selected}"
+								class="block h-full w-full object-fill transition-opacity"
+								class:opacity-40={stale || reconnecting}
+							></canvas>
+						</RotatedFrame>
+					{:else if displaySrc}
 						<RotatedFrame width={frameDims[0]} height={frameDims[1]} rotation={cameraRotation.deg}>
 							<!--
 								No crossorigin attribute: an <img> may load cross-origin
@@ -669,7 +781,7 @@
 						>
 							No new frame for {Math.round((now - (lastFrameAt ?? now)) / 1000)}s
 						</div>
-					{:else if displaySrc && !running}
+					{:else if (displaySrc || videoState === 'on') && !running}
 						<!-- A frozen frame with no label is indistinguishable from a
 						     live one. Always say why it stopped. -->
 						<div
@@ -761,14 +873,27 @@
 
 					<select
 						bind:value={resolution}
-						title="Pixels fetched from the camera. fit = enough for the drawn size (light frames). full = the whole 1920x1080 frame at the same drawn size, about 5x the bandwidth, so zooming in or fullscreen shows real pixels. No extra work for the Pi either way."
 						class="rounded border px-2 py-1"
-						style="border-color: var(--color-tron-border); background: var(--color-tron-bg); color: {resolution === 'full' ? 'var(--color-tron-cyan)' : 'var(--color-tron-text)'}"
+						style="border-color: var(--color-tron-border); background: var(--color-tron-bg); color: var(--color-tron-text)"
 						aria-label="Resolution"
 					>
-						<option value="fit">Fit</option>
-						<option value="full">Full Res</option>
+						{#each VIDEO_RESOLUTIONS as option (option)}
+							<option value={option}>{option}</option>
+						{/each}
 					</select>
+
+					{#if transport === 'direct'}
+						<select
+							bind:value={bitrate}
+							class="rounded border px-2 py-1"
+							style="border-color: var(--color-tron-border); background: var(--color-tron-bg); color: var(--color-tron-text)"
+							aria-label="Bitrate"
+						>
+							{#each BITRATE_OPTIONS as option (option)}
+								<option value={option}>{option ? `${option / 1000} Mbit/s` : 'Auto Bitrate'}</option>
+							{/each}
+						</select>
+					{/if}
 
 					<!-- View-only: detection and coordinates keep the camera's own orientation. -->
 					<span class="inline-flex items-center gap-1">
@@ -839,8 +964,10 @@
 				<div class="mt-2 text-[length:var(--arm-text-small,11px)]" style="color: var(--color-tron-text-secondary)">
 					{#if reportedSize}{reportedSize} · {/if}
 					{#if transport === 'direct'}
-						direct from the Pi ({route === 'tailnet' ? 'Tailscale' : route === 'tunnel' ? 'Cloudflare tunnel' : 'public'})
-						· {measuredFps ?? '…'} fps of max {directFps}
+						{videoState === 'on' ? `H.264 ${resolution}` : 'JPEG'} direct from the Pi ({route === 'tailnet' ? 'Tailscale' : route === 'tunnel' ? 'Cloudflare tunnel' : 'public'})
+						· {measuredFps ?? '…'} fps of max {directFps}{#if videoState === 'on' && videoKbps !== null}
+							· {(videoKbps / 1000).toFixed(1)} Mbit/s{/if}{#if videoState !== 'on' && videoError}
+							· Video: {videoError}{/if}
 					{:else}
 						{frameCount} frame{frameCount === 1 ? '' : 's'} via BIMS{#if measuredFps}
 							· {measuredFps} fps{/if}

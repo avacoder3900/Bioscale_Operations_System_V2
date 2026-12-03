@@ -28594,3 +28594,51 @@ Retrieve this exact code: git checkout master at commit 45f9bda3
 What this deployment is for: Build SPUs names each build by the next UDI (one after the
   highest existing SPU) and creates its SPU Inventory record on start; Start New Build and
   Assign UDI on the board; bold photo captions; /assembly retired → Build SPUs.
+
+================================================================================
+2026-12-03 — feat/arm-video-h264 — arm camera live view as H.264 video (480p / 720p / 1080p)
+================================================================================
+Alejandro: the arm camera reached ~2 fps at Full Res and ~5 fps at Fit in BIMS. Measured from the
+workstation over the Pi's Funnel route: the Pi captures ~30 fps (324 frames in ~11 s, GET /cameras),
+so the camera is fine. The live view pulled one JPEG at a time: Fit (960 px, ~60 KB) was held back by
+the round trip (1.9 fps; 6.2 with 3 requests in flight, 10.5 with 6), Full Res (~205 KB) by the link
+(~4.5 Mbit/s; 1.6 fps, never above 2.7). 1080p JPEG at 30 fps would need ~48 Mbit/s.
+
+Built: H.264 video, encoded on the Pi only while a viewer is connected (no hardware encoder on the
+Pi 5, so x264 ultrafast/zerolatency, 2 threads, Constrained Baseline, keyframe every 2 s, bitrate
+ceiling 0.9 / 1.8 / 3.5 Mbit/s at 30 fps for 480p / 720p / 1080p). Image processing keeps its 1080p
+raw frames; the encoder reads the same frames, no JPEG round trip.
+- services/robot-arm/src/server/video.py (NEW): GET /cameras/{name}/video.h264?res=&fps= (Annex-B
+  stream, CORS *, one ffmpeg per viewer, killed on disconnect, max 3), GET /cameras/video/status.
+  Heat guards: no new stream at >= 82 C, an open stream ends at >= 84 C (env VIDEO_REFUSE_C /
+  VIDEO_STOP_C).
+- services/robot-arm/src/server/cameras.py: _Frame keeps the raw YUYV after bgr(); raw_frame().
+- services/robot-arm/scripts/install_video_router.py: md5-guarded install; mounts the router with
+  the same Depends as the Pi's snapshot.jpg route (refuses if it cannot find one); reports ffmpeg.
+- src/lib/robot-arm/h264-stream.ts (+ test): Annex-B splitter, codec string from the SPS, WebCodecs
+  player drawing onto a canvas.
+- RobotArmCameraPanel.svelte: Resolution menu is now 480p / 720p / 1080p (was Fit / Full Res),
+  default 720p; direct fps menu 5/10/15/30, default 15. Direct mode plays video; JPEG frames show
+  until the first video frame and come back if video fails 3 times in a row (Pi without video.py,
+  no ffmpeg, too hot, browser without WebCodecs). Health strip: "H.264 720p direct from the Pi ...
+  fps of max N · x.x Mbit/s", or the video error.
+
+Tested on the workstation with a fake 1080p camera + real ffmpeg 9 (x264): all three sizes stream,
+~90 frames per 6 s at the 15 fps cap, ffmpeg decodes them, encoders gone after disconnect; headless
+Chrome played 480p / 720p / 1080p cross-origin at ~28 fps (30 cap) and drew the picture.
+
+Bitrate menu (Alejandro, same day): Auto Bitrate / 0.5 / 1 / 2 / 3 / 4 / 6 / 8 Mbit/s next to
+Resolution. Auto = CRF 25 under the ceiling; a number = x264 target bitrate (?kbps=200..8000).
+
+INSTALLED on arm-pi 2026-12-03 (Alejandro approved; no session active): ffmpeg 7.1.4 with libx264
+was already there; Pi cameras.py md5 was the expected 2feb7b36...; installer guarded the route with
+require_view_access (no key -> 401). Backups *.bak-pre-video (app.py, cameras.py). Restarted
+robot-arm. Measured on the Pi, real frames, 10 s windows (CPU = service + ffmpeg, % of one core;
+the service alone was 23 % before):
+  480p 15 fps: 15.0 fps, 0.45 Mbit/s, 17 %, 68 C     720p 15: 15.0 fps, 0.90 Mbit/s, 28 %, 71 C
+  720p 30 fps: 29.7 fps, 1.7 Mbit/s, 51 %, 72 C      1080p 15: 15.0 fps, 1.8 Mbit/s, 45 %, 72 C
+  1080p 30 fps: 29.7 fps, 3.5 Mbit/s, 72 %, 71 C
+Auto sits at its ceiling on the real scene. Delivered to the workstation over the ts.net route
+(frames counted by decoding): 720p30 29.2 fps, 1080p15 14.8 fps, 1080p30 29.3 fps (was 1.6-2.7 fps
+as Full Res JPEG). Not yet measured: temperature over a long (>10 min) stream.
+npm run check: 16 errors, all in files this branch does not touch.
