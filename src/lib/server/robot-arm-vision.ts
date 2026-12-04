@@ -25,6 +25,7 @@ import { RobotArmTag, RobotArmTagCalibration } from '$lib/server/db/models';
 import { robotArm, type AprilTagDetectResponse } from './robot-arm-client';
 import { logArmChange } from './robot-arm-change-log';
 import { claimArmMotion, releaseArmMotion } from './robot-arm-motion';
+import { getHome, positionsToSteps } from './robot-arm-home';
 import {
 	assessTags,
 	describeVision,
@@ -477,9 +478,12 @@ function calibrationSummary(doc: any, o: { withThumb: boolean }): CalibrationSum
 export async function homeStepsByCamera(): Promise<Record<string, (number | null)[]>> {
 	await connectDB();
 	const docs = (await RobotArmTagCalibration.find({ status: 'active' }).select('cameraName jointSteps servos').lean()) as any[];
+	// One shared Home (Calibrate → Home, 2026-12-04): every camera draws the same marker.
+	const shared = await savedHomeSteps();
 	const out: Record<string, (number | null)[]> = {};
+	if (shared && !docs.length) out.Home = [...[1, 2, 3, 4, 5].map((sid): number | null => shared[String(sid)]), null];
 	for (const d of docs) {
-		const steps = jointStepsOf(d);
+		const steps = shared ?? jointStepsOf(d);
 		if (!steps) continue;
 		const gripper = (d.servos ?? []).find((s: any) => Number(s.sid) === GRIPPER_SERVO_ID);
 		out[d.cameraName] = [1, 2, 3, 4, 5].map((sid) => (Number.isFinite(steps[String(sid)]) ? steps[String(sid)] : null)).concat([gripper && Number.isFinite(Number(gripper.steps)) ? Number(gripper.steps) : null]);
@@ -602,8 +606,9 @@ function cleanTolerances(t?: { positionMm?: number | null; angleDeg?: number | n
  *
  * Every registered tag found is stored with its pose (unregistered tags are
  * ignored; register them first). At least one arm tag must be in view. The
- * encoder steps become the Return-to-home target, and the servo loads the
- * baseline that later checks compare against.
+ * encoder steps are kept with the picture (the camera check only runs while
+ * they match Home, which is set on Calibrate → Home), and the servo loads
+ * the baseline that later checks compare against.
  */
 export async function saveCalibration(
 	user: User,
@@ -677,6 +682,12 @@ export async function saveCalibration(
 
 	const jointSteps: JointSteps = {};
 	for (const sid of HOME_SERVO_IDS) jointSteps[String(sid)] = servos.steps[String(sid)];
+	// Home lives on Calibrate → Home now; a calibration only feeds the camera check, which needs it taken AT Home.
+	const shared = await savedHomeSteps();
+	const awayFromHome = shared ? residuals(jointSteps, shared).off : [];
+	if (awayFromHome.length) {
+		warnings.push(`The arm is not at Home (servo ${awayFromHome.join(', ')}). The camera check will not run until you calibrate with the arm at Home.`);
+	}
 	const pose = await readCartesianPose();
 
 	let referenceImageKey: string | null = null;
@@ -816,6 +827,27 @@ async function loadActive(cameraName?: string | null): Promise<any> {
 	return doc;
 }
 
+/**
+ * The shared Home (Calibrate → Home) and whether this calibration was taken
+ * at it. The tags were photographed where the arm stood at calibration, so
+ * once Home is edited the camera check compares against the wrong picture:
+ * it is skipped until the camera is recalibrated at the new Home.
+ */
+/** Home as saved on Calibrate → Home; null until the first Save. */
+async function savedHomeSteps(): Promise<JointSteps | null> {
+	const home = await getHome();
+	return home.source === 'saved' && home.positions ? positionsToSteps(home.positions) : null;
+}
+
+async function homeFor(doc: any): Promise<{ target: JointSteps | null; cameraCurrent: boolean }> {
+	const cal = jointStepsOf(doc);
+	// Until Home is first saved, each camera keeps the home it was calibrated at (the behaviour before the Home tab).
+	const target = (await savedHomeSteps()) ?? cal;
+	return { target, cameraCurrent: !!target && !!cal && residuals(cal, target).off.length === 0 };
+}
+
+export const CAMERA_STALE_WARNING = 'Camera check skipped: Home has changed since this camera was calibrated. Recalibrate at Home to bring it back.';
+
 /** Detect every tag in a fresh frame and compare with the calibration. */
 async function visionCheck(doc: any): Promise<{ vision: VisionAssessment | null; snapshotDataUrl: string | null; warnings: string[] }> {
 	const summary = calibrationSummary(doc, { withThumb: false });
@@ -841,7 +873,7 @@ async function visionCheck(doc: any): Promise<{ vision: VisionAssessment | null;
  * encoders at home with the arm tags elsewhere means the servo turned but the
  * arm did not follow (a broken or slipped printed part).
  */
-function homeMessage(home: HomeAssessment, vision: VisionAssessment | null, r: Residuals | null, ctx: { hasTarget: boolean }): string {
+function homeMessage(home: HomeAssessment, vision: VisionAssessment | null, r: Residuals | null, ctx: { hasTarget: boolean; cameraStale?: boolean }): string {
 	const v = vision ? describeVision(vision) : null;
 	const offStrained = r ? home.strained.filter((s) => r.off.includes(s.sid)) : [];
 	const blocked = offStrained.length ? ` ${strainText(offStrained)} — something is blocking it (a rigid object in the way, or the joint cannot fully extend). Clear it before moving the arm again.` : '';
@@ -858,8 +890,9 @@ function homeMessage(home: HomeAssessment, vision: VisionAssessment | null, r: R
 		case 'position_off_and_markers_off':
 			return `Not at home: encoders ${r?.max} steps off and ${v ? v.charAt(0).toLowerCase() + v.slice(1) : 'the tags disagree.'}${blocked}${note}`;
 		case 'unverified': {
+			if (ctx.cameraStale && home.landed) return `Encoders within ${r?.max} steps of Home.${note}`;
 			const missing: string[] = [];
-			if (home.landed === null) missing.push(ctx.hasTarget ? 'the servos could not be read' : 'this calibration has no encoder home (recalibrate)');
+			if (home.landed === null) missing.push(ctx.hasTarget ? 'the servos could not be read' : 'there is no Home yet (save one on Calibrate → Home)');
 			if (home.markersOk === null) missing.push(vision ? 'no arm tag was tracked' : 'the camera check did not run');
 			const ok = [home.landed ? `encoders within ${r?.max} steps` : null, home.markersOk ? 'arm tags agree' : null].filter(Boolean).join(', ');
 			return `Not confirmed as home — ${missing.join(' and ')}. Home needs both the servos and the camera.${ok ? ` (Checked: ${ok}.)` : ''}${note}`;
@@ -917,11 +950,11 @@ async function recordCheck(doc: any, user: User, kind: 'check' | 'return' | 'age
  */
 export async function checkHome(user: User, o: { cameraName?: string | null; kind?: 'check' | 'agent' } = {}): Promise<HomeCheckResult> {
 	const doc = await loadActive(o.cameraName);
-	const target = jointStepsOf(doc);
+	const { target, cameraCurrent } = await homeFor(doc);
 	const warnings: string[] = [];
 	let r: Residuals | null = null;
 	let strained: StrainedJoint[] = [];
-	if (!target) warnings.push('This calibration has no encoder home — recalibrate with the arm parked at home.');
+	if (!target) warnings.push('There is no Home yet. Save one on Calibrate → Home.');
 	try {
 		const now = await readServos();
 		if (target) r = residuals(now.steps, target);
@@ -929,12 +962,12 @@ export async function checkHome(user: User, o: { cameraName?: string | null; kin
 	} catch (e) {
 		warnings.push(`Servos not read: ${e instanceof Error ? e.message : String(e)}`);
 	}
-	const cam = await visionCheck(doc);
+	const cam = cameraCurrent ? await visionCheck(doc) : { vision: null, snapshotDataUrl: null, warnings: target ? [CAMERA_STALE_WARNING] : [] };
 	warnings.push(...cam.warnings);
 	const home = assessHome(r, cam.vision, strained);
 	const result = { calibrationId: String(doc._id), cameraName: doc.cameraName, home, vision: cam.vision, residuals: r?.perJoint ?? null, warnings, moved: [] };
 	await recordCheck(doc, user, o.kind ?? 'check', result, {});
-	return { ...result, message: homeMessage(home, cam.vision, r, { hasTarget: !!target }), snapshotDataUrl: cam.snapshotDataUrl };
+	return { ...result, message: homeMessage(home, cam.vision, r, { hasTarget: !!target, cameraStale: !!target && !cameraCurrent }), snapshotDataUrl: cam.snapshotDataUrl };
 }
 
 /**
@@ -987,8 +1020,8 @@ async function returnToHomeAttempt(
 	const t0 = Date.now();
 	const attempt = Number.isInteger(o.attempt) && o.attempt! > 0 ? o.attempt! : 1;
 	const doc = await loadActive(o.cameraName);
-	const target = jointStepsOf(doc);
-	if (!target) throw new Error('this calibration has no encoder home (the arm could not be read when it was taken) — recalibrate with the arm parked at home');
+	const { target, cameraCurrent } = await homeFor(doc);
+	if (!target) throw new Error('there is no Home yet. Save one on Calibrate → Home');
 	const homing = homingOf(doc);
 	await requireArmFree();
 	const before = await readServos();
@@ -1131,13 +1164,13 @@ async function returnToHomeAttempt(
 	// The camera check is only worth its seconds once the encoders say home.
 	let cam: { vision: VisionAssessment | null; snapshotDataUrl: string | null; warnings: string[] } = { vision: null, snapshotDataUrl: null, warnings: [] };
 	if (!r.off.length && !stopped) {
-		cam = await visionCheck(doc);
+		cam = cameraCurrent ? await visionCheck(doc) : { vision: null, snapshotDataUrl: null, warnings: [CAMERA_STALE_WARNING] };
 		warnings.push(...cam.warnings);
 	}
 	const home = assessHome(r, cam.vision, strainedJoints(lastReadings, servosOf(doc)));
 	const result = { ...base, home, vision: cam.vision, residuals: r.perJoint, warnings, moved, jogs, frozen: null, clawClosed, stopped, elapsedMs: Date.now() - t0 };
 	await recordCheck(doc, user, 'return', result, { before: before.steps, after: current, jogs, attempt, clawClosed, stopped, tolerance: HOME_STEP_TOLERANCE });
-	const msg = homeMessage(home, cam.vision, r, { hasTarget: true });
+	const msg = homeMessage(home, cam.vision, r, { hasTarget: true, cameraStale: !cameraCurrent });
 	return {
 		...result,
 		message: moved.length ? msg : `Arm was already within ${HOME_STEP_TOLERANCE} steps of home — nothing moved. ${msg}`,
