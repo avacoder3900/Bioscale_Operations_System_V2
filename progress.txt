@@ -28993,3 +28993,26 @@ Operator is using the arm, so nothing here is installed on arm-pi yet (needs a r
    0.5 (Alejandro 2026-12-04). JPEG fallback untouched (operator is removing it separately).
 npm run check: 16 errors (baseline), none in RobotArmCameraPanel.svelte.
 To install on arm-pi when the arm is free: video.py (md5 guard d5949608), backup video.py.bak-pre-hold, restart.
+Deployment: production — https://vercel.com/alejandro-valdezs-projects/bioscale-operations-system-mongodb/2X8pzvtNtBDHNgYojepNeWvkHhYA
+Source: branch feat/arm-video-hold @ commit 0634f6e3 (merge 9be7319f, PR #147)
+Retrieve this exact code: git checkout master at commit 9be7319f
+What this deployment is for: arm camera FPS 20/30, Bitrate Auto/0.2/0.35/0.5/1/6, defaults 480p 30 fps 0.5 Mbit/s
+Pi install of PR #147's video.py: arm-pi 2026-12-04 17:29 UTC (operator: "restart right now"), backup video.py.bak-pre-hold,
+md5 d5949608 -> 9188818d. Live: 480p stream OK; POST hold -> new stream refused "Paused For A Heat Test"; DELETE released.
+
+================================================================================
+2026-12-04 — perf/arm-video-720p-shrink — arm video: 720p shrunk straight to 1280x720 before ffmpeg
+================================================================================
+Asked: do the pre-shrink for 720p too. 1080p -> 720p is 1.5x, so no exact box. Measured on arm-pi (CPU time, not wall:
+OpenCV spreads INTER_AREA over 4 cores and its wall time hid a 9.8 ms/frame CPU cost = 29 % of a core):
+INTER_LINEAR on Y0-U-Y1-V macropixels 2.0 ms CPU (6 %). Quality vs an area-averaged reference: real arm frame
+40.9 dB (today's ffmpeg fast_bilinear 35.5); testsrc2 32.1 (30.4); 1-pixel line pattern 14.6 (18.9: fine repeating
+detail can moire). Direct 854x480 for 480p was also tried and rejected (INTER_AREA 11 % CPU > what it saves).
+video.py: _shrink = (macropixel w, h, interpolation): 2x INTER_AREA when out_h <= h/2, else INTER_LINEAR straight
+to the output size for any smaller output; ffmpeg then only converts to yuv420p.
+Standalone on arm-pi: 480p 854x480, 720p 1280x720, 1080p 1920x1080, all frames decoded.
+Installed on arm-pi (backup video.py.bak-pre-720shrink, md5 9188818d -> 1ece80ea). A/B on the live camera, two
+restarts with VIDEO_PRESHRINK=0 in ~/robot-arm/.env then restored, 30 s per run, 30 fps 0.5 Mbit/s, % of one core
+service + ffmpeg: 480p 64-65 -> 48-52; 720p 82-84 -> 68-69. (Service share ~30 % in both arms: operator was using
+the arm.) Live 26 s pulls decode 854x480 / 1280x720 / 1920x1080.
+npm run check: not run (Python-only change, no BIMS code touched).
