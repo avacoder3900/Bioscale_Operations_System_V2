@@ -149,8 +149,18 @@
 				})
 			: []
 	);
+	// Home as Return Home aims at it: the Home tab's saved value, else this calibration's own.
+	const savedHome = $derived((data.savedHome ?? null) as number[] | null);
 	const joints = $derived(
-		calibration?.jointSteps ? Object.entries(calibration.jointSteps).sort(([a], [b]) => Number(a) - Number(b)) : []
+		savedHome
+			? savedHome.map((v, i) => [String(i + 1), v] as [string, number])
+			: calibration?.jointSteps
+				? Object.entries(calibration.jointSteps).sort(([a], [b]) => Number(a) - Number(b))
+				: []
+	);
+	/** This calibration was taken away from the saved Home: the camera check is skipped until it is redone at Home. */
+	const calibrationStale = $derived(
+		!!savedHome && !!calibration?.jointSteps && savedHome.some((v, i) => !(Math.abs(Number(calibration!.jointSteps![String(i + 1)]) - v) <= HOME_STEP_TOLERANCE))
 	);
 	/** Load each servo held at home (null when only /pose could be read). */
 	const homeLoad = (sid: string) => calibration?.servos?.find((s) => String(s.sid) === sid)?.load ?? null;
@@ -200,6 +210,9 @@
 		<div class="flex flex-wrap items-start justify-between gap-3">
 			<div>
 				<h2 class="text-sm font-semibold tracking-wide" style="color: var(--color-tron-text)">HOME CHECK</h2>
+				{#if calibrationStale}
+					<a href="/manufacturing/cart-mfg/robot-arm/calibrate/home" class="mt-1 inline-block rounded-full border border-red-500/50 px-2 py-0.5 text-xs text-red-300">Needs New Calibration At Home</a>
+				{/if}
 				<p class="text-xs" style="color: var(--color-tron-text-secondary)">
 					{#if calibration}
 						Calibrated {when(calibration.capturedAt)}{calibration.capturedBy?.username ? ` by ${calibration.capturedBy.username}` : ''}
@@ -302,10 +315,10 @@
 					<button
 						type="button"
 						onclick={runReturnHome}
-						disabled={blocked || !calibration.jointSteps || !!homeBusy}
+						disabled={blocked || !(calibration.jointSteps || savedHome) || !!homeBusy}
 						class="min-h-[44px] rounded px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40"
 						style="background: rgba(56,189,248,0.15); color: var(--color-tron-cyan); border: 1px solid var(--color-tron-cyan);"
-						title={calibration.jointSteps ? 'Open the mouth, servo 2 home, all joints home, close the claw; keeps going until done (Stop any time; max 90 s)' : 'This calibration has no encoder home'}
+						title={calibration.jointSteps || savedHome ? 'Open the mouth, servo 2 home, all joints home, close the claw; keeps going until done (Stop any time; max 90 s)' : 'This calibration has no encoder home'}
 					>
 						Return To Home
 					</button>

@@ -29079,3 +29079,26 @@ What this deployment is for: arm camera panel H.264 only, No Video message with 
    clip), then wait for baseline again. 84 C stop left on. Tests: 480p 20 fps 0.2 | 480p 30 0.5 | 1080p 30 0.5 |
    1080p 30 6 Mbit/s. --dry checks tunnel + session; --smoke runs one 30 s test. Smoke on arm-pi: 29.6 fps,
    0.48 Mbit/s, clip + tables written, hold released, sampler stopped.
+
+================================================================================
+2026-12-04 — feat/arm-home-pose — One shared Home, edited on Calibrate → Home
+================================================================================
+Home used to be the encoder steps stored on each camera's AprilTag calibration: it changed only by recalibrating,
+and each camera could hold its own. Now there is one shared Home (robot_arm_home, _id 'home', servos 1–5),
+edited on a new Calibrate → Home tab (slider + number box per servo, Read Arm Position, Revert, Save). Nothing on
+the tab moves the arm; Return Home in the arm card drives to the saved value.
+- src/lib/server/db/models/robot-arm-home.ts (new model), robot-arm-home.ts (getHome / saveHome; audit + change
+  log key home.joint_steps, page calibrate.home added to change-labels.ts).
+- robot-arm-vision.ts: checkHome / returnToHome aim at the saved Home (homeFor). Until the first Save each camera
+  keeps its own calibrated home, so nothing changes for the arm until someone saves. The camera check only runs
+  while that camera's calibration was taken within HOME_STEP_TOLERANCE of Home; otherwise it is skipped with
+  "Home has changed since this camera was calibrated" and the encoders alone decide (verdict unverified, which
+  already ends the Return Home loop once landed). saveCalibration warns when the arm is not at the saved Home.
+  homeStepsByCamera (Animate reference marker) uses the saved Home.
+- Home tab also lists each camera: Calibrated At Home / Needs New Calibration At Home.
+npm run check: 16 errors (= master baseline). vitest src/lib/robot-arm: 380 passed. Not pushed, not tried on the arm.
+Follow-up (camera review before merge): Camera Check's J1–J5 row now shows the Home Return Home aims at (saved
+Home, else the calibration's), so the (+n) offsets line up; a "Needs New Calibration At Home" chip shows when the
+calibration was taken away from the saved Home; Return To Home is enabled by a saved Home too. Home limits per
+servo: wrist roll 126–2500 (the Pi cap), others 0–4095. Production has one active calibration (camera
+"external", home 2039/878/3013/890/553). npm run check 16 (= baseline), vitest 380 passed.
