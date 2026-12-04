@@ -28871,3 +28871,13 @@ Deployment: production — https://vercel.com/brevitest/bioscale-operations-syst
 Source: branch master @ commit 8c58e9a7
 Retrieve this exact code: git checkout 8c58e9a7
 What this deployment is for: the Teach card's Last On lines and the GPIO log say Bottom Solenoid / Top Solenoid (Vercel status success 2026-12-04 09:58 local).
+
+================================================================================
+2026-12-04 — master — production deployment: PR #143 (arm H.264 over WebSocket)
+================================================================================
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/CXj75HMjr6YfnyX5F1PR7a7LRfH8
+Source: branch master @ commit 2e60c92f (merge of feat/arm-video-websocket)
+Retrieve this exact code: git checkout master at commit 2e60c92f
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: the arm camera panel plays H.264 over WS /cameras/{name}/video.ws (Pi side
+already installed on arm-pi), falling back to video.h264; removes the tunnel's ~2 s delay.
