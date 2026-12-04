@@ -255,6 +255,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			partName: p.partName ?? '',
 			partId: p.partDefinitionId ?? '',
 			lotNumber: p.lotNumber ?? null,
+			serialNumber: p.serialNumber ?? null,
 			lotId: null,
 			quantityUsed: 1,
 			recordedAt: p.scannedAt ?? s.createdAt,

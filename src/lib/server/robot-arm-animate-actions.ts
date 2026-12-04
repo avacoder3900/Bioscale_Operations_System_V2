@@ -165,7 +165,7 @@ export const sharedAnimateActions = {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const d = await request.formData();
 		const solenoid = field(d, 'solenoid');
-		if (!isFireTarget(solenoid)) return fail(400, { error: 'Pick solenoid A, B or the conveyor belt.' });
+		if (!isFireTarget(solenoid)) return fail(400, { error: 'Pick the bottom solenoid, the top solenoid or the conveyor belt.' });
 		const pulseMs = Number(field(d, 'pulseMs'));
 		try {
 			const r = await testFire(who(locals), solenoid, pulseMs);

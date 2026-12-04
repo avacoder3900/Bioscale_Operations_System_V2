@@ -20,6 +20,8 @@ export const ARM_PAGES = [
 	'teach',
 	'calibrate.arm',
 	'calibrate.stage',
+	/** Calibrate → Home: the one shared Home (2026-12-04). */
+	'calibrate.home',
 	'maintenance.control',
 	'maintenance.cleanup',
 	'maintenance.jog',

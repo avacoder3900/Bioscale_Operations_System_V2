@@ -675,7 +675,7 @@
 											<button class="block w-full overflow-hidden rounded border border-[var(--color-tron-border)] bg-black/30" onclick={() => (lightbox = { url: im.url, caption: im.caption || im.alt || `Step ${step.stepNumber} · image ${i + 1}` })}>
 												<img src={im.url} alt={im.alt || `Step ${step.stepNumber} image ${i + 1}`} loading="lazy" class="h-36 w-full object-contain transition group-hover:scale-[1.02]" />
 											</button>
-											{#if im.caption}<figcaption class="mt-0.5 text-[10px] text-[var(--color-tron-text-secondary)]">{im.caption}</figcaption>{/if}
+											{#if im.caption}<figcaption class="mt-1 text-sm font-bold text-[var(--color-tron-text)]">{im.caption}</figcaption>{/if}
 											{#if editMode}
 												<div class="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
 													<form method="POST" action="?/updateImage" use:enhance={afterSubmit()} class="flex flex-1 gap-1">

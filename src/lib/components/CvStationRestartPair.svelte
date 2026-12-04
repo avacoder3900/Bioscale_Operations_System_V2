@@ -1,22 +1,57 @@
 <script lang="ts">
-	// Fullscreen tablet strip: CV Station 1 as a square Restart button at the
-	// far left, CV Station 2 at the far right. Each button is as tall as the strip
-	// and as wide as it is tall. Labels as dictated (2026-11-10).
+	// Fullscreen tablet strip: the two wide Restart rectangles sit together in the
+	// middle of the band, away from the Capture bars at the screen edges, with
+	// their station names on the outside. Each must be held for HOLD_MS: a red
+	// fill rises from the bottom while held (wide enough to see past a finger)
+	// and drains if let go early, and the restart is sent only when the fill reaches the top. Letting go early shakes
+	// the button so a tap shows it wants a hold (2026-12-04).
 	import { restartStationAgent } from './cv-station-restart';
 
 	type Station = { _id: string; name: string; hostname: string };
 	let { stations }: { stations: Station[] } = $props();
 
+	const HOLD_MS = 3000;
+
 	const left = $derived(stations.find((s) => s.name === 'CV Station 1') ?? null);
 	const right = $derived(stations.find((s) => s.name === 'CV Station 2') ?? null);
 
 	let busy = $state<Record<string, boolean>>({});
+	let holding = $state<Record<string, boolean>>({});
+	let shaking = $state<Record<string, boolean>>({});
 	let result = $state<Record<string, { ok: boolean; text: string }>>({});
+	const timers: Record<string, ReturnType<typeof setTimeout>> = {};
+	const shakeTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+
+	function startHold(s: Station) {
+		if (busy[s._id] || holding[s._id]) return;
+		holding[s._id] = true;
+		delete result[s._id];
+		timers[s._id] = setTimeout(() => {
+			holding[s._id] = false;
+			restart(s);
+		}, HOLD_MS);
+	}
+
+	function cancelHold(s: Station) {
+		clearTimeout(timers[s._id]);
+		holding[s._id] = false;
+	}
+
+	// Released before the fill reached the top: cancel and shake.
+	function releaseEarly(s: Station) {
+		if (!holding[s._id]) return;
+		cancelHold(s);
+		clearTimeout(shakeTimers[s._id]);
+		shaking[s._id] = false;
+		requestAnimationFrame(() => {
+			shaking[s._id] = true;
+			shakeTimers[s._id] = setTimeout(() => (shaking[s._id] = false), 400);
+		});
+	}
 
 	async function restart(s: Station) {
 		if (busy[s._id]) return;
 		busy[s._id] = true;
-		delete result[s._id];
 		try {
 			await restartStationAgent(s._id, s.hostname);
 			result[s._id] = { ok: true, text: 'Restart Sent' };
@@ -29,16 +64,34 @@
 			busy[s._id] = false;
 		}
 	}
+
+	$effect(() => () => {
+		Object.values(timers).forEach(clearTimeout);
+		Object.values(shakeTimers).forEach(clearTimeout);
+	});
 </script>
 
-{#snippet square(s: Station)}
+{#snippet restartButton(s: Station)}
 	<button
 		type="button"
-		onclick={() => restart(s)}
+		aria-label="Hold To Restart {s.name}"
+		onpointerdown={() => startHold(s)}
+		onpointerup={() => releaseEarly(s)}
+		onpointerleave={() => cancelHold(s)}
+		onpointercancel={() => cancelHold(s)}
+		oncontextmenu={(e) => e.preventDefault()}
 		disabled={busy[s._id]}
-		class="aspect-square h-full shrink-0 rounded-lg border-4 border-[var(--color-tron-red,#ff3366)] text-2xl font-bold text-[var(--color-tron-red,#ff3366)] active:bg-[rgba(255,51,102,0.2)] disabled:opacity-50"
+		class="relative h-full w-64 shrink-0 whitespace-nowrap touch-none select-none overflow-hidden rounded-lg border-4 border-[var(--color-tron-red,#ff3366)] font-bold text-[var(--color-tron-red,#ff3366)] disabled:opacity-50 {shaking[s._id] ? 'hold-shake' : ''}"
 	>
-		{busy[s._id] ? 'Restarting' : 'Restart'}
+		<!-- The hold meter: rises over HOLD_MS while held, drains fast on release. -->
+		<span
+			aria-hidden="true"
+			class="absolute inset-x-0 bottom-0 bg-[var(--color-tron-red,#ff3366)]"
+			style="height:{holding[s._id] || busy[s._id] ? '100%' : '0%'};transition:height {holding[s._id] ? HOLD_MS : 200}ms linear"
+		></span>
+		<span class="relative text-2xl {holding[s._id] || busy[s._id] ? 'text-white' : ''}">
+			{busy[s._id] ? 'Restarting' : 'Hold To Restart'}
+		</span>
 	</button>
 {/snippet}
 
@@ -58,17 +111,30 @@
 	</div>
 {/snippet}
 
-<div class="flex h-full min-h-0 items-stretch justify-between gap-4 py-2">
-	<div class="flex h-full min-w-0 items-stretch gap-4">
-		{#if left}
-			{@render square(left)}
-			{@render label(left, 'CV Station 1', false)}
-		{/if}
-	</div>
-	<div class="flex h-full min-w-0 items-stretch gap-4">
-		{#if right}
-			{@render label(right, 'CV Station 2', true)}
-			{@render square(right)}
-		{/if}
-	</div>
+<div class="flex h-full min-h-0 items-stretch justify-center gap-10 py-2">
+	{#if left}
+		<div class="flex h-full min-w-0 items-stretch gap-4">
+			{@render label(left, 'CV Station 1', true)}
+			{@render restartButton(left)}
+		</div>
+	{/if}
+	{#if right}
+		<div class="flex h-full min-w-0 items-stretch gap-4">
+			{@render restartButton(right)}
+			{@render label(right, 'CV Station 2', false)}
+		</div>
+	{/if}
 </div>
+
+<style>
+	.hold-shake {
+		animation: hold-shake 400ms ease-in-out;
+	}
+	@keyframes hold-shake {
+		0%, 100% { transform: translateX(0); }
+		20% { transform: translateX(-8px); }
+		40% { transform: translateX(8px); }
+		60% { transform: translateX(-5px); }
+		80% { transform: translateX(5px); }
+	}
+</style>

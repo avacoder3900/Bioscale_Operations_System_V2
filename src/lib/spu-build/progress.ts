@@ -25,6 +25,8 @@ export type WiStep = {
 	instructionsText?: string | null;
 	materials?: WiMaterial[];
 	requiresEsd?: boolean;
+	// Serial numbers the operator must record in the DHR at this step ("Stepper Motor").
+	dhrFields?: string[] | null;
 	// Yes/No question answered on Build SPUs; No = do procedure noSectionId first.
 	branch?: { question: string; noSectionId: string } | null;
 };
@@ -46,6 +48,7 @@ export type BuildLike = {
 	completedSteps?: { stepId: string }[];
 	scans?: BuildScanLike[];
 	answers?: { stepId: string; answer: string }[];
+	serials?: { stepId: string; field: string; serial: string }[];
 };
 
 export type PartRef = { partDefinitionId?: string | null; partNumber?: string | null };
@@ -71,6 +74,11 @@ export function normalizeBucketCode(code: string | null | undefined): string | n
 export function bucketLabel(b: { bucketNumber?: number | null; bucketCode?: string | null; number?: number | null }): string {
 	const n = b.bucketNumber ?? b.number;
 	return n != null ? `Bucket ${n}` : `Bucket ${b.bucketCode ?? '?'}`;
+}
+
+/** The build's name: its SPU UDI ("BT-M01-0000-0260"); builds from before UDIs were allocated fall back to "SPU 7". */
+export function buildLabel(b: { udi?: string | null; buildNumber?: number | null }): string {
+	return b.udi?.trim() || `SPU ${b.buildNumber ?? '?'}`;
 }
 
 export function sectionLabel(section: { type: string; number: number; title?: string | null }): string {
@@ -158,6 +166,17 @@ export function answerFor(build: BuildLike, stepId: string): 'yes' | 'no' | null
 }
 
 /** Procedure sections this build needs: the ones a step's question was answered No to. */
+/** The serial number recorded for a step's DHR field, or null. */
+export function serialFor(build: BuildLike, stepId: string, field: string): string | null {
+	const r = (build.serials ?? []).find((x) => x.stepId === stepId && x.field === field);
+	return r ? r.serial : null;
+}
+
+/** DHR fields on the step that still have no serial number. */
+export function serialsLeft(step: WiStep, build: BuildLike): string[] {
+	return (step.dhrFields ?? []).filter((f) => f.trim() && !serialFor(build, step._id, f));
+}
+
 export function neededProcedureIds(wi: WiLike, build: BuildLike): Set<string> {
 	const ids = new Set<string>();
 	for (const s of wi.sections) for (const st of s.steps) if (st.branch && answerFor(build, st._id) === 'no') ids.add(st.branch.noSectionId);
@@ -231,6 +250,7 @@ export function currentStep(section: WiSection, build: BuildLike, wi?: WiLike): 
 
 export type StepNeed =
 	| { kind: 'parts'; parts: WiMaterial[] } // parts still to scan
+	| { kind: 'serial'; fields: string[] } // DHR serial numbers still to type
 	| { kind: 'answer'; question: string } // its Yes/No question isn't answered
 	| { kind: 'procedure'; sectionId: string } // answered No: that procedure isn't confirmed yet
 	| null;
@@ -243,6 +263,8 @@ export type StepNeed =
 export function stepNeed(step: WiStep, build: BuildLike, wi?: WiLike): StepNeed {
 	const left = partsLeft(step, build);
 	if (left.length) return { kind: 'parts', parts: left };
+	const serials = serialsLeft(step, build);
+	if (serials.length) return { kind: 'serial', fields: serials };
 	if (!step.branch) return null;
 	const answer = answerFor(build, step._id);
 	if (!answer) return { kind: 'answer', question: step.branch.question };

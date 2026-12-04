@@ -1,4 +1,5 @@
-import { SpuBuild, SpuBucket, ReceivingLot, PartDefinition, AuditLog, InventoryTransaction, DeviceAssemblyMaterialPull, CartridgeRecord } from '$lib/server/db/models/index.js';
+import { SpuBuild, SpuBucket, Spu, ReceivingLot, PartDefinition, AuditLog, InventoryTransaction, DeviceAssemblyMaterialPull, CartridgeRecord } from '$lib/server/db/models/index.js';
+import { generateNextSpuUdi, peekNextSpuUdi } from './udi-generator';
 import { generateId } from '$lib/server/db/utils.js';
 import { getDeviceAssemblyWI, findSection, findStep, type Actor } from './device-assembly-wi';
 import { pullMaterialsForStep } from './device-assembly-wi-pulls';
@@ -7,6 +8,7 @@ import {
 	answerFor,
 	currentStep,
 	bucketLabel,
+	buildLabel,
 	buildProgress,
 	deducts,
 	doneStepIds,
@@ -17,6 +19,8 @@ import {
 	scanKey,
 	scannedKeys,
 	sectionConfirmed,
+	serialFor,
+	serialsLeft,
 	sectionsUsingPart,
 	SLOT_HOLDING_STATUSES,
 	stepNeed,
@@ -72,8 +76,8 @@ async function requireWi(): Promise<any> {
 async function loadOpenBuild(buildId: string): Promise<any> {
 	const build = await SpuBuild.findById(buildId).lean() as any;
 	if (!build) throw new BuildError('That build no longer exists. Reload the page.');
-	if (build.status === 'cancelled') throw new BuildError(`SPU ${build.buildNumber} was cancelled. Nothing recorded.`);
-	if (build.status !== 'in_progress') throw new BuildError(`SPU ${build.buildNumber} is already complete. Nothing recorded.`);
+	if (build.status === 'cancelled') throw new BuildError(`${buildLabel(build)} was cancelled. Nothing recorded.`);
+	if (build.status !== 'in_progress') throw new BuildError(`${buildLabel(build)} is already complete. Nothing recorded.`);
 	return build;
 }
 
@@ -103,9 +107,9 @@ async function nextBucketNumber(): Promise<number> {
 }
 
 /** Builds on the board: every one in progress, plus those finished or cancelled in the last 24 h. And the bucket list. */
-export async function loadBoard(): Promise<{ builds: any[]; nextBuildNumber: number; buckets: any[]; nextBucketNumber: number }> {
+export async function loadBoard(): Promise<{ builds: any[]; nextBuildNumber: number; nextUdi: string; buckets: any[]; nextBucketNumber: number }> {
 	const since = new Date(Date.now() - BOARD_COMPLETED_WINDOW_MS);
-	const [builds, last, buckets, nextBucket] = await Promise.all([
+	const [builds, last, buckets, nextBucket, nextUdi] = await Promise.all([
 		SpuBuild.find({
 			$or: [
 				{ status: 'in_progress' },
@@ -117,11 +121,13 @@ export async function loadBoard(): Promise<{ builds: any[]; nextBuildNumber: num
 			.lean(),
 		SpuBuild.findOne({}).sort({ buildNumber: -1 }).select('buildNumber').lean() as any,
 		SpuBucket.find({ active: true }).sort({ number: 1 }).select('number qrCode addedAt').lean(),
-		nextBucketNumber()
+		nextBucketNumber(),
+		peekNextSpuUdi().catch(() => '')
 	]);
 	return {
 		builds: JSON.parse(JSON.stringify(builds)),
 		nextBuildNumber: (last?.buildNumber ?? 0) + 1,
+		nextUdi,
 		buckets: JSON.parse(JSON.stringify(buckets)),
 		nextBucketNumber: nextBucket
 	};
@@ -194,8 +200,12 @@ export async function startBuild(input: { bucketId?: string | null; bucketCode?:
 	const label = `Bucket ${bucket.number}`;
 	const wi = await requireWi();
 
-	const holder = await SpuBuild.findOne({ bucketCode, status: 'in_progress' }).select('buildNumber').lean() as any;
-	if (holder) throw new BuildError(`${label} already holds SPU ${holder.buildNumber}. Finish that build or use another bucket.`);
+	const holder = await SpuBuild.findOne({ bucketCode, status: 'in_progress' }).select('buildNumber udi').lean() as any;
+	if (holder) throw new BuildError(`${label} already holds ${buildLabel(holder)}. Finish that build or use another bucket.`);
+
+	// The SPU itself: the next UDI in the series and its inventory record, so the
+	// unit shows up on the SPU Inventory page the moment the build starts.
+	const { udi, spuId } = await createSpuForBuild(op, wi, new Date());
 
 	// buildNumber is unique: if two stations start at the same moment, the loser retries with the next number.
 	for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -218,17 +228,206 @@ export async function startBuild(input: { bucketId?: string | null; bucketCode?:
 				lastActivityAt: now,
 				lastActivityBy: op.name,
 				completedSteps: [],
-				scans: []
+				scans: [],
+				spuId,
+				udi
 			});
-			await audit('INSERT', { _id: doc._id, buildNumber, bucketCode, bucketNumber: bucket.number }, op, { operation: 'spu_build_start', wiVersion: wi.currentVersion });
-			return { kind: 'ok', message: `SPU ${buildNumber} started in ${label} by ${op.name}.`, buildId: String(doc._id) };
+			await Spu.updateOne({ _id: spuId }, { $set: { 'assembly.sessionId': String(doc._id) } });
+			await audit('INSERT', { _id: doc._id, buildNumber, bucketCode, bucketNumber: bucket.number }, op, { operation: 'spu_build_start', wiVersion: wi.currentVersion, udi, spuId });
+			return { kind: 'ok', message: `${udi} started in ${label} by ${op.name}.`, buildId: String(doc._id) };
 		} catch (e: any) {
-			if (e?.code !== 11000) throw e;
-			const clash = await SpuBuild.findOne({ bucketCode, status: 'in_progress' }).select('buildNumber').lean() as any;
-			if (clash) throw new BuildError(`${label} was just started as SPU ${clash.buildNumber} at another station.`);
+			if (e?.code !== 11000) { await abandonSpu(spuId, op, 'build_start_failed'); throw e; }
+			const clash = await SpuBuild.findOne({ bucketCode, status: 'in_progress' }).select('buildNumber udi').lean() as any;
+			if (clash) { await abandonSpu(spuId, op, 'bucket_taken_at_other_station'); throw new BuildError(`${label} was just started as ${buildLabel(clash)} at another station.`); }
 		}
 	}
+	await abandonSpu(spuId, op, 'build_start_failed');
 	throw new BuildError('Could not assign an SPU number. Try again.');
+}
+
+/** Allocate the next UDI and create the SPU inventory record for a build. */
+async function createSpuForBuild(op: BuildOperator, wi: any, startedAt: Date): Promise<{ udi: string; spuId: string }> {
+	const udi = await generateNextSpuUdi(op.user);
+	const spuId = generateId();
+	await Spu.create({
+		_id: spuId,
+		udi,
+		status: 'assembling',
+		assemblyStatus: 'in_progress',
+		statusTransitions: [{
+			_id: generateId(),
+			from: null,
+			to: 'assembling',
+			changedBy: { _id: op.user._id, username: op.user.username },
+			changedAt: startedAt,
+			reason: 'auto_created_build_spu'
+		}],
+		assembly: {
+			workInstructionId: String(wi._id),
+			workInstructionVersion: wi.currentVersion,
+			workInstructionTitle: wi.title,
+			startedAt,
+			operator: { _id: op.user._id, username: op.user.username }
+		},
+		createdBy: op.user._id
+	});
+	return { udi, spuId };
+}
+
+/** Give a build that started before UDIs were allocated its SPU: the next UDI in the series plus the inventory record. */
+export async function assignUdi(input: { buildId: string }, op: BuildOperator): Promise<BuildOutcome> {
+	const build = await SpuBuild.findById(input.buildId).lean() as any;
+	if (!build) throw new BuildError('That build no longer exists. Reload the page.');
+	if (build.udi) return warn(`${bucketLabel(build)} is already ${build.udi}.`);
+	if (build.status === 'cancelled') throw new BuildError(`SPU ${build.buildNumber} was cancelled, so it gets no UDI.`);
+	const wi = await requireWi();
+	const { udi, spuId } = await createSpuForBuild(op, wi, build.startedAt ?? new Date());
+	const r = await SpuBuild.updateOne({ _id: build._id, udi: null }, { $set: { udi, spuId, lastActivityAt: new Date(), lastActivityBy: op.name } });
+	if (!r.modifiedCount) { await abandonSpu(spuId, op, 'udi_assigned_elsewhere'); return warn(`SPU ${build.buildNumber} was just given a UDI at another station. Reload the page.`); }
+	await Spu.updateOne({ _id: spuId }, { $set: { 'assembly.sessionId': String(build._id) } });
+	await syncSerialsToSpu(build, spuId);
+	if (build.status === 'completed') await setSpuStatus({ spuId }, op, 'validating', 'completed', 'build_completed', { 'assembly.completedAt': build.completedAt ?? new Date() });
+	await audit('UPDATE', build, op, { operation: 'spu_build_assign_udi', udi, spuId, wasBuildNumber: build.buildNumber });
+	return { kind: 'ok', message: `SPU ${build.buildNumber} is now ${udi}. It is in SPU Inventory.`, buildId: String(build._id) };
+}
+
+// ── DHR serial numbers ──────────────────────────────────────────────────────
+//
+// Steps whose WI text says "Enter <X> Serial Number in DHR" carry dhrFields.
+// The operator types each serial on the build card; it is stored on the build
+// and mirrored into Spu.parts (marker barcodeData "dhr:<stepId>:<field>") so
+// the SPU's Full Document → Parts Traceability shows it.
+
+const SERIAL_MAX = 64;
+
+function cleanSerial(raw: string | null | undefined): string {
+	const v = (raw ?? '').trim().replace(/\s+/g, ' ');
+	if (!v) throw new BuildError('Type the serial number first.');
+	if (v.length > SERIAL_MAX) throw new BuildError(`Serial numbers are at most ${SERIAL_MAX} characters.`);
+	return v;
+}
+
+function dhrMarker(stepId: string, field: string): string {
+	return `dhr:${stepId}:${field}`;
+}
+
+/** The step material whose name matches the DHR field (so the SPU part row carries a part number). */
+function materialForField(step: WiStep, field: string): WiMaterial | null {
+	const f = field.toLowerCase();
+	return (step.materials ?? []).find((m) => m.kind === 'part' && (m.name.toLowerCase().includes(f) || f.includes(m.name.toLowerCase()))) ?? null;
+}
+
+/** Mirror every recorded serial onto the SPU record's parts list (replace the dhr-marked rows). */
+async function syncSerialsToSpu(build: any, spuId: string | null | undefined) {
+	if (!build || !spuId) return;
+	const serials: any[] = build.serials ?? [];
+	const scans: any[] = (build.scans ?? []).filter((x: any) => x.status === 'recorded');
+	try {
+		const spu = await Spu.findById(spuId).select('parts finalizedAt').lean() as any;
+		if (!spu || spu.finalizedAt) return;
+		const parts: any[] = (spu.parts ?? []).filter((pt: any) => !String(pt.barcodeData ?? '').startsWith('dhr:'));
+		for (const r of serials) {
+			const lot = scans.find((x: any) => x.stepId === r.stepId && (r.partDefinitionId ? x.partDefinitionId === r.partDefinitionId : r.partNumber && x.partNumber === r.partNumber));
+			parts.push({
+				_id: generateId(),
+				partDefinitionId: r.partDefinitionId ?? undefined,
+				partNumber: r.partNumber ?? undefined,
+				partName: r.field,
+				lotNumber: lot?.lotLabel ?? undefined,
+				serialNumber: r.serial,
+				scannedAt: r.recordedAt,
+				scannedBy: { _id: r.operator?.userId, username: r.operator?.username },
+				barcodeData: dhrMarker(r.stepId, r.field)
+			});
+		}
+		await Spu.updateOne({ _id: spuId }, { $set: { parts } });
+	} catch (e) {
+		console.error('[spu-build] syncSerialsToSpu', e);
+	}
+}
+
+export async function recordSerial(input: { buildId: string; sectionNumber: number; stepId: string; field: string; serial: string }, op: BuildOperator): Promise<BuildOutcome> {
+	const serial = cleanSerial(input.serial);
+	const build = await loadOpenBuild(input.buildId);
+	const wi = await requireWi();
+	const section = sectionOrThrow(wi, input.sectionNumber);
+	const step = findStep(section, { stepId: input.stepId }) as WiStep | null;
+	if (!step) throw new BuildError('That step is no longer in this section. Reload the page.');
+	const field = (step.dhrFields ?? []).find((f) => f === input.field);
+	if (!field) throw new BuildError(`Step ${step.stepNumber} has no "${input.field}" serial number to record. Reload the page.`);
+	if (serialFor(build, step._id, field)) return warn(`The ${field} serial number on step ${step.stepNumber} is already recorded. Use Change to replace it.`);
+	const current = currentStep(section, build, wi);
+	if (current && current._id !== step._id) throw new BuildError(`Finish step ${current.stepNumber} first: ${whatStepNeeds(current, build, wi)}.`);
+	const need = stepNeed(step, build, wi);
+	if (need?.kind === 'parts') throw new BuildError(`Scan step ${step.stepNumber}'s parts first (${need.parts.map(partLabel).join(', ')}), then enter the serial number.`);
+
+	const m = materialForField(step, field);
+	const now = new Date();
+	const r = await SpuBuild.updateOne(
+		{ _id: build._id, status: 'in_progress', serials: { $not: { $elemMatch: { stepId: step._id, field } } } },
+		{
+			$push: { serials: { stepId: step._id, sectionNumber: section.number, stepNumber: step.stepNumber, field, serial, partNumber: m?.partNumber ?? null, partDefinitionId: m?.partDefinitionId ?? null, operator: operatorDoc(op), recordedAt: now } },
+			$set: { lastActivityAt: now, lastActivityBy: op.name }
+		}
+	);
+	if (!r.modifiedCount) return warn(`The ${field} serial number on step ${step.stepNumber} was just recorded at another station.`);
+	await audit('UPDATE', build, op, { operation: 'spu_build_serial', step: `${tabLabel(section)} step ${step.stepNumber}`, field, serial, partNumber: m?.partNumber ?? null });
+	const fresh = await SpuBuild.findById(build._id).select('scans answers serials completedSteps spuId udi').lean() as any;
+	await syncSerialsToSpu(fresh, fresh?.spuId);
+	const left = fresh ? serialsLeft(step, fresh) : [];
+	const next = fresh ? currentStep(section, fresh, wi) : null;
+	return { kind: 'ok', message: `${field} serial number ${serial} recorded on ${buildLabel(build)}.${left.length ? ` Still needed: ${left.join(', ')}.` : next && next._id !== step._id ? ` Next: step ${next.stepNumber}.` : ''}` };
+}
+
+export async function changeSerial(input: { buildId: string; stepId: string; field: string; reason: string }, op: BuildOperator): Promise<BuildOutcome> {
+	const reason = cleanReason(input.reason);
+	const build = await SpuBuild.findById(input.buildId).lean() as any;
+	if (!build) throw new BuildError('That build no longer exists. Reload the page.');
+	if (build.status === 'cancelled') throw new BuildError(`${buildLabel(build)} was cancelled. Nothing to change.`);
+	const rec = (build.serials ?? []).find((x: any) => x.stepId === input.stepId && x.field === input.field);
+	if (!rec) return warn(`That serial number isn't recorded on ${buildLabel(build)}. Nothing changed.`);
+	await assertBucketFree(build);
+
+	const wi = await getDeviceAssemblyWI();
+	const home = wi?.sections.find((x: any) => x.steps.some((st: any) => st._id === input.stepId)) ?? null;
+	const sectionStepIds: string[] = home ? home.steps.map((st: any) => st._id) : [input.stepId];
+	const sectionWasDone = (build.completedSteps ?? []).some((c: any) => sectionStepIds.includes(c.stepId));
+	const where = await stepLabel(rec.sectionNumber, rec.stepNumber);
+	const now = new Date();
+	const r = await SpuBuild.updateOne(
+		{ _id: build._id, status: { $ne: 'cancelled' }, serials: { $elemMatch: { stepId: input.stepId, field: input.field } } },
+		{
+			$pull: { serials: { stepId: input.stepId, field: input.field }, completedSteps: { stepId: { $in: sectionStepIds } } },
+			$set: { lastActivityAt: now, lastActivityBy: op.name },
+			$push: { corrections: { _id: generateId(), kind: 'change_serial', stepId: input.stepId, sectionNumber: rec.sectionNumber, stepNumber: rec.stepNumber, summary: `Cleared the ${rec.field} serial number ${rec.serial} on ${where}`, reason, operator: operatorDoc(op), at: now } }
+		}
+	);
+	if (!r.modifiedCount) return warn(`That serial number isn't recorded on ${buildLabel(build)}. Nothing changed.`);
+	const reopened = sectionWasDone ? await reopenIfCompleted(build, op, reason) : false;
+	await audit('UPDATE', build, op, { operation: 'spu_build_change_serial', step: where, field: rec.field, was: rec.serial, reason });
+	const fresh = await SpuBuild.findById(build._id).select('scans serials spuId').lean() as any;
+	await syncSerialsToSpu(fresh, fresh?.spuId);
+	return { kind: 'ok', message: `${rec.field} serial number cleared on ${where}. Enter it again.${sectionWasDone && home ? ` ${tabLabel(home)} needs confirming again.` : ''}${reopened ? ` ${buildLabel(build)} is back in progress.` : ''}` };
+}
+
+/** Move the build's SPU record to a new status, recording the transition (no-op for builds without an SPU). */
+async function setSpuStatus(build: { spuId?: string | null; udi?: string | null }, op: BuildOperator, to: string, assemblyStatus: string | null, reason: string, extra: Record<string, unknown> = {}) {
+	if (!build.spuId) return;
+	const spu = await Spu.findById(build.spuId).select('status').lean() as any;
+	if (!spu || spu.status === to) return;
+	const now = new Date();
+	await Spu.updateOne(
+		{ _id: build.spuId },
+		{
+			$set: { status: to, ...(assemblyStatus ? { assemblyStatus } : {}), ...extra },
+			$push: { statusTransitions: { _id: generateId(), from: spu.status ?? null, to, changedBy: { _id: op.user._id, username: op.user.username }, changedAt: now, reason } }
+		}
+	);
+}
+
+/** A UDI was allocated but the build never got off the ground: retire the SPU so the number is not left dangling as "assembling". */
+async function abandonSpu(spuId: string, op: BuildOperator, reason: string) {
+	try { await setSpuStatus({ spuId }, op, 'retired', null, reason); } catch (e) { console.error('[spu-build] abandonSpu', e); }
 }
 
 // ── scans ──────────────────────────────────────────────────────────────────
@@ -322,7 +521,7 @@ export async function handleScan(
 	if (code) {
 		const holderOf = () => SpuBuild.findOne({ bucketCode: code, status: 'in_progress' }).select('_id buildNumber bucketCode bucketNumber').lean() as any;
 		const holder = await holderOf();
-		if (holder) return { kind: 'ok', action: 'open', buildId: String(holder._id), bucketCode: holder.bucketCode, message: `${bucketLabel(holder)} scanned. Now working on SPU ${holder.buildNumber}.` };
+		if (holder) return { kind: 'ok', action: 'open', buildId: String(holder._id), bucketCode: holder.bucketCode, message: `${bucketLabel(holder)} scanned. Now working on ${buildLabel(holder)}.` };
 		const bucket = await findBucket(code);
 		if (bucket) {
 			try {
@@ -330,7 +529,7 @@ export async function handleScan(
 			} catch (e) {
 				// another station started this bucket in the same instant: open theirs
 				const now = await holderOf();
-				if (e instanceof BuildError && now) return { kind: 'ok', action: 'open', buildId: String(now._id), bucketCode: code, message: `${bucketLabel(now)} scanned. Now working on SPU ${now.buildNumber}.` };
+				if (e instanceof BuildError && now) return { kind: 'ok', action: 'open', buildId: String(now._id), bucketCode: code, message: `${bucketLabel(now)} scanned. Now working on ${buildLabel(now)}.` };
 				throw e;
 			}
 		}
@@ -420,11 +619,11 @@ async function routePart(
 	const label = tabLabel(section);
 	const hit = findStepForPart(section, build, part, wi);
 	const needs = (st: WiStep) => whatStepNeeds(st, build, wi);
-	if (hit.kind === 'section-scanned') return warn(`Every part for ${label} is already scanned on SPU ${build.buildNumber}. Confirm ${label} complete at the end of its steps. Nothing deducted.`);
+	if (hit.kind === 'section-scanned') return warn(`Every part for ${label} is already scanned on ${buildLabel(build)}. Confirm ${label} complete at the end of its steps. Nothing deducted.`);
 	if (hit.kind === 'out-of-order') return warn(`${pn} is for step ${hit.step.stepNumber}. Finish step ${hit.current.stepNumber} first: ${needs(hit.current)}. Nothing deducted.`);
 	if (hit.kind === 'already-scanned') {
 		const current = currentStep(section, build, wi);
-		return warn(`${pn} is already scanned on SPU ${build.buildNumber}.${current ? ` Step ${current.stepNumber}: ${needs(current)}.` : ''} Nothing deducted.`);
+		return warn(`${pn} is already scanned on ${buildLabel(build)}.${current ? ` Step ${current.stepNumber}: ${needs(current)}.` : ''} Nothing deducted.`);
 	}
 	if (hit.kind === 'not-in-section') {
 		const elsewhere = sectionsUsingPart(wi, part).map((s) => tabLabel(s));
@@ -440,6 +639,7 @@ function whatStepNeeds(step: WiStep, build: any, wi: any): string {
 	const need = stepNeed(step, build, wi);
 	if (!need) return 'nothing';
 	if (need.kind === 'parts') return `scan ${need.parts.map(partLabel).join(', ')}`;
+	if (need.kind === 'serial') return `enter the ${need.fields.map((f) => `${f} serial number`).join(' and ')}`;
 	if (need.kind === 'answer') return `answer "${need.question}"`;
 	const proc = wi.sections.find((x: any) => x._id === need.sectionId);
 	return `finish ${proc ? tabLabel(proc) : 'its procedure'} and confirm it`;
@@ -512,7 +712,7 @@ async function applyPart(
 			$set: { lastActivityAt: now, lastActivityBy: op.name }
 		}
 	);
-	if (!claim.modifiedCount) return warn(`${pn} was already recorded for step ${step.stepNumber} on SPU ${build.buildNumber}. Nothing deducted.`);
+	if (!claim.modifiedCount) return warn(`${pn} was already recorded for step ${step.stepNumber} on ${buildLabel(build)}. Nothing deducted.`);
 
 	let pull: { inventoryTransactionId: string; materialPullId: string; previousQuantity: number | null; newQuantity: number | null } | null = null;
 	if (willDeduct) {
@@ -523,7 +723,7 @@ async function applyPart(
 				items: [{ materialId: material._id, quantity }],
 				unitsBuilt: 1,
 				deviceSerial: null,
-				notes: `SPU build ${build.buildNumber} · ${bucketLabel(build)} · ${lot ? `lot ${lotLabel}` : args.source === 'manual' ? 'no bag lot, recorded without scan' : 'no bag lot, part barcode scanned'} · operator ${op.name}`,
+				notes: `SPU build ${buildLabel(build)} · ${bucketLabel(build)} · ${lot ? `lot ${lotLabel}` : args.source === 'manual' ? 'no bag lot, recorded without scan' : 'no bag lot, part barcode scanned'} · operator ${op.name}`,
 				lotId: lot ? String(lot._id) : null,
 				spuBuildId: String(build._id)
 			}, op.user);
@@ -560,7 +760,7 @@ async function applyPart(
 	}
 
 	// Say where to go next: the rest of this step, the next step, or the section's confirm button.
-	const fresh = await SpuBuild.findById(build._id).select('scans answers completedSteps').lean() as any;
+	const fresh = await SpuBuild.findById(build._id).select('scans answers serials completedSteps').lean() as any;
 	const next = fresh ? currentStep(section, fresh, wi) : null;
 	const label = tabLabel(section);
 	const tail = !next
@@ -569,7 +769,7 @@ async function applyPart(
 
 	if (!willDeduct) {
 		const why = material.partDefinitionId ? 'it is set not to deduct from inventory' : 'it is not linked to the inventory catalog';
-		return { kind: 'warn', message: `${pn} recorded for step ${step.stepNumber} on SPU ${build.buildNumber}, but ${why}, so nothing was deducted.${tail}` };
+		return { kind: 'warn', message: `${pn} recorded for step ${step.stepNumber} on ${buildLabel(build)}, but ${why}, so nothing was deducted.${tail}` };
 	}
 	const after = pull?.newQuantity;
 	const from = lotLabel ? ` from ${lotLabel}` : '';
@@ -587,15 +787,15 @@ async function applyPart(
  * button at the end of its steps, once every part in it is scanned. That marks
  * all of its steps complete; when every section is confirmed, the SPU is complete.
  */
-export async function completeSection(input: { buildId: string; sectionNumber: number }, op: BuildOperator): Promise<BuildOutcome & { openSection?: number }> {
+export async function completeSection(input: { buildId: string; sectionNumber: number }, op: BuildOperator): Promise<BuildOutcome & { openSection?: number; completed?: boolean; udi?: string | null; spuId?: string | null }> {
 	const build = await loadOpenBuild(input.buildId);
 	const wi = await requireWi();
 	const section = sectionOrThrow(wi, input.sectionNumber);
 	const label = tabLabel(section);
 	if (!section.steps.length) throw new BuildError(`${label} has no steps to confirm.`);
-	if (sectionConfirmed(section, build)) return warn(`${label} is already confirmed complete on SPU ${build.buildNumber}.`);
+	if (sectionConfirmed(section, build)) return warn(`${label} is already confirmed complete on ${buildLabel(build)}.`);
 	if (section.type === 'procedure' && !neededProcedureIds(wi, build).has(section._id)) {
-		throw new BuildError(`${label} isn't needed for SPU ${build.buildNumber}: nobody answered No to the question that leads here.`);
+		throw new BuildError(`${label} isn't needed for ${buildLabel(build)}: nobody answered No to the question that leads here.`);
 	}
 
 	// Every part must be recorded — a scan still in flight doesn't count yet.
@@ -622,17 +822,18 @@ export async function completeSection(input: { buildId: string; sectionNumber: n
 		{ _id: build._id, status: 'in_progress', 'completedSteps.stepId': { $nin: entries.map((e: any) => e.stepId) } },
 		{ $push: { completedSteps: { $each: entries } }, $set: { lastActivityAt: now, lastActivityBy: op.name } }
 	);
-	if (!r.modifiedCount) return warn(`${label} was just confirmed on SPU ${build.buildNumber}.`);
+	if (!r.modifiedCount) return warn(`${label} was just confirmed on ${buildLabel(build)}.`);
 	await audit('UPDATE', build, op, { operation: 'spu_build_section_done', section: label, steps: section.steps.length });
 	const finished = await completeBuildIfDone(build, wi, op, now);
-	if (finished) return { kind: 'ok', message: `${label} confirmed complete. SPU ${build.buildNumber} is complete.` };
+	// The last section closes the build: the page sends the operator straight on to SPU Validation.
+	if (finished) return { kind: 'ok', message: `${label} confirmed complete. ${buildLabel(build)} is complete — on to SPU Validation.`, completed: true, udi: build.udi ?? null, spuId: build.spuId ?? null };
 	// A procedure done: send the operator back to the step whose question led here.
 	if (section.type === 'procedure') {
 		const from = wi.sections.find((x: any) => x.steps.some((st: any) => st.branch?.noSectionId === section._id && answerFor(build, st._id) === 'no'));
 		const step = from?.steps.find((st: any) => st.branch?.noSectionId === section._id);
 		if (from && step) return { kind: 'ok', message: `${label} confirmed complete. Back to ${tabLabel(from)} step ${step.stepNumber}.`, openSection: from.number };
 	}
-	return { kind: 'ok', message: `${label} confirmed complete on SPU ${build.buildNumber}.` };
+	return { kind: 'ok', message: `${label} confirmed complete on ${buildLabel(build)}.` };
 }
 
 // ── Yes/No questions ───────────────────────────────────────────────────────
@@ -675,7 +876,7 @@ export async function answerQuestion(
 	if (answer === 'no') {
 		return { kind: 'ok', message: `No: do ${tabLabel(proc)} now, then come back to ${tabLabel(section)} step ${step.stepNumber}.`, openSection: proc.number };
 	}
-	const fresh = await SpuBuild.findById(build._id).select('scans answers completedSteps').lean() as any;
+	const fresh = await SpuBuild.findById(build._id).select('scans answers serials completedSteps').lean() as any;
 	const next = fresh ? currentStep(section, fresh, wi) : null;
 	const label = tabLabel(section);
 	return { kind: 'ok', message: `Yes: step ${step.stepNumber} is done.${next ? ` Next: step ${next.stepNumber}.` : ` Confirm ${label} complete at the end of its steps.`}` };
@@ -686,9 +887,9 @@ export async function changeAnswer(input: { buildId: string; stepId: string; rea
 	const reason = cleanReason(input.reason);
 	const build = await SpuBuild.findById(input.buildId).lean() as any;
 	if (!build) throw new BuildError('That build no longer exists. Reload the page.');
-	if (build.status === 'cancelled') throw new BuildError(`SPU ${build.buildNumber} was cancelled. Nothing to change.`);
+	if (build.status === 'cancelled') throw new BuildError(`${buildLabel(build)} was cancelled. Nothing to change.`);
 	const rec = (build.answers ?? []).find((a: any) => a.stepId === input.stepId);
-	if (!rec) return warn(`That question isn't answered on SPU ${build.buildNumber}. Nothing changed.`);
+	if (!rec) return warn(`That question isn't answered on ${buildLabel(build)}. Nothing changed.`);
 	await assertBucketFree(build);
 
 	const wi = await getDeviceAssemblyWI();
@@ -705,21 +906,25 @@ export async function changeAnswer(input: { buildId: string; stepId: string; rea
 			$push: { corrections: { _id: generateId(), kind: 'change_answer', stepId: input.stepId, sectionNumber: rec.sectionNumber, stepNumber: rec.stepNumber, summary: `Cleared the ${rec.answer === 'yes' ? 'Yes' : 'No'} answer on ${where}`, reason, operator: operatorDoc(op), at: now } }
 		}
 	);
-	if (!r.modifiedCount) return warn(`That question isn't answered on SPU ${build.buildNumber}. Nothing changed.`);
+	if (!r.modifiedCount) return warn(`That question isn't answered on ${buildLabel(build)}. Nothing changed.`);
 	const reopened = sectionWasDone ? await reopenIfCompleted(build, op, reason) : false;
 	await audit('UPDATE', build, op, { operation: 'spu_build_change_answer', step: where, was: rec.answer, reason });
 	return {
 		kind: 'ok',
-		message: `Answer cleared on ${where}. Answer the question again.${sectionWasDone && home ? ` ${tabLabel(home)} needs confirming again.` : ''}${reopened ? ` SPU ${build.buildNumber} is back in progress.` : ''}`
+		message: `Answer cleared on ${where}. Answer the question again.${sectionWasDone && home ? ` ${tabLabel(home)} needs confirming again.` : ''}${reopened ? ` ${buildLabel(build)} is back in progress.` : ''}`
 	};
 }
 
 async function completeBuildIfDone(build: any, wi: any, op: BuildOperator, now: Date): Promise<boolean> {
-	const after = await SpuBuild.findById(build._id).select('completedSteps status answers').lean() as any;
+	const after = await SpuBuild.findById(build._id).select('completedSteps status answers serials').lean() as any;
 	const { done, total } = buildProgress(wi, after);
 	if (total === 0 || done < total) return false;
 	const closed = await SpuBuild.updateOne({ _id: build._id, status: 'in_progress' }, { $set: { status: 'completed', completedAt: now } });
-	if (closed.modifiedCount) await audit('UPDATE', build, op, { operation: 'spu_build_complete', steps: total });
+	if (closed.modifiedCount) {
+		await audit('UPDATE', build, op, { operation: 'spu_build_complete', steps: total });
+		await syncSerialsToSpu(await SpuBuild.findById(build._id).select('scans serials spuId').lean(), build.spuId);
+		await setSpuStatus(build, op, 'validating', 'completed', 'build_completed', { 'assembly.completedAt': now });
+	}
 	return closed.modifiedCount > 0;
 }
 
@@ -754,7 +959,7 @@ async function stepLabel(sectionNumber: number | null, stepNumber: number | null
 async function assertBucketFree(build: any): Promise<void> {
 	if (build.status !== 'completed') return;
 	const holder = await SpuBuild.findOne({ bucketCode: build.bucketCode, status: 'in_progress', _id: { $ne: build._id } }).select('buildNumber').lean() as any;
-	if (holder) throw new BuildError(`${bucketLabel(build)} now holds SPU ${holder.buildNumber}, so SPU ${build.buildNumber} can't be reopened. Nothing changed.`);
+	if (holder) throw new BuildError(`${bucketLabel(build)} now holds ${buildLabel(holder)}, so ${buildLabel(build)} can't be reopened. Nothing changed.`);
 }
 
 /** A completed build goes back to in progress once one of its steps is open again. */
@@ -765,9 +970,10 @@ async function reopenIfCompleted(build: any, op: BuildOperator, reason: string):
 			{ _id: build._id, status: 'completed' },
 			{
 				$set: { status: 'in_progress', completedAt: null },
-				$push: { corrections: { _id: generateId(), kind: 'reopen_build', summary: `SPU ${build.buildNumber} reopened`, reason, operator: operatorDoc(op), at: new Date() } }
+				$push: { corrections: { _id: generateId(), kind: 'reopen_build', summary: `${buildLabel(build)} reopened`, reason, operator: operatorDoc(op), at: new Date() } }
 			}
 		);
+		if (r.modifiedCount) await setSpuStatus(build, op, 'assembling', 'in_progress', `build_reopened: ${reason}`, { 'assembly.completedAt': null });
 		return r.modifiedCount > 0;
 	} catch (e: any) {
 		if (e?.code === 11000) return false; // bucket reused in the same instant; the build stays closed
@@ -788,7 +994,7 @@ async function returnToStock(build: any, scan: any, op: BuildOperator, reason: s
 	const newQuantity = Number(part.inventoryCount ?? 0);
 	const previousQuantity = newQuantity - quantity;
 	const now = new Date();
-	const note = `Undo of SPU build ${build.buildNumber} scan (${bucketLabel(build)}, ${scanLabel(scan)}, lot ${scan.lotLabel ?? '—'}): ${reason} · operator ${op.name}`;
+	const note = `Undo of SPU build ${buildLabel(build)} scan (${bucketLabel(build)}, ${scanLabel(scan)}, lot ${scan.lotLabel ?? '—'}): ${reason} · operator ${op.name}`;
 
 	const transactionId = generateId();
 	await InventoryTransaction.create({
@@ -878,11 +1084,11 @@ export async function undoScan(input: { buildId: string; scanId: string; reason:
 	const scan = (build.scans ?? []).find((s: any) => s._id === input.scanId);
 	if (!scan) throw new BuildError('That scan is no longer on this build. Reload the page.');
 	const pn = scanLabel(scan);
-	if (scan.status === 'undone' || scan.status === 'undoing') return warn(`${pn} on SPU ${build.buildNumber} was already undone. Nothing changed.`);
+	if (scan.status === 'undone' || scan.status === 'undoing') return warn(`${pn} on ${buildLabel(build)} was already undone. Nothing changed.`);
 	if (scan.status !== 'recorded') throw new BuildError(`${pn} is still being recorded. Wait a moment, then try again.`);
 	await assertBucketFree(build);
 
-	if (!(await claimForUndo(build._id, scan._id))) return warn(`${pn} on SPU ${build.buildNumber} was already undone. Nothing changed.`);
+	if (!(await claimForUndo(build._id, scan._id))) return warn(`${pn} on ${buildLabel(build)} was already undone. Nothing changed.`);
 	let ret: Awaited<ReturnType<typeof returnToStock>> = null;
 	try {
 		ret = await returnToStock(build, scan, op, reason);
@@ -919,10 +1125,10 @@ export async function undoScan(input: { buildId: string; scanId: string; reason:
 	});
 
 	const again = scan.receivingLotId ? 'Scan it again' : 'Record it again';
-	const tail = `${build.status !== 'cancelled' ? ` ${again} for step ${scan.stepNumber}.` : ''}${sectionWasDone ? ` ${sectionName} is open again; confirm it again once its parts are in.` : ''}${reopened ? ` SPU ${build.buildNumber} is back in progress.` : ''}`;
+	const tail = `${build.status !== 'cancelled' ? ` ${again} for step ${scan.stepNumber}.` : ''}${sectionWasDone ? ` ${sectionName} is open again; confirm it again once its parts are in.` : ''}${reopened ? ` ${buildLabel(build)} is back in progress.` : ''}`;
 	return ret
-		? { kind: 'ok', message: `Undid ${pn} on SPU ${build.buildNumber}: ${ret.quantity} ${scan.unit ?? 'ea'} back in stock (${ret.previousQuantity} → ${ret.newQuantity}).${tail}` }
-		: { kind: 'ok', message: `Undid ${pn} on SPU ${build.buildNumber}. Nothing had been deducted, so stock is unchanged.${tail}` };
+		? { kind: 'ok', message: `Undid ${pn} on ${buildLabel(build)}: ${ret.quantity} ${scan.unit ?? 'ea'} back in stock (${ret.previousQuantity} → ${ret.newQuantity}).${tail}` }
+		: { kind: 'ok', message: `Undid ${pn} on ${buildLabel(build)}. Nothing had been deducted, so stock is unchanged.${tail}` };
 }
 
 /** Take back a section confirmation (confirmed by mistake, or work has to be redone). Its scans stay. */
@@ -930,12 +1136,12 @@ export async function reopenSection(input: { buildId: string; sectionNumber: num
 	const reason = cleanReason(input.reason);
 	const build = await SpuBuild.findById(input.buildId).lean() as any;
 	if (!build) throw new BuildError('That build no longer exists. Reload the page.');
-	if (build.status === 'cancelled') throw new BuildError(`SPU ${build.buildNumber} was cancelled. Nothing to reopen.`);
+	if (build.status === 'cancelled') throw new BuildError(`${buildLabel(build)} was cancelled. Nothing to reopen.`);
 	const wi = await requireWi();
 	const section = sectionOrThrow(wi, input.sectionNumber);
 	const label = tabLabel(section);
 	const ids: string[] = section.steps.map((st: WiStep) => st._id);
-	if (!(build.completedSteps ?? []).some((c: any) => ids.includes(c.stepId))) return warn(`${label} is not confirmed on SPU ${build.buildNumber}. Nothing changed.`);
+	if (!(build.completedSteps ?? []).some((c: any) => ids.includes(c.stepId))) return warn(`${label} is not confirmed on ${buildLabel(build)}. Nothing changed.`);
 	await assertBucketFree(build);
 
 	const now = new Date();
@@ -947,10 +1153,10 @@ export async function reopenSection(input: { buildId: string; sectionNumber: num
 			$push: { corrections: { _id: generateId(), kind: 'reopen_section', sectionNumber: section.number, summary: `Reopened ${label}`, reason, operator: operatorDoc(op), at: now } }
 		}
 	);
-	if (!r.modifiedCount) return warn(`${label} is not confirmed on SPU ${build.buildNumber}. Nothing changed.`);
+	if (!r.modifiedCount) return warn(`${label} is not confirmed on ${buildLabel(build)}. Nothing changed.`);
 	const reopened = await reopenIfCompleted(build, op, reason);
 	await audit('UPDATE', build, op, { operation: 'spu_build_reopen_section', section: label, reason });
-	return { kind: 'ok', message: `${label} is open again on SPU ${build.buildNumber}.${reopened ? ` SPU ${build.buildNumber} is back in progress.` : ''}` };
+	return { kind: 'ok', message: `${label} is open again on ${buildLabel(build)}.${reopened ? ` ${buildLabel(build)} is back in progress.` : ''}` };
 }
 
 /**
@@ -962,10 +1168,10 @@ export async function cancelBuild(input: { buildId: string; reason: string; retu
 	const reason = cleanReason(input.reason);
 	const build = await SpuBuild.findById(input.buildId).lean() as any;
 	if (!build) throw new BuildError('That build no longer exists. Reload the page.');
-	if (build.status === 'cancelled') return warn(`SPU ${build.buildNumber} is already cancelled.`);
-	if (build.status === 'completed') throw new BuildError(`SPU ${build.buildNumber} is complete, so it can't be cancelled here. Undo a scan first if it is not really finished.`);
+	if (build.status === 'cancelled') return warn(`${buildLabel(build)} is already cancelled.`);
+	if (build.status === 'completed') throw new BuildError(`${buildLabel(build)} is complete, so it can't be cancelled here. Undo a scan first if it is not really finished.`);
 	if ((build.scans ?? []).some((s: any) => s.status === 'pending' || s.status === 'undoing')) {
-		throw new BuildError(`A scan on SPU ${build.buildNumber} is still being recorded. Wait a moment, then try again.`);
+		throw new BuildError(`A scan on ${buildLabel(build)} is still being recorded. Wait a moment, then try again.`);
 	}
 
 	const deducted = (build.scans ?? []).filter((s: any) => s.status === 'recorded' && s.deducted);
@@ -988,7 +1194,7 @@ export async function cancelBuild(input: { buildId: string; reason: string; retu
 				corrections: {
 					_id: generateId(),
 					kind: 'cancel_build',
-					summary: `Cancelled SPU ${build.buildNumber} in ${bucketLabel(build)}${deducted.length ? (returnParts ? `, returning ${deducted.length} scanned part${deducted.length === 1 ? '' : 's'} to stock` : `, leaving ${deducted.length} scanned part${deducted.length === 1 ? '' : 's'} deducted`) : ''}`,
+					summary: `Cancelled ${buildLabel(build)} in ${bucketLabel(build)}${deducted.length ? (returnParts ? `, returning ${deducted.length} scanned part${deducted.length === 1 ? '' : 's'} to stock` : `, leaving ${deducted.length} scanned part${deducted.length === 1 ? '' : 's'} deducted`) : ''}`,
 					reason,
 					operator: operatorDoc(op),
 					at: now
@@ -996,7 +1202,8 @@ export async function cancelBuild(input: { buildId: string; reason: string; retu
 			}
 		}
 	);
-	if (!closed.modifiedCount) return warn(`SPU ${build.buildNumber} is no longer in progress. Reload the page.`);
+	if (!closed.modifiedCount) return warn(`${buildLabel(build)} is no longer in progress. Reload the page.`);
+	await setSpuStatus(build, op, 'retired', null, `build_cancelled: ${reason}`);
 
 	let returned = 0;
 	const failed: string[] = [];
@@ -1017,7 +1224,7 @@ export async function cancelBuild(input: { buildId: string; reason: string; retu
 	}
 	await audit('UPDATE', build, op, { operation: 'spu_build_cancel', reason, scannedParts: deducted.length, partsReturned: returned, returnFailed: failed });
 
-	let message = `SPU ${build.buildNumber} cancelled. ${bucketLabel(build)} is free for a new build.`;
+	let message = `${buildLabel(build)} cancelled. ${bucketLabel(build)} is free for a new build.`;
 	if (returnParts) message += ` ${returned} scanned part${returned === 1 ? '' : 's'} back in stock.`;
 	else if (deducted.length) message += ` ${deducted.length} scanned part${deducted.length === 1 ? '' : 's'} left deducted.`;
 	if (failed.length) return { kind: 'warn', message: `${message} Could not return ${failed.join(', ')}; open the build and undo ${failed.length === 1 ? 'it' : 'them'}.` };

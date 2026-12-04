@@ -152,6 +152,7 @@ export { RobotArmEndpoint } from './robot-arm-endpoint.js';
 export { RobotArmCameraPreset } from './robot-arm-camera-preset.js';
 export { RobotArmTag } from './robot-arm-tag.js';
 export { RobotArmTagCalibration } from './robot-arm-tag-calibration.js';
+export { RobotArmHome } from './robot-arm-home.js';
 export { RobotArmRecordingCleanup } from './robot-arm-recording-cleanup.js';
 export { RobotArmPose } from './robot-arm-pose.js';
 export { RobotArmMoveSet } from './robot-arm-move-set.js';

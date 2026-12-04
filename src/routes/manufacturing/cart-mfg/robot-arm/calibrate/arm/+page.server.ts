@@ -11,6 +11,7 @@ import { fail, redirect } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
 import { robotArm } from '$lib/server/robot-arm-client';
 import { deriveArmHolder } from '$lib/server/robot-arm-lock';
+import { getHome } from '$lib/server/robot-arm-home';
 import {
 	checkHome,
 	closeClaw,
@@ -40,11 +41,12 @@ export const load: PageServerLoad = async ({ locals }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
 
-	const [tags, calibrations, activeResult, holder] = await Promise.all([
+	const [tags, calibrations, activeResult, holder, home] = await Promise.all([
 		listTags().catch(() => null),
 		loadCalibrations().catch(() => null),
 		safeActive(),
-		deriveArmHolder().catch(() => null)
+		deriveArmHolder().catch(() => null),
+		getHome().catch(() => null)
 	]);
 
 	return {
@@ -55,7 +57,9 @@ export const load: PageServerLoad = async ({ locals }) => {
 		calibrationsError: calibrations ? null : 'Could not read the calibrations.',
 		active: activeResult.active,
 		activeError: activeResult.activeError,
-		holder: JSON.parse(JSON.stringify(holder ?? null))
+		holder: JSON.parse(JSON.stringify(holder ?? null)),
+		/** The Home tab's saved Home (servos 1–5); null until the first Save, when each calibration's own home applies. */
+		savedHome: home?.source === 'saved' ? home.positions : null
 	};
 };
 

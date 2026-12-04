@@ -151,7 +151,7 @@ class _Frame:
                 elif raw is not None:
                     self._gray = cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY)
             gray = self._gray
-        if gray is None:  # raw already consumed by bgr()
+        if gray is None:  # a BGR capture (no raw YUYV plane)
             img = self.bgr()
             gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
             with self._lock:
@@ -172,8 +172,22 @@ class _Frame:
                     self._bgr = cv2.cvtColor(raw, cv2.COLOR_YUV2BGR_YUYV)
                 else:
                     self._bgr = self._raw
-                self._raw = None  # the raw copy is no longer needed
+                # The raw copy is kept (2026-12-03): the H.264 encoder (video.py)
+                # takes the YUYV bytes as they came from the driver, even after a
+                # JPEG viewer has converted the same frame. Only the newest frame
+                # or two are alive, so this is a few MB.
             return self._bgr
+
+    def raw_frame(self) -> tuple[str, Any]:
+        """``("yuyv", (h, w, 2) array)`` as captured, or ``("bgr", (h, w, 3))``
+        when the backend ignored CONVERT_RGB=0. Never converts anything."""
+        with self._lock:
+            raw = self._raw if self._raw is not None else self._bgr
+            fmt = self._fmt if self._raw is not None else "bgr"
+        if fmt == "yuyv" and raw.ndim == 2:
+            w, h = self.shape
+            raw = raw.reshape(h, w, 2)
+        return fmt, raw
 
     @property
     def jpeg(self) -> bytes:
@@ -318,6 +332,9 @@ class _CameraWorker:
     def __init__(self, spec: CameraSpec) -> None:
         self.spec = spec
         self._lock = threading.Lock()
+        # Signalled (under _lock) each time a frame is stored, so wait_frame
+        # sleeps until one exists instead of re-checking every 10 ms.
+        self._new_frame = threading.Condition(self._lock)
         self._latest: _Frame | None = None
         self._seq = 0
         self._stop = threading.Event()
@@ -468,11 +485,15 @@ class _CameraWorker:
                             pass
                     continue
                 fmt, shape = kind
-                # Copy: the driver reuses its mmap buffers, and a lazily
-                # converted frame must not change under a reader.
+                # No copy: cap.read() already hands back a fresh array that
+                # owns its memory (OpenCV copies out of the driver's mmap
+                # buffer). Verified on arm-pi 2026-12-04, OpenCV 4.13, 1080p
+                # YUYV: 60/60 frames owndata, distinct addresses, unchanged
+                # after later reads. The extra copy cost ~3 % of a core.
                 with self._lock:
                     self._seq += 1
-                    self._latest = _Frame(frame.copy(), fmt, int(self.spec.quality), self._seq, time.time(), shape)
+                    self._latest = _Frame(frame, fmt, int(self.spec.quality), self._seq, time.time(), shape)
+                    self._new_frame.notify_all()
         finally:
             if cap is not None:
                 cap.release()
@@ -498,14 +519,16 @@ class _CameraWorker:
         (camera absent, worker still opening, or producer stopped).
         """
         self.start()  # idempotent; a detector may be the first consumer
-        deadline = time.time() + timeout_s
-        while True:
-            frame = self.latest
-            if frame is not None and (after_seq is None or frame.seq > after_seq):
-                return frame
-            if time.time() >= deadline:
-                return None
-            time.sleep(0.01)
+        deadline = time.monotonic() + timeout_s
+        with self._new_frame:  # holds _lock: read _latest directly, not .latest
+            while True:
+                frame = self._latest
+                if frame is not None and (after_seq is None or frame.seq > after_seq):
+                    return frame
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._new_frame.wait(remaining)
 
     def peek_device(self) -> str | None:
         """The node this worker would open, read from sysfs/v4l2-ctl only.

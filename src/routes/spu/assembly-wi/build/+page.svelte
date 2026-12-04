@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { goto } from '$app/navigation';
 	import { onMount, tick } from 'svelte';
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import {
@@ -12,11 +13,14 @@
 		deducts,
 		firstOpenSection,
 		bucketLabel,
+		buildLabel,
 		normalizeBucketCode,
 		partsOf,
 		partsProgress,
 		scanKey,
 		sectionConfirmed,
+		serialFor,
+		serialsLeft,
 		stepTitle,
 		tabLabel,
 		toolsOf,
@@ -59,11 +63,12 @@
 	onMount(() => (ready = true));
 
 	// ── corrections (undo a scan, reopen a section, cancel a build) ───────────
-	type CorrectionKind = 'scan' | 'section' | 'cancel' | 'answer';
+	type CorrectionKind = 'scan' | 'section' | 'cancel' | 'answer' | 'serial';
 	const REASONS: Record<CorrectionKind, string[]> = {
 		scan: ['Wrong bag scanned', 'Scanned for the wrong SPU', 'Part not used', 'Other'],
 		section: ['Confirmed by mistake', 'Work has to be redone', 'Other'],
 		answer: ['Answered by mistake', 'Other'],
+		serial: ['Typed wrong', 'Part replaced', 'Other'],
 		cancel: ['Started by mistake', 'Wrong bucket', 'Build abandoned', 'Other']
 	};
 	let correcting = $state<{ kind: CorrectionKind; id: string } | null>(null);
@@ -265,7 +270,7 @@
 		const found = local ? data.builds.find((b: any) => b.status === 'in_progress' && b.bucketCode === local) : null;
 		if (found) {
 			cancel();
-			openBuild(found, `${bucketLabel(found)} scanned. Now working on SPU ${found.buildNumber}.`);
+			openBuild(found, `${bucketLabel(found)} scanned. Now working on ${buildLabel(found)}.`);
 			return;
 		}
 		pending = null;
@@ -315,6 +320,12 @@
 			await update({ reset: false });
 			busy = false;
 			applyResult(result);
+			if (result.type === 'success' && result.data?.completed) {
+				// Build finished: the SPU now needs validating, so land on SPU Validation with it in view.
+				const udi = (result.data?.udi as string | null | undefined) ?? '';
+				await goto(udi ? `/validation?spu=${encodeURIComponent(udi)}` : '/validation');
+				return;
+			}
 			if (result.type === 'success' && active && result.data?.kind === 'ok') {
 				// a procedure sends you back to its question; otherwise on to the next section still to do
 				let target = result.data?.openSection as number | undefined;
@@ -501,7 +512,7 @@
 						<input type="hidden" name="qrCode" value={pending.code} />
 						<input type="hidden" name="start" value="1" />
 						<span class="font-medium text-[var(--color-tron-text)]">
-							This QR code isn't a bucket yet. Add it as <strong>Bucket {pending.number}</strong> and start SPU {data.nextBuildNumber} in it, with {operator.name} as the builder?
+							This QR code isn't a bucket yet. Add it as <strong>Bucket {pending.number}</strong> and start <strong>{data.nextUdi || `SPU ${data.nextBuildNumber}`}</strong> in it, with {operator.name} as the builder?
 							<span class="block font-mono text-xs font-normal text-[var(--color-tron-text-secondary)]">{pending.code}</span>
 							<span class="block text-sm font-normal text-[var(--color-tron-text-secondary)]">Scan it again or press Enter to add it.</span>
 						</span>
@@ -523,7 +534,7 @@
 					{#each data.buckets as k (k._id)}
 						{@const holder = data.builds.find((b: any) => b.status === 'in_progress' && b.bucketCode === k.qrCode)}
 						<span title={k.qrCode} class="rounded border px-3 py-1.5 text-sm {holder ? 'border-[var(--color-tron-cyan)]/40 text-[var(--color-tron-text)]' : 'border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)]'}">
-							<span class="font-semibold text-[var(--color-tron-text)]">Bucket {k.number}</span> · {holder ? `SPU ${holder.buildNumber} in progress` : 'empty'}
+							<span class="font-semibold text-[var(--color-tron-text)]">Bucket {k.number}</span> · {holder ? `${buildLabel(holder)} in progress` : 'empty'}
 						</span>
 					{:else}
 						<span class="text-sm text-[var(--color-tron-text-secondary)]">None yet.</span>
@@ -545,11 +556,31 @@
 					</form>
 				{/if}
 
-				<h2 class="text-xl font-semibold text-[var(--color-tron-text)]">Builds in progress</h2>
-				<p class="mt-1 mb-4 text-sm text-[var(--color-tron-text-secondary)]">One bucket per SPU. Scan a bucket's QR code to open its build steps; an empty bucket starts the next SPU.</p>
+				<div class="mb-4 flex flex-wrap items-end justify-between gap-3">
+					<div>
+						<h2 class="text-xl font-semibold text-[var(--color-tron-text)]">Builds In Progress</h2>
+						<p class="mt-1 text-sm text-[var(--color-tron-text-secondary)]">One bucket per SPU. Scanning an empty bucket, or Start New Build, allocates the next UDI and adds the SPU to SPU Inventory.</p>
+					</div>
+					{#if data.canBuild && operator}
+						{@const freeBuckets = data.buckets.filter((k: any) => !data.builds.some((b: any) => b.status === 'in_progress' && b.bucketCode === k.qrCode))}
+						<form method="POST" action="?/startBuild" use:enhance={registerEnhance} class="flex flex-wrap items-end gap-2 rounded-lg border border-[var(--color-tron-cyan)]/40 bg-[var(--color-tron-cyan)]/10 px-4 py-3">
+							{@render who()}
+							<div class="flex flex-col gap-1">
+								<span class="text-xs font-semibold text-[var(--color-tron-text-secondary)]">Next UDI</span>
+								<span class="font-mono text-lg font-semibold text-[var(--color-tron-cyan)]">{data.nextUdi || '—'}</span>
+							</div>
+							<label class="flex flex-col gap-1 text-xs font-semibold text-[var(--color-tron-text-secondary)]">Bucket
+								<select name="bucketId" required class="min-h-11 rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg)] px-3 text-sm text-[var(--color-tron-text)]">
+									{#each freeBuckets as k (k._id)}<option value={k._id}>Bucket {k.number}</option>{/each}
+								</select>
+							</label>
+							<button type="submit" disabled={busy || !freeBuckets.length} title={freeBuckets.length ? '' : 'Every bucket holds a build. Add a new bucket first.'} class="min-h-11 rounded bg-[var(--color-tron-cyan)] px-4 font-semibold text-black hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">Start New Build</button>
+						</form>
+					{/if}
+				</div>
 				{#if !data.builds.length}
 					<div class="rounded-lg border border-dashed border-[var(--color-tron-border)] p-6 text-sm text-[var(--color-tron-text-secondary)]">
-						No builds yet. Scan a bucket's QR code to start SPU {data.nextBuildNumber}.
+						No builds yet. Scan a bucket's QR code or use Start New Build to start {data.nextUdi || `SPU ${data.nextBuildNumber}`}.
 					</div>
 				{:else}
 					<div class="overflow-x-auto rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)]">
@@ -573,7 +604,16 @@
 									{@const pp = partsProgress(requiredSections(wiLike, b), b)}
 									<tr class="border-t border-[var(--color-tron-border)]">
 										<td class="whitespace-nowrap px-4 py-3.5 font-semibold text-[var(--color-tron-text)]">{bucketLabel(b)}</td>
-										<td class="whitespace-nowrap px-4 py-3.5 font-semibold text-[var(--color-tron-text)]">SPU {b.buildNumber}</td>
+										<td class="whitespace-nowrap px-4 py-3.5 font-semibold text-[var(--color-tron-text)]">
+											{buildLabel(b)}
+											{#if !b.udi && b.status !== 'cancelled' && data.canBuild && operator}
+												<form method="POST" action="?/assignUdi" use:enhance={registerEnhance} class="mt-1">
+													{@render who()}
+													<input type="hidden" name="buildId" value={b._id} />
+													<button type="submit" disabled={busy} title="Allocates {data.nextUdi} to this build and adds it to SPU Inventory" class="rounded border border-[var(--color-tron-cyan)]/50 px-2 py-0.5 text-xs font-semibold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-50">Assign UDI {data.nextUdi}</button>
+												</form>
+											{/if}
+										</td>
 										<td class="whitespace-nowrap px-4 py-3.5"><span class="inline-block rounded-full border px-2.5 py-0.5 text-xs font-semibold {toneClass[status.tone]}">{status.label}</span></td>
 										<td class="min-w-[11rem] px-4 py-3.5">
 											<div class="h-2 overflow-hidden rounded bg-[var(--color-tron-border)]"><div class="h-2 bg-[var(--color-tron-cyan)]" style="width: {p.total ? Math.round((p.done / p.total) * 100) : 0}%"></div></div>
@@ -583,7 +623,7 @@
 										<td class="px-4 py-3.5 text-[var(--color-tron-text-secondary)]">{fmt(b.startedAt)}</td>
 										<td class="px-4 py-3.5 text-[var(--color-tron-text-secondary)]">{b.lastActivityBy ? `${b.lastActivityBy} · ${fmt(b.lastActivityAt)}` : 'No activity yet'}</td>
 										<td class="px-4 py-2">
-											<button type="button" onclick={() => openBuild(b)} aria-label="Open SPU {b.buildNumber} in {bucketLabel(b)}" class="min-h-11 rounded border border-[var(--color-tron-cyan)]/50 px-4 font-semibold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">Open</button>
+											<button type="button" onclick={() => openBuild(b)} aria-label="Open {buildLabel(b)} in {bucketLabel(b)}" class="min-h-11 rounded border border-[var(--color-tron-cyan)]/50 px-4 font-semibold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">Open</button>
 										</td>
 									</tr>
 								{/each}
@@ -601,7 +641,7 @@
 			<section class="space-y-4">
 				<div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
 					<div>
-						<h2 class="text-2xl font-semibold text-[var(--color-tron-text)]">SPU {active.buildNumber} · {bucketLabel(active)}</h2>
+						<h2 class="text-2xl font-semibold text-[var(--color-tron-text)]">{buildLabel(active)} · {bucketLabel(active)}</h2>
 						<p class="mt-1 text-sm text-[var(--color-tron-text-secondary)]">Started by {active.startedBy?.name} · {fmt(active.startedAt)} · {status.label} · {p.done} of {p.total} steps</p>
 					</div>
 					<div class="flex flex-wrap gap-2">
@@ -616,7 +656,7 @@
 					<form method="POST" action="?/cancelBuild" use:enhance={correctionEnhance} class="space-y-3 rounded-lg border border-red-500/40 bg-red-900/10 px-5 py-4">
 						{@render who()}
 						<input type="hidden" name="buildId" value={active._id} />
-						<p class="font-semibold text-[var(--color-tron-text)]">Cancel SPU {active.buildNumber}? {bucketLabel(active)} is freed for a new build. The record stays, marked cancelled.</p>
+						<p class="font-semibold text-[var(--color-tron-text)]">Cancel {buildLabel(active)}? {bucketLabel(active)} is freed for a new build. The record stays, marked cancelled.</p>
 						{#if deductedOnActive}
 							<fieldset class="space-y-2 text-sm text-[var(--color-tron-text)]">
 								<legend class="mb-1 text-xs font-semibold text-[var(--color-tron-text-secondary)]">{deductedOnActive} scanned part{deductedOnActive === 1 ? ' was' : 's were'} deducted from stock for this build</legend>
@@ -628,7 +668,7 @@
 							{@render reasonFields('cancel')}
 						</div>
 						<div class="flex flex-wrap gap-2">
-							<button type="submit" disabled={busy || !reasonOk} class="min-h-11 rounded bg-red-500 px-4 font-semibold text-black hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">Cancel SPU {active.buildNumber}</button>
+							<button type="submit" disabled={busy || !reasonOk} class="min-h-11 rounded bg-red-500 px-4 font-semibold text-black hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">Cancel {buildLabel(active)}</button>
 							{@render keepButton('Keep building')}
 						</div>
 					</form>
@@ -664,7 +704,7 @@
 								onclick={() => openBuild(b)}
 								aria-pressed={b._id === active._id}
 								class="min-h-11 rounded border px-3.5 text-sm font-semibold {b._id === active._id ? 'border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 text-[var(--color-tron-cyan)]' : 'border-[var(--color-tron-border)] text-[var(--color-tron-text)] hover:border-[var(--color-tron-cyan)]'}"
-							>{bucketLabel(b)} · SPU {b.buildNumber}</button>
+							>{bucketLabel(b)} · {buildLabel(b)}</button>
 						{/each}
 					</div>
 				{/if}
@@ -705,8 +745,9 @@
 									<h4 class="flex-[1_1_20rem] font-semibold text-[var(--color-tron-text)]">Step {step.stepNumber}. {stepTitle(step)}</h4>
 									<div class="flex items-center gap-2">
 										{#if step.requiresEsd}<span class="rounded-full border border-red-500/40 bg-red-900/20 px-2.5 py-0.5 text-xs font-semibold text-red-300">ESD</span>{/if}
+										{#each step.dhrFields ?? [] as f}<span class="rounded-full border border-[var(--color-tron-border)] px-2.5 py-0.5 text-xs font-semibold {serialFor(active, step._id, f) ? 'text-green-300' : 'text-[var(--color-tron-text-secondary)]'}">DHR: {f} S/N</span>{/each}
 										<span class="rounded-full border px-2.5 py-0.5 text-xs font-semibold {confirmed || (parts.length && !left) ? toneClass.done : isCurrent ? toneClass.active : toneClass.idle}">
-											{confirmed ? 'Done' : step.branch && !left ? (answerFor(active, step._id) ? `Answered ${answerFor(active, step._id) === 'yes' ? 'Yes' : 'No'}` : isCurrent ? 'Answer Now' : 'Question') : !parts.length ? 'No parts to scan' : !left ? 'Parts scanned' : isCurrent ? `Scan now · ${left} of ${parts.length} left` : `${left} part${left === 1 ? '' : 's'} to scan`}
+											{confirmed ? 'Done' : !left && serialsLeft(step, active).length ? (isCurrent ? 'Enter Serial Number' : `${serialsLeft(step, active).length} serial number${serialsLeft(step, active).length === 1 ? '' : 's'} to enter`) : step.branch && !left ? (answerFor(active, step._id) ? `Answered ${answerFor(active, step._id) === 'yes' ? 'Yes' : 'No'}` : isCurrent ? 'Answer Now' : 'Question') : !parts.length ? 'No parts to scan' : !left ? 'Parts scanned' : isCurrent ? `Scan now · ${left} of ${parts.length} left` : `${left} part${left === 1 ? '' : 's'} to scan`}
 										</span>
 									</div>
 								</div>
@@ -717,9 +758,12 @@
 										{#if step.images?.length}
 											<div class="grid grid-cols-2 gap-2 lg:col-span-2">
 												{#each step.images as im, i (im._id)}
-													<a href={im.url} target="_blank" rel="noopener" class="block overflow-hidden rounded border border-[var(--color-tron-border)] bg-black/30">
-														<img src={im.url} alt={im.alt || im.caption || `Step ${step.stepNumber} photo ${i + 1}`} loading="lazy" class="h-32 w-full object-contain" />
-													</a>
+													<figure>
+														<a href={im.url} target="_blank" rel="noopener" class="block overflow-hidden rounded border border-[var(--color-tron-border)] bg-black/30">
+															<img src={im.url} alt={im.alt || im.caption || `Step ${step.stepNumber} photo ${i + 1}`} loading="lazy" class="h-32 w-full object-contain" />
+														</a>
+														{#if im.caption}<figcaption class="mt-1 text-sm font-bold text-[var(--color-tron-text)]">{im.caption}</figcaption>{/if}
+													</figure>
 												{/each}
 											</div>
 										{/if}
@@ -773,7 +817,7 @@
 																{rec.deducted ? `${rec.quantity} ${rec.unit} goes back in stock.` : 'Nothing was deducted, so stock is unchanged.'}
 																{#if active.status !== 'cancelled'}It has to be scanned again before step {step.stepNumber} is finished.{/if}
 																{#if confirmed}{tabLabel(section)} will need confirming again.{/if}
-																{#if active.status === 'completed'}SPU {active.buildNumber} goes back to in progress.{/if}
+																{#if active.status === 'completed'}{buildLabel(active)} goes back to in progress.{/if}
 															</p>
 															<div class="flex flex-wrap items-end gap-3">{@render reasonFields('scan')}</div>
 															<div class="flex flex-wrap gap-2">
@@ -829,6 +873,50 @@
 									</form>
 								{/if}
 
+								{#if (step.dhrFields ?? []).length}
+									{@const pendingFields = serialsLeft(step, active)}
+									<div class="mt-3 rounded border px-4 py-3 {isCurrent && !left && pendingFields.length ? 'border-[var(--color-tron-cyan)]/50 bg-[var(--color-tron-cyan)]/5' : 'border-[var(--color-tron-border)] bg-[var(--color-tron-bg)]'}">
+										<p class="font-semibold text-[var(--color-tron-text)]">Serial Numbers For The DHR</p>
+										{#each step.dhrFields ?? [] as f (f)}
+											{@const rec = (active.serials ?? []).find((x: any) => x.stepId === step._id && x.field === f)}
+											{#if rec}
+												<div class="mt-2 flex flex-wrap items-center gap-3 text-sm">
+													<span class="text-[var(--color-tron-text)]">{f}:</span>
+													<span class="font-mono font-semibold text-green-300">{rec.serial}</span>
+													<span class="text-[var(--color-tron-text-secondary)]">{rec.operator?.name} · {fmt(rec.recordedAt)}</span>
+													{#if canCorrect && !isCorrecting('serial', `${step._id}:${f}`)}
+														<button type="button" onclick={() => startCorrection('serial', `${step._id}:${f}`)} class="rounded border border-[var(--color-tron-border)] px-3 py-1 text-xs font-semibold text-[var(--color-tron-text-secondary)] hover:text-[var(--color-tron-text)]">Change</button>
+													{/if}
+												</div>
+												{#if canCorrect && isCorrecting('serial', `${step._id}:${f}`)}
+													<form method="POST" action="?/changeSerial" use:enhance={correctionEnhance} class="mt-2 space-y-3 rounded border border-amber-500/40 bg-amber-900/10 px-4 py-3">
+														{@render who()}
+														<input type="hidden" name="buildId" value={active._id} />
+														<input type="hidden" name="stepId" value={step._id} />
+														<input type="hidden" name="field" value={f} />
+														<p class="text-sm text-[var(--color-tron-text)]">Clear the {f} serial number {rec.serial} and enter it again?{#if confirmed} {tabLabel(section)} will need confirming again.{/if}</p>
+														<div class="flex flex-wrap items-end gap-3">{@render reasonFields('serial')}</div>
+														<div class="flex flex-wrap gap-2"><button type="submit" disabled={busy || !reasonOk} class="min-h-11 rounded bg-amber-400 px-4 font-semibold text-black hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">Clear Serial Number</button>{@render keepButton('Keep It')}</div>
+													</form>
+												{/if}
+											{:else if isCurrent && !left}
+												<form method="POST" action="?/recordSerial" use:enhance={actionEnhance} class="mt-2 flex flex-wrap items-end gap-2">
+													{@render who()}
+													<input type="hidden" name="buildId" value={active._id} />
+													<input type="hidden" name="sectionNumber" value={section.number} />
+													<input type="hidden" name="stepId" value={step._id} />
+													<input type="hidden" name="field" value={f} />
+													<label class="flex min-w-[16rem] flex-1 flex-col gap-1 text-sm font-semibold text-[var(--color-tron-text)]">{f} Serial Number
+														<input name="serial" type="text" autocomplete="off" required maxlength="64" class="min-h-12 w-full rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg)] px-4 font-mono text-lg text-[var(--color-tron-text)] focus:border-[var(--color-tron-cyan)] focus:outline-none" />
+													</label>
+													<button type="submit" disabled={busy} class="min-h-12 rounded bg-[var(--color-tron-cyan)] px-5 font-semibold text-black hover:opacity-90 disabled:opacity-50">Record</button>
+												</form>
+											{:else}
+												<p class="mt-2 text-sm text-[var(--color-tron-text-secondary)]">{f}: not entered yet{#if left} · scan the parts first{/if}</p>
+											{/if}
+										{/each}
+									</div>
+								{/if}
 								{#if step.branch}
 									<!-- Yes/No question: Yes = step done; No = do its procedure first -->
 									{@const ans = answerFor(active, step._id)}
@@ -898,8 +986,8 @@
 											<input type="hidden" name="buildId" value={active._id} />
 											<input type="hidden" name="sectionNumber" value={section.number} />
 											<p class="text-sm text-[var(--color-tron-text)]">
-												Reopen {tabLabel(section)} on SPU {active.buildNumber}? Its scanned parts stay; it just needs confirming again.
-												{#if active.status === 'completed'}SPU {active.buildNumber} goes back to in progress.{/if}
+												Reopen {tabLabel(section)} on {buildLabel(active)}? Its scanned parts stay; it just needs confirming again.
+												{#if active.status === 'completed'}{buildLabel(active)} goes back to in progress.{/if}
 											</p>
 											<div class="flex flex-wrap items-end gap-3">{@render reasonFields('section')}</div>
 											<div class="flex flex-wrap gap-2">
@@ -914,8 +1002,10 @@
 										<input type="hidden" name="buildId" value={active._id} />
 										<input type="hidden" name="sectionNumber" value={section.number} />
 										<p class="text-sm text-[var(--color-tron-text)]">
-											{#if current}
+											{#if current && sectionPartsLeft}
 												Scan every part above to finish {tabLabel(section)}: {sectionPartsLeft} left, starting with step {current.stepNumber}.
+											{:else if current}
+												Finish step {current.stepNumber} above before confirming {tabLabel(section)}.
 											{:else}
 												{partsProgress([section], active).total ? `Every part for ${tabLabel(section)} is scanned. ` : ''}Confirm {tabLabel(section)} once every step above is done.
 											{/if}
@@ -949,7 +1039,7 @@
 										{:else if t.deducted}<span class="text-red-300">−{t.quantity} {t.unit}</span> ({t.previousQuantity} → {t.newQuantity}){:else}<span class="text-[var(--color-tron-text-secondary)]">not deducted</span>{/if}
 									</div>
 									<div class="text-xs text-[var(--color-tron-text)]">{t.name}{t.lotLabel ? ` · ${t.lotLabel}` : ''}</div>
-									<div class="text-xs text-[var(--color-tron-text-secondary)]">SPU {t.build.buildNumber} · {bucketLabel(t.build)} · {sectionName(t.sectionNumber)} step {t.stepNumber}</div>
+									<div class="text-xs text-[var(--color-tron-text-secondary)]">{buildLabel(t.build)} · {bucketLabel(t.build)} · {sectionName(t.sectionNumber)} step {t.stepNumber}</div>
 									{#if t.status === 'undone'}
 										<div class="text-xs text-amber-300">Undone by {t.undoneBy?.name} · {fmt(t.undoneAt)} · {t.undoReason}</div>
 										<div class="text-xs text-[var(--color-tron-text-secondary)]">Scanned by {t.operator?.name} · {fmt(t.scannedAt)}</div>

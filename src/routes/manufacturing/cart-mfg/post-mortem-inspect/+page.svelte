@@ -1371,8 +1371,8 @@
 				<video bind:this={videoEl} class="{fullscreen ? 'aspect-video max-h-full min-h-0 w-full object-contain object-top' : 'aspect-video w-full rounded'} {mjpegShowing ? 'hidden' : ''}" playsinline autoplay muted></video>
 			{/if}
 			{#if fullscreen && data.canRestartStations}
-				<!-- The black band under the feed: square Restart buttons, CV Station 1
-				     far left, Station 2 far right, as tall as the band. -->
+				<!-- The black band under the feed: the two hold-to-restart squares
+				     together in the middle, away from the Capture bars, as tall as the band. -->
 				<div class="min-h-0 flex-1">
 					<CvStationRestartPair stations={data.stations} />
 				</div>

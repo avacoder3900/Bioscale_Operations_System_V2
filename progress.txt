@@ -27158,7 +27158,7 @@ The user asked for all three of the device-only logs worth having (not waiting f
    previous run's last 60 journal lines (previous boot's journal for a power loss; "journal not readable" said
    when the user cannot read it). robot-arm-change-log.ts listArmChanges passes journal / crash for those rows.
 Tests: run-history.test.ts 7 (new), drive-log.test.ts 8 (2 new), test_bims_changes.py 10 (new),
-test_loop_driver.py 7; src/lib/robot-arm + server arm/ot2 378 pass. npm run check 13 errors (baseline), none in these.
+test_loop_driver.py 7; src/lib/robot-arm + server arm/ot2 378 pass. npm run check 15 errors (master baseline after the rebase onto f685ef88; the two in calibrate/tip-rack and tube-rack are master's), none in these.
 Pi side (bims_changes.py) waits for arm-pi: unplugged by the user at ~15:30 UTC.
 Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/ELR3hMPxvrjhH6Tf2YqiunPtftE5
 Source: branch master @ commit c608b315
@@ -28475,8 +28475,7 @@ What this deployment is for: Robot Arm UI pass — Status toggle, per-section te
 
 ================================================================================
 2026-11-24 — feat/arm-tab-ui — Teach, Calibrate and Status rail text sizes per bubble (uncommitted)
-================================================================================
-New src/lib/robot-arm/text-sizes.ts: ARM_TEXT[page][bubble][name] → --<page>-<bubble>-<name>, set on the
+=========================================================================New src/lib/robot-arm/text-sizes.ts: ARM_TEXT[page][bubble][name] → --<page>-<bubble>-<name>, set on the
 Robot Arm layout root by armTextStyle(). 457 size classes in Teach (+ move set / sequence pages),
 Calibrate (tab bar, Arm, Stage) and the Status rail's ARM + ARM CAMERA bubbles (and the components inside
 them) now use 213 categories. Bubble = the page section under each h1/h2, or a whole component; name =
@@ -28585,3 +28584,637 @@ npm run check: 13 errors (baseline).
   renameMoveSet, renameSequence actions in teach/+page.server.ts. Size key poses.more-menu
   became poses.row-button.
 npm run check: 13 errors (baseline).
+=======
+2026-11-24 — feat/arm-gpio-events — every arm Pi GPIO pin change in the Movement Log
+================================================================================
+Why: the Teach page's Trapdoor Solenoids card showed "A · GPIO 17" orange on 2026-11-24
+while nothing was pulsing, and no log could say why. BIMS only logged the pulses it asked
+for (last audit row 2026-11-19 20:49 UTC), and GET /gpio/status is the state at one instant.
+
+Pi (services/robot-arm, NOT installed yet — needs the SSH trip):
+- New src/server/gpio_events.py: ring buffer (2000) + ~/.bims-arm/gpio-events.jsonl
+  (rotated at 512 KB, reloaded at start). One event per pin transition: at, pin, state,
+  source (bims-pulse / replay-fire / loop-driver / all-off / shutdown / boot / unknown),
+  ms, held_ms, run_id, loop_id, note. Boot rows read each pin with `pinctrl get` before
+  the service claims it. A 1 s watcher records any change the service did not make as
+  "unknown". Writes and the watcher share one lock.
+- gpio.py: backend on()/off() record under that lock; REST pulses tagged bims-pulse;
+  replay fire thread inferred from its thread name (run_id, loop_id when the loop driver
+  runs); new GET /gpio/events?since=&limit= (GPIO 22 included); /gpio/status pins carry
+  last / last_on, plus read_at and events:true. Route comes with the existing
+  include_router, no installer change.
+- conveyor.py: same for GPIO 22 = Pin 15 (pulse, stop, Force Off, atexit).
+- Barcode scanner drives no pin: its scan follows a replay fire (logged as replay-fire).
+- tests_local/test_gpio_events.py: 9 tests, simulated pins, all pass.
+
+BIMS:
+- $lib/robot-arm/gpio-events.ts (pure): rows with device 'gpio' (kinds gpio_on / gpio_off /
+  gpio_boot), _id from the Pi event id so re-reads never double; ⚠ warning rows
+  gpio_unexplained (high, newest event not an on) and gpio_stuck (high 3 s past its pulse),
+  one per pin per newest event; BIMS pulse matched to its fire row for the user.
+- $lib/server/robot-arm-gpio-events.ts syncGpioEvents(): reads since the newest logged row
+  (5 s overlap), throttled to one read per 4 s. Called by the Movement Log load, GET
+  /api/robot-arm/moves (device=gpio or all), the solenoids status read, and at loop end.
+- Movement Log: GPIO device filter + groups Pin Change / Service Start / High With No Cause.
+- SolenoidPanel.svelte: polls every 3 s while shown and the tab is visible, re-reads after
+  the pulse length; shows Read time and per solenoid On Since / Last On + source; ⚠ lines.
+
+npm run check: 16 errors, same as clean origin/master today (baseline has moved 15 → 16;
+none in touched files). Unit tests: src/lib/robot-arm 359 pass, src/lib/server 704 pass.
+
+2026-11-24 (later) — feat/arm-gpio-events — installed on arm-pi; GPIO 17 finding
+Before installing, `pinctrl get 17` on arm-pi showed "op dl pn | hi": GPIO 17 an output the
+service (consumer "lg") drives LOW, but reading HIGH. Sampled 100x: a regular wave, high ~3-4
+of every ~11 reads at 2.7 ms per read (~16 ms period, ~60 Hz, ~1/3 duty). GPIO 27 and 22 flat 0;
+neighbour GPIO 18 (Pin 12) unused. So the orange "A · GPIO 17" chip was a real level read by
+/gpio/status, with no software driving it high: a wiring / driver-board / ground fault to check
+by hand (not tested by driving the pin).
+Because of it the watcher was reworked before install: it tracks what the service drives
+separately from what the pin reads; a differing level opens an episode with one row ("reads high
+while driven low"), a count row every 10 min, one row when it reads as driven for 60 s. No row
+per read. BIMS lines: "Reads High While Driven Low", "Still Reads ...", "Reads As Driven Again";
+warning "⚠ ... High  Reads High While Driven Low". Pi tests 11 pass.
+Installed on arm-pi 20:07 UTC: gpio_events.py (new), gpio.py, conveyor.py (the Pi's copies
+equalled the repo's previous versions; backups *.bak-20261124-events), robot-arm restarted with
+/sessions/active null and the loop driver idle. /openapi.json lists /gpio/events; boot rows for
+17/27/22 "mode op, driven low"; first outside row for 17 at 20:07:40. Log ~/.bims-arm/gpio-events.jsonl.
+npm run check 16 (= clean master). Unit tests 1064 pass.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/Cy85sm4JDJTtrLc8X6SHS4JKMMRc
+Source: branch master @ commit 183cc28b (merge of PR #137, feat/arm-gpio-events @ d5856b54)
+Retrieve this exact code: git checkout master at commit 183cc28b
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: arm Pi GPIO pin changes in the Movement Log (GPIO filter, warnings, live Solenoid card)
+
+================================================================================
+2026-12-03 — feat/build-spu-udi — Build SPUs allocates the next UDI and creates the SPU record; SPU Assembly tab retired; labelled step photos
+================================================================================
+Asked by Alejandro: (1) in Build SPUs the step photos carry no labels although the
+instructions say "image (a)", "image (b)"; (2) a new build should be named with the next UDI
+in the series and show up in SPU Inventory right away — the Allocate UDI / Start New Build
+behaviour of the old SPU Assembly tab — and that tab should go.
+
+UDI + SPU record (src/lib/server/services/spu-build.ts startBuild): before the SpuBuild is
+created, generateNextSpuUdi() (the same counter + max-scan allocator the old tab used,
+src/lib/server/services/udi-generator.ts; real format is BT-M01-0000-NNNN) allocates the UDI
+and an Spu is created {status:'assembling', assemblyStatus:'in_progress', transition reason
+'auto_created_build_spu', assembly.{workInstructionId/Version/Title, startedAt, operator,
+sessionId = build id}}. SpuBuild gains `udi` (sparse index, created with ensure-indexes
+--apply) and fills `spuId`. If the build row can't be created (bucket raced at another
+station), the SPU is retired so the number isn't left as "assembling". Build completion →
+SPU 'validating'/'completed'; reopen → back to 'assembling'; cancel → 'retired' (reason
+'build_cancelled: …'). New peekNextSpuUdi() shows "Next UDI" without consuming one; loadBoard
+returns it. New `buildLabel(b)` ($lib/spu-build/progress.ts) = UDI, falling back to "SPU 7"
+for builds from before this change; every "SPU N" on the board, messages, corrections and
+inventory-transaction notes now use it.
+
+Start New Build: build/+page.server.ts `startBuild` action (bucketId) and a form on the board
+(Next UDI, free-bucket picker, Start New Build) for stations without a scanner; scanning an
+empty bucket still starts a build the same way. Wording updated ("Builds In Progress").
+
+Photos: both pages (/spu/assembly-wi and /build) show each photo's caption in bold under it
+(captions already carry the letters, e.g. "a) Magnet Chain", set from chat/edit mode). A first
+cut prefixed a positional "Image (a)"; Alejandro asked for the caption alone, bold.
+
+SPU Assembly tab retired: nav entry removed (Barcodes now sits under SPU Assembly WI via
+sectionPaths), SpuMfgTabs first tab → Build SPUs, /assembly → 301 /spu/assembly-wi/build
+(index page deleted), /spu/mfg → 302 same. /assembly/[sessionId] and /assembly/complete stay
+for historical sessions linked from parts/inventory pages.
+
+Verified read-only on the dev server: Build SPUs page renders with next UDI BT-M01-0000-0261,
+WI page shows "Image (a)" captions, redirects OK; no mutation tests were run against the shared
+database. npm run check: 15 errors, all pre-existing (none in changed files).
+
+Follow-up (same branch): the "Next UDI" preview said 0261 while the highest SPU in inventory is
+0258 — the SPU_BT_M01 counter had drifted to 260 from numbers handed out that never became
+SPUs. Rule is now "next UDI = one after the highest existing SPU": generateNextSpuUdi re-syncs
+the counter to that floor in both directions (it is only a concurrency lock; the unique udi
+index + collision probe still protect against races) and peekNextSpuUdi reads the floor only.
+New assignUdi service/action + "Assign UDI <next>" button on the board for builds that started
+before this change (build 1 → BT-M01-0000-0259 when Alejandro clicks it; the one after is
+0260). Preview verified on the dev server: 0259.
+
+================================================================================
+2026-12-03 — master — production deployment: PR #138 (Build SPUs allocates UDIs; SPU Assembly tab retired)
+================================================================================
+PR #138 (feat/build-spu-udi → master) merged at 2026-12-03 21:09 UTC.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 45f9bda3
+Retrieve this exact code: git checkout master at commit 45f9bda3
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Build SPUs names each build by the next UDI (one after the
+  highest existing SPU) and creates its SPU Inventory record on start; Start New Build and
+  Assign UDI on the board; bold photo captions; /assembly retired → Build SPUs.
+
+================================================================================
+2026-12-03 — feat/arm-solenoid-names — Robot Arm: Solenoid A is Bottom Solenoid, Solenoid B is Top Solenoid
+================================================================================
+Alejandro renamed the two trapdoor solenoids: B (GPIO 27) is now Top Solenoid, A (GPIO 17) is now Bottom Solenoid.
+A rename of what the operator sees; the stored ids 'A' / 'B' in move sets (FireSpec.solenoid), the Pi's pins and
+the Pi's API are unchanged, so saved move sets and sequences keep working.
+- robot-arm/animation.ts: SOLENOIDS labels 'Bottom Solenoid' (A, 17) and 'Top Solenoid' (B, 27). Every label on the
+  Teach pages comes from here through solenoidLabel / FIRE_TARGETS: the move-set step list ("Fire Top Solenoid"),
+  the step editor's Target select, the Fire Step buttons, the step strip and the curves chart. The two error
+  messages for a bad fire target now say "the bottom solenoid, the top solenoid or the conveyor belt".
+- components/robot-arm/SolenoidPanel.svelte: the pin chips and the Test Fire buttons showed the bare id ("A · GPIO
+  17", "Test Fire A"); they now show the label ("Bottom Solenoid · GPIO 17", "Test Fire Bottom Solenoid"), and the
+  selected fire step's Test Fire button uses the label for solenoids like it already did for the belt.
+- teach/moveset/[id]/+page.svelte: the Fire Step buttons read "Fire Bottom Solenoid" / "Fire Top Solenoid" / "Fire
+  Conveyor Belt" (they printed the id letter for solenoids).
+- robot-arm-animate-actions.ts: the same error wording.
+- move-log.ts: the Movement Log and the GPIO rows label pins through the same table, so fire rows read "Bottom
+  Solenoid 100 ms" from now on (older rows are rebuilt from the Pi's pin numbers at read time, so they rename too).
+- chute-scan.ts: the scan line and the chute warning said "After Solenoid A" from the Pi's id; a solenoidName helper
+  on the same SOLENOIDS table makes them "After Bottom Solenoid" / "after Top Solenoid" (unknown ids stay as sent).
+Not touched: the Pi (services/robot-arm) never names the solenoids A/B in anything BIMS shows; docs mention only
+"trapdoor solenoids".
+Tests: src/lib/robot-arm all pass (move-log and chute-scan test expectations renamed). npm run check 15 errors (master baseline after the rebase onto f685ef88; the two in calibrate/tip-rack and tube-rack are master's),
+none in these files.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/8dA1NkCxUFgQ42exishDHd2ZYWFr
+Source: branch master @ commit 75df6762
+Retrieve this exact code: git checkout 75df6762
+What this deployment is for: Robot Arm pages say Bottom Solenoid (A, GPIO 17) and Top Solenoid (B, GPIO 27) (Vercel status success 2026-12-03 15:45 local).
+
+2026-12-03 — feat/arm-video-h264 — arm camera live view as H.264 video (480p / 720p / 1080p)
+================================================================================
+Alejandro: the arm camera reached ~2 fps at Full Res and ~5 fps at Fit in BIMS. Measured from the
+workstation over the Pi's Funnel route: the Pi captures ~30 fps (324 frames in ~11 s, GET /cameras),
+so the camera is fine. The live view pulled one JPEG at a time: Fit (960 px, ~60 KB) was held back by
+the round trip (1.9 fps; 6.2 with 3 requests in flight, 10.5 with 6), Full Res (~205 KB) by the link
+(~4.5 Mbit/s; 1.6 fps, never above 2.7). 1080p JPEG at 30 fps would need ~48 Mbit/s.
+
+Built: H.264 video, encoded on the Pi only while a viewer is connected (no hardware encoder on the
+Pi 5, so x264 ultrafast/zerolatency, 2 threads, Constrained Baseline, keyframe every 2 s, bitrate
+ceiling 0.9 / 1.8 / 3.5 Mbit/s at 30 fps for 480p / 720p / 1080p). Image processing keeps its 1080p
+raw frames; the encoder reads the same frames, no JPEG round trip.
+- services/robot-arm/src/server/video.py (NEW): GET /cameras/{name}/video.h264?res=&fps= (Annex-B
+  stream, CORS *, one ffmpeg per viewer, killed on disconnect, max 3), GET /cameras/video/status.
+  Heat guards: no new stream at >= 82 C, an open stream ends at >= 84 C (env VIDEO_REFUSE_C /
+  VIDEO_STOP_C).
+- services/robot-arm/src/server/cameras.py: _Frame keeps the raw YUYV after bgr(); raw_frame().
+- services/robot-arm/scripts/install_video_router.py: md5-guarded install; mounts the router with
+  the same Depends as the Pi's snapshot.jpg route (refuses if it cannot find one); reports ffmpeg.
+- src/lib/robot-arm/h264-stream.ts (+ test): Annex-B splitter, codec string from the SPS, WebCodecs
+  player drawing onto a canvas.
+- RobotArmCameraPanel.svelte: Resolution menu is now 480p / 720p / 1080p (was Fit / Full Res),
+  default 720p; direct fps menu 5/10/15/30, default 15. Direct mode plays video; JPEG frames show
+  until the first video frame and come back if video fails 3 times in a row (Pi without video.py,
+  no ffmpeg, too hot, browser without WebCodecs). Health strip: "H.264 720p direct from the Pi ...
+  fps of max N · x.x Mbit/s", or the video error.
+
+Tested on the workstation with a fake 1080p camera + real ffmpeg 9 (x264): all three sizes stream,
+~90 frames per 6 s at the 15 fps cap, ffmpeg decodes them, encoders gone after disconnect; headless
+Chrome played 480p / 720p / 1080p cross-origin at ~28 fps (30 cap) and drew the picture.
+
+Bitrate menu (Alejandro, same day): Auto Bitrate / 0.5 / 1 / 2 / 3 / 4 / 6 / 8 Mbit/s next to
+Resolution. Auto = CRF 25 under the ceiling; a number = x264 target bitrate (?kbps=200..8000).
+
+INSTALLED on arm-pi 2026-12-03 (Alejandro approved; no session active): ffmpeg 7.1.4 with libx264
+was already there; Pi cameras.py md5 was the expected 2feb7b36...; installer guarded the route with
+require_view_access (no key -> 401). Backups *.bak-pre-video (app.py, cameras.py). Restarted
+robot-arm. Measured on the Pi, real frames, 10 s windows (CPU = service + ffmpeg, % of one core;
+the service alone was 23 % before):
+  480p 15 fps: 15.0 fps, 0.45 Mbit/s, 17 %, 68 C     720p 15: 15.0 fps, 0.90 Mbit/s, 28 %, 71 C
+  720p 30 fps: 29.7 fps, 1.7 Mbit/s, 51 %, 72 C      1080p 15: 15.0 fps, 1.8 Mbit/s, 45 %, 72 C
+  1080p 30 fps: 29.7 fps, 3.5 Mbit/s, 72 %, 71 C
+Auto sits at its ceiling on the real scene. Delivered to the workstation over the ts.net route
+(frames counted by decoding): 720p30 29.2 fps, 1080p15 14.8 fps, 1080p30 29.3 fps (was 1.6-2.7 fps
+as Full Res JPEG). Not yet measured: temperature over a long (>10 min) stream.
+npm run check: 16 errors, all in files this branch does not touch.
+
+================================================================================
+2026-12-03 — master — production deployment: PR #139 (arm camera live view as H.264 video)
+================================================================================
+PR #139 (feat/arm-video-h264 → master) merged 2026-12-03.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 3f234a9d
+Retrieve this exact code: git checkout master at commit 3f234a9d
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: arm camera live view plays H.264 video from arm-pi (video.py,
+  installed the same day) with Resolution 480p/720p/1080p, fps and Bitrate menus; JPEG fallback.
+Hotfix (same branch, after PR #138 shipped): Assign UDI / Start New Build 500'd ("Something went
+wrong recording that") because Spu.create wrote assembly.operator as the operator's display
+name while the schema's operatorRef is { _id, username } (cast error; confirmed with
+validateSync). Now stores { _id: op.user._id, username: op.user.username }. Nothing was
+half-written in production: no SPU exists for 0259, build 1 is unchanged; the three UDI
+allocations the failed clicks consumed are reclaimed by the floor-sync rule (next is still 0259).
+
+================================================================================
+2026-12-03 — feat/build-spu-udi — Build SPUs: serial-number fields for DHR steps, mirrored into SPU Parts Traceability
+================================================================================
+Asked by Alejandro: WI steps that say "Enter <X> Serial Number in DHR" (step.dhrFields, e.g.
+"Stepper Motor", "Stage Board") need a field on the build card to type that serial, and the
+value must show on the SPU's Full Document tab under Parts Traceability.
+
+Rules ($lib/spu-build/progress.ts): WiStep.dhrFields, BuildLike.serials, serialFor(),
+serialsLeft(); stepNeed() returns { kind:'serial', fields } after the step's parts are scanned
+and before its Yes/No question, so currentStep gating, out-of-order part scans and the section
+confirm button all wait for the serials. Two new unit tests (22 pass).
+
+Model (spu-build.ts): serials[] { stepId, sectionNumber, stepNumber, field, serial, partNumber,
+partDefinitionId, operator, recordedAt }; correction kind 'change_serial'.
+
+Service (services/spu-build.ts): recordSerial (validates the field exists on the step, parts
+scanned first, current-step order, 64-char max; audit 'spu_build_serial'), changeSerial
+(reason required; clears the serial, un-confirms the section, reopens a completed build; audit
+'spu_build_change_serial'). syncSerialsToSpu mirrors every recorded serial into Spu.parts as
+{ partNumber/partDefinitionId from the step material whose name matches the field, partName =
+field, lotNumber from the matching scan, serialNumber, scannedAt/By, barcodeData
+"dhr:<stepId>:<field>" as the marker } — called after record/change, on build completion, and
+from assignUdi (so build 1's serials land once it gets its UDI). Skips finalized SPUs.
+
+UI: build card shows "DHR: <field> S/N" chips (green once recorded), a "Serial Numbers For The
+DHR" panel with one input per field on the current step (after parts), recorded values with
+who/when and a Change control with reason picker; status pill "Enter Serial Number"; confirm
+panel wording covers non-part needs. SPU detail page: Parts Traceability gets a "Serial #"
+column (load passes serialNumber; part-number cell no longer links when there is no catalog
+part). Actions recordSerial / changeSerial on build/+page.server.ts.
+
+npm run check: 15 errors (all pre-existing). No mutation tests run against the shared DB.
+
+================================================================================
+2026-12-03 — master — production deployment: PR #140 (Assign UDI hotfix + DHR serial numbers)
+================================================================================
+PR #140 (feat/build-spu-udi → master) merged at 2026-12-03 22:23 UTC.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit def72b9e
+Retrieve this exact code: git checkout master at commit def72b9e
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: fixes Assign UDI / Start New Build (assembly.operator cast error);
+  serial-number inputs on DHR steps in Build SPUs, mirrored into SPU Parts Traceability.
+
+
+================================================================================
+2026-12-03 — feat/arm-video-log — arm camera video and Pi heat in the Movement Log (device Video)
+================================================================================
+Alejandro asked for a record of which video stream was open and what the Pi's temperature did (the
+live status forgets a stream once it closes; his 480p run of ~80 s left nothing behind). Built all
+five groups we listed:
+1. Cost to the Pi: temperature start / peak / end and rise in C/min per stream; encoder CPU separate
+   from the service's; clock and throttle flags; a sample every 60 s while streaming, every 60 s for
+   5 min after (cool-down), and every 10 min otherwise (baseline).
+2. Context in every sample: arm session open, wax-fill loop running, depth stream, AprilTag
+   detection, number of video streams.
+3. Delivery: frames encoded vs frames short of the cap, seconds the encoder waited on the network,
+   delivered bitrate; the route (Tailscale / Cloudflare tunnel / public); the Pi's Wi-Fi signal.
+   Browser side: frames drawn, first-frame time, keyframe waits, bytes.
+4. End reasons (Viewer Closed / Viewer Gone / Heat Stop / Camera Stopped / Encoder Exited, with
+   ffmpeg's last line), refused starts (too hot, too many streams, no ffmpeg ...), refused logins
+   (one row a minute with a count), and the panel's fall-back to JPEG.
+5. Who and where: the BIMS user and page on each viewer row; a view id per panel visit and a client
+   id per stream attempt, carried to the Pi, so Pi rows show the user too; the camera's exposure and
+   gain at stream start (read only).
+
+Pi: services/robot-arm/src/server/video_log.py (NEW; ring + ~/.bims-arm/video-events.jsonl rotated
+at 2 MB; GET /cameras/video/events), video.py (stream ids, end reasons, refusals, guard() around the
+view-access dependency, an unread-stream watchdog: an encoder nobody reads for 30 s ends itself),
+install_video_router.py (adds video_log.py, rewraps the include line, never overwrites an earlier
+backup). INSTALLED on arm-pi 2026-12-03 22:35 UTC with no session and no loop running; app.py backup
+app.py.bak-pre-video-2. A 70 s 480p15 test stream on the Pi logged start / 2 samples / end
+(14.8 fps, 0.45 Mbit/s, encoder 18 % of a core, 65.5 -> 68.3 C, +2.4 C/min).
+BIMS: $lib/robot-arm/video-events.ts (+ tests), $lib/server/robot-arm-video-events.ts (sync,
+attaches the viewer's user to Pi rows), POST /api/robot-arm/video-log (browser rows; a Viewer End
+pulls the Pi's rows in), Movement Log device Video with groups Stream / Viewer / Heat / Refused Or
+Fallback, moves API ?device=video. Panel posts Viewer Start / End (with the reason it stopped) /
+JPEG Fallback; page close goes by sendBeacon.
+npm run check: 16 errors, none in changed files. Unit tests: 423 robot-arm tests pass.
+
+================================================================================
+2026-12-03 — master — production deployment: PR #141 (arm camera video + Pi heat in the Movement Log)
+================================================================================
+PR #141 (feat/arm-video-log → master) merged 2026-12-03.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 4b6d9ab7
+Retrieve this exact code: git checkout master at commit 4b6d9ab7
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Movement Log device Video (arm camera streams, viewers, Pi heat
+  samples, refusals, JPEG fallbacks). Verified: GET /api/robot-arm/moves?device=video read 11 rows
+  from arm-pi (service start, refused login, test stream start / samples / end, cool-down).
+
+================================================================================
+2026-12-04 — feat/arm-video-pacing — arm video plays 30 fps from the start over the Cloudflare tunnel
+================================================================================
+Reported: the H.264 live view started at ~3-5 fps and jumped to 30 fps after about half a minute.
+
+Root cause (measured, not guessed): the Pi sent 29.6 fps every time (video log stream_end rows), but the
+browser drew far fewer: every Cloudflare-tunnel view logged exactly 12-15 Keyframe Waits. Timing the
+chunks through the quick tunnel (principle-unit-bind-folding.trycloudflare.com) showed that for the
+first ~30 s of every response the tunnel delivers in whole 64 KB blocks (131072 bytes every 2 s at
+0.5 Mbit/s; even at 4 Mbit/s gaps of up to 400 ms), and only then streams. stream.mjpg (multipart) is
+blocked the same way, so it is not the content type of video.h264. Each lump put ~30 frames into the
+decoder at once; the player read decodeQueueSize > 4 as "device too slow" and dropped everything to the
+next keyframe (2 s GOP). 15 drops x 2 s = the 30 s of slow video.
+
+Fix (browser only, no Pi change): FramePacer in src/lib/robot-arm/h264-stream.ts. Units are queued and
+fed to the decoder at the stream's fps on a 5 ms timer, so lumps play out evenly. When the queue never
+empties for a 2 s window the spare delay drains at 1.25x; only a backlog past 3 s jumps to a keyframe
+(counted as keyframeWaits). Replaying a live tunnel stream through the real splitter + pacer: ~30 fps
+shown from the first seconds, 0 skips, up to ~2 s delay during the tunnel's lumpy phase, draining after.
+RobotArmCameraPanel passes fps, shows "Delay X s" (peak per 2 s, only >= 0.3 s) and labels the capture
+size "Camera 1920x1080" while video plays (it is the camera's frame; the Pi scales it to the menu's res).
+
+Also seen in the log, not fixed here: tunnel views end with "Error in input stream" after 26-191 s
+(Pi: viewer_closed); the panel reconnects in ~1 s.
+
+Tests: h264-stream.test.ts +4 (lumps play even, delay drains, backlog cap, no burst after a stall);
+18/18 video tests pass. npm run check: 16 errors, all pre-existing files, none touched here.
+
+================================================================================
+2026-12-04 — master — production deployment: PR #142 (arm video steady 30 fps through the tunnel)
+================================================================================
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/CAfLmN7BKSBDcopNHBXizeBnNmES
+Source: branch master @ commit 97838d1e (merge of feat/arm-video-pacing)
+Retrieve this exact code: git checkout master at commit 97838d1e
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: FramePacer plays the arm H.264 view at a steady fps through the Cloudflare
+tunnel's 64 KB lumps; panel shows Delay and "Camera <size>". No Pi change.
+
+================================================================================
+2026-12-04 — feat/arm-solenoid-names — Solenoid rename, second pass: Last On lines and the GPIO log said A / B
+================================================================================
+Alejandro saw bare "A" and "B" on the Trapdoor Solenoids card of the Teach page after yesterday's rename and asked for
+a sweep of every solo A / B that means a solenoid.
+- SolenoidPanel.svelte: the per-solenoid "Last On ..." lines (the 2026-11-24 live-pins addition) printed the id;
+  they now print Bottom Solenoid / Top Solenoid.
+- gpio-events.ts: the GPIO pin-change log titled pins 17 and 27 "Trapdoor A" / "Trapdoor B" in every event row,
+  the Teach card's warnings ("Trapdoor A · GPIO 17 High  No On Event") and the Movement Log. GPIO_PINS now builds
+  the two solenoid titles from SOLENOIDS ("Bottom Solenoid · GPIO 17", "Top Solenoid · GPIO 27"), so the three
+  places that name a solenoid share one table. gpio-events.test.ts expectations renamed (10 lines).
+- maintenance/moves/+page.svelte: header comment.
+Checked and left alone, because their A / B are not the solenoids: Run page Setup "Channels To Fill" A / B / C
+(wax-fill channels), home-calibration.ts "Servo A" / "Servo B" (base and shoulder servos), the animation tests'
+pose names A / B / C, and the dated comment in the Pi's gpio_events.py.
+Tests: src/lib/robot-arm + src/lib/server 1082 pass. npm run check 15 errors (master baseline), none in these files.
+
+================================================================================
+2026-12-04 — feat/arm-video-websocket — arm H.264 over a WebSocket: 30 fps and ~0.1 s delay through the tunnel from the first second
+================================================================================
+Alejandro: the ~2 s delay (FramePacer, PR #142) lasted too long; fix it for viewers who are NOT on
+Tailscale (Tailscale on every computer is not an option; test on the non-Tailscale routes).
+
+Tested first with a throwaway server + second quick tunnel on arm-pi (port 8099, removed after), 0.5 Mbit/s
+each way through Cloudflare: plain HTTP and text/event-stream both arrive in 64 KB lumps with ~2 s gaps
+for the first ~30 s (identical); WebSocket messages arrive 30/s from the first second. So option 2
+(event-stream Content-Type) does nothing and was dropped; option 1 built.
+
+Pi (services/robot-arm/src/server/video.py, installed on arm-pi 2026-12-04 ~15:50 UTC, robot-arm
+restarted with no session/loop running): WS /cameras/{name}/video.ws, same query params and the same
+router guard (require_view_access reads ?token= on a WebSocket too). Checks/registration/start moved into
+_open_stream() shared with video.h264; refusals are one text message {"error","status"} then close 4000+status.
+stream_start/stream_end log rows carry transport http|ws.
+
+BIMS: h264-stream.ts reads chunks from either source (httpChunks / socketChunks); a socket that closes
+before any video throws VideoSocketUnavailable and the panel switches to video.h264 for the rest of the
+visit (older Pi, refused handshake). FramePacer stays (absorbs jitter). Movement Log stream_start line
+shows "WebSocket".
+
+Measured through the production tunnel from the workstation (no Tailscale), live stream through the
+real splitter + pacer, 45 s: WebSocket first frame 0.43 s, 27-30 fps, delay <= 0.13 s throughout; HTTP
+side by side: first frame 2.5 s, delay 2.0-2.4 s for 35 s. WebSocket 720p / 1080p: 30 fps, <= 0.23 s.
+Not yet seen in a real browser on a non-tailnet laptop.
+
+Tests: 20/20 video tests (+socket source refusal/unavailable, +WebSocket line). npm run check: 16 errors,
+all pre-existing files.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/EqVNcMisuqUiKojgCiHBVstZx6ez
+Source: branch master @ commit 8c58e9a7
+Retrieve this exact code: git checkout 8c58e9a7
+What this deployment is for: the Teach card's Last On lines and the GPIO log say Bottom Solenoid / Top Solenoid (Vercel status success 2026-12-04 09:58 local).
+
+================================================================================
+2026-12-04 — master — production deployment: PR #143 (arm H.264 over WebSocket)
+================================================================================
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/CXj75HMjr6YfnyX5F1PR7a7LRfH8
+Source: branch master @ commit 2e60c92f (merge of feat/arm-video-websocket)
+Retrieve this exact code: git checkout master at commit 2e60c92f
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: the arm camera panel plays H.264 over WS /cameras/{name}/video.ws (Pi side
+already installed on arm-pi), falling back to video.h264; removes the tunnel's ~2 s delay.
+
+================================================================================
+2026-12-04 — feat/arm-camera-strip — arm camera panel: Full/Pause/Save removed, plain status line
+================================================================================
+Alejandro: remove Full (a fake, not-really-fullscreen view), Pause and Save (unused); make the line
+under the video readable to people who do not know the hardware; no JPEG information at all.
+
+RobotArmCameraPanel.svelte: the three buttons and their state (paused, isFullscreen, panelEl,
+saveHref, toggleFullscreen, fullscreenchange listener) are gone; the video log's 'paused' end reason
+can no longer occur. The status line is one derived string, wording confirmed by Alejandro:
+  Camera Resolution: 1920x1080 · H.264 Video Resolution: 480p · Tunnel: Cloudflare|Tailscale ·
+  Frame Rate: 14.8 of 15 fps · Bitrate: 0.5 Mbit/s [· Delay: 0.4 s when >= 0.3 s]
+  starting: ... · Connecting…   failed: Camera Resolution · Video Error: <Pi message>
+  no direct route: Camera Resolution · Video Unavailable (the BIMS still-picture relay keeps working underneath)
+Dropped: "direct from the Pi", "requested N fps qNN", "JPEG", "N frames via BIMS". New directSettled flag
+(set when the route race ends) so the line says Connecting… during the race, not Video Unavailable.
+
+npm run check: 16 errors, all pre-existing files. 20/20 video tests. Merged without waiting for Vercel
+(Alejandro's call for this change).
+
+================================================================================
+2026-12-04 — perf/arm-camera-single-copy — arm Pi camera capture: drop the redundant second frame copy
+================================================================================
+Asked: break down the arm service's idle CPU (~8 % of a core) and remove the second frame copy if it is safe.
+Measured per thread on arm-pi (/proc task stat, 120 s, no viewers, no ffmpeg): camera capture thread 7.8 %,
+event loop 1.2 %, 10 other threads 0.35 %, total 9.3 %. JPEG contributes nothing at idle (encoded only on request).
+One 1080p YUYV copy = ~1 ms on the Pi; the capture thread made two per frame at 30 fps.
+Safety test (service stopped ~30 s, read-only, no camera control writes): OpenCV 4.13 cap.read() with
+CONVERT_RGB 0 returned 60/60 frames owning their memory, 60 distinct addresses, 0 changed after later reads,
+so cap.read() already copies out of the driver's mmap buffer and frame.copy() in _CameraWorker._run was redundant.
+Change: services/robot-arm/src/server/cameras.py stores the frame cap.read() returned (comment records the test).
+Installed on arm-pi 2026-12-04 (backup cameras.py.bak-pre-nocopy; md5 93f3e4df -> e881657d), restarted with
+/sessions/active null; /health ok, snapshot 200, 5 s 480p30 video 200. After: capture thread 5.3 %, total 7.9 %.
+npm run check: not run (Python-only change, no BIMS code touched).
+
+================================================================================
+2026-12-04 — feat/cv-restart-hold — Post Mortem fullscreen: hold 3 s to restart a CV station, buttons centred
+================================================================================
+The fullscreen tablet layout's Restart squares sat at the far left/right of the band under the feed, right
+beside the blue Capture bars, and fired on a single tap. CvStationRestartPair.svelte now needs a 3 s hold:
+pointerdown starts a timer and a red fill that rises from the bottom of the square; lifting, sliding off or a
+pointer cancel drains it in 200 ms and sends nothing. The restart goes out only when the fill reaches the top.
+The button reads "Hold To / Restart" (then "Restarting"); long-press context menu and text selection are
+suppressed. Both squares now sit together in the middle of the band with the station names on the outside.
+A release before 3 s also shakes the button (400 ms) so a tap shows it wants a hold.
+post-mortem-inspect/+page.svelte: comment only. npm run check: 16 errors (baseline), none in these files.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/7y4wsKT2Vbk5af3Me96mFxRLyBXJ
+Source: branch master @ commit 884c63cc
+Retrieve this exact code: git checkout feat/cv-restart-hold at commit 884c63cc
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Post Mortem fullscreen hold-to-restart (fill + shake), Restart squares centred
+Deployment: production — https://vercel.com/alejandro-valdezs-projects/bioscale-operations-system-mongodb/8iZ2yf8AAtRfBvPA3d8cHiWtPSb1
+Source: branch perf/arm-camera-single-copy @ commit 97ef023c (merge 9eee5cdc, PR #145)
+Retrieve this exact code: git checkout master at commit 9eee5cdc
+What this deployment is for: nothing user-visible in BIMS; records the cameras.py change already installed on arm-pi
+
+================================================================================
+2026-12-04 — perf/arm-video-pipe-wake — arm Pi video: 1 MiB ffmpeg input pipe; frame waiters woken instead of polling
+================================================================================
+Asked: fix what else in the image path costs CPU before the heat tests.
+Measured one 480p 30 fps 0.5 Mbit/s stream for 60 s (per-thread /proc stat + voluntary context switches):
+service 19.1 % of a core (feeder 5.5 % / 678 wake-ups/s, stream worker 4.9 %, capture 5.4 %, loop 2.4 %),
+ffmpeg 31 % / 797 wake-ups/s. Two causes: every 4 MB 1080p YUYV frame crossed a 64 KB pipe (~64 hand-offs),
+and _CameraWorker.wait_frame polled every 10 ms.
+ffmpeg alone on arm-pi (90 frames testsrc2 1080p yuyv, -benchmark): reading the raw input ~0.65 s CPU per 3 s,
+scale+convert to 480p adds little over that, x264 ultrafast 0.5M ~0.6 s. Scaling is not worth moving.
+1. video.py: F_SETPIPE_SZ on ffmpeg's stdin to VIDEO_PIPE_BYTES (default 1 MiB = pipe-max-size); failure keeps
+   the default pipe.
+2. cameras.py: threading.Condition on the worker's _lock, notify_all on each stored frame; wait_frame waits on it
+   (monotonic deadline, reads _latest directly under the lock). frames() (stream.mjpg) left as is.
+Installed on arm-pi 2026-12-04 (md5 guards; backups cameras.py.bak-pre-wake, video.py.bak-pre-pipe), restarted
+with no session and no streams. Checks: /health ok, snapshot 200, AprilTag route answers, ffmpeg pipe 1048576.
+After (same stream, 60 s): service 12.5 % (was 19.1), ffmpeg 449 wake-ups/s (was 797), CPU 34 % (31, scene noise);
+delivered 29.7 fps / 0.49 Mbit/s, same as before the change.
+npm run check: not run (Python-only change, no BIMS code touched).
+
+================================================================================
+2026-12-04 — feat/cv-restart-hold — Post Mortem Restart buttons: wide rectangles
+================================================================================
+The "Hold To / Restart" text overflowed the squares. The buttons are now 16rem-wide rectangles with
+one line "Hold To Restart" (text-2xl), so the fill also shows on both sides of the finger. Gap between the two
+groups 4rem -> 2.5rem so labels + buttons fit between the Capture bars. npm run check: 16 errors (baseline).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/2RD9KK7svDAfc34NUkSFYperawG4
+Source: branch master @ commit 39f8f179 (code change in 66dcc080)
+Retrieve this exact code: git checkout master at commit 39f8f179
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Post Mortem fullscreen Restart buttons as wide rectangles with one-line Hold To Restart
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/Do8ZUtoULNc8EbzwH4jDUAG8vyzK
+Source: branch perf/arm-video-pipe-wake @ commit 04ae13fa (merge 1e0c4691, PR #146)
+Retrieve this exact code: git checkout master at commit 1e0c4691
+What this deployment is for: nothing user-visible in BIMS; records the cameras.py/video.py changes installed on arm-pi
+(Its Vercel status later reads "Canceled from the Vercel Dashboard": newer master pushes superseded it after it completed.)
+
+================================================================================
+2026-12-04 — feat/arm-video-hold — arm video: 2x pre-shrink for 480p, heat-test hold, operator messages, new menus
+================================================================================
+Operator is using the arm, so nothing here is installed on arm-pi yet (needs a robot-arm restart).
+1. perf (bbcbd82c, video.py): for an output at most half the camera height (480p from 1080p), the feeder
+   cv2.INTER_AREA-shrinks the YUYV frame 2x on Y0-U-Y1-V macropixels (0.64 ms) before the pipe; ffmpeg reads
+   960x540 (1 MB) instead of 1920x1080 (4 MB). arm-pi benchmark (90 testsrc2 frames, 480p 0.5M x264 ultrafast):
+   1.28 -> 0.75 s CPU (-42 %). Quality vs an area-averaged BGR reference on a 1-pixel line pattern: 17.4 dB
+   (pre-shrink) vs 16.4 dB (today). numpy row/column dropping was 7.9 ms/frame, rejected. VIDEO_PRESHRINK=0 off.
+   Standalone run of the real _Stream on arm-pi: 480p decodes 854x480 91/91 frames; 720p unchanged 1280x720.
+2. Hold (video.py): POST /cameras/video/hold?minutes=&message= ends all streams (end code "held") and refuses
+   new ones 423 "Paused For A Heat Test"; DELETE releases; expires after `minutes` (max 240); in /video/status.
+   Refusal texts rewritten for the "No Video: <message>" display: Pi Too Hot (N °C), Video Not Installed On The
+   Pi, 3 Viewers Already Watching. Capped At 3 To Limit Pi Heat. Nothing in BIMS parsed the old wording.
+   Standalone test on arm-pi: hold closed 1 stream (ffmpeg exit), refused while held, release + expiry reopen.
+3. RobotArmCameraPanel.svelte: FPS [20, 30], Bitrate [Auto, 0.2, 0.35, 0.5, 1, 6] Mbit/s, defaults 480p / 30 /
+   0.5 (Alejandro 2026-12-04). JPEG fallback untouched (operator is removing it separately).
+npm run check: 16 errors (baseline), none in RobotArmCameraPanel.svelte.
+To install on arm-pi when the arm is free: video.py (md5 guard d5949608), backup video.py.bak-pre-hold, restart.
+Deployment: production — https://vercel.com/alejandro-valdezs-projects/bioscale-operations-system-mongodb/2X8pzvtNtBDHNgYojepNeWvkHhYA
+Source: branch feat/arm-video-hold @ commit 0634f6e3 (merge 9be7319f, PR #147)
+Retrieve this exact code: git checkout master at commit 9be7319f
+What this deployment is for: arm camera FPS 20/30, Bitrate Auto/0.2/0.35/0.5/1/6, defaults 480p 30 fps 0.5 Mbit/s
+Pi install of PR #147's video.py: arm-pi 2026-12-04 17:29 UTC (operator: "restart right now"), backup video.py.bak-pre-hold,
+md5 d5949608 -> 9188818d. Live: 480p stream OK; POST hold -> new stream refused "Paused For A Heat Test"; DELETE released.
+
+================================================================================
+2026-12-04 — perf/arm-video-720p-shrink — arm video: 720p shrunk straight to 1280x720 before ffmpeg
+================================================================================
+Asked: do the pre-shrink for 720p too. 1080p -> 720p is 1.5x, so no exact box. Measured on arm-pi (CPU time, not wall:
+OpenCV spreads INTER_AREA over 4 cores and its wall time hid a 9.8 ms/frame CPU cost = 29 % of a core):
+INTER_LINEAR on Y0-U-Y1-V macropixels 2.0 ms CPU (6 %). Quality vs an area-averaged reference: real arm frame
+40.9 dB (today's ffmpeg fast_bilinear 35.5); testsrc2 32.1 (30.4); 1-pixel line pattern 14.6 (18.9: fine repeating
+detail can moire). Direct 854x480 for 480p was also tried and rejected (INTER_AREA 11 % CPU > what it saves).
+video.py: _shrink = (macropixel w, h, interpolation): 2x INTER_AREA when out_h <= h/2, else INTER_LINEAR straight
+to the output size for any smaller output; ffmpeg then only converts to yuv420p.
+Standalone on arm-pi: 480p 854x480, 720p 1280x720, 1080p 1920x1080, all frames decoded.
+Installed on arm-pi (backup video.py.bak-pre-720shrink, md5 9188818d -> 1ece80ea). A/B on the live camera, two
+restarts with VIDEO_PRESHRINK=0 in ~/robot-arm/.env then restored, 30 s per run, 30 fps 0.5 Mbit/s, % of one core
+service + ffmpeg: 480p 64-65 -> 48-52; 720p 82-84 -> 68-69. (Service share ~30 % in both arms: operator was using
+the arm.) Live 26 s pulls decode 854x480 / 1280x720 / 1920x1080.
+npm run check: not run (Python-only change, no BIMS code touched).
+Deployment: production — https://vercel.com/alejandro-valdezs-projects/bioscale-operations-system-mongodb/3JEd5eTfZ8t1qUe6azXdY5hPhHm2
+Source: branch perf/arm-video-720p-shrink @ commit (merge 6f44b6d2, PR #148)
+Retrieve this exact code: git checkout master at commit 6f44b6d2
+What this deployment is for: nothing user-visible in BIMS; records the video.py 720p shrink installed on arm-pi
+
+================================================================================
+2026-12-04 — feat/arm-camera-no-jpeg — arm camera panel: H.264 only, no JPEG fallback; "No Video: <reason>" + Retry
+================================================================================
+Asked (Alejandro): get rid of the JPEG stuff, no fallback, show an error instead. The other session that started it
+only shipped PR #144 (Full/Pause/Save removed, status line); the fallback was untouched, so this does it.
+RobotArmCameraPanel.svelte:
+- Removed: the BIMS snapshot polling transport ("proxy", 1/5/10 fps menu), the direct JPEG pull loop, the switch to
+  stills after 3 video failures, the <img> view, JPEG sizing (JPEG_WIDTH, LIVE_Q) and preload().
+- Route race now probes each Pi origin with GET /cameras/video/status?token= (200 with a view token, 401 without,
+  Access-Control-Allow-Origin *; checked live on arm-pi) instead of loading a JPEG frame.
+- No video -> the box shows "No Video: <reason>" with a Retry button and retries on its own every 30 s while
+  watched. Reasons: Can't Reach The Arm Pi (no origin answered / no token), This Browser Can't Play H.264, Connection
+  Lost (3 failures in a row), else the Pi's refusal text verbatim at once (Paused For A Heat Test, Pi Too Hot (N °C),
+  3 Viewers Already Watching. Capped At 3 To Limit Pi Heat., Video Not Installed On The Pi).
+- The video effect follows a derived haveRoute, not cred, so the 15-min token refresh does not restart the stream.
+h264-stream.ts: VideoRefused (Pi {"error"} over HTTP or WebSocket) and VideoUnsupported (decoder config) classes.
+Movement Log: video_view_fallback title "JPEG Fallback" -> "No Video"; filter group "Refused Or No Video"
+(event name kept so older rows still read).
+BIMS server routes for snapshots are untouched (other pages and AprilTag tools may use them).
+Tests: video-events + h264-stream 20/20. npm run check: 16 errors (baseline), none in touched files.
+Not clicked through in a browser (no headless browser on this workstation).
+
+================================================================================
+2026-12-04 — feat/build-complete-to-validation — finishing the last sub-assembly sends the operator to SPU Validation; Testing section removed from the WI
+================================================================================
+Asked by Alejandro: the "Testing" tab after Sub-Assembly 5 (Magnetometer / Spectrophotometer /
+Heat test) is not part of assembly — those checks happen on the SPU Validation page — so it is
+gone from the WI, and completing Sub-Assembly 5 (the last sub-assembly) should take the user
+straight to SPU Validation.
+
+Document: removed via the connector as poorvi — device_wi_delete_steps (section 6 steps 1–3,
+v580) then device_wi_delete_section ("Testing", v581). The Cricut: Heat Shield procedure that
+Sub-Assembly 2 branches to is now section 6; nothing else renumbered.
+
+Code: completeSection() returns { completed: true, udi, spuId } when the section it confirmed
+was the last one (build → completed, SPU → validating as before). build/+page.svelte's
+sectionEnhance then goto('/validation?spu=<UDI>') (plain /validation for a build without a
+UDI). /validation/+page.svelte seeds its search box from ?spu= so the finished unit is the one
+in view. npm run check: 15 errors (all pre-existing).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/J3HHyQ2MY9gctRNv5GCorfHFDuRK
+Source: branch feat/arm-camera-no-jpeg (merge 706f960f, PR #149)
+Retrieve this exact code: git checkout master at commit 706f960f
+What this deployment is for: arm camera panel H.264 only, No Video message with Retry
+
+================================================================================
+2026-12-04 — feat/arm-video-hold-pass — heat-test hold pass on the Pi; arm video heat test script
+================================================================================
+1. video.py: POST /cameras/video/hold returns a one-time pass (secrets.token_urlsafe); a stream opened with
+   ?hold_pass=<pass> is let through while held (compare_digest). POST while held extends it and keeps the pass.
+   Installed on arm-pi (backup video.py.bak-pre-holdpass, md5 1ece80ea -> 7b92196f) with the arm free. Live: no
+   pass / wrong pass refused "Paused For A Heat Test", right pass streams, renew keeps the pass.
+2. services/robot-arm/scripts/arm-video-heat-test.mjs: the confirmed heat test. Sampler on the Pi every 15 s
+   (temp, clock, get_throttled, CPU ticks of service / ffmpeg / cloudflared / system) read over SSH; hold with the
+   pass; baseline = last 10-min mean once it differs < 0.5 C from the 10 min before; per test wait until the 1-min
+   mean is within 1 C of baseline, pull video.ws through the Cloudflare tunnel for 5 min (first 10 s kept as a
+   clip), then wait for baseline again. 84 C stop left on. Tests: 480p 20 fps 0.2 | 480p 30 0.5 | 1080p 30 0.5 |
+   1080p 30 6 Mbit/s. --dry checks tunnel + session; --smoke runs one 30 s test. Smoke on arm-pi: 29.6 fps,
+   0.48 Mbit/s, clip + tables written, hold released, sampler stopped.
+
+================================================================================
+2026-12-04 — feat/arm-home-pose — One shared Home, edited on Calibrate → Home
+================================================================================
+Home used to be the encoder steps stored on each camera's AprilTag calibration: it changed only by recalibrating,
+and each camera could hold its own. Now there is one shared Home (robot_arm_home, _id 'home', servos 1–5),
+edited on a new Calibrate → Home tab (slider + number box per servo, Read Arm Position, Revert, Save). Nothing on
+the tab moves the arm; Return Home in the arm card drives to the saved value.
+- src/lib/server/db/models/robot-arm-home.ts (new model), robot-arm-home.ts (getHome / saveHome; audit + change
+  log key home.joint_steps, page calibrate.home added to change-labels.ts).
+- robot-arm-vision.ts: checkHome / returnToHome aim at the saved Home (homeFor). Until the first Save each camera
+  keeps its own calibrated home, so nothing changes for the arm until someone saves. The camera check only runs
+  while that camera's calibration was taken within HOME_STEP_TOLERANCE of Home; otherwise it is skipped with
+  "Home has changed since this camera was calibrated" and the encoders alone decide (verdict unverified, which
+  already ends the Return Home loop once landed). saveCalibration warns when the arm is not at the saved Home.
+  homeStepsByCamera (Animate reference marker) uses the saved Home.
+- Home tab also lists each camera: Calibrated At Home / Needs New Calibration At Home.
+npm run check: 16 errors (= master baseline). vitest src/lib/robot-arm: 380 passed. Not pushed, not tried on the arm.
+Follow-up (camera review before merge): Camera Check's J1–J5 row now shows the Home Return Home aims at (saved
+Home, else the calibration's), so the (+n) offsets line up; a "Needs New Calibration At Home" chip shows when the
+calibration was taken away from the saved Home; Return To Home is enabled by a saved Home too. Home limits per
+servo: wrist roll 126–2500 (the Pi cap), others 0–4095. Production has one active calibration (camera
+"external", home 2039/878/3013/890/553). npm run check 16 (= baseline), vitest 380 passed.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/9YvNPgtjEcdGYbTU6NVqhuDTyynT
+Source: branch master @ commit 2e47e3ba (PR #152, feat/arm-home-pose @ ed1ba5ff)
+Retrieve this exact code: git checkout master at commit 2e47e3ba
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Calibrate → Home tab, one shared Home for Return Home; Camera Check flags a calibration taken away from Home.
