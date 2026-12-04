@@ -145,11 +145,14 @@ export interface DropTipStep extends StepBase {
 
 /**
  * Aspirate. Location rules (the .py's aspirate(volume, source_well.top(-below_rim))):
- *  - depth 'tubeModel': the runner computes below_rim from the program's
- *    tubeModel and the live `sourceVolume` for this volume (spec §6.3);
+ *  - depth 'tubeModel': below_rim from the program's tubeModel and the TUBE
+ *    LEDGER (see TubeModel) for this volume (spec §6.3);
  *  - depth {belowTop}: a fixed depth below the tube top.
- * The runner moves there (moveToWell top, offset -below_rim) and sends
- * aspirateInPlace, preparing the plunger above the liquid first when needed.
+ * The runner sends the engine's own `aspirate` command — {pipetteId, labwareId,
+ * wellName, wellLocation:{origin:'top', offset:{x:0,y:0,z:-below_rim}}, volume,
+ * flowRate} — exactly what the protocol sends, so the engine prepares the
+ * plunger itself (decided at integration 2026-12-04). draw:false sends
+ * moveToWell to the same location instead.
  */
 export interface AspirateStep extends StepBase {
 	type: 'aspirate';
@@ -187,7 +190,11 @@ export interface DispenseToWellStep extends StepBase {
 	draw: boolean;
 }
 
-/** Blow out at a labware well top (robot `blowout`). Sets holding to 0. */
+/**
+ * Blow out at a labware well top (robot `blowout`). Sets holding to 0.
+ * Skipped (a note, no command) when the tip physically holds nothing — the
+ * .py's `if holding and wax` on the Wind-Down blow-out.
+ */
 export interface BlowOutStep extends StepBase {
 	type: 'blowOut';
 	labware: 'tuberack';
@@ -196,7 +203,7 @@ export interface BlowOutStep extends StepBase {
 	draw: boolean;
 }
 
-/** Touch tip (robot `touchTip`). */
+/** Touch tip (robot `touchTip`). The runner sends radius 1 and speed 60 mm/s, the protocol API 2.19 defaults the recordings show. */
 export interface TouchTipStep extends StepBase {
 	type: 'touchTip';
 	labware: 'tuberack';
@@ -403,7 +410,21 @@ export interface LabwareSetup {
 	offset: Point3;
 }
 
-/** The .py's source_height lookup + tube constants (spec §6.3). */
+/**
+ * The .py's source_height lookup + tube constants (spec §6.3).
+ *
+ * TUBE LEDGER (decided at integration 2026-12-04): every aspirate/park depth is
+ * computed from the .py's own bookkeeping, not from the physical variables:
+ *   ledgerSource  starts at setup.sourceVolume and drops ONLY by each cart
+ *                 dispense step's volume (wax or dry); drip-back and blow-out
+ *                 never change it;
+ *   ledgerHolding is set to the volume of each aspirate, and cleared by
+ *                 cartOutcome 'filled', blowOut and dropTip.
+ * aspirate: tube_depth_for(ledgerSource, volume); park: tube_depth_for(ledgerSource,
+ * max(ledgerHolding, remainder)) with the floor fallback. The physical
+ * sourceVolume / holding variables still drive the live guards.
+ * Reference implementation: src/lib/step-program/tube-model.ts.
+ */
 export interface TubeModel {
 	well: string; // 'A3'
 	/** Tube rim z and bottom z in deck frame, from the loaded labware (+ offset). */

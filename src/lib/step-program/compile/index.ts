@@ -19,6 +19,8 @@ export interface ArmAnimationInput {
 	name: string;
 	/** Already resolved (pose positions + offsets; a sequence's move sets concatenated in order). */
 	keyframes: ResolvedKeyframe[];
+	/** This animation's own frame rate (its move set's rateHz); omitted = arm.rateHz, then the default. */
+	rateHz?: number;
 }
 
 export interface CompileInputs {

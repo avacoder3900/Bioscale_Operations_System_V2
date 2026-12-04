@@ -556,3 +556,23 @@ Each vector is `{program, scenario, expected: SimResult}`. They are the cross-la
 - lookahead > 1;
 - Safe Height on hardware;
 - wax runs.
+
+## 14. Decisions At Integration (2026-12-04)
+
+Each was decided on the safer side. Ones that need Alejandro are marked (ASK).
+
+1. **Tube ledger.** Depths use the `.py`'s ledger, documented on `TubeModel` in `types.ts`. The physical variables drive the live guards only.
+2. **Aspirate.** Sent as the engine's own `aspirate` command with a well location, the same as the protocol, so the engine prepares the plunger. `park` = `moveToWell` at that location. Dry runs send `moveToWell` instead of `aspirate`.
+3. **Drop tip.** `moveToAddressableAreaForDropTip {pipetteId, addressableAreaName:'fixedTrash', offset:{x:0,y:0,z:0}, forceDirect:false, alternateDropLocation:true, ignoreTipConfiguration:true}`, then `dropTipInPlace {pipetteId}`. This is what the recordings show.
+4. **Touch tip.** Radius 1 and speed 60, the API defaults the recordings show.
+5. **Wind-Down blow-out.** Skipped when the tip holds nothing.
+6. **Lift between the scan position and the tube.** The `.py` goes from the scan position to the tube settle point without a lift. The step mode adds a full `lift` there, because the lift rule wins. It costs one Z home per filled cart. The golden test lists it as an allowed difference.
+7. **No fail animation.** The compiler refuses: "Fail Animation Required". This matches the protocol mode, which refuses to start a loop without one.
+8. **Grab without chainGrab.** After a withdraw, the separate grab of the next cart waits for `clear:i`, the protocol mode's gate.
+9. **Dry.** The `.py` with wax off: no settle ritual, no after-aspirate delay and no blow-outs, the same as the rehearsal.
+10. **Scan zone.** Protected by the collision rule, like the stage and calibrator.
+11. **Slot origins.** y = 271.5 for slots 10–12, the real `ot2_standard` value.
+12. **Control acknowledgement.** The runner acks each control through `run_state.detail.controlSeq`.
+13. **Per-animation frame rate.** `ArmAnimationInput.rateHz`; the server fills it from each move set.
+14. **During an active step run,** the Run tab always shows the Step Program panel, whatever the mode read says. The protocol bar's **Recover** button is disabled while a step run is active.
+15. **liftedZ = 150 mm.** Only explicit z values in the program are compared with it, and none lie between 130 and 160. Measuring the real tip-end height after a Z home on B07 is a later hardware check, done without motion. (ASK, later)
