@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""ot2-step-runner — runs BIMS Step Programs on the OT-2's own Pi (STEP-PROGRAM-1 §7).
+
+One process (systemd ot2-step-runner.service), installed to /data/ot2-step-runner/:
+  - heartbeat to BIMS every 10 s (robot /health versions, arm link, state);
+  - assignment long-poll; each run: verify stamp → preflight → setup → two
+    tracks → end (executor.py);
+  - the journal uploader, which also resumes uploads left from before a restart.
+
+Configuration comes from the .env next to this file (see .env.example).
+Python 3.10, standard library + pyserial.
+"""
+import logging
+import os
+import signal
+import socket
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import journal as journal_mod  # noqa: E402
+from arm import ArmClient  # noqa: E402
+from bims import BimsClient  # noqa: E402
+from calibrator import Calibrator  # noqa: E402
+from executor import RUNNER_VERSION, Executor  # noqa: E402
+from http_util import LinkError  # noqa: E402
+from robot import Robot  # noqa: E402
+from scanner import BridgeScanner, read_env_file  # noqa: E402
+from tips import TipTracker  # noqa: E402
+from watchdog import ArmWatchdog  # noqa: E402
+
+log = logging.getLogger('ot2-step-runner')
+
+HEARTBEAT_S = 10.0
+ASSIGNMENT_WAIT_MS = 20000
+
+
+def load_config(env_path=None, environ=None):
+    """The .env next to runner.py, then the process environment on top."""
+    cfg = read_env_file(env_path or os.path.join(HERE, '.env'))
+    for k, v in (environ if environ is not None else os.environ).items():
+        if k in cfg or k in DEFAULTS or k in REQUIRED:
+            cfg[k] = v
+    for k, v in DEFAULTS.items():
+        if not cfg.get(k):
+            cfg[k] = v
+    return cfg
+
+
+DEFAULTS = {
+    'OT2_BASE_URL': 'http://localhost:31950',
+    'JOURNAL_DIR': '/data/ot2-step-runner',
+    'BRIDGE_ENV': '/data/ot2-bridge/.env',
+    'ARM_PI_URL': 'http://169.254.42.1:8000',
+    'DATA_DIR': '/data',
+}
+REQUIRED = ('BIMS_BASE_URL', 'BIMS_AGENT_API_KEY', 'ROBOT_ARM_API_KEY', 'RUNNER_DEVICE_ID')
+
+
+def missing_config(cfg):
+    return [k for k in REQUIRED if not cfg.get(k)]
+
+
+class Runner(object):
+    def __init__(self, cfg, http=None, serial_open=None, list_ports=None):
+        self.cfg = cfg
+        self.http = http
+        self.hostname = socket.gethostname()
+        self.bims = BimsClient(cfg['BIMS_BASE_URL'], cfg['BIMS_AGENT_API_KEY'], cfg['RUNNER_DEVICE_ID'], http=http)
+        self.robot = Robot(cfg['OT2_BASE_URL'], http=http)
+        self.serial_open = serial_open
+        self.list_ports = list_ports
+        self.executor = None
+        self._stop = threading.Event()
+        self.uploader = journal_mod.Uploader(self.bims, on_control=self._piggyback_control, on_link=self._bims_link)
+        self._idle_arm = ArmClient(cfg['ARM_PI_URL'], cfg['ROBOT_ARM_API_KEY'], http=http)
+
+    # ── callbacks ────────────────────────────────────────────────────────
+    def _piggyback_control(self, run_id, ctl):
+        ex = self.executor
+        if ex is not None and ex.run_id == run_id:
+            ex.handle_control(ctl)
+
+    def _bims_link(self, up):
+        ex = self.executor
+        if ex is not None:
+            ex.emit('runner', None, 'link', bool(up), {'peer': 'bims', 'up': bool(up)})
+
+    # ── heartbeat ────────────────────────────────────────────────────────
+    def heartbeat_body(self):
+        try:
+            robot = self.robot.health_subset()
+        except Exception:
+            robot = None
+        ex = self.executor
+        if ex is not None and ex.watchdog is not None:
+            arm_link = ex.watchdog.snapshot()
+        else:
+            t0 = time.monotonic()
+            try:
+                self._idle_arm.sessions_active(timeout=2.0)
+                arm_link = {'up': True, 'rttMs': round((time.monotonic() - t0) * 1000.0, 1), 'clockOffsetMs': None}
+            except Exception:
+                arm_link = {'up': False, 'rttMs': None, 'clockOffsetMs': None}
+        return {
+            'deviceId': self.cfg['RUNNER_DEVICE_ID'],
+            'version': RUNNER_VERSION,
+            'robot': robot,
+            'armLink': arm_link,
+            'state': ex.state if ex is not None else 'idle',
+            'runId': ex.run_id if ex is not None else None,
+        }
+
+    def _heartbeat_loop(self):
+        while not self._stop.is_set():
+            try:
+                self.bims.heartbeat(self.heartbeat_body())
+            except Exception as e:
+                log.debug('heartbeat failed: %s', e)
+            self._stop.wait(HEARTBEAT_S)
+
+    # ── a run ────────────────────────────────────────────────────────────
+    def make_executor(self, assignment):
+        cfg = self.cfg
+        j = journal_mod.Journal(cfg['JOURNAL_DIR'], assignment['runId'])
+        self.uploader.add(j)
+        arm_url = cfg['ARM_PI_URL']
+        try:
+            import json
+            arm_url = (json.loads(assignment.get('programJson') or '{}').get('runner') or {}).get('armPiUrl') or arm_url
+        except Exception:
+            pass
+        arm = ArmClient(arm_url, cfg['ROBOT_ARM_API_KEY'], http=self.http)
+        data_dir = cfg['DATA_DIR']
+
+        def tracker(total):
+            return TipTracker(total, data_dir=data_dir, hostname=self.hostname, log=lambda m: log.info(m))
+
+        def watchdog(lost_ms, on_lost, on_back):
+            return ArmWatchdog(ArmClient(arm_url, cfg['ROBOT_ARM_API_KEY'], http=self.http), lost_ms, on_lost, on_back)
+
+        return Executor(
+            assignment, self.robot, arm, j, bims=self.bims,
+            scanner=BridgeScanner(cfg['BRIDGE_ENV'], http=self.http),
+            calibrator=Calibrator(data_dir=data_dir, hostname=self.hostname, open_serial=self.serial_open,
+                                  list_ports=self.list_ports, log=lambda m: log.info(m)),
+            tracker_factory=tracker, watchdog_factory=watchdog, log=lambda m: log.info(m),
+        ), j
+
+    def run_assignment(self, assignment):
+        ex, j = self.make_executor(assignment)
+        self.executor = ex
+        try:
+            state = ex.run()
+            log.info('run %s ended: %s', ex.run_id, state)
+        finally:
+            self.executor = None
+            self.uploader.poke()
+            self.uploader.flush(j, 30.0)
+        return state
+
+    def stop(self):
+        self._stop.set()
+        ex = self.executor
+        if ex is not None and ex.control.stop():
+            ex._emit_run_state('stopping', 'Runner Shutdown')
+
+    def serve(self):
+        for j in journal_mod.recover(self.cfg['JOURNAL_DIR']):
+            log.info('resuming upload of journal %s', j.path)
+            self.uploader.add(j)
+        self.uploader.start()
+        threading.Thread(target=self._heartbeat_loop, name='heartbeat', daemon=True).start()
+        backoff = 1.0
+        while not self._stop.is_set():
+            try:
+                assignment = self.bims.assignment(ASSIGNMENT_WAIT_MS)
+                backoff = 1.0
+            except Exception as e:
+                log.warning('assignment poll failed: %s', e)
+                self._stop.wait(backoff)
+                backoff = min(backoff * 2, 30.0)
+                continue
+            if assignment and not self._stop.is_set():
+                self.run_assignment(assignment)
+        self.uploader.stop()
+
+
+def main(argv=None):
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
+    cfg = load_config()
+    missing = missing_config(cfg)
+    if missing:
+        log.error('missing in .env: %s', ', '.join(missing))
+        return 2
+    os.makedirs(cfg['JOURNAL_DIR'], exist_ok=True)
+    runner = Runner(cfg)
+
+    def on_term(signum, frame):
+        log.info('signal %s: stopping (a running program gets a Safe Stop)', signum)
+        runner.stop()
+
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGINT, on_term)
+    log.info('%s starting (device %s, robot %s, arm %s)', RUNNER_VERSION, cfg['RUNNER_DEVICE_ID'],
+             cfg['OT2_BASE_URL'], cfg['ARM_PI_URL'])
+    runner.serve()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
