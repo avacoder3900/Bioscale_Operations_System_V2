@@ -282,7 +282,8 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 		batch.holes.forEach((h: FillHole, idx) => {
 			const hp = `${prefix}.h${h.index + 1}`;
 			const crossesRow = idx > 0 && h.row !== batch.holes[idx - 1].row;
-			const over: Point3 = { x: h.x, y: h.y, z: r3(h.z + PREJUMP_MM) };
+			// Unrounded, as the .py sends tz + well_prejump_height.
+			const over: Point3 = { x: h.x, y: h.y, z: h.z + PREJUMP_MM };
 			if (crossesRow || idx === 0) {
 				out.push(lift(`${hp}.lift`, group, true));
 				out.push({ id: id(`${hp}.arrive`), type: 'move', label: `Arrive Over ${h.name}`, group, to: over, applyAdjust: true, direct: false, zone: 'stage' });
@@ -296,7 +297,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 				type: 'move',
 				label: `Lower Into ${h.name}`,
 				group,
-				to: { x: h.x, y: h.y, z: r3(h.z - dispenseDepth) },
+				to: { x: h.x, y: h.y, z: h.z - dispenseDepth },
 				applyAdjust: true,
 				direct: true,
 				zone: 'stage'

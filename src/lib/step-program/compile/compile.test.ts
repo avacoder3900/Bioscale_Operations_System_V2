@@ -222,6 +222,14 @@ describe('compileArmWaxLine', () => {
 		expect(fill.filter((s) => s.type === 'delay').map((s) => s.id)).toContain('ot2.c1.fill.b1.h9.delay-arriveSettle');
 	});
 
+	it('hop and descent heights are sent unrounded, as the .py sends tz + 5 and tz + well_z_depth', () => {
+		const p = compile({ cart: { ...inputs().cart, z: 86.301 }, dispenseDepth: 0.7004 }, { carts: 1 });
+		const fill = (p.tracks.ot2.find((s) => s.id === 'ot2.c1.decide') as IfDecisionStep).fill;
+		const z = (id: string) => (fill.find((s) => s.id === id) as { to: { z: number } }).to.z;
+		expect(z('ot2.c1.fill.b1.h11.hop')).toBe(86.301 + 5);
+		expect(z('ot2.c1.fill.b1.h11.down')).toBe(86.301 - 0.7004);
+	});
+
 	it('a row change inside a batch re-arrives with a lift; later batches aspirate first', () => {
 		const p = compile({ channels: { c: true, b: true, a: false }, gateVolumes: { g1: 1, g2: 1, g3: 1, g4: 1 } }, { carts: 1 });
 		// 8 µL usable after 11.5: rows X and W (4 µL each) would fit one trip, but a batch never crosses a row.
