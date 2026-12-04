@@ -3206,7 +3206,8 @@
 						"z": 0
 					},
 					"forceDirect": false,
-					"alternateDropLocation": true
+					"alternateDropLocation": true,
+					"ignoreTipConfiguration": true
 				},
 				"stepId": "ot2.start.probe"
 			},
@@ -3848,7 +3849,7 @@
 				"stepId": "ot2.start.park.tube"
 			},
 			{
-				"commandType": "moveToWell",
+				"commandType": "aspirate",
 				"params": {
 					"pipetteId": "pipette",
 					"labwareId": "tuberack",
@@ -3861,14 +3862,6 @@
 							"z": -36.8805
 						}
 					},
-					"forceDirect": false
-				},
-				"stepId": "ot2.start.park.b1.aspirate"
-			},
-			{
-				"commandType": "aspirateInPlace",
-				"params": {
-					"pipetteId": "pipette",
 					"volume": 17.9,
 					"flowRate": 7.56
 				},
@@ -4303,7 +4296,8 @@
 						"z": 0
 					},
 					"forceDirect": false,
-					"alternateDropLocation": true
+					"alternateDropLocation": true,
+					"ignoreTipConfiguration": true
 				},
 				"stepId": "ot2.end.droptip"
 			},
@@ -4451,49 +4445,49 @@
 				"stepId": "ot2.start.park.b1.aspirate",
 				"type": "aspirate",
 				"startS": 48.577,
-				"endS": 51.44
+				"endS": 51.34
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.delay.afterAspirate",
 				"type": "delay",
-				"startS": 51.44,
-				"endS": 53.44
+				"startS": 51.34,
+				"endS": 53.34
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.settle.move",
 				"type": "moveToWell",
-				"startS": 53.44,
-				"endS": 53.817
+				"startS": 53.34,
+				"endS": 53.717
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.delay.settle",
 				"type": "delay",
-				"startS": 53.817,
-				"endS": 56.817
+				"startS": 53.717,
+				"endS": 56.717
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.settle.touch",
 				"type": "touchTip",
-				"startS": 56.817,
-				"endS": 58.917
+				"startS": 56.717,
+				"endS": 58.817
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.settle.drip",
 				"type": "dispenseToWell",
-				"startS": 58.917,
-				"endS": 59.101
+				"startS": 58.817,
+				"endS": 59.001
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park",
 				"type": "park",
-				"startS": 59.101,
-				"endS": 59.496
+				"startS": 59.001,
+				"endS": 59.396
 			},
 			{
 				"track": "arm",

@@ -3730,7 +3730,7 @@
 				"stepId": "ot2.start.park.tube"
 			},
 			{
-				"commandType": "moveToWell",
+				"commandType": "aspirate",
 				"params": {
 					"pipetteId": "pipette",
 					"labwareId": "tuberack",
@@ -3743,14 +3743,6 @@
 							"z": -36.8805
 						}
 					},
-					"forceDirect": false
-				},
-				"stepId": "ot2.start.park.b1.aspirate"
-			},
-			{
-				"commandType": "aspirateInPlace",
-				"params": {
-					"pipetteId": "pipette",
 					"volume": 17.9,
 					"flowRate": 7.56
 				},
@@ -4185,7 +4177,8 @@
 						"z": 0
 					},
 					"forceDirect": false,
-					"alternateDropLocation": true
+					"alternateDropLocation": true,
+					"ignoreTipConfiguration": true
 				},
 				"stepId": "ot2.end.droptip"
 			},
@@ -4333,49 +4326,49 @@
 				"stepId": "ot2.start.park.b1.aspirate",
 				"type": "aspirate",
 				"startS": 37.085,
-				"endS": 39.947
+				"endS": 39.847
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.delay.afterAspirate",
 				"type": "delay",
-				"startS": 39.947,
-				"endS": 41.947
+				"startS": 39.847,
+				"endS": 41.847
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.settle.move",
 				"type": "moveToWell",
-				"startS": 41.947,
-				"endS": 42.324
+				"startS": 41.847,
+				"endS": 42.224
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.delay.settle",
 				"type": "delay",
-				"startS": 42.324,
-				"endS": 45.324
+				"startS": 42.224,
+				"endS": 45.224
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.settle.touch",
 				"type": "touchTip",
-				"startS": 45.324,
-				"endS": 47.424
+				"startS": 45.224,
+				"endS": 47.324
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.settle.drip",
 				"type": "dispenseToWell",
-				"startS": 47.424,
-				"endS": 47.608
+				"startS": 47.324,
+				"endS": 47.508
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park",
 				"type": "park",
-				"startS": 47.608,
-				"endS": 48.004
+				"startS": 47.508,
+				"endS": 47.904
 			},
 			{
 				"track": "arm",

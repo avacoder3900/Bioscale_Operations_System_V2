@@ -3795,7 +3795,8 @@
 						"z": 0
 					},
 					"forceDirect": false,
-					"alternateDropLocation": true
+					"alternateDropLocation": true,
+					"ignoreTipConfiguration": true
 				},
 				"stepId": "ot2.end.droptip"
 			},

@@ -121,7 +121,7 @@ describe('geometry', () => {
 });
 
 describe('simulate', () => {
-	it('start-up: home, lift, pick-up at the start tip, the probe, park (no prepare after a pick-up)', () => {
+	it('start-up: home, lift, pick-up at the start tip, the probe, the engine aspirate at the ledger depth', () => {
 		const r = simulate(prog(), scen({ trackerTipIndex: 5 }));
 		expect(r.error).toBeNull();
 		const types = r.ot2.slice(0, 3).map((c) => [c.commandType, c.params]);
@@ -131,15 +131,33 @@ describe('simulate', () => {
 			['pickUpTip', { pipetteId: 'pipette', labwareId: 'tiprack', wellName: 'F1', wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: 0 } } }]
 		]);
 		const asp = r.ot2.filter((c) => c.stepId === 'ot2.start.park.b1.aspirate');
-		expect(asp.map((c) => c.commandType)).toEqual(['moveToWell', 'aspirateInPlace']);
-		expect(asp[0].params).toEqual({ pipetteId: 'pipette', labwareId: 'tuberack', wellName: 'A3', wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: -36.8805 } }, forceDirect: false });
-		expect(asp[1].params).toEqual({ pipetteId: 'pipette', volume: 17.9, flowRate: 7.56 });
+		expect(asp).toEqual([
+			{
+				commandType: 'aspirate',
+				params: { pipetteId: 'pipette', labwareId: 'tuberack', wellName: 'A3', wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: -36.8805 } }, volume: 17.9, flowRate: 7.56 },
+				stepId: 'ot2.start.park.b1.aspirate'
+			}
+		]);
 	});
 
-	it('after a blow-out the next aspirate prepares the plunger at the tube top first', () => {
+	it('after a blow-out the next aspirate is still the one engine aspirate (the engine prepares the plunger, §14.2)', () => {
 		const r = simulate(prog({ carts: 2 }), scen());
 		const asp = r.ot2.filter((c) => c.stepId === 'ot2.c1.fill.park.b1.aspirate').map((c) => c.commandType);
-		expect(asp).toEqual(['moveToWell', 'prepareToAspirate', 'moveToWell', 'aspirateInPlace']);
+		expect(asp).toEqual(['aspirate']);
+		expect(r.ot2.some((c) => c.commandType === 'prepareToAspirate' || c.commandType === 'aspirateInPlace')).toBe(false);
+	});
+
+	it('park: a moveToWell at the ledger depth for max(holding, remainder)', () => {
+		const r = simulate(prog(), scen());
+		const park = r.ot2.filter((c) => c.stepId === 'ot2.start.park');
+		expect(park.map((c) => c.commandType)).toEqual(['moveToWell']);
+		expect(park[0].params).toMatchObject({ pipetteId: 'pipette', labwareId: 'tuberack', wellName: 'A3', wellLocation: { origin: 'top' }, forceDirect: false });
+	});
+
+	it('touch tip: radius 1, speed 60 at the vOffset (§14.4)', () => {
+		const r = simulate(prog(), scen());
+		const t = r.ot2.find((c) => c.commandType === 'touchTip');
+		expect(t?.params).toEqual({ pipetteId: 'pipette', labwareId: 'tuberack', wellName: 'A3', wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: -2.3 } }, radius: 1, speed: 60 });
 	});
 
 	it('the hole moves carry the probed adjust; dispense is in place at 0.325 × flow', () => {
@@ -165,11 +183,16 @@ describe('simulate', () => {
 		expect(skipped.arm.some((a) => a.path === '/gpio/status')).toBe(true);
 	});
 
-	it('dry: aspirate is only the move; no dispense, drip, touch-off or blow-out commands', () => {
+	it('dry: aspirate is a moveToWell to the same location; no dispense, drip, touch-off or blow-out commands', () => {
 		const r = simulate(prog({ fluid: 'dry', scanSource: 'arm-chute' }), scen({ barcodes: { 1: 'abc' } }));
 		expect(r.error).toBeNull();
 		const kinds = new Set(r.ot2.map((c) => c.commandType));
-		for (const k of ['aspirateInPlace', 'dispenseInPlace', 'dispense', 'blowout', 'touchTip', 'prepareToAspirate']) expect(kinds.has(k)).toBe(false);
+		for (const k of ['aspirate', 'dispenseInPlace', 'dispense', 'blowout', 'touchTip']) expect(kinds.has(k)).toBe(false);
+		const wet = simulate(prog(), scen()).ot2.find((c) => c.stepId === 'ot2.start.park.b1.aspirate')!;
+		const dry = r.ot2.filter((c) => c.stepId === 'ot2.start.park.b1.aspirate');
+		expect(dry).toEqual([
+			{ commandType: 'moveToWell', params: { pipetteId: 'pipette', labwareId: 'tuberack', wellName: 'A3', wellLocation: wet.params.wellLocation, forceDirect: false }, stepId: 'ot2.start.park.b1.aspirate' }
+		]);
 		expect(r.arm.filter((a) => a.path === '/barcode/scan')).toEqual([{ method: 'POST', path: '/barcode/scan', body: { timeout_ms: 3000 }, stepId: 'ot2.c1.scan' }]);
 		expect(r.finalVars['cart.1.barcode']).toBe('abc');
 		expect(r.finalVars.sourceVolume).toBe(56.4);
@@ -238,10 +261,10 @@ describe('simulate', () => {
 		]);
 	});
 
-	it('dropTip: the fixed trash then drop in place', () => {
+	it('dropTip: the fixed trash with the recorded params (§14.3), then drop in place', () => {
 		const r = simulate(prog(), scen());
 		expect(r.ot2.filter((c) => c.stepId === 'ot2.end.droptip')).toEqual([
-			{ commandType: 'moveToAddressableAreaForDropTip', params: { pipetteId: 'pipette', addressableAreaName: 'fixedTrash', offset: { x: 0, y: 0, z: 0 }, forceDirect: false, alternateDropLocation: true }, stepId: 'ot2.end.droptip' },
+			{ commandType: 'moveToAddressableAreaForDropTip', params: { pipetteId: 'pipette', addressableAreaName: 'fixedTrash', offset: { x: 0, y: 0, z: 0 }, forceDirect: false, alternateDropLocation: true, ignoreTipConfiguration: true }, stepId: 'ot2.end.droptip' },
 			{ commandType: 'dropTipInPlace', params: { pipetteId: 'pipette' }, stepId: 'ot2.end.droptip' }
 		]);
 	});

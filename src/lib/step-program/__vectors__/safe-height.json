@@ -3526,7 +3526,7 @@
 				"stepId": "ot2.start.park.tube"
 			},
 			{
-				"commandType": "moveToWell",
+				"commandType": "aspirate",
 				"params": {
 					"pipetteId": "pipette",
 					"labwareId": "tuberack",
@@ -3539,14 +3539,6 @@
 							"z": -36.83569999999999
 						}
 					},
-					"forceDirect": false
-				},
-				"stepId": "ot2.start.park.b1.aspirate"
-			},
-			{
-				"commandType": "aspirateInPlace",
-				"params": {
-					"pipetteId": "pipette",
 					"volume": 17.9,
 					"flowRate": 7.56
 				},
@@ -3929,32 +3921,7 @@
 				"stepId": "ot2.c1.fill.park.tube"
 			},
 			{
-				"commandType": "moveToWell",
-				"params": {
-					"pipetteId": "pipette",
-					"labwareId": "tuberack",
-					"wellName": "A3",
-					"wellLocation": {
-						"origin": "top",
-						"offset": {
-							"x": 0,
-							"y": 0,
-							"z": 0
-						}
-					},
-					"forceDirect": false
-				},
-				"stepId": "ot2.c1.fill.park.b1.aspirate"
-			},
-			{
-				"commandType": "prepareToAspirate",
-				"params": {
-					"pipetteId": "pipette"
-				},
-				"stepId": "ot2.c1.fill.park.b1.aspirate"
-			},
-			{
-				"commandType": "moveToWell",
+				"commandType": "aspirate",
 				"params": {
 					"pipetteId": "pipette",
 					"labwareId": "tuberack",
@@ -3967,14 +3934,6 @@
 							"z": -36.8805
 						}
 					},
-					"forceDirect": false
-				},
-				"stepId": "ot2.c1.fill.park.b1.aspirate"
-			},
-			{
-				"commandType": "aspirateInPlace",
-				"params": {
-					"pipetteId": "pipette",
 					"volume": 17.9,
 					"flowRate": 7.56
 				},
@@ -4421,7 +4380,8 @@
 						"z": 0
 					},
 					"forceDirect": false,
-					"alternateDropLocation": true
+					"alternateDropLocation": true,
+					"ignoreTipConfiguration": true
 				},
 				"stepId": "ot2.end.droptip"
 			},
@@ -4599,49 +4559,49 @@
 				"stepId": "ot2.start.park.b1.aspirate",
 				"type": "aspirate",
 				"startS": 24.142,
-				"endS": 27.005
+				"endS": 26.905
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.delay.afterAspirate",
 				"type": "delay",
-				"startS": 27.005,
-				"endS": 29.005
+				"startS": 26.905,
+				"endS": 28.905
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.settle.move",
 				"type": "moveToWell",
-				"startS": 29.005,
-				"endS": 29.381
+				"startS": 28.905,
+				"endS": 29.281
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.delay.settle",
 				"type": "delay",
-				"startS": 29.381,
-				"endS": 32.381
+				"startS": 29.281,
+				"endS": 32.281
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.settle.touch",
 				"type": "touchTip",
-				"startS": 32.381,
-				"endS": 34.481
+				"startS": 32.281,
+				"endS": 34.381
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.settle.drip",
 				"type": "dispenseToWell",
-				"startS": 34.481,
-				"endS": 34.666
+				"startS": 34.381,
+				"endS": 34.566
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park",
 				"type": "park",
-				"startS": 34.666,
-				"endS": 35.06
+				"startS": 34.566,
+				"endS": 34.96
 			},
 			{
 				"track": "arm",
@@ -4914,49 +4874,49 @@
 				"stepId": "ot2.c1.fill.park.b1.aspirate",
 				"type": "aspirate",
 				"startS": 57.173,
-				"endS": 60.636
+				"endS": 59.936
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.park.b1.delay.afterAspirate",
 				"type": "delay",
-				"startS": 60.636,
-				"endS": 62.636
+				"startS": 59.936,
+				"endS": 61.936
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.park.b1.settle.move",
 				"type": "moveToWell",
-				"startS": 62.636,
-				"endS": 63.012
+				"startS": 61.936,
+				"endS": 62.312
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.park.b1.delay.settle",
 				"type": "delay",
-				"startS": 63.012,
-				"endS": 66.012
+				"startS": 62.312,
+				"endS": 65.312
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.park.b1.settle.touch",
 				"type": "touchTip",
-				"startS": 66.012,
-				"endS": 68.112
+				"startS": 65.312,
+				"endS": 67.412
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.park.b1.settle.drip",
 				"type": "dispenseToWell",
-				"startS": 68.112,
-				"endS": 68.297
+				"startS": 67.412,
+				"endS": 67.597
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.park",
 				"type": "park",
-				"startS": 68.297,
-				"endS": 68.692
+				"startS": 67.597,
+				"endS": 67.992
 			},
 			{
 				"track": "arm",
