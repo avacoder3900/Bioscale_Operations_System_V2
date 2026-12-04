@@ -674,6 +674,67 @@ export async function stepRunGuard(q: { robotId?: string | null; waxRunId?: stri
 	return !!(await StepProgramRun.exists({ status: { $in: [...ACTIVE_STATUSES] }, $or: or }));
 }
 
+/**
+ * The Run tab's Recover during a step run (spec §14.19): every active run on the
+ * robot is failed in BIMS with "Recover" and the runner is told 'abort' (it stops
+ * with no motion, no Safe Stop). The end effects close the wax run and leave its
+ * carts as they are; no cart is sorted. The page then force-resets the robot as
+ * it always does. Returns the ended run, or null when none was active.
+ */
+export async function recoverStepRun(user: User, robotId: string): Promise<StepRunView | null> {
+	if (!robotId) throw new StepProgramError(400, 'No Robot Chosen');
+	await connectDB();
+	const actives = (await StepProgramRun.find({ 'robot._id': robotId, status: { $in: [...ACTIVE_STATUSES] } })
+		.sort({ startedAt: -1 })
+		.select('_id status')
+		.lean()) as Doc[];
+	let ended: string | null = null;
+	for (const a of actives) {
+		const id = String(a._id);
+		if (await endRunInBims(id, 'failed', 'Recover', user, { control: 'abort', leaveCarts: true })) {
+			await audit(user, 'step_program.recover', RUNS, id, { robotId, statusBefore: a.status, leaveCarts: true });
+			ended ??= id;
+		}
+	}
+	return ended ? await getStepRun(ended) : null;
+}
+
+/**
+ * The Run tab's Cancel of the wax run a step run records on (spec §14.20): the
+ * step run is stopped the normal way (controlStepRun 'stop': the runner's Safe
+ * Stop, or ended in BIMS when the runner is silent). Its carts are sorted by the
+ * run's own end effects (ensureFinalized → finalizeWaxRun: filled carts to
+ * wax_filled, the rest back to backed) once it lands terminal, after the
+ * runner's last events, so no late 'filled' is raced. A Stop already sent is not
+ * an error. Refuses when the active step run owns a different wax run.
+ */
+export async function cancelStepRun(user: User, q: { robotId: string | null; waxRunId: string | null }): Promise<{ stepRun: StepRunView; stopAlreadySent: boolean }> {
+	const or: Record<string, unknown>[] = [];
+	if (q.waxRunId) or.push({ waxRunId: q.waxRunId });
+	if (q.robotId) or.push({ 'robot._id': q.robotId });
+	if (!or.length) throw new StepProgramError(400, 'No Run Chosen');
+	await connectDB();
+	const runs = (await StepProgramRun.find({ status: { $in: [...ACTIVE_STATUSES] }, $or: or })
+		.sort({ startedAt: -1 })
+		.select('_id waxRunId status')
+		.lean()) as Doc[];
+	const run = runs.find((r) => q.waxRunId && r.waxRunId === q.waxRunId) ?? runs[0];
+	if (!run) throw new StepProgramError(409, 'No Step Program Run Active');
+	if (q.waxRunId && run.waxRunId !== q.waxRunId) throw new StepProgramError(409, 'Step Program Run Active');
+	const runId = String(run._id);
+	let stopAlreadySent = false;
+	let view: StepRunView;
+	try {
+		view = await controlStepRun(user, runId, 'stop');
+	} catch (e) {
+		if (!(e instanceof StepProgramError && e.status === 409 && e.message === 'Stop Already Sent')) throw e;
+		stopAlreadySent = true;
+		view = (await getStepRun(runId))!;
+	}
+	await audit(user, 'step_program.cancel', RUNS, runId, { waxRunId: run.waxRunId ?? null, statusBefore: run.status, stopAlreadySent, status: view.status });
+	return { stepRun: view, stopAlreadySent };
+}
+
 // ── Runner side (routes under /api/agent/step-runner, AGENT_API_KEY) ────────
 
 export interface RunnerAssignment {

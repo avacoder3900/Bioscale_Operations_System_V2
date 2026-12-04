@@ -519,7 +519,11 @@ export interface CheckIssue {
 
 // ── Runner ↔ BIMS wire types (spec §8) ───────────────────────────────────────
 
-export type RunnerControlAction = 'pause' | 'resume' | 'stop';
+/**
+ * 'abort' is BIMS's own (Recover, spec §14.19), never an operator control: the
+ * run is already ended in BIMS and the runner stops with no motion, no Safe Stop.
+ */
+export type RunnerControlAction = 'pause' | 'resume' | 'stop' | 'abort';
 
 export type RunnerEventKind =
 	| 'run_state' // detail.state: preflight|running|paused|stopping|completed|stopped|failed

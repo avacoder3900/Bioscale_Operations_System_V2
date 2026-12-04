@@ -877,15 +877,22 @@
 	 * any stale maintenance run, then the robot server is restarted only when
 	 * it needs it (the engine is hung, or force-reset could not reach it).
 	 * Shift-click forces the restart. Carts are left as they are.
+	 *
+	 * During a Step Program run (spec §14.19) the step run is failed in BIMS
+	 * first (recoverStepRun: the runner stops with no motion, no Safe Stop),
+	 * then the same steps follow. With no step run nothing here changes.
 	 */
 	async function recover(forceRestart: boolean) {
-		if (!robotId || robotBusy || stepRunActive) return;
+		if (!robotId || robotBusy) return;
+		const stepRun = stepRunActive;
 		const name = data.robotName ?? 'this robot';
 		const willRestart = forceRestart || health?.status === 'hung';
 		const lines = [
 			`Recover ${name}?`,
 			'',
-			'This ENDS the running loop (stopping the arm if it is moving), ABORTS any active wax/reagent run on this robot and clears its run state. Carts are left as-is.',
+			stepRun
+				? 'This ENDS the Step Program run (marked failed, no Safe Stop: the robot stops where it is), ABORTS its wax run and clears the robot’s run state. Carts are left as-is.'
+				: 'This ENDS the running loop (stopping the arm if it is moving), ABORTS any active wax/reagent run on this robot and clears its run state. Carts are left as-is.',
 			willRestart
 				? 'The robot server will also be restarted (it boots for 2–3 min).'
 				: 'If the robot server turns out to be hung or unreachable, it will also be restarted (2–3 min boot).'
@@ -896,13 +903,7 @@
 		stopAsked = true;
 		const notes: string[] = [];
 		let reachable = true;
-		try {
-			const r = await post('resetLoop');
-			if (!r.ok) notes.push(`Run reset failed: ${r.error}`);
-			else if (r.data.loop) {
-				loop = r.data.loop;
-				if (r.data.stoppedArm) note(r.data.torqueOn ? 'Recover — the arm was stopped and is holding its position.' : 'Recover — the arm was stopped, but torque could NOT be re-enabled; it may be limp.', r.data.torqueOn ? 'warn' : 'error');
-			}
+		const forceReset = async () => {
 			try {
 				const res = await fetch(`/api/opentrons-lab/robots/${robotId}/force-reset`, { method: 'POST', credentials: 'same-origin' });
 				const body = await res.json().catch(() => ({}));
@@ -911,6 +912,23 @@
 			} catch {
 				notes.push('Reset request failed — check the bridge.');
 			}
+		};
+		try {
+			if (stepRun) {
+				// The step run ends in BIMS first, so its runner is told to stop with no motion. The force-reset
+				// then comes BEFORE resetLoop stops the arm: with its maintenance run gone, a runner that has not
+				// heard the end yet can never start a Safe Stop when the halted play misses its arrival.
+				const sr = await post('recoverStepRun');
+				notes.push(sr.ok ? (sr.data.stepRun ? 'Step Program Run Ended.' : 'No Step Program Run Active.') : `Step Program Run Not Ended: ${sr.error}`);
+				await forceReset();
+			}
+			const r = await post('resetLoop');
+			if (!r.ok) notes.push(`Run reset failed: ${r.error}`);
+			else if (r.data.loop) {
+				loop = r.data.loop;
+				if (r.data.stoppedArm) note(r.data.torqueOn ? 'Recover — the arm was stopped and is holding its position.' : 'Recover — the arm was stopped, but torque could NOT be re-enabled; it may be limp.', r.data.torqueOn ? 'warn' : 'error');
+			}
+			if (!stepRun) await forceReset();
 			if (willRestart || !reachable) {
 				if (health?.status === 'offline' && !forceRestart) {
 					notes.push('Bridge is offline, so the robot server can’t be restarted from here — check the robot’s power and network.');
@@ -967,6 +985,39 @@
 			cancellingRun = false;
 			await invalidateAll();
 			setTimeout(pollHealth, 3000);
+		}
+	}
+
+	/**
+	 * Cancel during a Step Program run (spec §14.20): the same cancelBlockingRun
+	 * action on the run's wax run, which stops the step run the normal way (Safe
+	 * Stop). Its carts are sorted by the run's own end, once it has stopped:
+	 * filled carts are recorded wax-filled, the others go back to backed.
+	 */
+	async function cancelStepRunWax() {
+		const run = data.stepProgram?.activeRun;
+		if (!run?.waxRunId || cancellingRun || robotBusy) return;
+		const lines = [
+			`Cancel the Step Program run on ${data.robotName ?? 'this robot'}?`,
+			'',
+			'• The run is stopped: the robot lifts, drops its tip and homes.',
+			'• Once it has stopped, carts it filled are recorded wax-filled; the others go back to backed.'
+		];
+		if (!confirm(lines.join('\n'))) return;
+		cancellingRun = true;
+		pageError = null;
+		try {
+			const r = await post('cancelBlockingRun', { runId: run.waxRunId });
+			if (!r.ok) {
+				pageError = `The run was not cancelled: ${r.error}`;
+				return;
+			}
+			const sp = r.data.stepProgram as { stepRun?: { status?: string }; stopAlreadySent?: boolean } | undefined;
+			const ended = sp?.stepRun?.status === 'stopped' || sp?.stepRun?.status === 'failed' || sp?.stepRun?.status === 'completed';
+			say(ended ? 'Step Program Run Cancelled.' : sp?.stopAlreadySent ? 'Stop Already Sent. Carts Are Sorted When The Run Ends.' : 'Stopping. Carts Are Sorted When The Run Ends.', 'warn');
+		} finally {
+			cancellingRun = false;
+			await invalidateAll();
 		}
 	}
 
@@ -1240,8 +1291,8 @@
 						{lightsOn === null ? 'Lights' : lightsOn ? 'Lights On' : 'Lights Off'}
 					</button>
 					<!-- One Recover, as on the Robots board (2026-11-03): end the loop + force-reset, restart the robot server only when it is hung or unreachable (shift-click forces it). -->
-					<button type="button" onclick={(e) => void recover(e.shiftKey)} disabled={!robotId || robotBusy !== null || stepRunActive}
-						title={stepRunActive ? 'Step Program Run Active' : "Ends the loop, aborts any stale run and forces this robot back to idle; restarts the robot server only if it is hung or unreachable (shift-click: always restart)"}
+					<button type="button" onclick={(e) => void recover(e.shiftKey)} disabled={!robotId || robotBusy !== null}
+						title={stepRunActive ? 'Ends The Step Program Run' : "Ends the loop, aborts any stale run and forces this robot back to idle; restarts the robot server only if it is hung or unreachable (shift-click: always restart)"}
 						class="{ctl} {health?.status === 'hung' ? 'border-red-500/60 bg-red-900/30 text-red-200 hover:bg-red-900/50' : 'border-red-500/40 bg-red-900/15 text-red-300 hover:bg-red-900/30'}">
 						{robotBusy === 'restart' ? 'Restarting…' : robotBusy === 'reset' ? 'Recovering…' : 'Recover'}
 					</button>
@@ -1255,6 +1306,15 @@
 		{#if stepMode}
 			<!-- STEP-PROGRAM-1: Step Program mode — this panel instead of the loop controls below. -->
 			<StepRunPanel panel={data.stepProgram} {robotId} blocked={!!loop && loop.status === 'running'} />
+			{#if stepRunActive && data.stepProgram?.activeRun?.waxRunId}
+				<!-- Cancel during a step run (spec §14.20): stops it; its own end sorts the carts. -->
+				<div class="flex justify-end">
+					<button type="button" onclick={() => void cancelStepRunWax()} disabled={cancellingRun || robotBusy !== null}
+						class="rounded border border-red-500/50 bg-red-900/15 px-2 py-0.5 text-[length:var(--run-notice)] font-semibold text-red-300 hover:bg-red-900/25 disabled:opacity-40">
+						{cancellingRun ? 'Cancelling…' : 'Cancel This Run'}
+					</button>
+				</div>
+			{/if}
 		{:else}
 		<div class="flex flex-wrap items-center justify-between gap-3">
 			<h3 class="text-[length:var(--run-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Run</h3>
