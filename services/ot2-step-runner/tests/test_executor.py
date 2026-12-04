@@ -369,6 +369,25 @@ class TestControl(unittest.TestCase):
         release.set()
         self.assertEqual(h.wait(), 'completed', h.states())
 
+    def test_arrival_read_lost_link_pauses_then_rereads(self):
+        from http_util import LinkError
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        real = h.arm.arrival
+        calls = []
+
+        def flaky(*a, **k):
+            calls.append(1)
+            if len(calls) == 1:
+                raise LinkError('cable out')
+            return real(*a, **k)
+        h.arm.arrival = flaky
+        h.start()
+        wait_until(lambda: ('paused', 'Arm Link Lost') in h.states(), what='pause on lost arrival read')
+        h.executor.handle_control({'seq': 1, 'action': 'resume'})
+        self.assertEqual(h.wait(), 'completed', h.states())
+        self.assertEqual(len(h.arm_fake.plays), len(set(h.arm_fake.plays)), 'a play was repeated')
+        self.assertEqual(len(calls), len(h.arm_fake.plays) + 1)   # one re-read, never a replay
+
     def test_pause_during_setup_never_reports_running_first(self):
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
         reached, release = h.robot_fake.gate('loadPipette', 1)

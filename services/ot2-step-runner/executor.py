@@ -946,7 +946,14 @@ class Executor(object):
                 self._release_arm()
             self.emit('arm', sid, 'arm_call', True, {'method': 'GET', 'path': '/sessions/active', 'status': 200,
                                                        'ms': int((time.monotonic() - t0) * 1000), 'waitS': round(waited, 2)})
-            misses = self.arm.arrival(step['endPose'], step['arrivalTolerance'], step_id=sid)
+            while True:
+                try:
+                    misses = self.arm.arrival(step['endPose'], step['arrivalTolerance'], step_id=sid)
+                    break
+                except LinkError:
+                    # The play has ended; only the read failed. A lost cable pauses
+                    # the run (spec §7.4); Resume reads the servos again (never replays).
+                    self.control.hold('Arm Link Lost')
             if misses:
                 raise RunFailed('Arm Did Not Arrive')
         elif t == 'fire':
