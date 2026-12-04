@@ -787,7 +787,7 @@ async function applyPart(
  * button at the end of its steps, once every part in it is scanned. That marks
  * all of its steps complete; when every section is confirmed, the SPU is complete.
  */
-export async function completeSection(input: { buildId: string; sectionNumber: number }, op: BuildOperator): Promise<BuildOutcome & { openSection?: number }> {
+export async function completeSection(input: { buildId: string; sectionNumber: number }, op: BuildOperator): Promise<BuildOutcome & { openSection?: number; completed?: boolean; udi?: string | null; spuId?: string | null }> {
 	const build = await loadOpenBuild(input.buildId);
 	const wi = await requireWi();
 	const section = sectionOrThrow(wi, input.sectionNumber);
@@ -825,7 +825,8 @@ export async function completeSection(input: { buildId: string; sectionNumber: n
 	if (!r.modifiedCount) return warn(`${label} was just confirmed on ${buildLabel(build)}.`);
 	await audit('UPDATE', build, op, { operation: 'spu_build_section_done', section: label, steps: section.steps.length });
 	const finished = await completeBuildIfDone(build, wi, op, now);
-	if (finished) return { kind: 'ok', message: `${label} confirmed complete. ${buildLabel(build)} is complete.` };
+	// The last section closes the build: the page sends the operator straight on to SPU Validation.
+	if (finished) return { kind: 'ok', message: `${label} confirmed complete. ${buildLabel(build)} is complete — on to SPU Validation.`, completed: true, udi: build.udi ?? null, spuId: build.spuId ?? null };
 	// A procedure done: send the operator back to the step whose question led here.
 	if (section.type === 'procedure') {
 		const from = wi.sections.find((x: any) => x.steps.some((st: any) => st.branch?.noSectionId === section._id && answerFor(build, st._id) === 'no'));
