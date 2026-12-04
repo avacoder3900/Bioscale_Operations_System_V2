@@ -29272,3 +29272,10 @@ Spec: docs/prds/STEP-PROGRAM-1-EXPERIMENTAL-ARM-MODE.md (decisions §14.1-14.17)
 - B07: runner installed and enabled at /data/ot2-step-runner (docs/hardware/B07-STEP-RUNNER-INSTALL-2026-12-04.md),
   idle (no run, no motion); ot2-bridge untouched. No run of the new mode has been started.
 Gate: npm run check 13 errors (baseline 13); vitest 1926 passed; runner unittest 100 OK.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/FSyVsR7GPLjPnpSB5tj2FqorJsXG
+Source: branch master @ commit 945a70f1 (merge of feat/step-program-mode @ 836bbe4e)
+Retrieve this exact code: git checkout 945a70f1
+What this deployment is for: experimental Robot Arm Mode (Step Programs); Protocol mode unchanged.
+Indexes applied (ensure-indexes --apply): step_programs {robot._id,archived,updatedAt}, step_program_runs
+{robot._id,status} and {deviceId,status,createdAt}. After deploy, B07's runner (ot2-b07-steprunner) heartbeats idle.
+Read-only dry compile of B07's calibration on checker 0.2.0: 1 and 3 carts, 0 errors, 0 warnings.
