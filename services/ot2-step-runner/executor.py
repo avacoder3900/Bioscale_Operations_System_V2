@@ -170,9 +170,12 @@ class Executor(object):
         self.arm_busy = False
         self.has_tip = False
         self.holding = 0.0
+        # The tube ledger (spec §14.1, tube-model.ts): the .py's own bookkeeping
+        # that every aspirate / park depth reads. source_volume drops only by
+        # cart dispenses; loaded is the last aspirate's volume, cleared by
+        # cartOutcome filled, blowOut and dropTip.
         self.loaded = 0.0
         self.source_volume = 0.0
-        self.plunger_ready = False
         self.adjust = None
         self.pending = []
         # True inside probeTip: every move waits until done (no lookahead),
@@ -721,12 +724,11 @@ class Executor(object):
     def _drop_tip(self, step_id, track='ot2'):
         self.send(step_id, 'moveToAddressableAreaForDropTip',
                   {'pipetteId': self._pid(), 'addressableAreaName': 'fixedTrash', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0},
-                   'forceDirect': False, 'alternateDropLocation': True}, TRASH, track)
+                   'forceDirect': False, 'alternateDropLocation': True, 'ignoreTipConfiguration': True}, TRASH, track)
         self.send(step_id, 'dropTipInPlace', {'pipetteId': self._pid()}, None, track)
         self.has_tip = False
         self.holding = 0.0
         self.loaded = 0.0
-        self.plunger_ready = False
 
     def _pick_up(self, step_id, well):
         tracked = well == 'next'
@@ -741,8 +743,6 @@ class Executor(object):
                   self._well_target('tiprack', well, 'top', {'x': 0, 'y': 0, 'z': 0}))
         self.has_tip = True
         self.holding = 0.0
-        self.loaded = 0.0
-        self.plunger_ready = True
         if tracked:
             self.tracker.consume()
             self.set_var('ot2', step_id, 'tipIndex', self.tracker.index)
@@ -755,7 +755,6 @@ class Executor(object):
         setup = self.program['setup']
         if t == 'home':
             self.send(sid, 'home', {}, self._lift_target())
-            self.plunger_ready = False
         elif t == 'lift':
             self.lift(sid, step.get('toZ'))
         elif t == 'move':
@@ -782,18 +781,19 @@ class Executor(object):
                 below = tube_model.aspirate_depth(setup['tubeModel'], self.source_volume, vol)
             else:
                 below = float(step['depth']['belowTop'])
+            at = {'x': 0.0, 'y': 0.0, 'z': -below}
             if step['draw']:
-                if not self.plunger_ready:
-                    # Prepare the plunger at the tube top, never inside the wax.
-                    self._move_to_well(sid, 'tuberack', step['well'], 'top', {'x': 0.0, 'y': 0.0, 'z': 0.0})
-                    self.send(sid, 'prepareToAspirate', {'pipetteId': pid()}, None)
-                    self.plunger_ready = True
-                self._move_to_well(sid, 'tuberack', step['well'], 'top', {'x': 0.0, 'y': 0.0, 'z': -below})
-                self.send(sid, 'aspirateInPlace', {'pipetteId': pid(), 'volume': vol, 'flowRate': float(step['flowRate'])}, None)
+                # The engine's own aspirate at the well location, exactly what the
+                # protocol sends: the engine prepares the plunger itself (spec §14.2).
+                params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
+                          'wellLocation': {'origin': 'top', 'offset': dict(at)},
+                          'volume': vol, 'flowRate': float(step['flowRate'])}
+                self.send(sid, 'aspirate', params, self._well_target('tuberack', step['well'], 'top', at))
                 self.holding += vol
                 self.set_var('ot2', sid, 'holding', self.holding)
             else:
-                self._move_to_well(sid, 'tuberack', step['well'], 'top', {'x': 0.0, 'y': 0.0, 'z': -below})
+                # Dry: the move to the same location, nothing drawn.
+                self._move_to_well(sid, 'tuberack', step['well'], 'top', at)
             self.loaded = vol
         elif t == 'dispense':
             vol = float(step['volume'])
@@ -801,9 +801,8 @@ class Executor(object):
                 self.send(sid, 'dispenseInPlace', {'pipetteId': pid(), 'volume': vol, 'flowRate': float(step['flowRate'])}, None)
                 self.holding = max(0.0, self.holding - vol)
                 self.set_var('ot2', sid, 'holding', self.holding)
-            # The .py's source_volume drops by every cart dispense, wax or dry (its depth model reads it).
+            # The ledger: the .py's source_volume drops by every cart dispense, wax or dry (its depth model reads it).
             self.source_volume -= vol
-            self.loaded = 0.0
             self.set_var('ot2', sid, 'sourceVolume', self.source_volume)
         elif t == 'dispenseToWell':
             if step['draw']:
@@ -817,6 +816,7 @@ class Executor(object):
                 self.set_var('ot2', sid, 'holding', self.holding)
         elif t == 'blowOut':
             if step['draw'] and self.holding <= EPS:
+                # The .py's `if holding` (spec §14.5): nothing to blow out.
                 self.note('ot2', sid, 'Blow Out Skipped: Tip Empty')
             elif step['draw']:
                 params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
@@ -824,9 +824,9 @@ class Executor(object):
                           'flowRate': float(step['flowRate'])}
                 self.send(sid, 'blowout', params, self._well_target('tuberack', step['well'], 'top', {'x': 0, 'y': 0, 'z': 0}))
                 self.holding = 0.0
-                self.loaded = 0.0
-                self.plunger_ready = False
                 self.set_var('ot2', sid, 'holding', 0.0)
+            # The ledger's holding is cleared by every blowOut step, sent or not.
+            self.loaded = 0.0
         elif t == 'touchTip':
             v = float(step['vOffset'])
             params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
@@ -1000,6 +1000,9 @@ class Executor(object):
         elif t == 'delay':
             self.control.sleep(float(step['seconds']) * float(self.config.get('delay_scale', 1.0)))
         elif t == 'cartOutcome':
+            if step['outcome'] == 'filled':
+                # The ledger: the .py's park_for(cart, source_volume, 0) after a fill.
+                self.loaded = 0.0
             self.emit(track, sid, 'cart', True, {'cart': int(step['cart']), 'outcome': step['outcome']})
         else:
             raise RunFailed('Unknown Step %s' % t)
@@ -1058,7 +1061,6 @@ class Executor(object):
                                   'flowRate': float(s['flowRate'])}
                         self.send(sid, 'blowout', params, None, track='runner')
                         self.holding = 0.0
-                        self.plunger_ready = False
                 elif t == 'dropTip':
                     if self.has_tip:
                         self._drop_tip(sid, track='runner')

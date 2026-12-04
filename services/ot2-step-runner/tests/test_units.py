@@ -16,6 +16,7 @@ for p in (ROOT, HERE):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+import deck  # noqa: E402
 import fakes  # noqa: E402
 import journal as journal_mod  # noqa: E402
 import program as prog  # noqa: E402
@@ -80,6 +81,27 @@ def py_source_height(source_volume, bottom):
     ratio = (source_volume - keys[c]) / (keys[c + 1] - keys[c])
     corr = (lookup_table_2mL[keys[c + 1]] - lookup_table_2mL[keys[c]]) * ratio
     return bottom + lookup_table_2mL[keys[c]] + corr
+
+
+class TestDeckZones(unittest.TestCase):
+    ZONES = [
+        {'name': 'stage', 'min': {'x': 180, 'y': 190, 'z': 0}, 'max': {'x': 230, 'y': 240, 'z': 92}},
+        {'name': 'calibrator', 'min': {'x': 50, 'y': 190, 'z': 0}, 'max': {'x': 70, 'y': 207, 'z': 88}},
+        {'name': 'scan', 'min': {'x': 218, 'y': 246, 'z': 127.75}, 'max': {'x': 222, 'y': 250, 'z': 129.75}},
+        {'name': 'tube', 'min': {'x': 0, 'y': 271.5, 'z': 0}, 'max': {'x': 125, 'y': 357, 'z': 116}},
+    ]
+
+    def test_guarded_zones_below_lifted_z(self):
+        z = self.ZONES
+        self.assertTrue(deck.in_arm_zone(z, 150, {'x': 200, 'y': 220, 'z': 85}))      # stage
+        self.assertTrue(deck.in_arm_zone(z, 150, {'x': 59, 'y': 204, 'z': 26}))       # calibrator
+        # The scan position is protected like the stage (spec §14.10)
+        self.assertTrue(deck.in_arm_zone(z, 150, {'x': 220.181, 'y': 248.047, 'z': 129.75}))
+        self.assertFalse(deck.in_arm_zone(z, 150, {'x': 63, 'y': 344, 'z': 80}))      # tube
+        self.assertFalse(deck.in_arm_zone(z, 150, {'x': 200, 'y': 220, 'z': 160}))    # lifted
+
+    def test_slot_origins(self):
+        self.assertEqual(deck.SLOT_ORIGINS['10'], (0.0, 271.5, 0.0))
 
 
 class TestTubeModel(unittest.TestCase):
