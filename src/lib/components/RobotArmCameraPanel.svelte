@@ -22,8 +22,8 @@
 	 * frames queued in sockets and proxies. A browser cannot skip ahead in a
 	 * multipart stream, so the view fell seconds behind. Pulling drops frames
 	 * instead of queuing them, so lag is bounded at about one round trip.
-	 * Live frames ask the Pi for a lighter re-encode (?q=&w=); Save and
-	 * AprilTag detection still get full quality.
+	 * Live frames ask the Pi for a lighter re-encode (?q=&w=); AprilTag
+	 * detection still reads the camera's raw pixels.
 	 *
 	 * Origins are raced: the Pi's Tailscale name (peer-to-peer for a viewer
 	 * on the tailnet, ~0.1 s/frame) and its Cloudflare tunnel (~0.6 s). The
@@ -107,7 +107,6 @@
 	let size = $state<SizeKey>('M');
 	let resolution = $state<ResolutionKey>('720p');
 	let collapsed = $state(false);
-	let paused = $state(false);
 
 	let displaySrc = $state<string | null>(null);
 	let frameCount = $state(0);
@@ -115,7 +114,6 @@
 	let failures = $state(0);
 	let now = $state(Date.now());
 	let tabVisible = $state(true);
-	let panelEl = $state<HTMLElement | null>(null);
 
 	// --- transport ---------------------------------------------------------
 	// Starts at 'proxy' so the feed works before negotiation finishes, and so
@@ -127,14 +125,15 @@
 	// Recent frame times, for a measured (not requested) frame rate.
 	let frameTimes: number[] = [];
 	let measuredFps = $state<number | null>(null);
-	let isFullscreen = $state(false);
 	// Plain variable, not $state, on purpose: this is control flow for an
 	// effect that also reads it, and a reactive flag there re-triggers the very
 	// effect that sets it.
 	let negotiated = false;
+	// The route race has finished (won or given up): until then the strip says Connecting.
+	let directSettled = $state(false);
 
 	let selectedStatus = $derived(cameras.find((c) => c.name === selected) ?? null);
-	let running = $derived(paused || collapsed ? false : tabVisible && !!selected);
+	let running = $derived(collapsed ? false : tabVisible && !!selected);
 	// Only meaningful while we are actually asking for frames. A deliberately
 	// paused feed is not stale, and labelling it "stale" would train the
 	// operator to ignore the one warning that matters.
@@ -347,7 +346,9 @@
 					await new Promise((r) => setTimeout(r, 1500 * attempt));
 				}
 			}
-		})();
+		})().finally(() => {
+			if (!cancelled) directSettled = true;
+		});
 
 		return () => {
 			cancelled = true;
@@ -371,20 +372,13 @@
 		const w = liveWidth();
 		// No q/w at all for the full frame: the Pi then serves the JPEG it
 		// already holds for that frame (quality 80, shared by every viewer and
-		// by Save), so 'full' costs the Pi nothing extra to encode.
+		// by tag detection), so 'full' costs the Pi nothing extra to encode.
 		const sizing = w ? `&q=${LIVE_Q}&w=${w}` : '';
 		return (
 			`${origin}/cameras/${encodeURIComponent(name)}/snapshot.jpg` +
 			`?token=${encodeURIComponent(token)}${sizing}&t=${Date.now()}`
 		);
 	}
-
-	// Full-quality still for Save (no q/w), whichever transport is live.
-	let saveHref = $derived(
-		transport === 'direct' && cred && selected
-			? `${cred.origin}/cameras/${encodeURIComponent(selected)}/snapshot.jpg?token=${encodeURIComponent(cred.token)}`
-			: displaySrc
-	);
 
 	function noteFrame() {
 		const t = Date.now();
@@ -494,6 +488,31 @@
 	// Plain variable: set once per visit when the socket cannot open (an older
 	// Pi), and the HTTP route is used from then on.
 	let socketUnavailable = false;
+
+	// The line under the picture (wording set by Alejandro 2026-12-04).
+	let stripText = $derived.by(() => {
+		const parts: string[] = [];
+		if (reportedSize) parts.push(`Camera Resolution: ${reportedSize}`);
+		const tunnel = route === 'tailnet' ? 'Tailscale' : route === 'tunnel' ? 'Cloudflare' : null;
+		const head = () => {
+			parts.push(`H.264 Video Resolution: ${resolution}`);
+			if (tunnel) parts.push(`Tunnel: ${tunnel}`);
+		};
+		if (transport === 'direct' && videoState === 'on') {
+			head();
+			parts.push(`Frame Rate: ${measuredFps ?? '…'} of ${directFps} fps`);
+			if (videoKbps !== null) parts.push(`Bitrate: ${(videoKbps / 1000).toFixed(1)} Mbit/s`);
+			if (videoDelayMs !== null && videoDelayMs >= 300) parts.push(`Delay: ${(videoDelayMs / 1000).toFixed(1)} s`);
+		} else if (transport === 'direct' && videoError) {
+			parts.push(`Video Error: ${videoError}`);
+		} else if (videoSupported() && !videoGaveUp && (transport === 'direct' || !directSettled)) {
+			head();
+			parts.push('Connecting…');
+		} else {
+			parts.push('Video Unavailable');
+		}
+		return parts.join(' · ');
+	});
 	let canvasEl = $state<HTMLCanvasElement | null>(null);
 
 	$effect(() => {
@@ -704,13 +723,11 @@
 				const why = untrack(() =>
 					!tabVisible
 						? 'tab_hidden'
-						: paused
-							? 'paused'
-							: collapsed
-								? 'panel_hidden'
-								: resolution !== res || directFps !== capFps || bitrate !== kbps || selected !== name
-									? 'settings_changed'
-									: 'left_page'
+						: collapsed
+							? 'panel_hidden'
+							: resolution !== res || directFps !== capFps || bitrate !== kbps || selected !== name
+								? 'settings_changed'
+								: 'left_page'
 				);
 				endAttempt(current, why);
 			}
@@ -734,12 +751,6 @@
 	function handleStreamError() {
 		fallBackToProxy();
 	}
-
-	$effect(() => {
-		const onFs = () => (isFullscreen = !!document.fullscreenElement);
-		document.addEventListener('fullscreenchange', onFs);
-		return () => document.removeEventListener('fullscreenchange', onFs);
-	});
 
 	// --- the polling loop ---------------------------------------------------
 	$effect(() => {
@@ -783,15 +794,9 @@
 		};
 	});
 
-	function toggleFullscreen() {
-		if (!panelEl) return;
-		if (document.fullscreenElement) document.exitFullscreen();
-		else panelEl.requestFullscreen?.();
-	}
 </script>
 
 <section
-	bind:this={panelEl}
 	class="rounded-lg border"
 	style="border-color: var(--color-tron-border); background: var(--color-tron-surface)"
 >
@@ -909,9 +914,7 @@
 							class="flex aspect-[4/3] w-full items-center justify-center text-[length:var(--arm-text-body,0.75rem)]"
 							style="color: var(--color-tron-text-secondary)"
 						>
-							{#if paused}
-								Paused
-							{:else if !tabVisible}
+							{#if !tabVisible}
 								Paused In Background
 							{:else}
 								Connecting…
@@ -937,7 +940,7 @@
 						<div
 							class="absolute inset-x-0 bottom-0 bg-black/70 px-2 py-1 text-center text-[length:var(--arm-text-small,11px)] text-white"
 						>
-							{paused ? 'Paused' : 'Paused In Background'}
+							Paused In Background
 						</div>
 					{/if}
 				</div>
@@ -1079,53 +1082,11 @@
 							</button>
 						{/if}
 					</span>
-
-					<button
-						type="button"
-						onclick={() => (paused = !paused)}
-						class="rounded border px-2 py-1 transition-colors hover:bg-black/20"
-						style="border-color: var(--color-tron-border); color: var(--color-tron-cyan)"
-					>
-						{paused ? 'Resume' : 'Pause'}
-					</button>
-
-					{#if saveHref}
-						<a
-							href={saveHref}
-							download="arm-{selected}-{new Date().toISOString().replace(/[:.]/g, '-')}.jpg"
-							class="rounded border px-2 py-1 transition-colors hover:bg-black/20"
-							style="border-color: var(--color-tron-border); color: var(--color-tron-cyan)"
-						>
-							Save
-						</a>
-					{/if}
-
-					<button
-						type="button"
-						onclick={toggleFullscreen}
-						class="rounded border px-2 py-1 transition-colors hover:bg-black/20"
-						style="border-color: var(--color-tron-border); color: var(--color-tron-cyan)"
-					>
-						Full
-					</button>
 				</div>
 
 				<!-- Health strip: real numbers, no reassuring fiction -->
 				<div class="mt-2 text-[length:var(--arm-text-small,11px)]" style="color: var(--color-tron-text-secondary)">
-					{#if reportedSize}{videoState === 'on' ? 'Camera ' : ''}{reportedSize} · {/if}
-					{#if transport === 'direct'}
-						{videoState === 'on' ? `H.264 ${resolution}` : 'JPEG'} direct from the Pi ({route === 'tailnet' ? 'Tailscale' : route === 'tunnel' ? 'Cloudflare tunnel' : 'public'})
-						· {measuredFps ?? '…'} fps of max {directFps}{#if videoState === 'on' && videoKbps !== null}
-							· {(videoKbps / 1000).toFixed(1)} Mbit/s{/if}{#if videoState === 'on' && videoDelayMs !== null && videoDelayMs >= 300}
-							· Delay {(videoDelayMs / 1000).toFixed(1)} s{/if}{#if videoState !== 'on' && videoError}
-							· Video: {videoError}{/if}
-					{:else}
-						{frameCount} frame{frameCount === 1 ? '' : 's'} via BIMS{#if measuredFps}
-							· {measuredFps} fps{/if}
-					{/if}
-					{#if selectedStatus}
-						· requested {selectedStatus.requested.fps} fps q{selectedStatus.requested.quality}
-					{/if}
+					{stripText}
 				</div>
 			{/if}
 		</div>

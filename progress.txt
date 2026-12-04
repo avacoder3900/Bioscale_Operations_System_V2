@@ -28881,3 +28881,22 @@ Retrieve this exact code: git checkout master at commit 2e60c92f
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: the arm camera panel plays H.264 over WS /cameras/{name}/video.ws (Pi side
 already installed on arm-pi), falling back to video.h264; removes the tunnel's ~2 s delay.
+
+================================================================================
+2026-12-04 — feat/arm-camera-strip — arm camera panel: Full/Pause/Save removed, plain status line
+================================================================================
+Alejandro: remove Full (a fake, not-really-fullscreen view), Pause and Save (unused); make the line
+under the video readable to people who do not know the hardware; no JPEG information at all.
+
+RobotArmCameraPanel.svelte: the three buttons and their state (paused, isFullscreen, panelEl,
+saveHref, toggleFullscreen, fullscreenchange listener) are gone; the video log's 'paused' end reason
+can no longer occur. The status line is one derived string, wording confirmed by Alejandro:
+  Camera Resolution: 1920x1080 · H.264 Video Resolution: 480p · Tunnel: Cloudflare|Tailscale ·
+  Frame Rate: 14.8 of 15 fps · Bitrate: 0.5 Mbit/s [· Delay: 0.4 s when >= 0.3 s]
+  starting: ... · Connecting…   failed: Camera Resolution · Video Error: <Pi message>
+  no direct route: Camera Resolution · Video Unavailable (the BIMS still-picture relay keeps working underneath)
+Dropped: "direct from the Pi", "requested N fps qNN", "JPEG", "N frames via BIMS". New directSettled flag
+(set when the route race ends) so the line says Connecting… during the race, not Video Unavailable.
+
+npm run check: 16 errors, all pre-existing files. 20/20 video tests. Merged without waiting for Vercel
+(Alejandro's call for this change).
