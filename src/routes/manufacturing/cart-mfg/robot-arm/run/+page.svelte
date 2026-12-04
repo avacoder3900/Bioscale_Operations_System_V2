@@ -35,6 +35,9 @@
 	import EmbeddedRunController from '$lib/components/manufacturing/EmbeddedRunController.svelte';
 	import type { LoopView, LoopCycleView, CalibrationView } from '$lib/server/arm-wax-fill';
 	import { BUCKET_LABEL, type ProfileBucket, type RunProfile } from '$lib/robot-arm/run-profile';
+	// STEP-PROGRAM-1: the experimental Run Mode and its Step Program panel.
+	import RunModeSection from '$lib/components/step-program/RunModeSection.svelte';
+	import StepRunPanel from '$lib/components/step-program/StepRunPanel.svelte';
 
 	let { data, form } = $props();
 
@@ -1058,6 +1061,11 @@
 		if (cycle?.step === 'failed') return TILE_FAILED;
 		return TILE_NEUTRAL;
 	};
+	// ── Step Program (STEP-PROGRAM-1 §10) ─────────────────────────────────
+	// The selected robot is in Step Program mode: its panel replaces the loop controls.
+	// A protocol loop still running (or a Stop Run still homing) keeps its own controls.
+	const stepMode = $derived(data.stepProgram?.mode === 'step-program' && !(loop && loop.status === 'running') && !haltBusy);
+
 	// ── Text sizes, one set per section of the Run tab (2026-11-24) ──────────────
 	// Each entry is a CSS variable --<section>-<name> used by that text only.
 	// Change a size here. The comment after each lists every piece of text it sizes;
@@ -1146,6 +1154,27 @@
 			table: '16px', // Started, By, Robot, Filled, Status, Note, ‹startedAt›, ‹startedBy›, ‹name›,
 			//   ‹completedRuns› / ‹requestedRuns›, ‹status›, ‹error›, Reading… / Profile
 			button: '16px' // Open History
+		},
+		runmode: {
+			heading: '16px', // Run Mode
+			text: '14px', // Step Programs Not Available, No OT-2 Chosen
+			select: '14px', // Protocol / Step Program
+			chip: '12px', // Experimental, Step Program
+			button: '16px', // Saving… / Save Run Mode
+			detail: '13px' // ‹reasons›, Runner, ‹deviceId› · ‹version› · Last Seen ‹lastSeenAt›, Arm Link Up / Down, Not Seen,
+			//   Robot Software, ‹robotSoftware›, ⚠ ‹versionWarning›, ‹error›
+		},
+		step: {
+			heading: '16px', // Step Program
+			badge: '12px', // Experimental, Queued / Preflight / Running / Paused / Stopping / Completed / Stopped / Failed
+			'main-button': '16px', // Start Run / Starting…, Pause, Resume, Stop
+			'field-label': '16px', // Program, Tiprack Refilled
+			'field-value': '16px', // ‹name› · Wax / Dry · ‹carts› Carts, No Checked Step Program
+			message: '14px', // ‹error›, Step Programs Not Available
+			status: '16px', // ‹programName› · ‹fluid› · ‹carts› Carts · ‹robot› · ‹startedBy› ‹startedAt›
+			tile: '16px', // OT-2, Arm, ‹label›
+			detail: '13px', // ‹stepId›, Pause Sent / Resume Sent / Stop Sent, Arm Link, BIMS Link, Last Event, Events, Wax Run, ‹pollError›
+			table: '14px' // Cart, Barcode, Decision, Outcome, ‹barcode›, Fill / Skip, Filled / Skipped
 		}
 	};
 	const runTextStyle = Object.entries(RUN_TEXT)
@@ -1221,6 +1250,10 @@
 			{/if}
 		</div>
 
+		{#if stepMode}
+			<!-- STEP-PROGRAM-1: Step Program mode — this panel instead of the loop controls below. -->
+			<StepRunPanel panel={data.stepProgram} {robotId} blocked={!!loop && loop.status === 'running'} />
+		{:else}
 		<div class="flex flex-wrap items-center justify-between gap-3">
 			<h3 class="text-[length:var(--run-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Run</h3>
 			{#if loop && loop.status === 'running'}
@@ -1408,6 +1441,7 @@
 				{/if}
 			</div>
 		{/if}
+		{/if}
 	</section>
 
 	<!-- ── Fill profile (where the OT-2 run's seconds went) ─────────────── -->
@@ -1564,6 +1598,9 @@
 					{/if}
 				</div>
 			{/if}
+
+			<!-- STEP-PROGRAM-1: Run Mode (its own form and Save button). -->
+			<RunModeSection panel={data.stepProgram} robotId={data.settings.robotId} />
 		</section>
 
 		<!-- Right column: the animations the run plays, with the stage calibration it runs on directly under them -->
