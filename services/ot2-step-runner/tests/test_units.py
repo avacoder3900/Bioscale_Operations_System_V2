@@ -547,5 +547,26 @@ class TestConfig(unittest.TestCase):
             shutil.rmtree(cfg['JOURNAL_DIR'], ignore_errors=True)
 
 
+class TestArmReplayStart(unittest.TestCase):
+    def _arm(self, body):
+        from arm import ArmClient
+        from http_util import HttpResponse
+        return ArmClient('http://arm', 'k', http=lambda *a, **k: HttpResponse(409, {}, body))
+
+    def test_409_preflight_failed_is_not_at_start_pose(self):
+        from arm import ArmError
+        arm = self._arm({'detail': {'preflight_failed': True, 'issues': ['servo 2 off by 80'], 'deltas': {}}})
+        with self.assertRaises(ArmError) as cm:
+            arm.replay_start('/recordings/x.jsonl')
+        self.assertEqual(str(cm.exception), 'Arm Not At Start Pose')
+
+    def test_409_session_active_is_arm_busy(self):
+        from arm import ArmError
+        arm = self._arm({'detail': 'a replay session is active - stop it first'})
+        with self.assertRaises(ArmError) as cm:
+            arm.replay_start('/recordings/x.jsonl')
+        self.assertTrue(str(cm.exception).startswith('Arm Busy'))
+
+
 if __name__ == '__main__':
     unittest.main()

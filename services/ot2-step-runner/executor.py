@@ -175,6 +175,9 @@ class Executor(object):
         self.plunger_ready = False
         self.adjust = None
         self.pending = []
+        # True inside probeTip: every move waits until done (no lookahead),
+        # because each calibrator read must follow the 0.1 mm step it checks.
+        self._sync_only = False
         self.tracker = None
         self.robot_run_id = None
 
@@ -220,15 +223,25 @@ class Executor(object):
             if seq <= self.control_seq:
                 return
             self.control_seq = seq
+        # BIMS acknowledges a control only from a run_state event carrying its
+        # controlSeq. A control that changes nothing (Resume refused, Pause while
+        # already paused, a second Stop) still answers with the current state,
+        # or BIMS keeps it pending and refuses the operator's next Resume.
         if action == 'pause':
-            self.control.pause('Operator Pause')
+            if not self.control.pause('Operator Pause'):
+                self._emit_run_state(self.state, self.control.reason)
         elif action == 'resume':
             r = self.control.resume()
             if isinstance(r, str):
                 self.note('runner', None, 'Resume Refused: %s' % r)
+                self._emit_run_state(self.state, 'Resume Refused: %s' % r)
+            elif not r:
+                self._emit_run_state(self.state, self.control.reason)
         elif action == 'stop':
             if self.control.stop():
                 self._emit_run_state('stopping', 'Operator Stop')
+            else:
+                self._emit_run_state(self.state, self.control.reason)
 
     def _resume_blocker(self):
         if self.watchdog is not None and self.watchdog.up is False:
@@ -281,10 +294,20 @@ class Executor(object):
             self.setup()
         except Refused as e:
             self._teardown_robot_run()
+            self._close_calibrator()
             return self._finish('failed', str(e))
         except Exception as e:
             self._teardown_robot_run()
+            self._close_calibrator()
             return self._finish('failed', 'Setup Failed: %s' % e)
+
+        if self.control.stop_requested:
+            # Stopped during preflight / setup: no program step ran and nothing
+            # moved, so there is nothing for a Safe Stop to undo.
+            self._done.set()
+            self._teardown_robot_run()
+            self._close_calibrator()
+            return self._finish('stopped', 'Operator Stop')
 
         poller = None
         if self.bims is not None and self.config.get('control_poll', True):
@@ -295,7 +318,10 @@ class Executor(object):
             if self.watchdog is not None:
                 self.watchdog.start()
 
-        self._emit_run_state('running', None)
+        if self.control.state != 'paused':
+            # A Pause that came in during preflight / setup holds the tracks at
+            # their first step; BIMS already has 'paused' and must not see 'running'.
+            self._emit_run_state('running', None)
         threads = [threading.Thread(target=self._track, args=(t,), name='track-' + t, daemon=True) for t in ('ot2', 'arm')]
         for th in threads:
             th.start()
@@ -319,9 +345,15 @@ class Executor(object):
             self.watchdog.stop()
         self._done.set()
         self._teardown_robot_run()
-        if self.calibrator is not None:
-            self.calibrator.close()
+        self._close_calibrator()
         return self._finish(end_state, reason, error)
+
+    def _close_calibrator(self):
+        if self.calibrator is not None:
+            try:
+                self.calibrator.close()
+            except Exception:
+                pass
 
     def _finish(self, state, reason, error=None):
         self._done.set()
@@ -582,7 +614,7 @@ class Executor(object):
         (point, UNKNOWN or TRASH; None = unchanged)."""
         self._claim_ot2(target if target is not None else self.pos)
         la = int(self.program['runner'].get('lookahead') or 1)
-        if la <= 1 or track != 'ot2':
+        if la <= 1 or track != 'ot2' or self._sync_only:
             try:
                 cmd = self.robot.command(command_type, params)
             except CommandFailed as e:
@@ -847,7 +879,12 @@ class Executor(object):
                 ex.note('ot2', sid, text)
 
         ser = self.calibrator.ser if (self.calibrator is not None and step.get('enabled')) else None
-        adj = calibrate_tip(Ops(), ser, step, self.baseline or (0.0, 0.0))
+        self.flush('ot2', sid)
+        self._sync_only = True
+        try:
+            adj = calibrate_tip(Ops(), ser, step, self.baseline or (0.0, 0.0))
+        finally:
+            self._sync_only = False
         self.adjust = {'x': float(adj['x']), 'y': float(adj['y'])}
         self.set_var('ot2', sid, 'adjust', self.adjust)
 

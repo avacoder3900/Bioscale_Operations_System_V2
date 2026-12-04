@@ -101,7 +101,12 @@ class ArmClient(object):
                 'enforce_preflight': True, 'preflight_tolerance_steps': 50}
         r = self.call('POST', '/replay/start', body, timeout=10.0, step_id=step_id)
         if r.status == 409:
-            raise ArmError('Arm Not At Start Pose')
+            # 409 is either the enforced preflight (detail.preflight_failed) or
+            # another session already playing on the Pi.
+            detail = (r.json or {}).get('detail') if isinstance(r.json, dict) else None
+            if isinstance(detail, dict) and detail.get('preflight_failed'):
+                raise ArmError('Arm Not At Start Pose')
+            raise ArmError('Arm Busy: %s' % error_text(r, '409'))
         if not r.ok:
             raise ArmError('Arm Play Refused: %s' % error_text(r, str(r.status)))
         return r.json or {}

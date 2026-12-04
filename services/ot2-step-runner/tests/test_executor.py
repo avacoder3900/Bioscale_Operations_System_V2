@@ -243,6 +243,18 @@ class TestWholeRuns(unittest.TestCase):
                   and q.get('waitUntilComplete') == 'false']
         self.assertTrue(queued)
 
+    def test_lookahead_never_queues_probe_moves(self):
+        # Each calibrator read must follow the 0.1 mm step it checks: probe
+        # moves wait until done even when the program allows lookahead.
+        p = programs.build(carts=1, lookahead=4)
+        self.h = h = Harness(p, barcodes=['C1'])
+        self.assertEqual(h.run(), 'completed', h.states())
+        sweeps = [q for (m, path, q, b) in h.robot_fake.requests
+                  if m == 'POST' and path.endswith('/commands') and b
+                  and b['data']['commandType'] == 'moveToCoordinates' and b['data']['params'].get('speed') == 5.0]
+        self.assertTrue(sweeps)
+        self.assertTrue(all(q.get('waitUntilComplete') == 'true' for q in sweeps))
+
 
 class TestControl(unittest.TestCase):
     def tearDown(self):
@@ -333,6 +345,55 @@ class TestControl(unittest.TestCase):
         h.executor.handle_control({'seq': 2, 'action': 'resume'})
         self.assertEqual(h.wait(), 'completed', h.states())
         self.assertFalse(dogs[0].is_alive() and dogs[0]._stop_evt.is_set() is False)
+
+    def test_refused_resume_is_acknowledged_with_a_run_state(self):
+        # BIMS acks a control only from a run_state carrying its controlSeq: a
+        # Resume the runner refuses (or that changes nothing) must still answer.
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        reached, release = h.robot_fake.gate('moveToCoordinates', 33)
+        h.start()
+        self.assertTrue(reached.wait(10))
+        h.executor.handle_control({'seq': 1, 'action': 'resume'})   # not paused: no effect
+        acked = [e for e in h.events('run_state') if e['detail'].get('controlSeq') == 1]
+        self.assertTrue(acked)
+        self.assertEqual(acked[-1]['detail']['state'], 'running')
+        h.executor.watchdog = type('W', (), {'up': False})()
+        h.executor.handle_control({'seq': 2, 'action': 'pause'})
+        h.executor.handle_control({'seq': 3, 'action': 'resume'})   # refused: arm link down
+        refused = [e for e in h.events('run_state') if e['detail'].get('controlSeq') == 3]
+        self.assertTrue(refused)
+        self.assertEqual(refused[-1]['detail']['state'], 'paused')
+        self.assertIn('Resume Refused', refused[-1]['detail']['reason'])
+        h.executor.watchdog = None
+        h.executor.handle_control({'seq': 4, 'action': 'resume'})
+        release.set()
+        self.assertEqual(h.wait(), 'completed', h.states())
+
+    def test_pause_during_setup_never_reports_running_first(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        reached, release = h.robot_fake.gate('loadPipette', 1)
+        h.start()
+        self.assertTrue(reached.wait(10))
+        h.executor.handle_control({'seq': 1, 'action': 'pause'})
+        release.set()
+        time.sleep(0.2)
+        self.assertEqual(h.executor.state, 'paused')
+        self.assertEqual(h.command_types(), [], 'a program step ran while paused')
+        h.executor.handle_control({'seq': 2, 'action': 'resume'})
+        self.assertEqual(h.wait(), 'completed', h.states())
+        self.assertEqual(states(h), ['preflight', 'paused', 'running', 'completed'])
+
+    def test_stop_during_setup_moves_nothing(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        reached, release = h.robot_fake.gate('loadPipette', 1)
+        h.start()
+        self.assertTrue(reached.wait(10))
+        h.executor.handle_control({'seq': 1, 'action': 'stop'})
+        release.set()
+        self.assertEqual(h.wait(), 'stopped')
+        self.assertEqual(h.command_types(), [])
+        self.assertEqual(h.robot_fake.deleted, ['mrun-1'])
+        self.assertEqual(states(h)[-1], 'stopped')
 
     def test_check_cart_offline_pause_then_resume(self):
         self.h = h = Harness(programs.build(carts=1, offline='pause'), barcodes=['C1'])
