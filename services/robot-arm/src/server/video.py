@@ -46,6 +46,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
+import json
 import os
 import re
 import shutil
@@ -56,7 +57,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 
 try:  # pragma: no cover - the Pi package layout
@@ -398,6 +399,7 @@ class _Stream:
             open_n = len(_streams)
         _vlog.record(
             "stream_start", sid=self.sid, view=self.view, client=self.client, route=self.route,
+            transport=getattr(self, "transport", "http"),
             camera=self.camera, res=self.res, fps_cap=self.fps, kbps_setting=self.kbps,
             kbps_ceiling=getattr(self, "kbps_ceiling", None), out_size=self.out_size,
             camera_controls=_camera_exposure(self.worker),
@@ -417,6 +419,7 @@ class _Stream:
             rise = round((temp_end - self.temp_start) / (secs / 60.0), 2)
         _vlog.record(
             "stream_end", sid=self.sid, view=self.view, client=self.client, route=self.route,
+            transport=getattr(self, "transport", "http"),
             camera=self.camera, res=self.res, fps_cap=self.fps, kbps_setting=self.kbps,
             reason=self.ended or "viewer_closed", reason_detail=self.ended_detail or END_TITLES["viewer_closed"],
             seconds=round(secs, 1), frames=self.frames_in, bytes=self.bytes_out,
@@ -524,6 +527,61 @@ def video_events(since: Optional[str] = None, limit: int = Query(500, ge=1, le=3
     )
 
 
+class _Refused(Exception):
+    def __init__(self, status: int, message: str, reason: str) -> None:
+        super().__init__(message)
+        self.status, self.message, self.reason = status, message, reason
+
+
+async def _open_stream(
+    name: str, res: str, fps: int, kbps: Optional[int], view: Optional[str], client: Optional[str],
+    route: Optional[str], transport: str,
+) -> tuple[_Stream, Callable[[], None]]:
+    """Checks, registers and starts one stream; raises _Refused. Shared by the
+    HTTP and WebSocket routes, so both refuse and log the same way."""
+    global _next_id
+    if res not in RESOLUTIONS:
+        raise _Refused(400, f"res must be one of {', '.join(RESOLUTIONS)}", "bad_resolution")
+    info = _ffmpeg()
+    if not info["path"]:
+        raise _Refused(503, "ffmpeg is not installed on the Pi", "no_ffmpeg")
+    if not info["libx264"]:
+        raise _Refused(503, "this ffmpeg has no libx264 encoder", "no_libx264")
+    t = _temp_c()
+    if t is not None and t >= REFUSE_C:
+        raise _Refused(503, f"Pi at {t} C; video refused until it cools below {REFUSE_C} C", "too_hot")
+    worker = _worker(name)
+    if worker is None:
+        raise _Refused(404, f"no camera named {name!r}", "no_camera")
+    fps = max(1, min(int(fps), int(getattr(worker.spec, "fps", 30) or 30)))
+
+    with _streams_lock:
+        if len(_streams) >= MAX_STREAMS:
+            raise _Refused(429, f"{MAX_STREAMS} video streams already open", "max_streams")
+        _next_id += 1
+        sid = _next_id
+        stream = _Stream(name, res, fps, worker, kbps, view, client, route)
+        stream.transport = transport
+        _streams[sid] = stream
+
+    def forget() -> None:
+        stream.close()
+        with _streams_lock:
+            _streams.pop(sid, None)
+
+    try:
+        await asyncio.to_thread(stream.start)
+    except HTTPException as exc:
+        forget()
+        raise _Refused(exc.status_code, str(exc.detail), "no_frame")
+    except Exception as exc:  # ffmpeg failed to start
+        forget()
+        raise _Refused(500, f"encoder failed to start: {exc}", "encoder_failed")
+    stream.on_dead = lambda: (forget(), stream.log_end())
+    await asyncio.to_thread(stream.log_start)
+    return stream, forget
+
+
 @router.get("/cameras/{name}/video.h264")
 async def video_stream(
     name: str,
@@ -534,51 +592,13 @@ async def video_stream(
     client: Optional[str] = Query(None, max_length=40),
     route: Optional[str] = Query(None, max_length=40),
 ):
-    global _next_id
     view, client, route = _clean_id(view), _clean_id(client), _clean_id(route)
-    settings = {"camera": name, "res": res, "fps_cap": fps, "kbps_setting": kbps, "view": view, "client": client, "route": route}
-    if res not in RESOLUTIONS:
-        return _refuse(400, f"res must be one of {', '.join(RESOLUTIONS)}", "bad_resolution", **settings)
-    info = _ffmpeg()
-    if not info["path"]:
-        return _refuse(503, "ffmpeg is not installed on the Pi", "no_ffmpeg", **settings)
-    if not info["libx264"]:
-        return _refuse(503, "this ffmpeg has no libx264 encoder", "no_libx264", **settings)
-    t = _temp_c()
-    if t is not None and t >= REFUSE_C:
-        return _refuse(503, f"Pi at {t} C; video refused until it cools below {REFUSE_C} C", "too_hot", **settings)
-    worker = _worker(name)
-    if worker is None:
-        return _refuse(404, f"no camera named {name!r}", "no_camera", **settings)
-    fps = max(1, min(int(fps), int(getattr(worker.spec, "fps", 30) or 30)))
-
-    with _streams_lock:
-        if len(_streams) >= MAX_STREAMS:
-            full = True
-        else:
-            full = False
-            _next_id += 1
-            sid = _next_id
-            stream = _Stream(name, res, fps, worker, kbps, view, client, route)
-            _streams[sid] = stream
-    if full:
-        return _refuse(429, f"{MAX_STREAMS} video streams already open", "max_streams", **settings)
-
-    def _forget() -> None:
-        stream.close()
-        with _streams_lock:
-            _streams.pop(sid, None)
-
+    settings = {"camera": name, "res": res, "fps_cap": fps, "kbps_setting": kbps, "view": view, "client": client,
+                "route": route, "transport": "http"}
     try:
-        await asyncio.to_thread(stream.start)
-    except HTTPException as exc:
-        _forget()
-        return _refuse(exc.status_code, str(exc.detail), "no_frame", **settings)
-    except Exception as exc:  # ffmpeg failed to start
-        _forget()
-        return _refuse(500, f"encoder failed to start: {exc}", "encoder_failed", **settings)
-    stream.on_dead = lambda: (_forget(), stream.log_end())
-    await asyncio.to_thread(stream.log_start)
+        stream, forget = await _open_stream(name, res, fps, kbps, view, client, route, "http")
+    except _Refused as r:
+        return _refuse(r.status, r.message, r.reason, **settings)
 
     async def body():
         # Cancelled when the viewer disconnects; finally kills the encoder, so
@@ -590,7 +610,60 @@ async def video_stream(
                     break
                 yield chunk
         finally:
-            _forget()
+            forget()
             stream.log_end()
 
     return StreamingResponse(body(), media_type="video/h264", headers=_CORS)
+
+
+@router.websocket("/cameras/{name}/video.ws")
+async def video_ws(
+    sock: WebSocket,
+    name: str,
+    res: str = Query("720p"),
+    fps: int = Query(15, ge=1, le=60),
+    kbps: Optional[int] = Query(None, ge=200, le=8000),
+    view: Optional[str] = Query(None, max_length=40),
+    client: Optional[str] = Query(None, max_length=40),
+    route: Optional[str] = Query(None, max_length=40),
+):
+    """The same H.264 bytes as video.h264, as binary WebSocket messages.
+
+    Why: the Cloudflare quick tunnel holds the first ~30 s of every HTTP
+    response back in 64 KB blocks (measured 2026-12-04: 2 s gaps at 0.5 Mbit/s,
+    any Content-Type, text/event-stream included), but passes WebSocket
+    messages on as they are sent (30 messages/s from the first second).
+    A refusal is one text message {"error", "status"} and a close."""
+    view, client, route = _clean_id(view), _clean_id(client), _clean_id(route)
+    settings = {"camera": name, "res": res, "fps_cap": fps, "kbps_setting": kbps, "view": view, "client": client,
+                "route": route, "transport": "ws"}
+    await sock.accept()
+    try:
+        stream, forget = await _open_stream(name, res, fps, kbps, view, client, route, "ws")
+    except _Refused as r:
+        _vlog.refused("stream_refused", r.reason, detail=r.message, status=r.status, **settings)
+        try:
+            await sock.send_text(json.dumps({"error": r.message, "status": r.status}))
+            await sock.close(code=4000 + r.status if r.status < 1000 else 4000)
+        except Exception:
+            pass
+        return
+
+    # The viewer sends nothing; this only finishes when the socket closes.
+    closed = asyncio.ensure_future(sock.receive())
+    try:
+        while not closed.done():
+            chunk = await asyncio.to_thread(stream.read)
+            if not chunk:
+                break
+            await sock.send_bytes(chunk)
+    except Exception:  # viewer gone mid-send
+        pass
+    finally:
+        closed.cancel()
+        forget()
+        stream.log_end()
+        try:
+            await sock.close()
+        except Exception:
+            pass

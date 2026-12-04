@@ -123,3 +123,41 @@ describe('FramePacer', () => {
 		expect(p.take(2005).length).toBe(1);
 	});
 });
+
+describe('socket source', () => {
+	it('closing before any video is VideoSocketUnavailable; a text error is the Pi message', async () => {
+		const { playH264Stream, VideoSocketUnavailable } = await import('./h264-stream');
+		class FakeSocket {
+			static CONNECTING = 0;
+			static OPEN = 1;
+			static script: (s: FakeSocket) => void = () => {};
+			readyState = 0;
+			binaryType = '';
+			onmessage: ((m: { data: unknown }) => void) | null = null;
+			onclose: ((e: { code: number }) => void) | null = null;
+			constructor(public url: string) {
+				setTimeout(() => FakeSocket.script(this), 0);
+			}
+			close() {
+				this.readyState = 3;
+			}
+		}
+		const g = globalThis as unknown as { WebSocket: unknown };
+		const saved = g.WebSocket;
+		g.WebSocket = FakeSocket;
+		try {
+			const opts = { url: 'wss://pi/cameras/external/video.ws', fps: 30, signal: new AbortController().signal, canvas: () => null, onFrame: () => {} };
+			FakeSocket.script = (s) => s.onclose?.({ code: 1006 });
+			await expect(playH264Stream(opts)).rejects.toBeInstanceOf(VideoSocketUnavailable);
+			FakeSocket.script = (s) => {
+				s.onmessage?.({ data: JSON.stringify({ error: 'Pi at 83 C', status: 503 }) });
+				s.onclose?.({ code: 4503 });
+			};
+			const err = await playH264Stream(opts).catch((e) => e);
+			expect(err).not.toBeInstanceOf(VideoSocketUnavailable);
+			expect(err.message).toBe('Pi at 83 C');
+		} finally {
+			g.WebSocket = saved;
+		}
+	});
+});

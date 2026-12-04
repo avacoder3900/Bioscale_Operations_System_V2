@@ -44,6 +44,7 @@
 	import { cameraRotation } from '$lib/robot-arm/camera-rotation.svelte';
 	import {
 		VIDEO_RESOLUTIONS,
+		VideoSocketUnavailable,
 		playH264Stream,
 		videoSupported,
 		type VideoPlayStats,
@@ -488,6 +489,11 @@
 	// Delay the play-out buffer adds (the tunnel delivers in lumps at first).
 	let videoDelayMs = $state<number | null>(null);
 	let videoGaveUp = $state(false);
+	// WebSocket first: the Cloudflare tunnel holds the first ~30 s of an HTTP
+	// response back in 64 KB lumps, WebSocket messages it passes straight on.
+	// Plain variable: set once per visit when the socket cannot open (an older
+	// Pi), and the HTTP route is used from then on.
+	let socketUnavailable = false;
 	let canvasEl = $state<HTMLCanvasElement | null>(null);
 
 	$effect(() => {
@@ -616,8 +622,11 @@
 			current = a;
 			liveAttempt = a;
 			postVideoLog({ event: 'view_start', ...attemptFields(a) });
+			const useSocket = !socketUnavailable;
 			const url =
-				`${c.origin}/cameras/${encodeURIComponent(name)}/video.h264` +
+				(useSocket
+					? `${c.origin.replace(/^http/, 'ws')}/cameras/${encodeURIComponent(name)}/video.ws`
+					: `${c.origin}/cameras/${encodeURIComponent(name)}/video.h264`) +
 				`?token=${encodeURIComponent(c.token)}&res=${res}&fps=${capFps}` +
 				(kbps ? `&kbps=${kbps}` : '') +
 				`&view=${viewId}&client=${a.client}` +
@@ -657,6 +666,14 @@
 				endAttempt(a, 'stream_ended');
 			} catch (err) {
 				if (cancelled) return;
+				if (useSocket && err instanceof VideoSocketUnavailable && a.firstFrameMs === null) {
+					// Not a failure of the video: go straight to the HTTP route.
+					socketUnavailable = true;
+					endAttempt(a, 'error', err.message);
+					videoState = 'off';
+					timer = setTimeout(attempt, 0);
+					return;
+				}
 				localFailures += 1;
 				videoError = err instanceof Error ? err.message : String(err);
 				endAttempt(a, 'error', videoError);
