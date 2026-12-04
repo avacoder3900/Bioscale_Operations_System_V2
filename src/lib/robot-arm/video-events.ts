@@ -119,7 +119,7 @@ export const VIDEO_KIND_TITLES: Record<string, string> = {
 	video_auth_refused: 'Login Refused',
 	video_view_start: 'Viewer Start',
 	video_view_end: 'Viewer End',
-	video_view_fallback: 'JPEG Fallback'
+	video_view_fallback: 'No Video'
 };
 
 const ROUTE_TITLES: Record<string, string> = { tailnet: 'Tailscale', tunnel: 'Cloudflare Tunnel', public: 'Public' };

@@ -29016,3 +29016,29 @@ restarts with VIDEO_PRESHRINK=0 in ~/robot-arm/.env then restored, 30 s per run,
 service + ffmpeg: 480p 64-65 -> 48-52; 720p 82-84 -> 68-69. (Service share ~30 % in both arms: operator was using
 the arm.) Live 26 s pulls decode 854x480 / 1280x720 / 1920x1080.
 npm run check: not run (Python-only change, no BIMS code touched).
+Deployment: production — https://vercel.com/alejandro-valdezs-projects/bioscale-operations-system-mongodb/3JEd5eTfZ8t1qUe6azXdY5hPhHm2
+Source: branch perf/arm-video-720p-shrink @ commit (merge 6f44b6d2, PR #148)
+Retrieve this exact code: git checkout master at commit 6f44b6d2
+What this deployment is for: nothing user-visible in BIMS; records the video.py 720p shrink installed on arm-pi
+
+================================================================================
+2026-12-04 — feat/arm-camera-no-jpeg — arm camera panel: H.264 only, no JPEG fallback; "No Video: <reason>" + Retry
+================================================================================
+Asked (Alejandro): get rid of the JPEG stuff, no fallback, show an error instead. The other session that started it
+only shipped PR #144 (Full/Pause/Save removed, status line); the fallback was untouched, so this does it.
+RobotArmCameraPanel.svelte:
+- Removed: the BIMS snapshot polling transport ("proxy", 1/5/10 fps menu), the direct JPEG pull loop, the switch to
+  stills after 3 video failures, the <img> view, JPEG sizing (JPEG_WIDTH, LIVE_Q) and preload().
+- Route race now probes each Pi origin with GET /cameras/video/status?token= (200 with a view token, 401 without,
+  Access-Control-Allow-Origin *; checked live on arm-pi) instead of loading a JPEG frame.
+- No video -> the box shows "No Video: <reason>" with a Retry button and retries on its own every 30 s while
+  watched. Reasons: Can't Reach The Arm Pi (no origin answered / no token), This Browser Can't Play H.264, Connection
+  Lost (3 failures in a row), else the Pi's refusal text verbatim at once (Paused For A Heat Test, Pi Too Hot (N °C),
+  3 Viewers Already Watching. Capped At 3 To Limit Pi Heat., Video Not Installed On The Pi).
+- The video effect follows a derived haveRoute, not cred, so the 15-min token refresh does not restart the stream.
+h264-stream.ts: VideoRefused (Pi {"error"} over HTTP or WebSocket) and VideoUnsupported (decoder config) classes.
+Movement Log: video_view_fallback title "JPEG Fallback" -> "No Video"; filter group "Refused Or No Video"
+(event name kept so older rows still read).
+BIMS server routes for snapshots are untouched (other pages and AprilTag tools may use them).
+Tests: video-events + h264-stream 20/20. npm run check: 16 errors (baseline), none in touched files.
+Not clicked through in a browser (no headless browser on this workstation).
