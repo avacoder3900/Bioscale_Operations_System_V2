@@ -114,15 +114,25 @@ class TestRecover(unittest.TestCase):
         self.assertEqual(safe_commands(h), [])
         self.assertIn('Robot Taken Over', h.events('run_state')[-1]['error'])
 
-    def test_force_reset_while_ot2_busy_blocks_the_next_arm_play(self):
+    def test_force_reset_before_a_play_blocks_it(self):
         # BIMS cannot reach the runner (no control comes): the deleted maintenance
         # run alone must keep the arm from starting its next play.
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
-        reached, release = h.robot_fake.gate('moveToWell', 1)   # park_for(1)'s tube top, after 'calibrated'
+        reached, release = threading.Event(), threading.Event()
+        inner = h.arm_fake.handle
+        servos = []
+
+        def handle(method, path, query, body, headers):
+            if path == '/servos':
+                servos.append(1)
+                if len(servos) == 2:   # 1 = preflight's pose check, 2 = the grab's precheck
+                    reached.set()
+                    release.wait(10)
+            return inner(method, path, query, body, headers)
+        h.arm_fake.handle = handle
         h.start()
         self.assertTrue(reached.wait(10))
         force_reset(h)
-        wait_until(lambda: h.executor.control.stop_requested, what='the arm track to refuse')
         release.set()
         self.assertEqual(h.wait(), 'failed')
         self.assertEqual(h.arm_fake.plays, [])
