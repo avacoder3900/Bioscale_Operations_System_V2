@@ -28937,6 +28937,9 @@ Source: branch perf/arm-camera-single-copy @ commit 97ef023c (merge 9eee5cdc, PR
 Retrieve this exact code: git checkout master at commit 9eee5cdc
 What this deployment is for: nothing user-visible in BIMS; records the cameras.py change already installed on arm-pi
 
+=========================================================================
+================================================================================
+2026-12-04 — feat/cv-restart-hold — Post Mortem Restart buttons: wide rectangles
 ================================================================================
 2026-12-04 — perf/arm-video-pipe-wake — arm Pi video: 1 MiB ffmpeg input pipe; frame waiters woken instead of polling
 ================================================================================
@@ -28956,3 +28959,7 @@ with no session and no streams. Checks: /health ok, snapshot 200, AprilTag route
 After (same stream, 60 s): service 12.5 % (was 19.1), ffmpeg 449 wake-ups/s (was 797), CPU 34 % (31, scene noise);
 delivered 29.7 fps / 0.49 Mbit/s, same as before the change.
 npm run check: not run (Python-only change, no BIMS code touched).
+=======
+Follow-up: the "Hold To / Restart" text overflowed the squares. The buttons are now 16rem-wide rectangles with
+one line "Hold To Restart" (text-2xl), so the fill also shows on both sides of the finger. Gap between the two
+groups 4rem -> 2.5rem so labels + buttons fit between the Capture bars. npm run check: 16 errors (baseline).

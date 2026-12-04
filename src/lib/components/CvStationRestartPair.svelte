@@ -1,9 +1,9 @@
 <script lang="ts">
-	// Fullscreen tablet strip: the two square Restart buttons sit together in the
+	// Fullscreen tablet strip: the two wide Restart rectangles sit together in the
 	// middle of the band, away from the Capture bars at the screen edges, with
 	// their station names on the outside. Each must be held for HOLD_MS: a red
-	// fill rises from the bottom while held and drains if let go early, and the
-	// restart is sent only when the fill reaches the top. Letting go early shakes
+	// fill rises from the bottom while held (wide enough to see past a finger)
+	// and drains if let go early, and the restart is sent only when the fill reaches the top. Letting go early shakes
 	// the button so a tap shows it wants a hold (2026-12-04).
 	import { restartStationAgent } from './cv-station-restart';
 
@@ -71,7 +71,7 @@
 	});
 </script>
 
-{#snippet square(s: Station)}
+{#snippet restartButton(s: Station)}
 	<button
 		type="button"
 		aria-label="Hold To Restart {s.name}"
@@ -81,7 +81,7 @@
 		onpointercancel={() => cancelHold(s)}
 		oncontextmenu={(e) => e.preventDefault()}
 		disabled={busy[s._id]}
-		class="relative aspect-square h-full shrink-0 touch-none select-none overflow-hidden rounded-lg border-4 border-[var(--color-tron-red,#ff3366)] font-bold text-[var(--color-tron-red,#ff3366)] disabled:opacity-50 {shaking[s._id] ? 'hold-shake' : ''}"
+		class="relative h-full w-64 shrink-0 whitespace-nowrap touch-none select-none overflow-hidden rounded-lg border-4 border-[var(--color-tron-red,#ff3366)] font-bold text-[var(--color-tron-red,#ff3366)] disabled:opacity-50 {shaking[s._id] ? 'hold-shake' : ''}"
 	>
 		<!-- The hold meter: rises over HOLD_MS while held, drains fast on release. -->
 		<span
@@ -89,15 +89,8 @@
 			class="absolute inset-x-0 bottom-0 bg-[var(--color-tron-red,#ff3366)]"
 			style="height:{holding[s._id] || busy[s._id] ? '100%' : '0%'};transition:height {holding[s._id] ? HOLD_MS : 200}ms linear"
 		></span>
-		<span
-			class="relative flex flex-col items-center justify-center leading-tight {holding[s._id] || busy[s._id] ? 'text-white' : ''}"
-		>
-			{#if busy[s._id]}
-				<span class="text-2xl">Restarting</span>
-			{:else}
-				<span class="text-sm">Hold To</span>
-				<span class="text-2xl">Restart</span>
-			{/if}
+		<span class="relative text-2xl {holding[s._id] || busy[s._id] ? 'text-white' : ''}">
+			{busy[s._id] ? 'Restarting' : 'Hold To Restart'}
 		</span>
 	</button>
 {/snippet}
@@ -118,16 +111,16 @@
 	</div>
 {/snippet}
 
-<div class="flex h-full min-h-0 items-stretch justify-center gap-16 py-2">
+<div class="flex h-full min-h-0 items-stretch justify-center gap-10 py-2">
 	{#if left}
 		<div class="flex h-full min-w-0 items-stretch gap-4">
 			{@render label(left, 'CV Station 1', true)}
-			{@render square(left)}
+			{@render restartButton(left)}
 		</div>
 	{/if}
 	{#if right}
 		<div class="flex h-full min-w-0 items-stretch gap-4">
-			{@render square(right)}
+			{@render restartButton(right)}
 			{@render label(right, 'CV Station 2', false)}
 		</div>
 	{/if}
