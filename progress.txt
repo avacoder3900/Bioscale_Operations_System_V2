@@ -29223,3 +29223,17 @@ Source: branch master @ commit ceca646a (PR #153, feat/arm-tab-ui)
 Retrieve this exact code: git checkout master at commit ceca646a
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: Robot Arm Teach pose editor buttons + joint caps, per-bubble text sizes, library parity, Arm Status, Setup wording
+
+================================================================================
+2026-12-04 — feat/arm-home-pose — Home tab: Teach controls instead of drag sliders
+================================================================================
+Alejandro hates the drag sliders. Calibrate → Home now uses the Teach pose editor's controls: direction words
+(Left/Right, Down/Up, In/Out, Clockwise/Counter-Clockwise), −50 −10 −1 [box] +1 +10 +50 kept inside JOINT_LIMITS
+(clampToJointLimits: a value already past a cap, like the shoulder's 878 vs 880, may stay or come back), and a
+gauge that cannot be dragged with the saved value as a green dot. File: calibrate/home/+page.svelte.
+npm run check: no errors in the changed files (14 total on master). vitest src/lib/robot-arm: 384 passed.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/7pwTKKj5pxMqdanJ4g7Xb2hbGite
+Source: branch master @ commit 0bca255c (PR #154)
+Retrieve this exact code: git checkout master at commit 0bca255c
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Home tab without drag sliders.
