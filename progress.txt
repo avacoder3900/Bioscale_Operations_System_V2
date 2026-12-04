@@ -29060,3 +29060,22 @@ was the last one (build → completed, SPU → validating as before). build/+pag
 sectionEnhance then goto('/validation?spu=<UDI>') (plain /validation for a build without a
 UDI). /validation/+page.svelte seeds its search box from ?spu= so the finished unit is the one
 in view. npm run check: 15 errors (all pre-existing).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/J3HHyQ2MY9gctRNv5GCorfHFDuRK
+Source: branch feat/arm-camera-no-jpeg (merge 706f960f, PR #149)
+Retrieve this exact code: git checkout master at commit 706f960f
+What this deployment is for: arm camera panel H.264 only, No Video message with Retry
+
+================================================================================
+2026-12-04 — feat/arm-video-hold-pass — heat-test hold pass on the Pi; arm video heat test script
+================================================================================
+1. video.py: POST /cameras/video/hold returns a one-time pass (secrets.token_urlsafe); a stream opened with
+   ?hold_pass=<pass> is let through while held (compare_digest). POST while held extends it and keeps the pass.
+   Installed on arm-pi (backup video.py.bak-pre-holdpass, md5 1ece80ea -> 7b92196f) with the arm free. Live: no
+   pass / wrong pass refused "Paused For A Heat Test", right pass streams, renew keeps the pass.
+2. services/robot-arm/scripts/arm-video-heat-test.mjs: the confirmed heat test. Sampler on the Pi every 15 s
+   (temp, clock, get_throttled, CPU ticks of service / ffmpeg / cloudflared / system) read over SSH; hold with the
+   pass; baseline = last 10-min mean once it differs < 0.5 C from the 10 min before; per test wait until the 1-min
+   mean is within 1 C of baseline, pull video.ws through the Cloudflare tunnel for 5 min (first 10 s kept as a
+   clip), then wait for baseline again. 84 C stop left on. Tests: 480p 20 fps 0.2 | 480p 30 0.5 | 1080p 30 0.5 |
+   1080p 30 6 Mbit/s. --dry checks tunnel + session; --smoke runs one 30 s test. Smoke on arm-pi: 29.6 fps,
+   0.48 Mbit/s, clip + tables written, hold released, sampler stopped.
