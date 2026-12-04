@@ -28810,3 +28810,13 @@ Also seen in the log, not fixed here: tunnel views end with "Error in input stre
 
 Tests: h264-stream.test.ts +4 (lumps play even, delay drains, backlog cap, no burst after a stall);
 18/18 video tests pass. npm run check: 16 errors, all pre-existing files, none touched here.
+
+================================================================================
+2026-12-04 — master — production deployment: PR #142 (arm video steady 30 fps through the tunnel)
+================================================================================
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/CAfLmN7BKSBDcopNHBXizeBnNmES
+Source: branch master @ commit 97838d1e (merge of feat/arm-video-pacing)
+Retrieve this exact code: git checkout master at commit 97838d1e
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: FramePacer plays the arm H.264 view at a steady fps through the Cloudflare
+tunnel's 64 KB lumps; panel shows Delay and "Camera <size>". No Pi change.
