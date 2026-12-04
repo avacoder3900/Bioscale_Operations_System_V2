@@ -100,7 +100,12 @@ async function loadStepProgramPanel(robotId: string | null): Promise<StepProgram
 	} catch (err) {
 		if (notImplemented(err)) return empty;
 		console.error('[step-program] run mode', err);
-		return { ...empty, error: errText(err) };
+		// §14.14: an active step run is shown whatever the mode read answered.
+		const activeRun = await getActiveStepRun(robotId).catch((e: unknown) => {
+			console.error('[step-program] active run', e);
+			return null;
+		});
+		return { ...empty, error: errText(err), activeRun };
 	}
 	const errors: string[] = [];
 	const soft = async <T>(p: Promise<T>, fallback: T): Promise<T> => {
