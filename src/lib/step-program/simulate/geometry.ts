@@ -12,7 +12,7 @@ import type { LabwareSetup, Point3, StepProgram, ZoneName } from '../types';
 export const PIPETTE_ID = 'pipette';
 export const LABWARE_ID = { tiprack: 'tiprack', tuberack: 'tuberack' } as const;
 
-/** OT-2 standard deck (ot2_standard) slot origins, mm. */
+/** OT-2 standard deck (ot2_standard) slot origins, mm (slots 10-12 at y 271.5, spec §14.11). */
 export const OT2_SLOT_ORIGINS: Record<string, Point3> = {
 	'1': { x: 0, y: 0, z: 0 },
 	'2': { x: 132.5, y: 0, z: 0 },
@@ -23,9 +23,9 @@ export const OT2_SLOT_ORIGINS: Record<string, Point3> = {
 	'7': { x: 0, y: 181, z: 0 },
 	'8': { x: 132.5, y: 181, z: 0 },
 	'9': { x: 265, y: 181, z: 0 },
-	'10': { x: 0, y: 271, z: 0 },
-	'11': { x: 132.5, y: 271, z: 0 },
-	'12': { x: 265, y: 271, z: 0 }
+	'10': { x: 0, y: 271.5, z: 0 },
+	'11': { x: 132.5, y: 271.5, z: 0 },
+	'12': { x: 265, y: 271.5, z: 0 }
 };
 
 /**

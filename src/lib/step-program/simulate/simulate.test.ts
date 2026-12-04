@@ -106,9 +106,9 @@ describe('startTipIndex (spec §7.5)', () => {
 describe('geometry', () => {
 	it('tube A3 top / bottom from the definition + slot 10 + offset', () => {
 		const x = prog({ tuberackOffset: { x: 0.5, y: -0.25, z: 1 } });
-		expect(wellPoint(x, 'tuberack', 'A3', 'top')).toEqual({ x: 63.5, y: 271 + 71 - 0.25, z: 1 + 68.75 + 38.6 });
+		expect(wellPoint(x, 'tuberack', 'A3', 'top')).toEqual({ x: 63.5, y: 271.5 + 71 - 0.25, z: 1 + 68.75 + 38.6 });
 		expect(wellPoint(x, 'tuberack', 'A3', 'bottom')?.z).toBeCloseTo(69.75, 10);
-		expect(wellPoint(x, 'tiprack', 'H12', 'top')).toEqual({ x: 132.5 + 113.38, y: 271 + 11.74, z: 21.62 + 45.66 });
+		expect(wellPoint(x, 'tiprack', 'H12', 'top')).toEqual({ x: 132.5 + 113.38, y: 271.5 + 11.74, z: 21.62 + 45.66 });
 	});
 	it('zones: the stage wins; guarded only below liftedZ', () => {
 		const x = prog();
@@ -234,7 +234,7 @@ describe('simulate', () => {
 		const r = simulate(x, scen());
 		expect(r.ot2.filter((c) => c.stepId === 'ot2.start.lift')).toEqual([]);
 		expect(r.ot2.filter((c) => c.stepId === 'ot2.c1.scan.lift').map((c) => c.params)).toEqual([
-			{ pipetteId: 'pipette', coordinates: { x: 63, y: 342, z: 140 }, forceDirect: true }
+			{ pipetteId: 'pipette', coordinates: { x: 63, y: 342.5, z: 140 }, forceDirect: true }
 		]);
 	});
 

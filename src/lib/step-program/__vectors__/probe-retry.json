@@ -4409,413 +4409,413 @@
 				"stepId": "ot2.start.probe",
 				"type": "probeTip",
 				"startS": 10.952,
-				"endS": 47.184
+				"endS": 47.186
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.calibrated",
 				"type": "signal",
-				"startS": 47.184,
-				"endS": 47.184
+				"startS": 47.186,
+				"endS": 47.186
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.lift",
 				"type": "lift",
-				"startS": 47.184,
-				"endS": 47.284
+				"startS": 47.186,
+				"endS": 47.286
 			},
 			{
 				"track": "arm",
 				"stepId": "arm.start.wait",
 				"type": "waitFor",
-				"startS": 47.184,
-				"endS": 47.184
+				"startS": 47.186,
+				"endS": 47.186
 			},
 			{
 				"track": "arm",
 				"stepId": "arm.start.grab",
 				"type": "playArm",
-				"startS": 47.184,
-				"endS": 60.184
+				"startS": 47.186,
+				"endS": 60.186
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.tube",
 				"type": "moveToWell",
-				"startS": 47.284,
-				"endS": 48.574
+				"startS": 47.286,
+				"endS": 48.577
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.aspirate",
 				"type": "aspirate",
-				"startS": 48.574,
-				"endS": 51.437
+				"startS": 48.577,
+				"endS": 51.44
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.delay.afterAspirate",
 				"type": "delay",
-				"startS": 51.437,
-				"endS": 53.437
+				"startS": 51.44,
+				"endS": 53.44
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.settle.move",
 				"type": "moveToWell",
-				"startS": 53.437,
-				"endS": 53.814
+				"startS": 53.44,
+				"endS": 53.817
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.delay.settle",
 				"type": "delay",
-				"startS": 53.814,
-				"endS": 56.814
+				"startS": 53.817,
+				"endS": 56.817
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.settle.touch",
 				"type": "touchTip",
-				"startS": 56.814,
-				"endS": 58.914
+				"startS": 56.817,
+				"endS": 58.917
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park.b1.settle.drip",
 				"type": "dispenseToWell",
-				"startS": 58.914,
-				"endS": 59.098
+				"startS": 58.917,
+				"endS": 59.101
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.start.park",
 				"type": "park",
-				"startS": 59.098,
-				"endS": 59.493
+				"startS": 59.101,
+				"endS": 59.496
 			},
 			{
 				"track": "arm",
 				"stepId": "arm.start.onstage",
 				"type": "signal",
-				"startS": 60.184,
-				"endS": 60.184
+				"startS": 60.186,
+				"endS": 60.186
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.wait",
 				"type": "waitFor",
-				"startS": 60.184,
-				"endS": 60.184
+				"startS": 60.186,
+				"endS": 60.186
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.scan.lift",
 				"type": "lift",
-				"startS": 60.184,
-				"endS": 61.32
+				"startS": 60.186,
+				"endS": 61.322
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.scan.move",
 				"type": "move",
-				"startS": 61.32,
-				"endS": 63.063
+				"startS": 61.322,
+				"endS": 63.066
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.scan",
 				"type": "scanBarcode",
-				"startS": 63.063,
-				"endS": 64.063
+				"startS": 63.066,
+				"endS": 64.066
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.check",
 				"type": "checkCart",
-				"startS": 64.063,
-				"endS": 64.563
+				"startS": 64.066,
+				"endS": 64.566
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.decided",
 				"type": "signal",
-				"startS": 64.563,
-				"endS": 64.563
+				"startS": 64.566,
+				"endS": 64.566
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.decision",
 				"type": "ifDecision",
-				"startS": 64.563,
-				"endS": 64.563
+				"startS": 64.566,
+				"endS": 64.566
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.settle.lift",
 				"type": "lift",
-				"startS": 64.563,
-				"endS": 65.428
+				"startS": 64.566,
+				"endS": 65.431
 			},
 			{
 				"track": "arm",
 				"stepId": "arm.c1.wait",
 				"type": "waitFor",
-				"startS": 64.563,
-				"endS": 64.563
+				"startS": 64.566,
+				"endS": 64.566
 			},
 			{
 				"track": "arm",
 				"stepId": "arm.c1.decision",
 				"type": "ifDecision",
-				"startS": 64.563,
-				"endS": 64.563
+				"startS": 64.566,
+				"endS": 64.566
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.settle.move",
 				"type": "moveToWell",
-				"startS": 65.428,
-				"endS": 67.165
+				"startS": 65.431,
+				"endS": 67.169
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.delay.settle",
 				"type": "delay",
-				"startS": 67.165,
-				"endS": 70.165
+				"startS": 67.169,
+				"endS": 70.169
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.settle.touch",
 				"type": "touchTip",
-				"startS": 70.165,
-				"endS": 72.265
+				"startS": 70.169,
+				"endS": 72.269
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.settle.drip",
 				"type": "dispenseToWell",
-				"startS": 72.265,
-				"endS": 72.45
+				"startS": 72.269,
+				"endS": 72.453
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.V2.lift",
 				"type": "lift",
-				"startS": 72.45,
-				"endS": 73.291
+				"startS": 72.453,
+				"endS": 73.294
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.V2.arrive",
 				"type": "move",
-				"startS": 73.291,
-				"endS": 75.044
+				"startS": 73.294,
+				"endS": 75.048
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.V2.delay.arriveSettle",
 				"type": "delay",
-				"startS": 75.044,
-				"endS": 75.344
+				"startS": 75.048,
+				"endS": 75.348
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.V2.down",
 				"type": "move",
-				"startS": 75.344,
-				"endS": 75.454
+				"startS": 75.348,
+				"endS": 75.458
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.V2.dispense",
 				"type": "dispense",
-				"startS": 75.454,
-				"endS": 76.205
+				"startS": 75.458,
+				"endS": 76.209
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.V4.hop",
 				"type": "move",
-				"startS": 76.205,
-				"endS": 76.323
+				"startS": 76.209,
+				"endS": 76.327
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.V4.down",
 				"type": "move",
-				"startS": 76.323,
-				"endS": 76.433
+				"startS": 76.327,
+				"endS": 76.437
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.V4.dispense",
 				"type": "dispense",
-				"startS": 76.433,
-				"endS": 77.184
+				"startS": 76.437,
+				"endS": 77.188
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.V6.hop",
 				"type": "move",
-				"startS": 77.184,
-				"endS": 77.302
+				"startS": 77.188,
+				"endS": 77.306
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.V6.down",
 				"type": "move",
-				"startS": 77.302,
-				"endS": 77.412
+				"startS": 77.306,
+				"endS": 77.416
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.V6.dispense",
 				"type": "dispense",
-				"startS": 77.412,
-				"endS": 78.163
+				"startS": 77.416,
+				"endS": 78.167
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.V8.hop",
 				"type": "move",
-				"startS": 78.163,
-				"endS": 78.281
+				"startS": 78.167,
+				"endS": 78.285
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.V8.down",
 				"type": "move",
-				"startS": 78.281,
-				"endS": 78.391
+				"startS": 78.285,
+				"endS": 78.395
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.V8.dispense",
 				"type": "dispense",
-				"startS": 78.391,
-				"endS": 79.142
+				"startS": 78.395,
+				"endS": 79.146
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.lift",
 				"type": "lift",
-				"startS": 79.142,
-				"endS": 80.13
+				"startS": 79.146,
+				"endS": 80.134
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.filled",
 				"type": "signal",
-				"startS": 80.13,
-				"endS": 80.13
+				"startS": 80.134,
+				"endS": 80.134
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.b1.blowout",
 				"type": "blowOut",
-				"startS": 80.13,
-				"endS": 82.796
+				"startS": 80.134,
+				"endS": 82.801
 			},
 			{
 				"track": "arm",
 				"stepId": "arm.c1.fill.wait",
 				"type": "waitFor",
-				"startS": 80.13,
-				"endS": 80.13
+				"startS": 80.134,
+				"endS": 80.134
 			},
 			{
 				"track": "arm",
 				"stepId": "arm.c1.fill.withdraw",
 				"type": "playArm",
-				"startS": 80.13,
-				"endS": 91.13
+				"startS": 80.134,
+				"endS": 91.134
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.outcome",
 				"type": "cartOutcome",
-				"startS": 82.796,
-				"endS": 82.796
+				"startS": 82.801,
+				"endS": 82.801
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.park.lift",
 				"type": "lift",
-				"startS": 82.796,
-				"endS": 83.637
+				"startS": 82.801,
+				"endS": 83.642
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.park.tube",
 				"type": "moveToWell",
-				"startS": 83.637,
-				"endS": 84.479
+				"startS": 83.642,
+				"endS": 84.484
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.clear",
 				"type": "signal",
-				"startS": 84.479,
-				"endS": 84.479
+				"startS": 84.484,
+				"endS": 84.484
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.c1.fill.park",
 				"type": "park",
-				"startS": 84.479,
-				"endS": 84.874
+				"startS": 84.484,
+				"endS": 84.879
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.end.lift1",
 				"type": "lift",
-				"startS": 84.874,
-				"endS": 86.01
+				"startS": 84.879,
+				"endS": 86.015
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.end.tube",
 				"type": "moveToWell",
-				"startS": 86.01,
-				"endS": 86.851
+				"startS": 86.015,
+				"endS": 86.856
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.end.blowout",
 				"type": "blowOut",
-				"startS": 86.851,
-				"endS": 86.851
+				"startS": 86.856,
+				"endS": 86.856
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.end.lift2",
 				"type": "lift",
-				"startS": 86.851,
-				"endS": 87.692
+				"startS": 86.856,
+				"endS": 87.697
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.end.droptip",
 				"type": "dropTip",
-				"startS": 87.692,
-				"endS": 92.449
+				"startS": 87.697,
+				"endS": 92.454
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.end.home",
 				"type": "home",
-				"startS": 92.449,
-				"endS": 98.449
+				"startS": 92.454,
+				"endS": 98.454
 			},
 			{
 				"track": "ot2",
 				"stepId": "ot2.end.done",
 				"type": "signal",
-				"startS": 98.449,
-				"endS": 98.449
+				"startS": 98.454,
+				"endS": 98.454
 			}
 		],
 		"finalVars": {
