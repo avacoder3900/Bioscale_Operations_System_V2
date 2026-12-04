@@ -485,6 +485,8 @@
 	let videoState = $state<'off' | 'trying' | 'on'>('off');
 	let videoError = $state<string | null>(null);
 	let videoKbps = $state<number | null>(null);
+	// Delay the play-out buffer adds (the tunnel delivers in lumps at first).
+	let videoDelayMs = $state<number | null>(null);
 	let videoGaveUp = $state(false);
 	let canvasEl = $state<HTMLCanvasElement | null>(null);
 
@@ -598,6 +600,7 @@
 			if (cancelled || !c) return;
 			videoState = 'trying';
 			let rateFrom = { t: Date.now(), bytes: 0 };
+			let delayPeak = 0;
 			const a: Attempt = {
 				client: newId(),
 				camera: name,
@@ -622,10 +625,11 @@
 			try {
 				await playH264Stream({
 					url,
+					fps: capFps,
 					signal: controller.signal,
 					stats: a.stats,
 					canvas: () => canvasEl,
-					onFrame: ({ width, height, bytes }) => {
+					onFrame: ({ width, height, bytes, delayMs }) => {
 						if (cancelled) return;
 						if (a.firstFrameMs === null) a.firstFrameMs = Date.now() - a.startedAt;
 						if (untrack(() => videoState) !== 'on') {
@@ -638,9 +642,12 @@
 						noteFrame();
 						failures = 0;
 						const now = Date.now();
+						delayPeak = Math.max(delayPeak, delayMs);
 						if (now - rateFrom.t >= 2000) {
 							videoKbps = Math.round(((bytes - rateFrom.bytes) * 8) / (now - rateFrom.t));
 							rateFrom = { t: now, bytes };
+							videoDelayMs = delayPeak;
+							delayPeak = 0;
 						}
 					}
 				});
@@ -656,6 +663,7 @@
 			}
 			videoState = 'off';
 			videoKbps = null;
+			videoDelayMs = null;
 			if (localFailures >= VIDEO_MAX_FAILURES) {
 				videoGaveUp = true;
 				postVideoLog({
@@ -691,6 +699,7 @@
 			}
 			videoState = 'off';
 			videoKbps = null;
+			videoDelayMs = null;
 		};
 	});
 
@@ -1086,11 +1095,12 @@
 
 				<!-- Health strip: real numbers, no reassuring fiction -->
 				<div class="mt-2 text-[length:var(--arm-text-small,11px)]" style="color: var(--color-tron-text-secondary)">
-					{#if reportedSize}{reportedSize} · {/if}
+					{#if reportedSize}{videoState === 'on' ? 'Camera ' : ''}{reportedSize} · {/if}
 					{#if transport === 'direct'}
 						{videoState === 'on' ? `H.264 ${resolution}` : 'JPEG'} direct from the Pi ({route === 'tailnet' ? 'Tailscale' : route === 'tunnel' ? 'Cloudflare tunnel' : 'public'})
 						· {measuredFps ?? '…'} fps of max {directFps}{#if videoState === 'on' && videoKbps !== null}
-							· {(videoKbps / 1000).toFixed(1)} Mbit/s{/if}{#if videoState !== 'on' && videoError}
+							· {(videoKbps / 1000).toFixed(1)} Mbit/s{/if}{#if videoState === 'on' && videoDelayMs !== null && videoDelayMs >= 300}
+							· Delay {(videoDelayMs / 1000).toFixed(1)} s{/if}{#if videoState !== 'on' && videoError}
 							· Video: {videoError}{/if}
 					{:else}
 						{frameCount} frame{frameCount === 1 ? '' : 's'} via BIMS{#if measuredFps}

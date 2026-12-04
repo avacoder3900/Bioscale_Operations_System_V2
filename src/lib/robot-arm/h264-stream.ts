@@ -111,6 +111,86 @@ export function codecFromSps(sps: Uint8Array): string {
 	return `avc1.${hex(sps[1])}${hex(sps[2])}${hex(sps[3])}`;
 }
 
+/**
+ * Hands out frames at the stream's own frame rate, however they arrive.
+ *
+ * Measured 2026-12-04: for the first ~30 s of every response, the Cloudflare
+ * quick tunnel delivers in whole 64 KB blocks (at 0.5 Mbit/s that is one lump
+ * of ~30 frames per second; at 4 Mbit/s still gaps of up to 400 ms), then it
+ * streams. Feeding each lump straight to the decoder showed it as one flash
+ * and a freeze. The pacer plays lumps out evenly instead, which costs as much
+ * delay as the gap between lumps and no more: when the queue never empties
+ * for a whole window, the spare delay is drained by playing a little faster.
+ *
+ * Delta frames need every frame before them, so the only safe drop is a jump
+ * to a keyframe, and that happens only when the backlog passes `maxBacklogS`.
+ */
+export class FramePacer<T extends { key: boolean }> {
+	private queue: T[] = [];
+	/** Frames owed to the decoder; starts at 1 so the first frame shows at once. */
+	private due = 1;
+	private last: number | null = null;
+	private windowStart: number | null = null;
+	private windowLow = Infinity;
+	private draining = false;
+	/** Times the backlog grew past the cap and the pacer jumped to a keyframe. */
+	skips = 0;
+
+	constructor(
+		private readonly fps: number,
+		private readonly maxBacklogS = 3,
+		private readonly windowMs = 2000,
+		/** Frames of delay left over at the low point of a window that are drained. */
+		private readonly drainAbove = 2,
+		private readonly drainSpeed = 1.25
+	) {}
+
+	get length(): number {
+		return this.queue.length;
+	}
+
+	/** Delay the queue adds right now, in ms. */
+	get delayMs(): number {
+		return (this.queue.length * 1000) / this.fps;
+	}
+
+	push(unit: T): void {
+		this.queue.push(unit);
+		if (this.queue.length > this.fps * this.maxBacklogS) {
+			let k = this.queue.length - 1;
+			while (k > 0 && !this.queue[k].key) k--;
+			if (k > 0) {
+				this.queue = this.queue.slice(k);
+				this.skips += 1;
+			}
+		}
+	}
+
+	/** The frames to decode at time `now` (ms, any monotonic clock). */
+	take(now: number): T[] {
+		const dt = this.last === null ? 0 : Math.max(0, now - this.last);
+		this.last = now;
+
+		if (this.windowStart === null) this.windowStart = now;
+		this.windowLow = Math.min(this.windowLow, this.queue.length);
+		if (now - this.windowStart >= this.windowMs) {
+			this.draining = this.windowLow > this.drainAbove;
+			this.windowStart = now;
+			this.windowLow = this.queue.length;
+		}
+
+		this.due = Math.min(3, this.due + (dt * this.fps * (this.draining ? this.drainSpeed : 1)) / 1000);
+		const out: T[] = [];
+		while (this.due >= 1 && this.queue.length) {
+			out.push(this.queue.shift()!);
+			this.due -= 1;
+		}
+		// Nothing waiting: a stall is not paid back with a burst later.
+		if (!this.queue.length) this.due = Math.min(this.due, 1);
+		return out;
+	}
+}
+
 export const VIDEO_RESOLUTIONS = ['480p', '720p', '1080p'] as const;
 export type VideoResolution = (typeof VIDEO_RESOLUTIONS)[number];
 
@@ -123,6 +203,8 @@ export interface VideoStats {
 	height: number;
 	/** Bytes received since the stream opened. */
 	bytes: number;
+	/** Delay the play-out queue adds, in ms. */
+	delayMs: number;
 }
 
 /** Counted while a stream plays, for the video log; the caller owns the object. */
@@ -135,6 +217,8 @@ export interface VideoPlayStats {
 
 export interface VideoStreamOptions {
 	url: string;
+	/** The stream's frame rate (the fps cap sent to the Pi): frames are played out at this pace. */
+	fps: number;
 	stats?: VideoPlayStats;
 	signal: AbortSignal;
 	/** Where to draw. Called per frame, so the canvas may mount after the stream starts. */
@@ -166,11 +250,29 @@ export async function playH264Stream(opts: VideoStreamOptions): Promise<void> {
 	}
 
 	const splitter = new AnnexBSplitter();
+	const pacer = new FramePacer<AccessUnit>(Math.max(1, opts.fps));
 	let decoder: VideoDecoder | null = null;
 	let decodeError: Error | null = null;
-	let needKey = true;
 	let timestamp = 0;
 	let bytes = 0;
+
+	// Feeds the decoder at the stream's pace; frames are drawn as they decode.
+	const pump = setInterval(() => {
+		if (!decoder || decoder.state !== 'configured' || decodeError) return;
+		// A device that cannot keep up: let the backlog grow, the pacer's cap
+		// turns it into a jump to a keyframe.
+		if (decoder.decodeQueueSize > 8) return;
+		for (const unit of pacer.take(performance.now())) {
+			decoder.decode(
+				new EncodedVideoChunk({
+					type: unit.key ? 'key' : 'delta',
+					timestamp: (timestamp += 33_333),
+					data: unit.data
+				})
+			);
+		}
+		if (opts.stats) opts.stats.keyframeWaits = pacer.skips;
+	}, 5);
 
 	const reader = res.body.getReader();
 	try {
@@ -201,7 +303,7 @@ export async function playH264Stream(opts: VideoStreamOptions): Promise<void> {
 							}
 							frame.close();
 							if (opts.stats) opts.stats.framesDrawn += 1;
-							opts.onFrame({ width: w, height: h, bytes });
+							opts.onFrame({ width: w, height: h, bytes, delayMs: pacer.delayMs });
 						},
 						error: (e) => {
 							decodeError = e instanceof Error ? e : new Error(String(e));
@@ -209,24 +311,11 @@ export async function playH264Stream(opts: VideoStreamOptions): Promise<void> {
 					});
 					decoder.configure(config);
 				}
-				// Falling behind (slow device): skip to the next keyframe rather
-				// than showing an ever older picture.
-				if (decoder.decodeQueueSize > 4 && !needKey) {
-					needKey = true;
-					if (opts.stats) opts.stats.keyframeWaits += 1;
-				}
-				if (needKey && !unit.key) continue;
-				needKey = false;
-				decoder.decode(
-					new EncodedVideoChunk({
-						type: unit.key ? 'key' : 'delta',
-						timestamp: (timestamp += 33_333),
-						data: unit.data
-					})
-				);
+				pacer.push(unit);
 			}
 		}
 	} finally {
+		clearInterval(pump);
 		reader.cancel().catch(() => {});
 		if (decoder && decoder.state !== 'closed') decoder.close();
 	}

@@ -28782,3 +28782,31 @@ Retrieve this exact code: git checkout master at commit 4b6d9ab7
 What this deployment is for: Movement Log device Video (arm camera streams, viewers, Pi heat
   samples, refusals, JPEG fallbacks). Verified: GET /api/robot-arm/moves?device=video read 11 rows
   from arm-pi (service start, refused login, test stream start / samples / end, cool-down).
+
+================================================================================
+2026-12-04 — feat/arm-video-pacing — arm video plays 30 fps from the start over the Cloudflare tunnel
+================================================================================
+Reported: the H.264 live view started at ~3-5 fps and jumped to 30 fps after about half a minute.
+
+Root cause (measured, not guessed): the Pi sent 29.6 fps every time (video log stream_end rows), but the
+browser drew far fewer: every Cloudflare-tunnel view logged exactly 12-15 Keyframe Waits. Timing the
+chunks through the quick tunnel (principle-unit-bind-folding.trycloudflare.com) showed that for the
+first ~30 s of every response the tunnel delivers in whole 64 KB blocks (131072 bytes every 2 s at
+0.5 Mbit/s; even at 4 Mbit/s gaps of up to 400 ms), and only then streams. stream.mjpg (multipart) is
+blocked the same way, so it is not the content type of video.h264. Each lump put ~30 frames into the
+decoder at once; the player read decodeQueueSize > 4 as "device too slow" and dropped everything to the
+next keyframe (2 s GOP). 15 drops x 2 s = the 30 s of slow video.
+
+Fix (browser only, no Pi change): FramePacer in src/lib/robot-arm/h264-stream.ts. Units are queued and
+fed to the decoder at the stream's fps on a 5 ms timer, so lumps play out evenly. When the queue never
+empties for a 2 s window the spare delay drains at 1.25x; only a backlog past 3 s jumps to a keyframe
+(counted as keyframeWaits). Replaying a live tunnel stream through the real splitter + pacer: ~30 fps
+shown from the first seconds, 0 skips, up to ~2 s delay during the tunnel's lumpy phase, draining after.
+RobotArmCameraPanel passes fps, shows "Delay X s" (peak per 2 s, only >= 0.3 s) and labels the capture
+size "Camera 1920x1080" while video plays (it is the camera's frame; the Pi scales it to the menu's res).
+
+Also seen in the log, not fixed here: tunnel views end with "Error in input stream" after 26-191 s
+(Pi: viewer_closed); the panel reconnects in ~1 s.
+
+Tests: h264-stream.test.ts +4 (lumps play even, delay drains, backlog cap, no burst after a stall);
+18/18 video tests pass. npm run check: 16 errors, all pre-existing files, none touched here.
