@@ -1,0 +1,83 @@
+# OT-2 Step Runner
+
+Runs BIMS Step Programs on the OT-2's own Pi (spec: `docs/prds/STEP-PROGRAM-1-EXPERIMENTAL-ARM-MODE.md` §7).
+OT-2 commands go to `localhost:31950`; arm plays go over the USB cable to the arm Pi. BIMS is only
+needed to hand out the program, answer cart checks and watch the run.
+
+Python 3.10, standard library plus `pyserial`. No pip installs.
+
+## Files
+
+| File | Role |
+|---|---|
+| `runner.py` | Main: heartbeat, assignment long-poll, one run at a time |
+| `executor.py` | Preflight, setup, the two tracks, pause/resume/stop, Safe Stop, live guards |
+| `program.py` | Parses and checks the program JSON (mirror of `src/lib/step-program/types.ts`) |
+| `tube_model.py` | The `.py`'s `source_height` / `tube_depth_for` / park fallback |
+| `probe.py`, `calibrator.py` | The `.py`'s calibrator discovery, baseline read and X/Y probe |
+| `robot.py`, `arm.py`, `scanner.py`, `bims.py` | Robot server, arm Pi, bridge scan, BIMS clients |
+| `tips.py` | The tip tracker file shared with the protocol mode |
+| `journal.py` | Per-run event journal and uploader |
+| `watchdog.py` | Arm link watchdog and clock offset |
+
+## Install
+
+```sh
+scp -O -r services/ot2-step-runner root@<robot>:/data/ot2-step-runner-src
+ssh root@<robot> sh /data/ot2-step-runner-src/install.sh
+# fill in /data/ot2-step-runner/.env, then run install.sh again
+```
+
+After a robot software update: `sh /data/ot2-step-runner/reinstall-after-update.sh`.
+
+Logs: `journalctl -u ot2-step-runner -f`.
+
+## Configure
+
+`.env` keys: `BIMS_BASE_URL`, `BIMS_AGENT_API_KEY`, `ROBOT_ARM_API_KEY`, `RUNNER_DEVICE_ID`
+(`ot2-<slot>-steprunner`), `ARM_PI_URL`, `BRIDGE_ENV`. Defaults: `OT2_BASE_URL=http://localhost:31950`,
+`JOURNAL_DIR=/data/ot2-step-runner`, `DATA_DIR=/data`.
+
+## Reading The Journal
+
+Each run writes `/data/ot2-step-runner/journal-<runId>.jsonl`, one event per line, never rewritten.
+`journal-<runId>.state.json` holds `uploadedThrough`, the last event BIMS accepted.
+
+```sh
+tail -f /data/ot2-step-runner/journal-<runId>.jsonl
+grep '"kind":"run_state"' /data/ot2-step-runner/journal-<runId>.jsonl
+grep '"ok":false' /data/ot2-step-runner/journal-<runId>.jsonl
+```
+
+Event kinds: `run_state`, `step_start`, `step_end`, `robot_command`, `arm_call`, `signal`, `var`, `cart`, `tips`,
+`link`, `note`. Arm session polls are summarised once per play. `clockOffsetMs` is the arm Pi's clock minus this
+robot's.
+
+## Robot Commands
+
+| Step | Commands |
+|---|---|
+| `home` | `home {}` |
+| `lift` | `home {axes:[rightZ]}`; with `toZ`: `moveToCoordinates` at the current x/y, `forceDirect:true`, nothing when already that high |
+| `move` | `moveToCoordinates {pipetteId, coordinates (+adjust), forceDirect, speed?}` |
+| `moveToWell` | `moveToWell {pipetteId, labwareId, wellName, wellLocation{origin, offset}, speed?, forceDirect:false}` |
+| `pickUpTip` | `pickUpTip {…, wellLocation{origin:top, offset 0}}` |
+| `dropTip` | `moveToAddressableAreaForDropTip {fixedTrash, offset 0, forceDirect:false, alternateDropLocation:true}`, `dropTipInPlace` |
+| `aspirate` | plunger not ready: `moveToWell` top + `prepareToAspirate`; then `moveToWell` top −depth, `aspirateInPlace`. Dry: the `moveToWell` only |
+| `dispense` | `dispenseInPlace` (wax only) |
+| `dispenseToWell` | `dispense` at the well location (wax only) |
+| `blowOut` | `blowout` at the well top (wax only, skipped when the tip is empty) |
+| `touchTip` | `touchTip {…, top offset z=vOffset, radius 1, speed 60}` |
+| `park` | `moveToWell` top −`park_depth(sourceVolume, loaded, remainder)` |
+| `probeTip` | the `.py`'s `_probe_once`: lift, planned move to the calibrator, X and Y sweeps, exit moves, lift |
+
+`sourceVolume` follows the `.py`'s `source_volume`: it drops by every cart dispense, wax or dry.
+
+## Tests
+
+```sh
+python -m unittest discover -s services/ot2-step-runner/tests
+```
+
+Fakes stand in for the robot server, the arm Pi, the bridge, BIMS and the calibrator. `test_vectors.py` replays
+every `src/lib/step-program/__vectors__/*.json` and skips when there are none.
