@@ -9,6 +9,7 @@
  */
 import type { ResolvedKeyframe } from '$lib/robot-arm/animation';
 import type { CompileOptions, Point3, StepProgram } from '../types';
+import { compileImpl } from './arm-wax-line';
 
 export const COMPILER_VERSION = 'step-compiler/0.1.0';
 
@@ -52,9 +53,10 @@ export interface CompileContext {
 }
 
 export function compileArmWaxLine(
-	_inputs: CompileInputs,
-	_options: CompileOptions,
-	_ctx: CompileContext
+	inputs: CompileInputs,
+	options: CompileOptions,
+	ctx: CompileContext
 ): StepProgram {
-	throw new Error('compileArmWaxLine: not implemented');
+	// The body lives in ./arm-wax-line.ts (this file is the frozen contract).
+	return compileImpl(inputs, options, ctx, COMPILER_VERSION);
 }
