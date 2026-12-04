@@ -7,7 +7,7 @@ import { fail, redirect } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
 import { connectDB } from '$lib/server/db';
 import { RobotArmTagCalibration } from '$lib/server/db/models';
-import { getHome, saveHome, positionsToSteps, HOME_LIMITS } from '$lib/server/robot-arm-home';
+import { getHome, saveHome, positionsToSteps } from '$lib/server/robot-arm-home';
 import { readServos } from '$lib/server/robot-arm-vision';
 import { HOME_SERVO_IDS, residuals } from '$lib/robot-arm/home-calibration';
 import type { Actions, PageServerLoad } from './$types';
@@ -34,7 +34,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 	requirePermission(locals.user, 'manufacturing:read');
 	const home = await getHome();
 	const cameras = await cameraStatus(home.positions).catch(() => []);
-	return JSON.parse(JSON.stringify({ home, cameras, limits: HOME_LIMITS }));
+	return JSON.parse(JSON.stringify({ home, cameras }));
 };
 
 function positionsFrom(d: FormData): unknown[] {
