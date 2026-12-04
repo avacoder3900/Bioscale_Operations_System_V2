@@ -61,6 +61,11 @@ from typing import Any, Callable, Optional
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 
+try:  # pragma: no cover - present on the Pi (cameras.py needs it too)
+    import cv2  # type: ignore
+except Exception:  # pragma: no cover
+    cv2 = None  # type: ignore
+
 try:  # pragma: no cover - the Pi package layout
     from . import cameras as _cameras  # type: ignore
 except Exception:  # pragma: no cover - standalone import
@@ -90,6 +95,12 @@ THREADS = int(_env_float("VIDEO_X264_THREADS", 2))
 # default 64 KB pipe it went over in ~64 hand-offs (feeder + ffmpeg woke ~700-800
 # times a second at 30 fps). 1 MiB = /proc/sys/fs/pipe-max-size on arm-pi.
 PIPE_BYTES = int(_env_float("VIDEO_PIPE_BYTES", 1 << 20))
+# Pre-shrink (2026-12-04): when the output is at most half the camera's height
+# (480p from 1080p), the feeder box-averages the YUYV frame 2x (cv2 INTER_AREA on
+# Y0-U-Y1-V macropixels, 0.6 ms) so ffmpeg reads 1 MB instead of 4 MB a frame.
+# Measured on arm-pi: 480p encode CPU -42 %, picture slightly closer to an
+# area-averaged reference (17.4 vs 16.4 dB on a 1-pixel line pattern).
+PRESHRINK = _env_float("VIDEO_PRESHRINK", 1) != 0 and cv2 is not None
 
 # Output height per choice; width follows the camera's aspect (scale=-2:h).
 RESOLUTIONS = {"480p": 480, "720p": 720, "1080p": 1080}
@@ -161,7 +172,31 @@ END_TITLES = {
     "camera_format_changed": "camera format changed",
     "encoder_exited": "encoder exited",
     "viewer_gone": "nobody read the stream for 30 s",
+    "held": "Paused For A Heat Test",
 }
+
+# Heat-test hold (2026-12-04): POST /cameras/video/hold ends every open stream and
+# refuses new ones with its message until DELETE /cameras/video/hold or it expires,
+# so a crashed test never leaves video off for good.
+HOLD_MESSAGE = "Paused For A Heat Test"
+HOLD_MAX_MIN = 240.0
+_hold: Optional[dict[str, Any]] = None
+
+
+def _active_hold() -> Optional[dict[str, Any]]:
+    global _hold
+    h = _hold
+    if h is not None and time.monotonic() >= h["until_mono"]:
+        _hold = None
+        return None
+    return h
+
+
+def _hold_public() -> Optional[dict[str, Any]]:
+    h = _active_hold()
+    if h is None:
+        return None
+    return {"message": h["message"], "since": h["since"], "remaining_s": round(h["until_mono"] - time.monotonic())}
 # An encoder nobody has read for this long is ended (a viewer that vanished
 # before its response started never runs the cleanup in the route).
 UNREAD_S = 30.0
@@ -254,11 +289,13 @@ class _Stream:
             rate = ["-crf", str(CRF), "-maxrate", f"{kbps}k", "-bufsize", f"{kbps}k"]
         self.kbps_ceiling = kbps
         info = _ffmpeg()
-        vf = f"scale=-2:{out_h}:flags=fast_bilinear,format=yuv420p" if out_h != height else "format=yuv420p"
+        self._shrink = PRESHRINK and fmt == "yuyv" and out_h <= height // 2 and width % 4 == 0 and height % 2 == 0
+        in_w, in_h = (width // 2, height // 2) if self._shrink else (width, height)
+        vf = f"scale=-2:{out_h}:flags=fast_bilinear,format=yuv420p" if out_h != in_h else "format=yuv420p"
         cmd = [
             info["path"], "-hide_banner", "-loglevel", "error",
             "-f", "rawvideo", "-pix_fmt", "yuyv422" if fmt == "yuyv" else "bgr24",
-            "-video_size", f"{width}x{height}", "-framerate", str(self.fps), "-i", "pipe:0",
+            "-video_size", f"{in_w}x{in_h}", "-framerate", str(self.fps), "-i", "pipe:0",
             "-an", "-vf", vf, "-filter_threads", "1",
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
             "-profile:v", "baseline", "-threads", str(THREADS),
@@ -286,6 +323,9 @@ class _Stream:
         proc = self._proc
         if proc is None or proc.stdin is None:
             raise BrokenPipeError
+        if getattr(self, "_shrink", False):
+            h, w = raw.shape[:2]
+            raw = cv2.resize(raw.reshape(h, w // 2, 4), (w // 4, h // 2), interpolation=cv2.INTER_AREA)
         w0 = time.monotonic()
         proc.stdin.write(memoryview(raw).cast("B") if raw.flags["C_CONTIGUOUS"] else raw.tobytes())
         # Time spent here beyond a moment = the encoder waiting on the viewer's network.
@@ -323,7 +363,7 @@ class _Stream:
                     t = _temp_c()
                     self.observe_temp(t)
                     if t is not None and t >= STOP_C:
-                        self._end("heat_stop", f"Pi at {t} C; video stopped")
+                        self._end("heat_stop", f"Pi Too Hot ({t:.0f} °C)")
                         break
         except (BrokenPipeError, OSError, ValueError):
             if self.ended is None and not self._stop.is_set():
@@ -523,9 +563,36 @@ def video_status() -> JSONResponse:
             "temp_c": _temp_c(),
             "streams": streams,
             "boot_id": _vlog.BOOT_ID,
+            "hold": _hold_public(),
         },
         headers=_CORS,
     )
+
+
+@router.post("/cameras/video/hold")
+def video_hold(
+    minutes: float = Query(60.0, gt=0, le=HOLD_MAX_MIN),
+    message: Optional[str] = Query(None, max_length=80),
+) -> JSONResponse:
+    """Close every open stream and refuse new ones until released or expired."""
+    global _hold
+    text = (message or "").strip() or HOLD_MESSAGE
+    with _streams_lock:
+        _hold = {"message": text, "since": _vlog._iso(), "until_mono": time.monotonic() + minutes * 60}
+        victims = list(_streams.values())
+    for stream in victims:
+        stream._end("held", text)
+        stream.close()  # the route's loop sees EOF, forgets it and logs the end as "held"
+    return JSONResponse({"hold": _hold_public(), "closed": len(victims)}, headers=_CORS)
+
+
+@router.delete("/cameras/video/hold")
+def video_release() -> JSONResponse:
+    global _hold
+    with _streams_lock:
+        was = _active_hold() is not None
+        _hold = None
+    return JSONResponse({"released": was}, headers=_CORS)
 
 
 @router.get("/cameras/video/events")
@@ -551,14 +618,18 @@ async def _open_stream(
     global _next_id
     if res not in RESOLUTIONS:
         raise _Refused(400, f"res must be one of {', '.join(RESOLUTIONS)}", "bad_resolution")
+    hold = _active_hold()
+    if hold is not None:
+        raise _Refused(423, hold["message"], "held")
     info = _ffmpeg()
+    # Messages are shown to the operator as "No Video: <message>" (2026-12-04).
     if not info["path"]:
-        raise _Refused(503, "ffmpeg is not installed on the Pi", "no_ffmpeg")
+        raise _Refused(503, "Video Not Installed On The Pi", "no_ffmpeg")
     if not info["libx264"]:
-        raise _Refused(503, "this ffmpeg has no libx264 encoder", "no_libx264")
+        raise _Refused(503, "Video Not Installed On The Pi", "no_libx264")
     t = _temp_c()
     if t is not None and t >= REFUSE_C:
-        raise _Refused(503, f"Pi at {t} C; video refused until it cools below {REFUSE_C} C", "too_hot")
+        raise _Refused(503, f"Pi Too Hot ({t:.0f} °C)", "too_hot")
     worker = _worker(name)
     if worker is None:
         raise _Refused(404, f"no camera named {name!r}", "no_camera")
@@ -566,7 +637,9 @@ async def _open_stream(
 
     with _streams_lock:
         if len(_streams) >= MAX_STREAMS:
-            raise _Refused(429, f"{MAX_STREAMS} video streams already open", "max_streams")
+            raise _Refused(
+                429, f"{MAX_STREAMS} Viewers Already Watching. Capped At {MAX_STREAMS} To Limit Pi Heat.", "max_streams"
+            )
         _next_id += 1
         sid = _next_id
         stream = _Stream(name, res, fps, worker, kbps, view, client, route)

@@ -68,7 +68,7 @@
 	// Direct mode's choice is a cap on the pull loop; the link sets the real
 	// rate (one frame in flight), and frames never touch BIMS.
 	const FPS_OPTIONS: number[] = [1, 5, 10];
-	const DIRECT_FPS_OPTIONS: number[] = [5, 10, 15, 30];
+	const DIRECT_FPS_OPTIONS: number[] = [20, 30];
 	const SIZES = { S: 320, M: 480, L: 640 };
 	type SizeKey = keyof typeof SIZES;
 	const SIZE_KEYS = Object.keys(SIZES) as SizeKey[];
@@ -82,7 +82,7 @@
 	const VIDEO_MAX_FAILURES = 3;
 	// Video bitrate in kbit/s; 0 = Auto (constant quality under the Pi's
 	// per-resolution ceiling). A number is the target the Pi encodes at.
-	const BITRATE_OPTIONS: number[] = [0, 500, 1000, 2000, 3000, 4000, 6000, 8000];
+	const BITRATE_OPTIONS: number[] = [0, 200, 350, 500, 1000, 6000];
 	const STORAGE_KEY = 'bims.armCamera.v1';
 
 	// A frame older than this is called out. The Pi has its own staleness
@@ -102,10 +102,10 @@
 	// a one-shot seed captures an empty list on first paint and never recovers.
 	let selected = $state('');
 	let fps = $state<number>(5);
-	let directFps = $state<number>(15);
-	let bitrate = $state<number>(0);
+	let directFps = $state<number>(30);
+	let bitrate = $state<number>(500);
 	let size = $state<SizeKey>('M');
-	let resolution = $state<ResolutionKey>('720p');
+	let resolution = $state<ResolutionKey>('480p');
 	let collapsed = $state(false);
 
 	let displaySrc = $state<string | null>(null);

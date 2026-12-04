@@ -28968,3 +28968,28 @@ Source: branch master @ commit 39f8f179 (code change in 66dcc080)
 Retrieve this exact code: git checkout master at commit 39f8f179
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: Post Mortem fullscreen Restart buttons as wide rectangles with one-line Hold To Restart
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/Do8ZUtoULNc8EbzwH4jDUAG8vyzK
+Source: branch perf/arm-video-pipe-wake @ commit 04ae13fa (merge 1e0c4691, PR #146)
+Retrieve this exact code: git checkout master at commit 1e0c4691
+What this deployment is for: nothing user-visible in BIMS; records the cameras.py/video.py changes installed on arm-pi
+(Its Vercel status later reads "Canceled from the Vercel Dashboard": newer master pushes superseded it after it completed.)
+
+================================================================================
+2026-12-04 — feat/arm-video-hold — arm video: 2x pre-shrink for 480p, heat-test hold, operator messages, new menus
+================================================================================
+Operator is using the arm, so nothing here is installed on arm-pi yet (needs a robot-arm restart).
+1. perf (bbcbd82c, video.py): for an output at most half the camera height (480p from 1080p), the feeder
+   cv2.INTER_AREA-shrinks the YUYV frame 2x on Y0-U-Y1-V macropixels (0.64 ms) before the pipe; ffmpeg reads
+   960x540 (1 MB) instead of 1920x1080 (4 MB). arm-pi benchmark (90 testsrc2 frames, 480p 0.5M x264 ultrafast):
+   1.28 -> 0.75 s CPU (-42 %). Quality vs an area-averaged BGR reference on a 1-pixel line pattern: 17.4 dB
+   (pre-shrink) vs 16.4 dB (today). numpy row/column dropping was 7.9 ms/frame, rejected. VIDEO_PRESHRINK=0 off.
+   Standalone run of the real _Stream on arm-pi: 480p decodes 854x480 91/91 frames; 720p unchanged 1280x720.
+2. Hold (video.py): POST /cameras/video/hold?minutes=&message= ends all streams (end code "held") and refuses
+   new ones 423 "Paused For A Heat Test"; DELETE releases; expires after `minutes` (max 240); in /video/status.
+   Refusal texts rewritten for the "No Video: <message>" display: Pi Too Hot (N °C), Video Not Installed On The
+   Pi, 3 Viewers Already Watching. Capped At 3 To Limit Pi Heat. Nothing in BIMS parsed the old wording.
+   Standalone test on arm-pi: hold closed 1 stream (ffmpeg exit), refused while held, release + expiry reopen.
+3. RobotArmCameraPanel.svelte: FPS [20, 30], Bitrate [Auto, 0.2, 0.35, 0.5, 1, 6] Mbit/s, defaults 480p / 30 /
+   0.5 (Alejandro 2026-12-04). JPEG fallback untouched (operator is removing it separately).
+npm run check: 16 errors (baseline), none in RobotArmCameraPanel.svelte.
+To install on arm-pi when the arm is free: video.py (md5 guard d5949608), backup video.py.bak-pre-hold, restart.
