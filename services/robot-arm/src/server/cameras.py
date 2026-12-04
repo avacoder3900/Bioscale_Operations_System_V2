@@ -332,6 +332,9 @@ class _CameraWorker:
     def __init__(self, spec: CameraSpec) -> None:
         self.spec = spec
         self._lock = threading.Lock()
+        # Signalled (under _lock) each time a frame is stored, so wait_frame
+        # sleeps until one exists instead of re-checking every 10 ms.
+        self._new_frame = threading.Condition(self._lock)
         self._latest: _Frame | None = None
         self._seq = 0
         self._stop = threading.Event()
@@ -490,6 +493,7 @@ class _CameraWorker:
                 with self._lock:
                     self._seq += 1
                     self._latest = _Frame(frame, fmt, int(self.spec.quality), self._seq, time.time(), shape)
+                    self._new_frame.notify_all()
         finally:
             if cap is not None:
                 cap.release()
@@ -515,14 +519,16 @@ class _CameraWorker:
         (camera absent, worker still opening, or producer stopped).
         """
         self.start()  # idempotent; a detector may be the first consumer
-        deadline = time.time() + timeout_s
-        while True:
-            frame = self.latest
-            if frame is not None and (after_seq is None or frame.seq > after_seq):
-                return frame
-            if time.time() >= deadline:
-                return None
-            time.sleep(0.01)
+        deadline = time.monotonic() + timeout_s
+        with self._new_frame:  # holds _lock: read _latest directly, not .latest
+            while True:
+                frame = self._latest
+                if frame is not None and (after_seq is None or frame.seq > after_seq):
+                    return frame
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._new_frame.wait(remaining)
 
     def peek_device(self) -> str | None:
         """The node this worker would open, read from sysfs/v4l2-ctl only.
