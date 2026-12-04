@@ -201,7 +201,9 @@ async function applyCart(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 	const recordsCarts = run.fluid === 'wax' && !run.scanPresenceOnly;
 	const known = run.cartOutcomes?.[i] ?? {};
 	const fillBarcode = barcode || known.barcode || null;
-	if (d.decision === 'fill' && recordsCarts && fillBarcode && run.waxRunId && !known.attached) {
+	// Only while the run is active: after its end effects (a run ended in BIMS whose runner
+	// uploads its journal later) the wax run is closed, and a cart put on it would be stranded at wax_filling.
+	if (d.decision === 'fill' && recordsCarts && fillBarcode && run.waxRunId && !known.attached && isActive(run.status)) {
 		try {
 			await attachCart(STEP_RUNNER_USER, run as any, String(run.waxRunId), String(fillBarcode), !!run.testMode);
 			set[`cartOutcomes.${i}.attached`] = true;

@@ -6,7 +6,7 @@
  */
 import { connectDB, StepProgramRun, StepProgramRunner } from '$lib/server/db';
 import { claimArmMotion, releaseArmMotion, ArmMotionBusy } from '$lib/server/robot-arm-motion';
-import { ACTIVE_STATUSES, STEP_RUNNER_USER, auditQuiet, iso, isTerminal, type User } from './common';
+import { ACTIVE_STATUSES, STEP_RUNNER_USER, auditQuiet, isActive, iso, isTerminal, opRef, type User } from './common';
 import { finalizeWaxRun } from './cart-effects';
 import type { RunnerControlAction } from '$lib/step-program/types';
 import type { StepRunStatus, StepRunView } from './service';
@@ -27,10 +27,18 @@ export async function claimRunLease(runId: string, username: string | null): Pro
 	await claimArmMotion({ owner: leaseOwner(runId), label: 'Step Program Run', username, ttlMs: LEASE_TTL_MS });
 }
 
-/** Renew the lease while the run is active. Never throws: the lease is a BIMS-side guard only. */
+/**
+ * Renew the lease while the run is active. Never throws: the lease is a BIMS-side guard only.
+ * The run may end (and its end effects release the lease) while a renew is on its
+ * way; the same owner may always re-claim, so a renew landing after that release
+ * would hold the arm for another LEASE_TTL_MS. Re-read the status after the claim
+ * and give the lease back when the run is no longer active.
+ */
 export async function renewRunLease(runId: string): Promise<void> {
 	try {
 		await claimRunLease(runId, 'Step Runner');
+		const now = (await StepProgramRun.findById(runId).select('status').lean()) as { status?: string } | null;
+		if (!now || !isActive(now.status)) await releaseArmMotion(leaseOwner(runId));
 	} catch (e) {
 		if (e instanceof ArmMotionBusy) console.warn(`[step-program] run ${runId}: arm lease held by someone else (${e.message})`);
 		else console.warn(`[step-program] run ${runId}: lease renew failed`, e instanceof Error ? e.message : e);
@@ -116,15 +124,25 @@ export async function ensureFinalized(runId: string, user: User = STEP_RUNNER_US
  * Move a run to a terminal status from BIMS (not from a runner event) and
  * apply its end effects. Only from an active status; returns false when the
  * run had already moved on.
+ *
+ * A stop control is queued with it: a runner that already took the run (or
+ * comes back after being silent) learns from its control long-poll or its
+ * next event answer that the run is over and Safe Stops, instead of moving the
+ * robot under a run BIMS has closed and whose arm lease it has released.
  */
 export async function endRunInBims(runId: string, status: 'stopped' | 'failed', reason: string, user: User): Promise<boolean> {
 	const now = new Date();
-	const r = await StepProgramRun.updateOne(
+	const ended = (await StepProgramRun.findOneAndUpdate(
 		{ _id: runId, status: { $in: [...ACTIVE_STATUSES] } },
-		{ $set: { status, error: reason, endedAt: now } }
-	);
-	if (!(r as { modifiedCount?: number }).modifiedCount) return false;
-	await auditQuiet(user, 'step_program.run_end_bims', 'step_program_runs', runId, { status, reason });
+		{ $set: { status, error: reason, endedAt: now }, $inc: { controlSeq: 1 } },
+		{ new: true }
+	)
+		.select('controlSeq')
+		.lean()) as RunDoc | null;
+	if (!ended) return false;
+	const seq = Number(ended.controlSeq) || 1;
+	await StepProgramRun.updateOne({ _id: runId }, { $push: { control: { seq, action: 'stop', by: opRef(user), at: now, ackedAt: null } } });
+	await auditQuiet(user, 'step_program.run_end_bims', 'step_program_runs', runId, { status, reason, stopSeq: seq });
 	await ensureFinalized(runId, user);
 	return true;
 }

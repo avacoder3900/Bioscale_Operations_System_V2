@@ -352,6 +352,18 @@ describe('controls', () => {
 		expect(h.finalize).toHaveLength(1);
 		expect(h.finalize[0]).toMatchObject({ status: 'stopped', waxRunId: 'w1', filledBarcodes: [] });
 		expect(h.lease.releases).toContain('step-program:r1');
+		// The runner may already hold the assignment: it is told to stop.
+		expect(await runnerControl(DEVICE, 'r1', 0, 0)).toEqual({ seq: 1, action: 'stop' });
+	});
+
+	it('stop of a run whose runner is silent ends it in BIMS and still queues the stop for the runner', async () => {
+		const old = new Date(Date.now() - 10 * 60_000);
+		M.StepProgramRunner.reset([{ _id: DEVICE, lastSeenAt: old }]);
+		M.StepProgramRun.reset([{ _id: 'r1', robot: { _id: 'robot-b14' }, deviceId: DEVICE, status: 'running', control: [], controlSeq: 0, carts: 1, fluid: 'wax', cartOutcomes: [{ cart: 1 }], waxRunId: 'w1', startedAt: old, lastEventAt: old }]);
+		const v = await controlStepRun(USER, 'r1', 'stop');
+		expect(v).toMatchObject({ status: 'stopped', error: 'Stopped In BIMS: Runner Silent', control: { seq: 1, action: 'stop', acked: false } });
+		const r = await runnerEvents(DEVICE, 'r1', [ev(1, 'note', { text: 'back' })] as any);
+		expect(r.control).toEqual({ seq: 1, action: 'stop' });
 	});
 });
 
@@ -464,6 +476,14 @@ describe('runnerEvents', () => {
 		expect(h.finalize).toHaveLength(1);
 	});
 
+	it('a fill decision uploaded after the run ended never puts a cart on the closed wax run', async () => {
+		seedRun({ status: 'stopped', error: 'Stopped In BIMS: Runner Silent', finalizedAt: new Date() });
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' })] as any);
+		expect(h.attach).toEqual([]);
+		expect(M.StepProgramRun.get('r1')!.cartOutcomes[0]).toMatchObject({ barcode: 'CART-A', decision: 'fill' });
+		expect(M.StepProgramRun.get('r1')!.cartOutcomes[0].attached).toBeFalsy();
+	});
+
 	it('dry fluid and barcode-present-only record no cart', async () => {
 		for (const over of [{ fluid: 'dry' }, { scanPresenceOnly: true }]) {
 			h.attach = [];
@@ -546,6 +566,23 @@ describe('runnerHeartbeat', () => {
 		expect(M.StepProgramRunner.get(DEVICE)).toMatchObject({ version: 'step-runner 0.1', robot: { apiVersion: '7.0.2', systemVersion: '1.4.6' }, armLink: { up: false, clockOffsetMs: -12 }, state: 'running', runId: 'r1' });
 		expect(h.lease.claims).toContain('step-program:r1');
 		expect(M.StepProgramRun.get('r1')!.links.arm).toBe(false);
+	});
+	it('a renew that lands after the run ended gives the lease back', async () => {
+		seedRun({ status: 'running' });
+		// The run ends between the heartbeat's status read and its renew.
+		const findById = M.StepProgramRun.findById.bind(M.StepProgramRun);
+		let reads = 0;
+		const spy = vi.spyOn(M.StepProgramRun, 'findById').mockImplementation((id: unknown) => {
+			if (++reads === 2) M.StepProgramRun.docs.get('r1')!.status = 'completed';
+			return findById(id);
+		});
+		try {
+			await runnerHeartbeat(DEVICE, { state: 'running', runId: 'r1' });
+		} finally {
+			spy.mockRestore();
+		}
+		expect(h.lease.claims).toContain('step-program:r1');
+		expect(h.lease.holder).toBeNull();
 	});
 	it('an idle runner with a silent active run fails it as lost', async () => {
 		seedRun({ status: 'running', assignedAt: new Date(Date.now() - 120_000), lastEventAt: new Date(Date.now() - 120_000) });
