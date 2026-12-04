@@ -12,7 +12,7 @@
  * Errors meant for the operator are thrown as StepProgramError(status, message)
  * with a short plain message; routes turn them into fail(status, {error}).
  */
-import { STEP_PROGRAM_SCHEMA, type CheckResult, type CompileOptions, type RunnerControlAction, type RunnerEvent, type StepProgram } from '$lib/step-program/types';
+import { type CheckResult, type CompileOptions, type RunnerControlAction, type RunnerEvent, type StepProgram } from '$lib/step-program/types';
 import {
 	connectDB,
 	generateId,
@@ -28,9 +28,9 @@ import { getRobot } from '$lib/server/opentrons/proxy';
 import { findRobotConflict } from '$lib/server/manufacturing/resource-locks';
 import { clearManualTip, nextStudioTipWell, profileForTiprack } from '$lib/server/opentrons/tip-cursor';
 import { ArmMotionBusy, releaseArmMotion } from '$lib/server/robot-arm-motion';
-import { ACTIVE_STATUSES, audit, iso, isTerminal, opRef, runChecker, runCompiler, stampOf } from './common';
+import { ACTIVE_STATUSES, audit, iso, isTerminal, opRef, runChecker, stampOf } from './common';
 import { applyStructureEdit, applyValueEdits } from './edits';
-import { resolveCompileInputs } from './inputs';
+import { compileWithoutSaving } from './preview';
 import { robotSlot, runnerDeviceIdForRobot } from './devices';
 import { RUNNER_SILENT_MS, claimRunLease, endRunInBims, ensureFinalized, leaseOwner, reapStaleQueued, runView, runnerState } from './runs';
 import { versionLabel, versionWarning } from './software-version';
@@ -227,13 +227,8 @@ async function loadRobot(robotId: string): Promise<Doc> {
 
 /** Resolve, compile, stamp, check. */
 async function compileAndCheck(robot: Doc, name: string, options: CompileOptions, user: User) {
-	const inputs = await resolveCompileInputs(robot as { _id: string; name?: string; bridgeDeviceId?: string }, options);
-	const now = new Date().toISOString();
-	const program = runCompiler(inputs, options, { compiledAt: now, compiledBy: user.username, name });
-	if (program?.schema !== STEP_PROGRAM_SCHEMA) throw new StepProgramError(500, 'Compiler Returned An Unknown Schema');
-	const programJson = JSON.stringify(program);
-	const check = runChecker(program, now);
-	return { program, programJson, stamp: stampOf(programJson), check };
+	const { program, programJson, stamp, check } = await compileWithoutSaving(robot as { _id: string; name?: string; bridgeDeviceId?: string }, name, options, user.username);
+	return { program, programJson, stamp, check };
 }
 
 async function loadProgram(id: string): Promise<Doc> {

@@ -879,7 +879,7 @@
 	 * Shift-click forces the restart. Carts are left as they are.
 	 */
 	async function recover(forceRestart: boolean) {
-		if (!robotId || robotBusy) return;
+		if (!robotId || robotBusy || stepRunActive) return;
 		const name = data.robotName ?? 'this robot';
 		const willRestart = forceRestart || health?.status === 'hung';
 		const lines = [
@@ -1064,7 +1064,9 @@
 	// ── Step Program (STEP-PROGRAM-1 §10) ─────────────────────────────────
 	// The selected robot is in Step Program mode: its panel replaces the loop controls.
 	// A protocol loop still running (or a Stop Run still homing) keeps its own controls.
-	const stepMode = $derived(data.stepProgram?.mode === 'step-program' && !(loop && loop.status === 'running') && !haltBusy);
+	// §14.14: an active step run always shows its panel, whatever the mode read says.
+	const stepRunActive = $derived(!!data.stepProgram?.activeRun);
+	const stepMode = $derived((data.stepProgram?.mode === 'step-program' && !(loop && loop.status === 'running') && !haltBusy) || stepRunActive);
 
 	// ── Text sizes, one set per section of the Run tab (2026-11-24) ──────────────
 	// Each entry is a CSS variable --<section>-<name> used by that text only.
@@ -1238,8 +1240,8 @@
 						{lightsOn === null ? 'Lights' : lightsOn ? 'Lights On' : 'Lights Off'}
 					</button>
 					<!-- One Recover, as on the Robots board (2026-11-03): end the loop + force-reset, restart the robot server only when it is hung or unreachable (shift-click forces it). -->
-					<button type="button" onclick={(e) => void recover(e.shiftKey)} disabled={!robotId || robotBusy !== null}
-						title="Ends the loop, aborts any stale run and forces this robot back to idle; restarts the robot server only if it is hung or unreachable (shift-click: always restart)"
+					<button type="button" onclick={(e) => void recover(e.shiftKey)} disabled={!robotId || robotBusy !== null || stepRunActive}
+						title={stepRunActive ? 'Step Program Run Active' : "Ends the loop, aborts any stale run and forces this robot back to idle; restarts the robot server only if it is hung or unreachable (shift-click: always restart)"}
 						class="{ctl} {health?.status === 'hung' ? 'border-red-500/60 bg-red-900/30 text-red-200 hover:bg-red-900/50' : 'border-red-500/40 bg-red-900/15 text-red-300 hover:bg-red-900/30'}">
 						{robotBusy === 'restart' ? 'Restarting…' : robotBusy === 'reset' ? 'Recovering…' : 'Recover'}
 					</button>
@@ -1573,7 +1575,8 @@
 								</option>
 							{/each}
 						</select>
-						<button type="button" onclick={() => void deployProtocol()} disabled={!deployLibraryId || deploying || loop?.status === 'running'}
+						<button type="button" onclick={() => void deployProtocol()} disabled={!deployLibraryId || deploying || loop?.status === 'running' || stepRunActive}
+							title={stepRunActive ? 'Step Program Run Active' : undefined}
 							class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-4 py-1.5 text-[length:var(--protocol-deploy-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">
 							{deploying ? 'Deploying…' : 'Deploy To Robot'}
 						</button>
