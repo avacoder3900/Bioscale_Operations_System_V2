@@ -1,0 +1,33 @@
+# BIMS OT-2 Step Program runner (STEP-PROGRAM-1) — systemd unit.
+#
+# Installed by install.sh (the OT-2 root filesystem is read-only):
+#   mount -o remount,rw /
+#   cp /data/ot2-step-runner/ot2-step-runner.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now ot2-step-runner
+#   mount -o remount,ro /
+#
+# Logs: journalctl -u ot2-step-runner -f
+# Independent of ot2-bridge: it neither starts, stops nor needs it, except to
+# read barcodes through the bridge's local /bridge/scan.
+
+[Unit]
+Description=BIMS OT-2 Step Program runner
+After=network-online.target opentrons-robot-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/data/ot2-step-runner
+ExecStart=/usr/bin/env python3 /data/ot2-step-runner/runner.py
+Restart=always
+RestartSec=5
+# A stop during a run performs a Safe Stop first (lift, tube, blow out, drop tip, home).
+KillSignal=SIGTERM
+TimeoutStopSec=180
+Environment=HOME=/root
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
