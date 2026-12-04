@@ -12,14 +12,14 @@
  */
 import { ARM_ONLY, OT2_ONLY, STEP_PROGRAM_SCHEMA } from '../types';
 import type { CheckIssue, CheckResult, Step, StepProgram, StepType } from '../types';
-import { buildHbGraph, concurrent, guardCovered, type HbGraph } from './happens-before';
+import { buildHbGraph, concurrent, guardCovered, mayOverlap, type HbGraph } from './happens-before';
 import { initialState, Ot2Walker, type Report, type WalkState } from './walk';
-import { hasWell, OT2_SLOT_ORIGINS, tipWells, wellPoint } from '../simulate/geometry';
+import { guardedZoneAt, hasWell, OT2_SLOT_ORIGINS, tipWells, wellPoint } from '../simulate/geometry';
 import { nominalScenario, simulate } from '../simulate';
 
 export const CHECKER_VERSION = 'step-checker/0.1.0';
 
-export { buildHbGraph, concurrent, happensBefore, guardCovered, guardsCompatible, stepsConcurrent } from './happens-before';
+export { buildHbGraph, concurrent, doneBeforeStart, happensBefore, guardCovered, guardsCompatible, mayOverlap, stepsConcurrent } from './happens-before';
 export type { HbGraph, Guard } from './happens-before';
 
 const ALL_TYPES: StepType[] = [...OT2_ONLY, ...ARM_ONLY, 'signal', 'waitFor', 'ifDecision', 'pausePoint', 'note', 'delay', 'cartOutcome'];
@@ -162,6 +162,13 @@ function checkRest(program: StepProgram, I: Issues, summary: CheckResult['summar
 
 	// ── collision and Safe Travel Height ──────────────────────────────────
 	checkCollision(program, g, walker, I);
+	for (const s of finals) {
+		const z = guardedZoneAt(program, s.pos);
+		if (z) {
+			I.err('collision.arm-vs-stage', null, `The OT-2 track can end low at the ${z}`);
+			break;
+		}
+	}
 
 	// ── Safe Stop from every reachable state ──────────────────────────────
 	checkSafeStop(program, walker, I);
@@ -319,7 +326,9 @@ function checkCollision(program: StepProgram, g: HbGraph, walker: Ot2Walker, I: 
 		if (walker.facts.safeTravel.has(n.step.id)) safeNodes.push(n.idx);
 	}
 	for (const a of armNodes) {
-		const hit = zoneNodes.find((z) => concurrent(g, a.idx, z.idx));
+		// mayOverlap, not concurrent: an OT-2 waitFor low over the stage is low
+		// for the whole wait, including while the arm plays the step that signals it.
+		const hit = zoneNodes.find((z) => mayOverlap(g, a.idx, z.idx));
 		if (hit) {
 			I.err('collision.arm-vs-stage', a.step.id, `Arm may move while the OT-2 is low at the ${hit.zone} (${g.nodes[hit.idx].step.id})`);
 		}

@@ -321,6 +321,26 @@ describe('collision', () => {
 		insertAfter(p, 'ot2.start.tip', { id: 'ot2.early', label: 'Signal', type: 'signal', name: 'early' });
 		expectError(p, 'collision.arm-vs-stage', 'arm.start.grab', /calibrator/);
 	});
+	it('collision.arm-vs-stage: the OT-2 waits low in a hole while the arm plays the signal it waits for', () => {
+		const p = base();
+		// filled:1 sent with the tip still down in V2, then the OT-2 waits there for the withdraw
+		remove(p, 'ot2.c1.filled');
+		insertAfter(
+			p,
+			'ot2.c1.fill.b1.V2.dispense',
+			{ id: 'ot2.c1.filled', label: 'Signal', type: 'signal', name: 'filled:1' },
+			{ id: 'ot2.c1.wait.withdrawn', label: 'Wait', type: 'waitFor', name: 'withdrawn:1' }
+		);
+		insertAfter(p, 'arm.c1.fill.withdrawgrab', { id: 'arm.c1.withdrawn', label: 'Signal', type: 'signal', name: 'withdrawn:1' });
+		expectError(p, 'collision.arm-vs-stage', 'arm.c1.fill.withdrawgrab', /ot2\.c1\.wait\.withdrawn/);
+	});
+	it('collision.arm-vs-stage: the OT-2 track ends low over the stage', () => {
+		const p = base({ carts: 1 });
+		const arrive = get(p, 'ot2.c1.fill.b1.V2.arrive', 'move');
+		const end = p.tracks.ot2.findIndex((s) => s.id === 'ot2.end.done');
+		p.tracks.ot2.splice(end, 0, { id: 'ot2.end.lift3', label: 'Lift', type: 'lift' }, { ...arrive, id: 'ot2.end.low', applyAdjust: false });
+		expectError(p, 'collision.arm-vs-stage', null, /end low at the stage/);
+	});
 	it('a fire step counts as arm motion', () => {
 		const p = base();
 		insertAfter(p, 'arm.start.onstage', { id: 'arm.fire', label: 'Fire', type: 'fire', pin: 17, ms: 200 });

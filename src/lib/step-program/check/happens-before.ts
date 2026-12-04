@@ -250,6 +250,36 @@ export function happensBefore(g: HbGraph, a: number, b: number): boolean {
 	return g.mustBefore[b].has(a);
 }
 
+/**
+ * a has completed before b STARTS in every scenario that runs both. For most
+ * nodes that is happensBefore. A waitFor is the exception: it starts when the
+ * step before it on its track completes and lasts until the signal, so
+ * mustBefore(waitFor), which includes the signal's emitter and everything
+ * before it, only says what completed before the wait ENDED. What completed
+ * before it started is what completed before its program-order predecessor.
+ */
+export function doneBeforeStart(g: HbGraph, a: number, b: number): boolean {
+	const B = g.nodes[b];
+	if (B.kind === 'step' && B.step.type === 'waitFor') {
+		const p = g.progPred[b];
+		return p !== null && (p === a || g.mustBefore[p].has(a));
+	}
+	return happensBefore(g, a, b);
+}
+
+/**
+ * The time spans of a and b can overlap in some scenario that runs both, a
+ * waitFor counting from when its track reaches it (see doneBeforeStart). This
+ * is the collision rule's "concurrent": an OT-2 that waits low over the stage
+ * stays there while the arm plays the step that sends its signal.
+ */
+export function mayOverlap(g: HbGraph, a: number, b: number): boolean {
+	const A = g.nodes[a];
+	const B = g.nodes[b];
+	if (A.dead || B.dead || !guardsCompatible(A.guard, B.guard)) return false;
+	return !doneBeforeStart(g, a, b) && !doneBeforeStart(g, b, a);
+}
+
 /** Some scenario runs both and neither is ordered before the other. */
 export function concurrent(g: HbGraph, a: number, b: number): boolean {
 	const A = g.nodes[a];
