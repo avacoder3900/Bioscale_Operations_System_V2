@@ -13,6 +13,7 @@
  * are the program's skeleton and are never deleted or moved.
  */
 import type { Step, StepProgram } from '$lib/step-program/types';
+import { CONVEYOR_MAX_PULSE_MS, MAX_PULSE_MS, MIN_PULSE_MS } from '$lib/robot-arm/animation';
 import type { StepEdit, StepStructureEdit } from './service';
 
 /** Which dot paths of each step type the Teach page may change. `label` is editable on every step. */
@@ -40,6 +41,35 @@ export const EDITABLE: Partial<Record<Step['type'], readonly string[]>> = {
 
 /** Allowed string values for string leaves that are enums. */
 const ENUM_LEAVES: Record<string, readonly string[]> = { 'checkCart.offline': ['pause', 'skip'] };
+
+/** The Protocol mode's arrival limit (robot-arm-animation.ts ARRIVAL_TOL_STEPS); a copy so this file stays pure. */
+const ARRIVAL_TOL_STEPS = 150;
+
+/**
+ * Ranges a number leaf must stay inside ([min, max], minExclusive for "> min").
+ * The checker proves motion, tips and liquid; these are the values it does not
+ * judge, held to the limits the Protocol mode already has: the .py's own
+ * add_parameters() bounds (max_tip_adjust 0.3–12, aspirate_remainder 0–18), the
+ * Protocol mode's arrival limit (checkArrival, 150 steps), the Pi's pulse caps.
+ * A leaf not listed here is left to the checker.
+ */
+export const NUMBER_RANGES: Record<string, { min: number; max: number; minExclusive?: boolean }> = {
+	volume: { min: 0, max: 1000 },
+	flowRate: { min: 0, max: 1000, minExclusive: true },
+	speed: { min: 0, max: 400, minExclusive: true },
+	seconds: { min: 0, max: 3600 },
+	remainder: { min: 0, max: 18 },
+	'probeTip.maxAdjust': { min: 0.3, max: 12 },
+	timeoutMs: { min: 0, max: 600_000, minExclusive: true },
+	timeoutS: { min: 0, max: 86_400, minExclusive: true },
+	arrivalTolerance: { min: 1, max: ARRIVAL_TOL_STEPS },
+	'fire.ms': { min: MIN_PULSE_MS, max: MAX_PULSE_MS },
+	'conveyor.ms': { min: 1, max: CONVEYOR_MAX_PULSE_MS }
+};
+
+function rangeOf(type: string, path: string) {
+	return NUMBER_RANGES[`${type}.${path}`] ?? NUMBER_RANGES[path] ?? null;
+}
 
 /** Never moved or deleted: the program's synchronisation and cart skeleton. */
 export const FIXED_TYPES: ReadonlySet<Step['type']> = new Set(['signal', 'waitFor', 'ifDecision', 'checkCart', 'cartOutcome']);
@@ -104,6 +134,10 @@ export function applyValueEdits(program: StepProgram, edits: StepEdit[]): { prog
 		if (typeof old === 'number' || optionalNumber) {
 			const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
 			if (!Number.isFinite(n)) return { error: `Not A Number: ${path}` };
+			const range = rangeOf(type, path);
+			if (range && ((range.minExclusive ? n <= range.min : n < range.min) || n > range.max)) {
+				return { error: `Out Of Range: ${path} ${range.minExclusive ? 'Above' : 'From'} ${range.min} To ${range.max}` };
+			}
 			value = n;
 		} else if (typeof old === 'string') {
 			if (typeof value !== 'string') return { error: `Not Text: ${path}` };

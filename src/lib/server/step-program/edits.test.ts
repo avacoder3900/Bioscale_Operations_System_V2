@@ -43,6 +43,22 @@ describe('applyValueEdits', () => {
 		expect('error' in applyValueEdits(p, [{ track: 'ot2', stepId: 'ot2.c1.move', path: 'to.z', value: 1 }, { track: 'ot2', stepId: 'ot2.home', path: 'type', value: 'x' }])).toBe(true);
 	});
 
+	it('holds the values the checker does not judge to the Protocol mode limits', () => {
+		const p = tinyProgram();
+		const one = (stepId: string, path: string, value: number, track: 'ot2' | 'arm' = 'ot2') => applyValueEdits(p, [{ track, stepId, path, value }]);
+		expect(one('arm.grab', 'arrivalTolerance', 5000, 'arm')).toHaveProperty('error');
+		expect(one('arm.grab', 'arrivalTolerance', 0, 'arm')).toHaveProperty('error');
+		expect(one('arm.grab', 'arrivalTolerance', 120, 'arm')).not.toHaveProperty('error');
+		expect(one('ot2.c1.fill.delay', 'seconds', -1)).toHaveProperty('error');
+		expect(one('ot2.c1.fill.d1', 'volume', -2)).toHaveProperty('error');
+		expect(one('ot2.c1.fill.d1', 'flowRate', 0)).toHaveProperty('error');
+		expect(one('ot2.c1.check', 'timeoutMs', 0)).toHaveProperty('error');
+		expect(one('ot2.c1.move', 'speed', 500)).toHaveProperty('error');
+		expect(one('ot2.c1.move', 'speed', 50)).not.toHaveProperty('error');
+		// Coordinates are the checker's (bounds, lift rule): no range here.
+		expect(one('ot2.c1.move', 'to.x', -5)).not.toHaveProperty('error');
+	});
+
 	it('edits the safe-stop steps by their own track', () => {
 		const r = applyValueEdits(tinyProgram(), [{ track: 'safeStop', stepId: 'stop.lift', path: 'label', value: 'Lift Up' }]);
 		if ('error' in r) throw new Error(r.error);
