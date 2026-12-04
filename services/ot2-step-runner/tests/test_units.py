@@ -100,6 +100,16 @@ class TestDeckZones(unittest.TestCase):
         self.assertFalse(deck.in_arm_zone(z, 150, {'x': 63, 'y': 344, 'z': 80}))      # tube
         self.assertFalse(deck.in_arm_zone(z, 150, {'x': 200, 'y': 220, 'z': 160}))    # lifted
 
+    def test_low_over_a_guarded_zone_counts_whatever_the_box_z(self):
+        # geometry.ts guardedZoneAt: x/y in the zone and z < liftedZ, the box's z range ignored.
+        z = self.ZONES
+        self.assertTrue(deck.in_arm_zone(z, 150, {'x': 199.181, 'y': 226.647, 'z': 140.0}))   # over the stage box top
+        self.assertTrue(deck.in_arm_zone(z, 150, {'x': 199.181, 'y': 226.647, 'z': 95.0}))
+        self.assertTrue(deck.in_arm_zone(z, 150, {'x': 220.181, 'y': 248.047, 'z': 129.7501}))  # a hair over the scan box
+        self.assertFalse(deck.in_arm_zone(z, 150, {'x': 199.181, 'y': 226.647, 'z': 150.0}))  # at liftedZ
+        self.assertEqual(deck.zone_at_xy(z, {'x': 63, 'y': 344}), 'tube')
+        self.assertEqual(deck.zone_at_xy(z, {'x': 5, 'y': 5}), 'open')
+
     def test_slot_origins(self):
         self.assertEqual(deck.SLOT_ORIGINS['10'], (0.0, 271.5, 0.0))
 
@@ -487,6 +497,237 @@ class TestJournal(unittest.TestCase):
         self.assertEqual(rec.events[-1]['detail']['reason'], 'Runner Restarted')
         self.assertEqual([e['seq'] for e in rec.pending()], [2, 3])
         rec.close()
+
+
+class TestJournalRecovery(unittest.TestCase):
+    """Review fixes: head-of-line blocking, seq reuse after a power cut, the
+    maintenance run left after an unclean exit, pruning, repeat assignments."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _uploader(self, bims):
+        from bims import BimsClient
+        router = fakes.Router(**{fakes.BIMS_URL: bims})
+        return journal_mod.Uploader(BimsClient(fakes.BIMS_URL, 'agent-key', 'dev', http=router))
+
+    def test_a_rejected_journal_never_holds_back_the_live_run(self):
+        old = journal_mod.Journal(self.tmp, 'Aold')
+        old.append('runner', None, 'run_state', True, {'state': 'preflight', 'runId': 'Aold'})
+        new = journal_mod.Journal(self.tmp, 'Znew')
+        new.append('runner', None, 'run_state', True, {'state': 'preflight', 'runId': 'Znew'})
+        bims = fakes.FakeBims()
+        bims.reject['Aold'] = 404
+        up = self._uploader(bims)
+        up.add(old)
+        up.add(new)
+        self.assertTrue(up.upload_once())
+        self.assertEqual(len(bims.all_events('Znew')), 1)
+        self.assertFalse(new.has_pending())
+        # Parked: renamed out of the recover glob, dropped from the uploader
+        self.assertEqual(up.parked, ['Aold'])
+        self.assertTrue(os.path.exists(old.path + journal_mod.REJECTED_SUFFIX))
+        new.close()
+        recovered = journal_mod.recover(self.tmp)
+        self.assertNotIn('Aold', [j.run_id for j in recovered])
+        for j in recovered:
+            j.close()
+
+    def test_a_failing_journal_backs_off_alone(self):
+        a = journal_mod.Journal(self.tmp, 'run-a')
+        a.append('runner', None, 'note', True, {'text': 'x'})
+        b = journal_mod.Journal(self.tmp, 'run-b')
+        b.append('runner', None, 'note', True, {'text': 'y'})
+        bims = fakes.FakeBims()
+        bims.reject['run-a'] = 500   # not permanent: retried later
+        up = self._uploader(bims)
+        up.add(a)
+        up.add(b)
+        self.assertTrue(up.upload_once(respect_backoff=True))
+        self.assertFalse(b.has_pending())
+        self.assertTrue(a.has_pending())
+        self.assertFalse(up.upload_once(respect_backoff=True))   # a is backing off
+        self.assertEqual(up.parked, [])
+        a.close()
+        b.close()
+
+    def test_live_journal_goes_first(self):
+        up = journal_mod.Uploader(None)
+        a = journal_mod.Journal(self.tmp, 'run-a')
+        b = journal_mod.Journal(self.tmp, 'run-b')
+        up.add(a)
+        up.add(b, first=True)
+        self.assertEqual([j.run_id for j in up._journals], ['run-b', 'run-a'])
+        a.close()
+        b.close()
+
+    def test_power_cut_never_reuses_an_accepted_seq(self):
+        j = journal_mod.Journal(self.tmp, 'run-p')
+        j.append('runner', None, 'run_state', True, {'state': 'preflight', 'runId': 'run-p'})
+        for i in range(4):
+            j.append('ot2', 's%d' % i, 'note', True, {'text': str(i)})
+        j.mark_uploaded(5)
+        j.close()
+        with open(j.path, 'r') as f:
+            lines = f.read().splitlines()
+        with open(j.path, 'w') as f:
+            f.write('\n'.join(lines[:3]) + '\n' + lines[3][:12])   # 3 lines and a torn fragment
+        pending = journal_mod.recover(self.tmp)
+        self.assertEqual([p.run_id for p in pending], ['run-p'])
+        rec = pending[0]
+        self.assertEqual(rec.events[-1]['seq'], 6)
+        self.assertEqual([e['seq'] for e in rec.pending()], [6])
+        rec.close()
+        again = journal_mod.Journal(self.tmp, 'run-p')
+        self.assertEqual(again.last_state(), 'failed')   # the Runner Restarted line is readable
+        again.close()
+
+    def test_recover_deletes_the_left_maintenance_run(self):
+        from robot import Robot
+        robot_fake = fakes.FakeRobot()
+        robot_fake.run_id = 'mrun-9'
+        robot = Robot(fakes.ROBOT_URL, http=fakes.Router(**{fakes.ROBOT_URL: robot_fake}))
+        j = journal_mod.Journal(self.tmp, 'run-m')
+        j.append('runner', None, 'run_state', True, {'state': 'preflight', 'runId': 'run-m'})
+        j.append('runner', None, 'note', True, {'text': 'Maintenance Run Created', 'robotRunId': 'mrun-9'})
+        j.close()
+        done = journal_mod.Journal(self.tmp, 'run-d')
+        done.append('runner', None, 'note', True, {'text': 'Maintenance Run Created', 'robotRunId': 'mrun-1'})
+        done.append('runner', None, 'note', True, {'text': 'Maintenance Run Deleted', 'robotRunId': None})
+        done.append('runner', None, 'run_state', True, {'state': 'completed', 'runId': 'run-d'})
+        done.mark_uploaded(3)
+        done.close()
+        pending = journal_mod.recover(self.tmp, robot=robot)
+        self.assertEqual(robot_fake.deleted, ['mrun-9'])
+        self.assertTrue([e for e in pending[0].events if (e.get('detail') or {}).get('text') == 'Maintenance Run Deleted After Restart'])
+        for p in pending:
+            p.close()
+
+    def test_whole_run_journals_its_maintenance_run(self):
+        from harness import Harness
+        h = Harness(programs.build(carts=1), barcodes=['C1'])
+        try:
+            self.assertEqual(h.run(), 'completed')
+            ids = [e['detail']['robotRunId'] for e in h.events('note') if 'robotRunId' in e['detail']]
+            self.assertEqual(ids, ['mrun-1', None])
+        finally:
+            h.cleanup()
+
+    def test_done_journals_are_pruned(self):
+        j = journal_mod.Journal(self.tmp, 'run-old')
+        j.append('runner', None, 'run_state', True, {'state': 'completed', 'runId': 'run-old'})
+        j.mark_uploaded(1)
+        j.close()
+        k = journal_mod.Journal(self.tmp, 'run-new')
+        k.append('runner', None, 'run_state', True, {'state': 'completed', 'runId': 'run-new'})
+        k.mark_uploaded(1)
+        k.close()
+        old = os.path.getmtime(j.path) - journal_mod.KEEP_DONE_S - 60
+        os.utime(j.path, (old, old))
+        journal_mod.recover(self.tmp)
+        self.assertFalse(os.path.exists(j.path))
+        self.assertFalse(os.path.exists(j.state_path))
+        self.assertTrue(os.path.exists(k.path))
+
+    def _runner(self):
+        import runner
+        robot, arm_fake, bims = fakes.FakeRobot(), fakes.FakeArm(), fakes.FakeBims()
+        router = fakes.Router(**{fakes.ROBOT_URL: robot, fakes.ARM_URL: arm_fake, fakes.BIMS_URL: bims})
+        cfg = {'BIMS_BASE_URL': fakes.BIMS_URL, 'BIMS_AGENT_API_KEY': 'agent-key', 'ROBOT_ARM_API_KEY': 'arm-key',
+               'RUNNER_DEVICE_ID': 'ot2-b14-steprunner', 'OT2_BASE_URL': fakes.ROBOT_URL, 'ARM_PI_URL': fakes.ARM_URL,
+               'JOURNAL_DIR': self.tmp, 'BRIDGE_ENV': '/nonexistent', 'DATA_DIR': self.tmp}
+        return runner.Runner(cfg, http=router), bims
+
+    def test_a_run_assigned_again_is_never_run_twice(self):
+        r, bims = self._runner()
+        j = journal_mod.Journal(self.tmp, 'run-5')
+        j.append('runner', None, 'run_state', True, {'state': 'preflight', 'runId': 'run-5'})
+        j.append('runner', None, 'run_state', True, {'state': 'completed', 'runId': 'run-5'})
+        j.mark_uploaded(2)
+        j.close()
+        self.assertTrue(r.already_ran({'runId': 'run-5'}))
+        self.assertTrue(r.already_ran({'runId': 'run-5'}))
+        self.assertFalse(r.already_ran({'runId': 'run-6'}))
+        # Its journal is sent again so BIMS applies what it missed
+        self.assertTrue(r.uploader.upload_once())
+        self.assertEqual(len(bims.all_events('run-5')), 2)
+        r.uploader.forget_done()
+
+    def test_heartbeat_reports_runs_with_pending_events(self):
+        r, _ = self._runner()
+        j = journal_mod.Journal(self.tmp, 'run-7')
+        j.append('runner', None, 'run_state', True, {'state': 'completed', 'runId': 'run-7'})
+        r.uploader.add(j)
+        body = r.heartbeat_body()
+        self.assertEqual(body['state'], 'idle')
+        self.assertEqual(body['pendingRunIds'], ['run-7'])
+        j.close()
+
+
+class TestArmLinkDuringPlay(unittest.TestCase):
+    def _arm(self, script):
+        """script: list of 'down' / 'on' / 'off' answers to /sessions/active, one per poll."""
+        from arm import ArmClient
+        from http_util import HttpResponse
+        t = [0.0]
+        answers = list(script)
+
+        def http(method, url, body=None, headers=None, timeout=5.0):
+            a = answers.pop(0) if answers else 'off'
+            t[0] += 5.0
+            if a == 'down':
+                raise LinkError('cable out')
+            return HttpResponse(200, {}, {'active': {'run_id': 'r'} if a == 'on' else None})
+        return ArmClient('http://arm', 'k', http=http, sleep=lambda s: None, clock=lambda: t[0])
+
+    def test_link_down_time_never_counts_against_the_grace(self):
+        arm = self._arm(['on'] + ['down'] * 20 + ['on', 'off'])   # 100 s with the cable out
+        self.assertGreater(arm.wait_session_end(1.0), 100.0)
+
+    def test_a_stop_while_the_link_is_down_ends_the_wait(self):
+        from arm import ArmError
+        arm = self._arm(['on'] + ['down'] * 50)
+        with self.assertRaises(ArmError) as cm:
+            arm.wait_session_end(1.0, stop=lambda: True)
+        self.assertEqual(str(cm.exception), 'Arm Link Lost')
+
+    def test_a_play_still_on_past_the_grace_fails(self):
+        from arm import ArmError
+        arm = self._arm(['on'] * 50)
+        with self.assertRaises(ArmError) as cm:
+            arm.wait_session_end(1.0)
+        self.assertEqual(str(cm.exception), 'Arm Play Did Not End')
+
+
+class TestCalibratorSkipsBridgeScanner(unittest.TestCase):
+    def test_scanner_serial_port_from_the_bridge_env_is_never_opened(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            env = os.path.join(tmp, 'bridge.env')
+            with open(env, 'w') as f:
+                f.write('SCANNER_SERIAL_PORT=/dev/ttyACM0\n')
+            opened = []
+
+            def open_serial(port):
+                opened.append(port)
+                return fakes.FakeSerial()
+            c = Calibrator(data_dir=tmp, hostname='h', open_serial=open_serial,
+                           list_ports=lambda: ['/dev/ttyACM0', '/dev/ttyACM1'], scanner_link=None,
+                           sleep=lambda s: None, bridge_env=env)
+            self.assertIsNotNone(c.find(wait_s=0))
+            self.assertEqual(opened, ['/dev/ttyACM1'])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestServiceUnit(unittest.TestCase):
+    def test_missing_config_exit_is_not_restarted(self):
+        with open(os.path.join(ROOT, 'ot2-step-runner.service')) as f:
+            unit = f.read()
+        self.assertIn('RestartPreventExitStatus=2', unit)
 
 
 class TestWatchdog(unittest.TestCase):

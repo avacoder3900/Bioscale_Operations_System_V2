@@ -111,22 +111,36 @@ class ArmClient(object):
             raise ArmError('Arm Play Refused: %s' % error_text(r, str(r.status)))
         return r.json or {}
 
-    def wait_session_end(self, duration_s, step_id=None):
+    def wait_session_end(self, duration_s, step_id=None, stop=None):
         """loop_driver.play's wait: poll /sessions/active every 100 ms until it
         reads null; a play never seen active ends after 2 s. A failed poll
-        counts as still playing. Past duration + 20 s grace the run fails."""
+        counts as still playing, and the time the link is down does not count
+        against the grace: a lost link pauses the run (the watchdog), it never
+        fails it. Past duration + 20 s grace of answered polls the run fails.
+        stop(): True once the run is stopping; while the link is down that
+        ends the wait (ArmError 'Arm Link Lost')."""
         limit = float(duration_s or 0) + PLAY_GRACE_S
         t0 = self._clock()
+        last = t0
+        counted = 0.0
         seen = False
         while True:
             try:
                 on = bool(self.sessions_active(timeout=2.0, step_id=step_id))
+                link_up = True
             except LinkError:
                 on = True
-            seen = seen or on
-            if not on and (seen or self._clock() - t0 > PLAY_APPEAR_S):
-                return self._clock() - t0
-            if self._clock() - t0 > limit:
+                link_up = False
+            now = self._clock()
+            if link_up:
+                counted += now - last
+            last = now
+            seen = seen or (on and link_up)
+            if not on and (seen or counted > PLAY_APPEAR_S):
+                return now - t0
+            if not link_up and stop is not None and stop():
+                raise ArmError('Arm Link Lost')
+            if counted > limit:
                 raise ArmError('Arm Play Did Not End')
             self._sleep(PLAY_POLL_S)
 

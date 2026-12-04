@@ -33,6 +33,11 @@ def started(h, step_id):
     return lambda: any(e['kind'] == 'step_start' and e['stepId'] == step_id for e in list(h.journal.events))
 
 
+def prog_walk(steps):
+    import program as prog
+    return prog.walk(steps)
+
+
 def states(h):
     return [s for s, _ in h.states()]
 
@@ -602,6 +607,53 @@ class TestRefusalsAndFailures(unittest.TestCase):
         self.h = h = Harness(p2, barcodes=['C1'])
         self.assertEqual(h.run(), 'failed')
         self.assertEqual(h.states()[-1][1], 'Wait Timed Out: onStage:1')
+
+    def test_wait_never_times_out_while_paused(self):
+        # A pause has no time limit (spec §7.3): the arm's decided:1 wait (0.3 s
+        # limit here) must not fail while the run is paused for longer.
+        p2 = programs.build(carts=1)
+        for s in prog_walk(p2['tracks']['arm']):
+            if s['type'] == 'waitFor':
+                s['timeoutS'] = 0.3
+        self.h = h = Harness(p2, barcodes=['C1'])
+        reached, release = h.robot_fake.gate('moveToCoordinates', 33)   # the scan move
+        h.start()
+        self.assertTrue(reached.wait(10))
+        h.executor.handle_control({'seq': 1, 'action': 'pause'})
+        release.set()
+        wait_until(lambda: h.executor.state == 'paused')
+        time.sleep(0.8)
+        self.assertEqual(h.executor.state, 'paused', h.states())
+        h.executor.handle_control({'seq': 2, 'action': 'resume'})
+        self.assertEqual(h.wait(), 'completed', h.states())
+
+    def test_runner_shutdown_is_not_recorded_as_operator_stop(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        reached, release = h.robot_fake.gate('dispenseInPlace', 2)
+        h.start()
+        self.assertTrue(reached.wait(10))
+        self.assertTrue(h.executor.control.stop('Runner Shutdown'))   # what Runner.stop does
+        h.executor._emit_run_state('stopping', 'Runner Shutdown')
+        release.set()
+        self.assertEqual(h.wait(), 'stopped')
+        self.assertEqual(h.states()[-1], ('stopped', 'Runner Shutdown'))
+
+    def test_control_poller_waits_between_empty_answers(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        calls = []
+
+        class Instant(object):
+            def control(self, run_id, after, wait_ms):
+                calls.append(1)
+                return None   # BIMS has the run as ended: 204 at once
+        h.executor.bims = Instant()
+        h.executor.config['control_min_interval_s'] = 0.25
+        th = threading.Thread(target=h.executor._control_poller, daemon=True)
+        th.start()
+        time.sleep(0.6)
+        h.executor._done.set()
+        th.join(2)
+        self.assertLessEqual(len(calls), 4)
 
     def test_live_guard_dispense_more_than_held(self):
         p = programs.build(carts=1)

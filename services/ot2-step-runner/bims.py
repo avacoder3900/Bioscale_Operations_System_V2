@@ -9,7 +9,9 @@ PREFIX = '/api/agent/step-runner'
 
 
 class BimsError(RuntimeError):
-    pass
+    def __init__(self, message, status=None):
+        RuntimeError.__init__(self, message)
+        self.status = status
 
 
 class BimsClient(object):
@@ -34,14 +36,14 @@ class BimsClient(object):
         if r.status == 204:
             return None
         if not r.ok or not isinstance(r.json, dict):
-            raise BimsError(error_text(r, 'assignment answered %d' % r.status))
+            raise BimsError(error_text(r, 'assignment answered %d' % r.status), r.status)
         return r.json
 
     def events(self, run_id, events):
         """POST a batch (<= 200). Returns {accepted, control}."""
         r = self._req('POST', '/events', {'deviceId': self.device_id, 'runId': run_id, 'events': events}, timeout=15.0)
         if not r.ok:
-            raise BimsError(error_text(r, 'events answered %d' % r.status))
+            raise BimsError(error_text(r, 'events answered %d' % r.status), r.status)
         return r.json if isinstance(r.json, dict) else {}
 
     def control(self, run_id, after, wait_ms=20000):
@@ -51,7 +53,7 @@ class BimsClient(object):
         if r.status == 204:
             return None
         if not r.ok or not isinstance(r.json, dict):
-            raise BimsError(error_text(r, 'control answered %d' % r.status))
+            raise BimsError(error_text(r, 'control answered %d' % r.status), r.status)
         return r.json
 
     def heartbeat(self, body):

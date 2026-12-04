@@ -328,6 +328,8 @@ class FakeBims(object):
         self.assignments = []
         self.down = False
         self.check_down = False
+        self.reject = {}            # runId -> HTTP status /events answers for it
+        self.control_calls = 0
 
     def all_events(self, run_id):
         with self.lock:
@@ -340,6 +342,8 @@ class FakeBims(object):
         route = path[len(prefix):]
         with self.lock:
             if route == '/events':
+                if body['runId'] in self.reject:
+                    return _resp(self.reject[body['runId']], {'error': 'Run Not Found'})
                 self.batches.append(len(body['events']))
                 assert len(body['events']) <= 200
                 store = self.events.setdefault(body['runId'], {})
@@ -355,6 +359,7 @@ class FakeBims(object):
                     raise LinkError('check-cart timed out')
                 return _resp(200, {'decision': self.decisions.get(body['cart'], 'fill'), 'reason': None})
             if route == '/control':
+                self.control_calls += 1
                 after = int(query.get('after', 0))
                 for c in self.controls:
                     if c['seq'] > after and (c.get('when') is None or c['when']()):

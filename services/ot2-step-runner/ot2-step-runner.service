@@ -21,6 +21,8 @@ WorkingDirectory=/data/ot2-step-runner
 ExecStart=/usr/bin/env python3 /data/ot2-step-runner/runner.py
 Restart=always
 RestartSec=5
+# runner.py exits 2 when a required .env key is blank: no restart loop, fix the .env.
+RestartPreventExitStatus=2
 # A stop during a run performs a Safe Stop first (lift, tube, blow out, drop tip, home).
 KillSignal=SIGTERM
 TimeoutStopSec=180

@@ -67,15 +67,18 @@ def parse_baseline(raw):
 class Calibrator(object):
     """Finds the calibrator among /dev/ttyACM*, remembering its port in
     /data/calibrator_port_<hostname>.json (an ordering hint only, as in the .py).
-    The gantry scanner (the bridge's /dev/scanner) is never opened."""
+    The gantry scanner is never opened: neither /dev/scanner nor the
+    SCANNER_SERIAL_PORT of the bridge's .env (as the bridge's own
+    _open_calibrator_serial skips it)."""
 
     def __init__(self, data_dir='/data', hostname=None, open_serial=None, list_ports=None,
-                 scanner_link='/dev/scanner', sleep=None, clock=None, log=None):
+                 scanner_link='/dev/scanner', sleep=None, clock=None, log=None, bridge_env=None):
         self.data_dir = data_dir
         self.hostname = hostname or socket.gethostname()
         self._open = open_serial or self._open_real
         self._list = list_ports or (lambda: sorted(glob.glob('/dev/ttyACM*')))
         self.scanner_link = scanner_link
+        self.bridge_env = bridge_env
         self._sleep = sleep or time.sleep
         self._clock = clock or time.time
         self._log = log or (lambda msg: None)
@@ -104,19 +107,35 @@ class Calibrator(object):
         except Exception as e:
             self._log('Calibrator port cache: could not save (%s)' % e)
 
-    def _scanner_port(self):
+    def _scanner_ports(self):
+        """Real paths of every port the gantry scanner may be on."""
+        out = set()
         try:
             if self.scanner_link and os.path.islink(self.scanner_link):
-                return os.path.realpath(self.scanner_link)
+                out.add(os.path.realpath(self.scanner_link))
         except Exception:
             pass
-        return None
+        if self.bridge_env:
+            from scanner import read_env_file
+            port = (read_env_file(self.bridge_env).get('SCANNER_SERIAL_PORT') or '').strip()
+            if port:
+                try:
+                    out.add(os.path.realpath(port))
+                except Exception:
+                    pass
+        return out
 
     def probe_ports(self):
-        ports = list(self._list())
-        scanner = self._scanner_port()
-        if scanner in ports:
-            ports.remove(scanner)
+        scanners = self._scanner_ports()
+        ports = []
+        for port in self._list():
+            try:
+                real = os.path.realpath(port)
+            except Exception:
+                real = port
+            if port in scanners or real in scanners:
+                continue
+            ports.append(port)
         remembered = self.remembered_port()
         if remembered in ports:
             ports.remove(remembered)

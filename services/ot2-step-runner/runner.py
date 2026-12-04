@@ -37,6 +37,7 @@ log = logging.getLogger('ot2-step-runner')
 
 HEARTBEAT_S = 10.0
 ASSIGNMENT_WAIT_MS = 20000
+ASSIGNMENT_SKIP_WAIT_S = 10.0
 
 
 def load_config(env_path=None, environ=None):
@@ -76,7 +77,9 @@ class Runner(object):
         self.list_ports = list_ports
         self.executor = None
         self._stop = threading.Event()
-        self.uploader = journal_mod.Uploader(self.bims, on_control=self._piggyback_control, on_link=self._bims_link)
+        self._skipped = set()   # runs this runner already has a journal for: never executed twice
+        self.uploader = journal_mod.Uploader(self.bims, on_control=self._piggyback_control, on_link=self._bims_link,
+                                             log=lambda m: log.warning(m))
         self._idle_arm = ArmClient(cfg['ARM_PI_URL'], cfg['ROBOT_ARM_API_KEY'], http=http)
 
     # ── callbacks ────────────────────────────────────────────────────────
@@ -113,6 +116,9 @@ class Runner(object):
             'armLink': arm_link,
             'state': ex.state if ex is not None else 'idle',
             'runId': ex.run_id if ex is not None else None,
+            # Runs whose journal BIMS has not taken in full yet: BIMS must not
+            # call such a run lost while this runner says it is idle.
+            'pendingRunIds': self.uploader.pending_run_ids(),
         }
 
     def _heartbeat_loop(self):
@@ -127,7 +133,7 @@ class Runner(object):
     def make_executor(self, assignment):
         cfg = self.cfg
         j = journal_mod.Journal(cfg['JOURNAL_DIR'], assignment['runId'])
-        self.uploader.add(j)
+        self.uploader.add(j, first=True)
         arm_url = cfg['ARM_PI_URL']
         try:
             import json
@@ -147,7 +153,7 @@ class Runner(object):
             assignment, self.robot, arm, j, bims=self.bims,
             scanner=BridgeScanner(cfg['BRIDGE_ENV'], http=self.http),
             calibrator=Calibrator(data_dir=data_dir, hostname=self.hostname, open_serial=self.serial_open,
-                                  list_ports=self.list_ports, log=lambda m: log.info(m)),
+                                  list_ports=self.list_ports, log=lambda m: log.info(m), bridge_env=cfg['BRIDGE_ENV']),
             tracker_factory=tracker, watchdog_factory=watchdog, log=lambda m: log.info(m),
         ), j
 
@@ -166,11 +172,33 @@ class Runner(object):
     def stop(self):
         self._stop.set()
         ex = self.executor
-        if ex is not None and ex.control.stop():
+        if ex is not None and ex.control.stop('Runner Shutdown'):
             ex._emit_run_state('stopping', 'Runner Shutdown')
 
+    def already_ran(self, assignment):
+        """True when this runner has a journal for the assigned run: it ran it
+        (or began to) already, and BIMS has not taken that in yet. The run is
+        never executed a second time; its journal is uploaded again."""
+        run_id = str(assignment.get('runId'))
+        if run_id in self._skipped:
+            return True
+        if not journal_mod.has_journal(self.cfg['JOURNAL_DIR'], run_id):
+            return False
+        self._skipped.add(run_id)
+        log.warning('run %s was assigned again but already has a journal here: not run again', run_id)
+        j = journal_mod.Journal(self.cfg['JOURNAL_DIR'], run_id)
+        if j.events and j.last_state() not in journal_mod.TERMINAL_STATES:
+            j.append('runner', None, 'run_state', False, {'state': 'failed', 'runId': run_id,
+                                                          'reason': 'Runner Already Ran This Run'},
+                     error='Runner Already Ran This Run')
+        # Send it all again: BIMS applies whatever it has not applied yet.
+        j.uploaded = 0
+        self.uploader.add(j)
+        self.uploader.poke()
+        return True
+
     def serve(self):
-        for j in journal_mod.recover(self.cfg['JOURNAL_DIR']):
+        for j in journal_mod.recover(self.cfg['JOURNAL_DIR'], robot=self.robot, log=lambda m: log.info(m)):
             log.info('resuming upload of journal %s', j.path)
             self.uploader.add(j)
         self.uploader.start()
@@ -186,6 +214,10 @@ class Runner(object):
                 backoff = min(backoff * 2, 30.0)
                 continue
             if assignment and not self._stop.is_set():
+                if self.already_ran(assignment):
+                    # BIMS still has it queued: do not ask again at once.
+                    self._stop.wait(ASSIGNMENT_SKIP_WAIT_S)
+                    continue
                 self.run_assignment(assignment)
         self.uploader.stop()
 
@@ -201,8 +233,10 @@ def main(argv=None):
     runner = Runner(cfg)
 
     def on_term(signum, frame):
+        # Only hand off: runner.stop() writes the journal, whose lock the main
+        # thread may hold right now (a handler runs on the main thread).
         log.info('signal %s: stopping (a running program gets a Safe Stop)', signum)
-        runner.stop()
+        threading.Thread(target=runner.stop, name='stop', daemon=True).start()
 
     signal.signal(signal.SIGTERM, on_term)
     signal.signal(signal.SIGINT, on_term)

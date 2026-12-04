@@ -63,12 +63,32 @@ def zone_of(zones, point):
 GUARDED_ZONES = ('stage', 'calibrator', 'scan')
 
 
+def _in_xy(zb, point):
+    lo, hi = zb['min'], zb['max']
+    return float(lo['x']) <= float(point['x']) <= float(hi['x']) and float(lo['y']) <= float(point['y']) <= float(hi['y'])
+
+
+def zone_at_xy(zones, point):
+    """The zone the point's x/y lies in, as geometry.ts zoneAtXY: the guarded
+    zones win, in GUARDED_ZONES order; then the rest in program order; 'open'."""
+    for name in GUARDED_ZONES:
+        for zb in zones:
+            if zb['name'] == name and _in_xy(zb, point):
+                return name
+    for zb in zones:
+        if _in_xy(zb, point):
+            return zb['name']
+    return 'open'
+
+
 def in_arm_zone(zones, lifted_z, point):
-    """True when the point is in the stage, the calibrator or the scan zone
-    below liftedZ: the place no arm play may share with the OT-2."""
+    """True when the point is over the stage, the calibrator or the scan zone
+    and below liftedZ: the place no arm play may share with the OT-2. The same
+    rule as the checker and simulator (geometry.ts guardedZoneAt): only the
+    box's x/y counts, never its z range, so the gantry anywhere low over a
+    guarded zone counts as in it."""
     if point is None:
         return False
-    if float(point['z']) >= float(lifted_z):
+    if not float(point['z']) < float(lifted_z):
         return False
-    names = zone_of(zones, point)
-    return any(n in names for n in GUARDED_ZONES)
+    return zone_at_xy(zones, point) in GUARDED_ZONES

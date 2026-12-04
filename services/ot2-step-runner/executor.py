@@ -57,6 +57,7 @@ class Control(object):
         self.state = 'running'
         self.reason = None
         self.stop_requested = False
+        self.stop_reason = None
         self.failure = None
         self._emit_state = emit_state
         self.resume_blocker = None  # callable -> reason string when Resume must be refused
@@ -85,11 +86,12 @@ class Control(object):
         self._emit_state('running', None)
         return True
 
-    def stop(self):
+    def stop(self, reason='Operator Stop'):
         with self.cond:
             if self.stop_requested:
                 return False
             self.stop_requested = True
+            self.stop_reason = reason
             self.state = 'stopping'
             self.cond.notify_all()
         return True
@@ -253,12 +255,20 @@ class Executor(object):
 
     def _control_poller(self):
         backoff = 1.0
+        # An empty answer that comes back at once (BIMS has the run as ended, or
+        # cut the long-poll short) waits out this interval before the next poll.
+        min_interval = float(self.config.get('control_min_interval_s', 2.0))
         while not self._done.is_set():
+            t0 = time.monotonic()
             try:
                 ctl = self.bims.control(self.run_id, self.control_seq, int(self.config.get('control_wait_ms', 20000)))
                 backoff = 1.0
                 if ctl:
                     self.handle_control(ctl)
+                else:
+                    left = min_interval - (time.monotonic() - t0)
+                    if left > 0:
+                        self._done.wait(left)
             except Exception:
                 self._done.wait(backoff)
                 backoff = min(backoff * 2, 15.0)
@@ -310,7 +320,7 @@ class Executor(object):
             self._done.set()
             self._teardown_robot_run()
             self._close_calibrator()
-            return self._finish('stopped', 'Operator Stop')
+            return self._finish('stopped', self.control.stop_reason or 'Operator Stop')
 
         poller = None
         if self.bims is not None and self.config.get('control_poll', True):
@@ -336,7 +346,7 @@ class Executor(object):
         end_state, reason, error = 'completed', None, None
         if failure or stopped:
             end_state = 'failed' if failure else 'stopped'
-            reason = failure or 'Operator Stop'
+            reason = failure or self.control.stop_reason or 'Operator Stop'
             if self.state != 'stopping':
                 self._emit_run_state('stopping', reason)
             try:
@@ -377,7 +387,11 @@ class Executor(object):
                 self.robot.delete_maintenance_run(self.robot_run_id)
         except Exception as e:
             self.note('runner', None, 'Maintenance Run Not Deleted: %s' % e)
+            self.robot_run_id = None
+            return
         self.robot_run_id = None
+        # The journal's record that no maintenance run of ours is left (journal.recover reads it).
+        self.emit('runner', None, 'note', True, {'text': 'Maintenance Run Deleted', 'robotRunId': None})
 
     # ── preflight (§7.1.4) ───────────────────────────────────────────────
     def preflight(self):
@@ -434,6 +448,9 @@ class Executor(object):
                 raise Refused('Arm Not Answering')
 
         self.robot_run_id = self.robot.create_maintenance_run()
+        # Journaled at once: after an unclean exit journal.recover deletes it,
+        # or every later run is refused Robot Busy.
+        self.emit('runner', None, 'note', True, {'text': 'Maintenance Run Created', 'robotRunId': self.robot_run_id})
         for lw in p['setup']['labware']:
             self.robot.add_labware_definition(lw['definition'])
         for lw in p['setup']['labware']:
@@ -941,7 +958,8 @@ class Executor(object):
             t0 = time.monotonic()
             try:
                 self.arm.replay_start(source, step_id=sid)
-                waited = self.arm.wait_session_end(step.get('durationS') or 0, step_id=sid)
+                waited = self.arm.wait_session_end(step.get('durationS') or 0, step_id=sid,
+                                                   stop=lambda: self.control.stop_requested)
             finally:
                 self._release_arm()
             self.emit('arm', sid, 'arm_call', True, {'method': 'GET', 'path': '/sessions/active', 'status': 200,
@@ -986,12 +1004,19 @@ class Executor(object):
         elif t == 'waitFor':
             ev = self._signal_event(step['name'])
             limit = step.get('timeoutS')
-            t0 = time.monotonic()
             poll = float(self.config.get('wait_poll_s', 0.05))
+            # Only running time counts against the limit: a pause has no time
+            # limit (spec §7.3), so time spent paused never times a wait out.
+            waited = 0.0
+            last = time.monotonic()
             while not ev.wait(poll):
                 if self.control.stop_requested:
                     raise RunStopped()
-                if limit is not None and time.monotonic() - t0 > float(limit):
+                now = time.monotonic()
+                if self.control.state != 'paused':
+                    waited += now - last
+                last = now
+                if limit is not None and waited > float(limit):
                     raise RunFailed('Wait Timed Out: %s' % step['name'])
         elif t == 'pausePoint':
             self.control.hold(step.get('message') or 'Pause Point')
