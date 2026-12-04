@@ -18,11 +18,17 @@ import deck
 import program as prog
 import tube_model
 from arm import ArmError, ArmNotReady
+from bims import BimsError
 from http_util import LinkError
 from probe import ProbeRejected, calibrate_tip
 from robot import CommandFailed, RobotError, duration_ms
 
-RUNNER_VERSION = 'ot2-step-runner/0.1.0'
+RUNNER_VERSION = 'ot2-step-runner/0.2.0'
+
+# The run BIMS ended by Recover (control action 'abort'): the tracks stop after
+# their current step and nothing moves after that, no Safe Stop. The operator's
+# Recover then force-resets the robot (spec §14.19).
+ABORT_REASON = 'Recover'
 
 MOTION_TYPES = ('home', 'lift', 'park', 'move', 'moveToWell', 'pickUpTip', 'dropTip', 'aspirate', 'dispense',
                 'dispenseToWell', 'blowOut', 'touchTip')
@@ -59,6 +65,7 @@ class Control(object):
         self.stop_requested = False
         self.stop_reason = None
         self.failure = None
+        self.aborted = False
         self._emit_state = emit_state
         self.resume_blocker = None  # callable -> reason string when Resume must be refused
 
@@ -92,6 +99,21 @@ class Control(object):
                 return False
             self.stop_requested = True
             self.stop_reason = reason
+            self.state = 'stopping'
+            self.cond.notify_all()
+        return True
+
+    def abort(self, reason=ABORT_REASON):
+        """A stop with no motion after it: no Safe Stop (Recover). Wins over a
+        Stop or a failure already in progress (a Safe Stop under way halts
+        before its next move)."""
+        with self.cond:
+            if self.aborted:
+                return False
+            self.aborted = True
+            self.failure = str(reason)
+            self.stop_requested = True
+            self.stop_reason = str(reason)
             self.state = 'stopping'
             self.cond.notify_all()
         return True
@@ -247,6 +269,13 @@ class Executor(object):
                 self._emit_run_state('stopping', 'Operator Stop')
             else:
                 self._emit_run_state(self.state, self.control.reason)
+        elif action == 'abort':
+            # BIMS ended the run by Recover: stop with no motion (no Safe Stop).
+            if self.control.abort(ABORT_REASON):
+                self.note('runner', None, 'Ended By Recover: No Safe Stop')
+                self._emit_run_state('stopping', ABORT_REASON)
+            else:
+                self._emit_run_state(self.state, self.control.reason)
 
     def _resume_blocker(self):
         if self.watchdog is not None and self.watchdog.up is False:
@@ -320,6 +349,8 @@ class Executor(object):
             self._done.set()
             self._teardown_robot_run()
             self._close_calibrator()
+            if self.control.aborted:
+                return self._finish('failed', self.control.failure or ABORT_REASON)
             return self._finish('stopped', self.control.stop_reason or 'Operator Stop')
 
         poller = None
@@ -349,11 +380,19 @@ class Executor(object):
             reason = failure or self.control.stop_reason or 'Operator Stop'
             if self.state != 'stopping':
                 self._emit_run_state('stopping', reason)
-            try:
-                self.safe_stop()
-            except SafeStopFailed as e:
-                error = '%s; Safe Stop Failed: %s' % (reason, e)
-                end_state = 'failed'
+            if self.control.aborted:
+                # Recover: the robot is left where it is; BIMS force-resets it.
+                end_state, reason = 'failed', self.control.failure or ABORT_REASON
+                self.note('runner', None, 'Safe Stop Skipped: Ended By Recover')
+            else:
+                try:
+                    self.safe_stop()
+                except SafeStopFailed as e:
+                    error = '%s; Safe Stop Failed: %s' % (reason, e)
+                    end_state = 'failed'
+                if self.control.aborted:
+                    # Recover came in during the Safe Stop, which halted before its next move.
+                    end_state, reason, error = 'failed', self.control.failure or ABORT_REASON, None
         if self.watchdog is not None:
             self.watchdog.stop()
         self._done.set()
@@ -929,6 +968,12 @@ class Executor(object):
                 decision, reason = ans['decision'], ans.get('reason')
                 break
             except Exception as e:
+                if isinstance(e, BimsError) and e.status == 409:
+                    # BIMS has this run as ended. Never decide on our own and move on:
+                    # hold (no motion) until the Stop / Recover BIMS queued with the end arrives.
+                    self.note('ot2', sid, 'Check Cart Refused: Run Ended In BIMS')
+                    self.control.hold('Run Ended In BIMS')
+                    continue
                 self.note('ot2', sid, 'Check Cart Offline: %s' % e)
                 if step['offline'] == 'skip':
                     decision, reason = 'skip', 'BIMS Offline'
@@ -954,6 +999,11 @@ class Executor(object):
             source = self.recording_paths.get(step['recording'])
             if not source:
                 raise RunFailed('Recording Not Uploaded')
+            # The robot's maintenance run must still be ours before the arm moves:
+            # a robot force-reset (Recover) deletes it, and no new play may start then,
+            # even when BIMS cannot reach this runner to say so.
+            self._still_ours()
+            self.control.checkpoint()
             self._claim_arm()
             t0 = time.monotonic()
             try:
@@ -964,6 +1014,9 @@ class Executor(object):
                 self._release_arm()
             self.emit('arm', sid, 'arm_call', True, {'method': 'GET', 'path': '/sessions/active', 'status': 200,
                                                        'ms': int((time.monotonic() - t0) * 1000), 'waitS': round(waited, 2)})
+            if self.control.aborted:
+                # Recover may have halted the play: no arrival verdict, the track just ends.
+                raise RunStopped()
             while True:
                 try:
                     misses = self.arm.arrival(step['endPose'], step['arrivalTolerance'], step_id=sid)
@@ -975,12 +1028,14 @@ class Executor(object):
             if misses:
                 raise RunFailed('Arm Did Not Arrive')
         elif t == 'fire':
+            self._still_ours()
             self._claim_arm()
             try:
                 self.arm.pulse(step['pin'], step['ms'], step_id=sid)
             finally:
                 self._release_arm()
         elif t == 'conveyor':
+            self._still_ours()
             self._claim_arm()
             try:
                 self.arm.conveyor(step['ms'], step_id=sid)
@@ -1074,6 +1129,10 @@ class Executor(object):
         for s in steps:
             t = s['type']
             sid = s['id']
+            if self.control.aborted:
+                # Recover: halt here, before the next move.
+                self.note('runner', sid, 'Safe Stop Halted: Ended By Recover')
+                return
             try:
                 if t == 'lift':
                     self.lift(sid, None, track='runner')

@@ -59,10 +59,12 @@ import { armDriverAtStop, armPiDrives, startArmDriver, stopArmDriver } from '$li
 import { getSettings } from '$lib/server/arm-wax-fill';
 import {
 	StepProgramError,
+	cancelStepRun,
 	controlStepRun,
 	getActiveStepRun,
 	getRunMode,
 	listStepPrograms,
+	recoverStepRun,
 	runModeReadiness,
 	saveRunMode,
 	startStepRun,
@@ -537,15 +539,25 @@ export const actions: Actions = {
 	// loop, or started on the Robots page — is cancelled the way the Robots page cancels it.
 	cancelBlockingRun: async (ev) => {
 		const { d, user } = await writer(ev, true);
-		// STEP-PROGRAM-1: the wax run a Step Program run records on is never cancelled from here
-		// (it would revert carts the runner is still filling). Read-only check; a read error refuses.
+		// STEP-PROGRAM-1: the wax run a Step Program run records on is never cancelled the Protocol
+		// way (it would revert carts the runner is still filling). Read-only check; a read error refuses.
+		// During a step run Cancel stops it instead (spec §14.20); its own end sorts the carts.
+		let stepRunHere = false;
+		let robotForGuard: string | null = null;
 		try {
-			const robotForGuard = (await getSettings()).robotId;
-			if (await stepRunGuard({ robotId: robotForGuard, waxRunId: field(d, 'runId') })) return fail(409, { error: 'Step Program Run Active' });
+			robotForGuard = (await getSettings()).robotId;
+			stepRunHere = await stepRunGuard({ robotId: robotForGuard, waxRunId: field(d, 'runId') });
 		} catch (err) {
 			if (!notImplemented(err)) {
 				console.error('[step-program] cancelBlockingRun guard', err);
 				return fail(503, { error: `Step Program Check Failed: ${errText(err)}` });
+			}
+		}
+		if (stepRunHere) {
+			try {
+				return json({ stepProgram: await cancelStepRun(user, { robotId: robotForGuard, waxRunId: field(d, 'runId') }) });
+			} catch (err) {
+				return stepFail(err);
 			}
 		}
 		try {
@@ -589,6 +601,19 @@ export const actions: Actions = {
 		if (!programId) return fail(400, { error: 'Choose A Step Program' });
 		try {
 			return { stepRun: json(await startStepRun(user, { programId, tiprackRefilled: checked(d, 'tiprackRefilled') })) };
+		} catch (err) {
+			return stepFail(err);
+		}
+	},
+
+	// Recover during a step run (spec §14.19): the run is failed in BIMS and the runner stops with no
+	// motion; the page then does the usual resetLoop + force-reset (+ restart). Carts are left as they are.
+	recoverStepRun: async (ev) => {
+		const { user } = await writer(ev);
+		try {
+			const robotId = (await getSettings()).robotId;
+			if (!robotId) return fail(400, { error: 'No Robot Chosen' });
+			return { stepRun: json(await recoverStepRun(user, robotId)) };
 		} catch (err) {
 			return stepFail(err);
 		}

@@ -328,6 +328,7 @@ class FakeBims(object):
         self.assignments = []
         self.down = False
         self.check_down = False
+        self.check_status = None    # an HTTP status check-cart answers instead (409: BIMS has the run as ended)
         self.reject = {}            # runId -> HTTP status /events answers for it
         self.control_calls = 0
 
@@ -357,6 +358,8 @@ class FakeBims(object):
                 self.check_calls.append(body)
                 if self.check_down:
                     raise LinkError('check-cart timed out')
+                if self.check_status:
+                    return _resp(self.check_status, {'error': 'Run Not Active'})
                 return _resp(200, {'decision': self.decisions.get(body['cart'], 'fill'), 'reason': None})
             if route == '/control':
                 self.control_calls += 1

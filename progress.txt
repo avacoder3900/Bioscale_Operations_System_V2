@@ -29279,3 +29279,26 @@ What this deployment is for: experimental Robot Arm Mode (Step Programs); Protoc
 Indexes applied (ensure-indexes --apply): step_programs {robot._id,archived,updatedAt}, step_program_runs
 {robot._id,status} and {deviceId,status,createdAt}. After deploy, B07's runner (ot2-b07-steprunner) heartbeats idle.
 Read-only dry compile of B07's calibration on checker 0.2.0: 1 and 3 carts, 0 errors, 0 warnings.
+
+================================================================================
+2026-12-04 — feat/step-program-recover-cancel — Recover and Cancel during a Step Program run
+================================================================================
+Experimental Step Program mode only; with no step run the Run tab's Recover and Cancel take
+exactly the Protocol path they took before (route test proves the cancelBlockingRun path).
+- Recover (spec §14.19): enabled during a step run. recoverStepRun fails the run in BIMS
+  ("Recover", leaveCarts) and queues the new control 'abort'; the end effects close the wax run
+  and sort no cart. Then force-reset, then resetLoop, then restart if needed (force-reset first
+  for a step run so a runner that has not heard the end finds its maintenance run gone).
+- Runner 0.2.0 (services/ot2-step-runner/executor.py, bims.py): 'abort' stops after the current
+  step with no Safe Stop (a Safe Stop under way halts before its next move; no arrival verdict
+  on a halted play); arm play / fire / conveyor check the maintenance run is still ours; a 409
+  check-cart (run ended in BIMS) holds instead of the offline skip. Before: a run BIMS ended got
+  'stop' and the runner ran its full Safe Stop. B07's installed copy needs a reinstall.
+- Cancel (spec §14.20): cancelBlockingRun during a step run stops it (controlStepRun stop, or
+  ended in BIMS when the runner is silent) instead of refusing. The carts are sorted by the run's
+  own end effects (finalizeWaxRun) once it is terminal, after the runner's last events.
+  Cancel This Run is shown under the step run panel.
+Files: runs.ts, service.ts, step-program-run.ts (control enum + leaveCarts), types.ts, run/+page.server.ts,
+run/+page.svelte, spec §14.19-21, tests (service.test.ts, step-run-recover-cancel.test.ts, test_recover.py).
+Gate: npm run check 13 errors (baseline 13); vitest 1939 passed; runner unittest 107 OK.
+Not pushed, not deployed.

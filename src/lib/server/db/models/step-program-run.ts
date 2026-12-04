@@ -16,7 +16,7 @@ const userRef = new Schema({ _id: String, username: String }, { _id: false });
 const controlSchema = new Schema(
 	{
 		seq: { type: Number, required: true },
-		action: { type: String, enum: ['pause', 'resume', 'stop'], required: true },
+		action: { type: String, enum: ['pause', 'resume', 'stop', 'abort'], required: true },
 		by: { type: userRef, default: null },
 		at: { type: Date, required: true },
 		ackedAt: { type: Date, default: null }
@@ -95,6 +95,8 @@ const stepProgramRunSchema = new Schema(
 		/** An end-effects attempt in progress (a claim older than a minute may be retried). */
 		finalizeClaimAt: { type: Date, default: null },
 		finalizeError: { type: String, default: null },
+		/** Ended by Recover: the end effects close the wax run but leave its carts as they are. */
+		leaveCarts: { type: Boolean, default: false },
 		startedBy: { type: userRef, default: null },
 		startedAt: { type: Date, required: true },
 		endedAt: { type: Date, default: null }

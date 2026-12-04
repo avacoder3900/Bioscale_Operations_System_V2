@@ -105,13 +105,14 @@ export async function ensureFinalized(runId: string, user: User = STEP_RUNNER_US
 			stepRunId: runId,
 			waxRunId: run.waxRunId ?? null,
 			status,
-			recordsCarts: run.fluid === 'wax' && !run.scanPresenceOnly,
+			// Recover (leaveCarts) closes the wax run and leaves its carts as they are, as the robot force-reset does.
+			recordsCarts: run.fluid === 'wax' && !run.scanPresenceOnly && !run.leaveCarts,
 			filledBarcodes,
 			reason: run.error ?? null
 		});
 		await releaseArmMotion(leaseOwner(runId));
 		await StepProgramRun.updateOne({ _id: runId }, { $set: { finalizedAt: new Date(), finalizeError: null } });
-		await auditQuiet(user, 'step_program.run_end', 'step_program_runs', runId, { status, error: run.error ?? null, ...wax });
+		await auditQuiet(user, 'step_program.run_end', 'step_program_runs', runId, { status, error: run.error ?? null, leaveCarts: !!run.leaveCarts, ...wax });
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
 		console.error(`[step-program] run ${runId} end effects failed:`, msg);
@@ -129,20 +130,32 @@ export async function ensureFinalized(runId: string, user: User = STEP_RUNNER_US
  * comes back after being silent) learns from its control long-poll or its
  * next event answer that the run is over and Safe Stops, instead of moving the
  * robot under a run BIMS has closed and whose arm lease it has released.
+ *
+ * Recover (spec §14.19) passes `control: 'abort'` and `leaveCarts`: the runner
+ * stops with no motion (no Safe Stop), and the end effects leave the carts as they are.
  */
-export async function endRunInBims(runId: string, status: 'stopped' | 'failed', reason: string, user: User): Promise<boolean> {
+export async function endRunInBims(
+	runId: string,
+	status: 'stopped' | 'failed',
+	reason: string,
+	user: User,
+	opts: { control?: 'stop' | 'abort'; leaveCarts?: boolean } = {}
+): Promise<boolean> {
 	const now = new Date();
+	const action = opts.control ?? 'stop';
+	const set: Record<string, unknown> = { status, error: reason, endedAt: now };
+	if (opts.leaveCarts) set.leaveCarts = true;
 	const ended = (await StepProgramRun.findOneAndUpdate(
 		{ _id: runId, status: { $in: [...ACTIVE_STATUSES] } },
-		{ $set: { status, error: reason, endedAt: now }, $inc: { controlSeq: 1 } },
+		{ $set: set, $inc: { controlSeq: 1 } },
 		{ new: true }
 	)
 		.select('controlSeq')
 		.lean()) as RunDoc | null;
 	if (!ended) return false;
 	const seq = Number(ended.controlSeq) || 1;
-	await StepProgramRun.updateOne({ _id: runId }, { $push: { control: { seq, action: 'stop', by: opRef(user), at: now, ackedAt: null } } });
-	await auditQuiet(user, 'step_program.run_end_bims', 'step_program_runs', runId, { status, reason, stopSeq: seq });
+	await StepProgramRun.updateOne({ _id: runId }, { $push: { control: { seq, action, by: opRef(user), at: now, ackedAt: null } } });
+	await auditQuiet(user, 'step_program.run_end_bims', 'step_program_runs', runId, { status, reason, stopSeq: seq, control: action, leaveCarts: !!opts.leaveCarts });
 	await ensureFinalized(runId, user);
 	return true;
 }

@@ -98,11 +98,13 @@ import { checkProgram } from '$lib/step-program/check';
 import { tinyProgram } from './__tests__/program-fixture';
 import {
 	StepProgramError,
+	cancelStepRun,
 	compileStepProgram,
 	controlRefusal,
 	controlStepRun,
 	editStepValues,
 	getStepRun,
+	recoverStepRun,
 	runModeReadiness,
 	runnerAssignment,
 	runnerCheckCart,
@@ -652,5 +654,81 @@ describe('runnerHeartbeat', () => {
 		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' }), ev(3, 'run_state', { state: 'completed' })] as any);
 		expect(M.StepProgramRun.get('r1')!.status).toBe('completed');
 		expect(h.finalize).toEqual([expect.objectContaining({ status: 'completed', filledBarcodes: ['CART-A'] })]);
+	});
+});
+
+// ── Recover and Cancel during a step run (spec §14.19, §14.20) ────────────────
+
+describe('recoverStepRun', () => {
+	it('fails the run in BIMS with Recover, tells the runner abort (not stop) and leaves the carts', async () => {
+		freshRunner();
+		seedRun({ status: 'running', cartOutcomes: [{ cart: 1, barcode: 'CART-A', decision: 'fill', attached: true, outcome: 'filled' }, { cart: 2 }] });
+		const v = await recoverStepRun(USER, 'robot-b14');
+		expect(v).toMatchObject({ status: 'failed', error: 'Recover', control: { seq: 1, action: 'abort', acked: false } });
+		expect(await runnerControl(DEVICE, 'r1', 0, 0)).toEqual({ seq: 1, action: 'abort' });
+		// The end effects close the wax run but sort no cart.
+		expect(h.finalize).toEqual([expect.objectContaining({ status: 'failed', waxRunId: 'w1', recordsCarts: false, reason: 'Recover' })]);
+		expect(h.lease.releases).toContain('step-program:r1');
+		const audits = M.AuditLog.all().map((a: any) => a.action);
+		expect(audits).toEqual(expect.arrayContaining(['step_program.run_end_bims', 'step_program.recover', 'step_program.run_end']));
+		// The runner's late events never sort the carts afterwards.
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 2, outcome: 'filled' }), ev(2, 'run_state', { state: 'failed', reason: 'Recover', controlSeq: 1 })] as any);
+		expect(h.finalize).toHaveLength(1);
+		expect(M.StepProgramRun.get('r1')!.status).toBe('failed');
+		expect((await getStepRun('r1'))!.control).toMatchObject({ action: 'abort', acked: true });
+	});
+
+	it('returns null and writes nothing when no step run is active', async () => {
+		seedRun({ status: 'completed' });
+		expect(await recoverStepRun(USER, 'robot-b14')).toBeNull();
+		expect(M.StepProgramRun.get('r1')!.control).toEqual([]);
+		expect(h.finalize).toEqual([]);
+		expect(M.AuditLog.all()).toEqual([]);
+	});
+
+	it('an operator cannot send abort as a control', async () => {
+		seedRun({ status: 'running' });
+		expect(await refusal(controlStepRun(USER, 'r1', 'abort'))).toBe('400 Unknown Action');
+	});
+});
+
+describe('cancelStepRun', () => {
+	it('sends the normal Stop; the carts are sorted only when the runner reports the run stopped', async () => {
+		freshRunner();
+		seedRun({ status: 'running' });
+		const r = await cancelStepRun(USER, { robotId: 'robot-b14', waxRunId: 'w1' });
+		expect(r).toMatchObject({ stopAlreadySent: false, stepRun: { status: 'running', control: { seq: 1, action: 'stop' } } });
+		expect(h.finalize).toEqual([]);   // nothing sorted while the runner is still stopping
+		// The runner's last fill lands, then its Safe Stop ends the run.
+		await runnerEvents(DEVICE, 'r1', [
+			ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }),
+			ev(2, 'run_state', { state: 'stopping', reason: 'Operator Stop', controlSeq: 1 }),
+			ev(3, 'cart', { cart: 1, outcome: 'filled' }),
+			ev(4, 'run_state', { state: 'stopped', reason: 'Operator Stop' })
+		] as any);
+		expect(h.finalize).toEqual([expect.objectContaining({ status: 'stopped', recordsCarts: true, filledBarcodes: ['CART-A'], waxRunId: 'w1' })]);
+		expect(M.AuditLog.all().map((a: any) => a.action)).toContain('step_program.cancel');
+	});
+
+	it('a second Cancel is not an error while the Stop is on its way', async () => {
+		freshRunner();
+		seedRun({ status: 'stopping', control: [{ seq: 1, action: 'stop', at: new Date(), ackedAt: new Date() }], controlSeq: 1, lastEventAt: new Date() });
+		const r = await cancelStepRun(USER, { robotId: 'robot-b14', waxRunId: 'w1' });
+		expect(r).toMatchObject({ stopAlreadySent: true, stepRun: { status: 'stopping' } });
+	});
+
+	it('a silent runner: the run is ended in BIMS and sorted with what BIMS knows', async () => {
+		const old = new Date(Date.now() - 10 * 60_000);
+		M.StepProgramRunner.reset([{ _id: DEVICE, lastSeenAt: old }]);
+		seedRun({ status: 'running', startedAt: old, lastEventAt: old, cartOutcomes: [{ cart: 1, barcode: 'CART-A', decision: 'fill', outcome: 'filled' }, { cart: 2 }] });
+		const r = await cancelStepRun(USER, { robotId: 'robot-b14', waxRunId: 'w1' });
+		expect(r.stepRun).toMatchObject({ status: 'stopped', error: 'Stopped In BIMS: Runner Silent' });
+		expect(h.finalize).toEqual([expect.objectContaining({ status: 'stopped', recordsCarts: true, filledBarcodes: ['CART-A'] })]);
+	});
+
+	it('refuses when the active step run owns another wax run', async () => {
+		seedRun({ status: 'running' });
+		expect(await refusal(cancelStepRun(USER, { robotId: 'robot-b14', waxRunId: 'w-other' }))).toBe('409 Step Program Run Active');
+		expect(M.StepProgramRun.get('r1')!.control).toEqual([]);
 	});
 });

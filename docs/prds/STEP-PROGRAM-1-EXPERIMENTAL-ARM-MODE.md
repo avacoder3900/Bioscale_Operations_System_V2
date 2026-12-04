@@ -575,8 +575,24 @@ Each was decided on the safer side. Ones that need Alejandro are marked (ASK).
 11. **Slot origins.** y = 271.5 for slots 10–12, the real `ot2_standard` value.
 12. **Control acknowledgement.** The runner acks each control through `run_state.detail.controlSeq`.
 13. **Per-animation frame rate.** `ArmAnimationInput.rateHz`; the server fills it from each move set.
-14. **During an active step run,** the Run tab always shows the Step Program panel, whatever the mode read says. The protocol bar's **Recover** button is disabled while a step run is active.
+14. **During an active step run,** the Run tab always shows the Step Program panel, whatever the mode read says. The protocol bar's **Recover** button was disabled while a step run is active; see 19.
 15. **liftedZ = 150 mm.** Only explicit z values in the program are compared with it, and none lie between 130 and 160. Measuring the real tip-end height after a Z home on B07 is a later hardware check, done without motion. (ASK, later)
-16. **Protocol mode guards are read-only and fail safe.** The Run tab's `startLoop` and `cancelBlockingRun` ask `stepRunGuard`: one read, no reaping, no end effects. A read error refuses the action (503 "Step Program Check Failed"). `cancelBlockingRun` refuses with "Step Program Run Active" when a step run is active on the robot or owns that wax run. Known gap: the Robots board's wax Cancel has no such guard.
+16. **Protocol mode guards are read-only and fail safe.** The Run tab's `startLoop` and `cancelBlockingRun` ask `stepRunGuard`: one read, no reaping, no end effects. A read error refuses the action (503 "Step Program Check Failed"). `cancelBlockingRun` refused with "Step Program Run Active" when a step run is active on the robot or owns that wax run; see 20. Known gap: the Robots board's wax Cancel has no such guard.
 17. **A tip swapped by hand during a Pause is not probed again.** Resume continues at the stored tip adjust, as §7.3 says. A swapped tip needs Stop. (ASK, later)
 18. **Runner events take effect at least once.** BIMS keeps `appliedThroughSeq` per run and applies every event above it, so a batch whose effects failed part way is applied on the retry. A run whose journal the runner is still uploading (`pendingRunIds` in the heartbeat) is never failed as lost.
+19. **Recover during a step run (Alejandro, 2026-12-04).** The Run tab's Recover is enabled during a step run, and its confirm says it ends the step run.
+    - First `recoverStepRun` fails the run in BIMS with "Recover" and queues the control `abort` (not `stop`).
+    - The runner stops with no motion after the current step: no Safe Stop. A Safe Stop already under way halts before its next move. A play in progress gets no arrival verdict.
+    - The end effects close the wax run and leave its carts as they are (`leaveCarts`). Recover never sorts carts.
+    - Then the robot force-reset, then `resetLoop` (stops a playing arm), then the restart when needed. The force-reset comes first so a runner that has not heard the end yet finds its maintenance run gone and can never start a Safe Stop when the halted play misses its arrival. The Protocol order is unchanged.
+    - The runner also refuses to start an arm play, fire or conveyor once its maintenance run is gone, so a force-reset stops the arm track even when BIMS cannot reach the runner.
+    - A check-cart that BIMS refuses because the run ended (409) holds the run. It never takes the offline skip.
+    - `abort` is BIMS's own. `controlStepRun` refuses it from an operator.
+20. **Cancel during a step run (Alejandro, 2026-12-04).** The Run tab's Cancel This Run is shown during a step run and posts `cancelBlockingRun` with the run's wax run.
+    - That action stops the step run the normal way (`cancelStepRun` → `controlStepRun stop`: the runner's Safe Stop, or ended in BIMS when the runner is silent). It no longer refuses.
+    - The carts are sorted by the run's own end effects (`ensureFinalized` → `finalizeWaxRun`): filled carts to `wax_filled`, the rest back to backed.
+    - These run only once the run is terminal. The runner's `run_state stopped` is its last event, and BIMS applies events in seq order, so every `filled` before it is counted.
+    - Known gap: a run ended in BIMS because its runner was silent is sorted with what BIMS knew then.
+    - A Stop already sent is not an error. An active step run that owns a different wax run is still refused.
+    - With no step run, `cancelBlockingRun` and Recover take exactly the Protocol path they took before.
+21. **Deploy To Robot** is unchanged during a step run.
