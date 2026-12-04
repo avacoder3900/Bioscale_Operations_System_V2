@@ -1,0 +1,124 @@
+# B07 Step Runner Install — 2026-12-04
+
+Installed at 21:47 UTC on 2026-12-04, on B07 only (`hidden-leaf`, `OT2CEP20200217B07`).
+The runner is installed, enabled, running and idle.
+No run was started. Nothing moved.
+
+## What Was Installed
+
+| Item | Where |
+|---|---|
+| Runner Files | `/data/ot2-step-runner/` (all `*.py`, `install.sh`, `reinstall-after-update.sh`, `ot2-step-runner.service`, `.env.example`, `README.md`) |
+| Source | `services/ot2-step-runner` on branch `feat/step-program-mode`, md5 checked against the robot copy |
+| Config | `/data/ot2-step-runner/.env`, mode 600, root |
+| Unit | `/etc/systemd/system/ot2-step-runner.service`, enabled (`multi-user.target.wants`) |
+| Version | `ot2-step-runner/0.1.0` |
+
+Installed by `sh /data/ot2-step-runner/install.sh`.
+The root filesystem is read-only again (`ro`).
+Nothing was overwritten, so no `.bak-20261204-stepprog` backups exist.
+
+## Env Keys (Names Only)
+
+| Key | Source |
+|---|---|
+| `BIMS_BASE_URL` | copied on the robot from `/data/ot2-bridge/.env` |
+| `BIMS_AGENT_API_KEY` | copied on the robot from `/data/ot2-bridge/.env` |
+| `ROBOT_ARM_API_KEY` | the arm Pi's key |
+| `RUNNER_DEVICE_ID` | `ot2-b07-steprunner` |
+| `ARM_PI_URL` | `http://169.254.42.1:8000` |
+| `BRIDGE_ENV` | `/data/ot2-bridge/.env` |
+| `OT2_BASE_URL` | `http://localhost:31950` |
+| `JOURNAL_DIR` | `/data/ot2-step-runner` |
+| `DATA_DIR` | `/data` |
+
+## Service State
+
+| Check | Result |
+|---|---|
+| `systemctl is-active ot2-step-runner` | active, 0 restarts |
+| `systemctl is-enabled ot2-step-runner` | enabled |
+| Runner CPU | about 0.6% (54 ticks in 93 s); `top` shows 0% |
+| Runner Memory | 36.9 MB VSZ |
+| `ot2-bridge` | active, running since 2026-11-22, not restarted |
+| Bridge Heartbeat | `/api/agent/scanner/event` 200 every 10 s, latest 4 s old at 21:49 UTC |
+| `opentrons-robot-server` | active, not restarted |
+| `GET /maintenance_runs/current_run` | `NoCurrentRunFound` |
+| `GET /runs` | no current run (5 runs, all `current: false`) |
+| Arm Pi `GET /sessions/active` | `{"active":null}` |
+
+## Evidence
+
+The BIMS step-runner endpoints are not deployed yet.
+The assignment poll gets 404 and backs off 1, 2, 4, 8, 16, then 30 s, so it does not spin:
+
+```
+21:47:34 INFO ot2-step-runner/0.1.0 starting (device ot2-b07-steprunner, robot http://localhost:31950, arm http://169.254.42.1:8000)
+21:47:35 WARNING assignment poll failed: assignment answered 404
+21:47:36 WARNING assignment poll failed: assignment answered 404
+21:47:38 WARNING assignment poll failed: assignment answered 404
+21:47:42 WARNING assignment poll failed: assignment answered 404
+21:47:51 WARNING assignment poll failed: assignment answered 404
+21:48:07 WARNING assignment poll failed: assignment answered 404
+21:48:37 WARNING assignment poll failed: assignment answered 404
+21:49:07 WARNING assignment poll failed: assignment answered 404
+```
+
+Heartbeat failures log at debug level, so they do not show in the journal.
+The heartbeat runs every 10 s and only reads robot `/health` and the arm Pi's `/sessions/active`.
+
+## Stop, Disable, Uninstall
+
+Run on B07 as root.
+
+Stop now (comes back at the next boot):
+
+```sh
+systemctl stop ot2-step-runner
+```
+
+Stop and keep it off across reboots:
+
+```sh
+systemctl disable --now ot2-step-runner
+```
+
+Uninstall:
+
+```sh
+systemctl disable --now ot2-step-runner
+mount -o remount,rw /
+rm /etc/systemd/system/ot2-step-runner.service
+systemctl daemon-reload
+mount -o remount,ro /
+rm -rf /data/ot2-step-runner
+```
+
+A stop during a run does a Safe Stop first (lift, tube, blow out, drop tip, home), up to 180 s.
+
+## Reinstall After A Robot Update
+
+A robot software update drops the unit from `/etc`.
+`/data` survives, so put it back with:
+
+```sh
+sh /data/ot2-step-runner/reinstall-after-update.sh
+```
+
+This restarts the runner.
+
+## Update The Runner Code
+
+Copy the new files over `/data/ot2-step-runner/` (tar piped through the arm Pi, no sftp on B07), then:
+
+```sh
+systemctl restart ot2-step-runner
+```
+
+Rerun `install.sh` only when the unit file changed.
+
+## Access
+
+- Arm Pi: `ssh -i ~/.ssh/id_ed25519_armpi brevitest3@100.103.204.105`.
+- B07 from the arm Pi: `ssh -i ~/.ssh/id_rsa_ot2 root@169.254.199.218`.
+- Logs: `journalctl -u ot2-step-runner -f`.
