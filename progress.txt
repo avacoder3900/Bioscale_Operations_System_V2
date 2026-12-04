@@ -28867,3 +28867,7 @@ Not yet seen in a real browser on a non-tailnet laptop.
 
 Tests: 20/20 video tests (+socket source refusal/unavailable, +WebSocket line). npm run check: 16 errors,
 all pre-existing files.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/EqVNcMisuqUiKojgCiHBVstZx6ez
+Source: branch master @ commit 8c58e9a7
+Retrieve this exact code: git checkout 8c58e9a7
+What this deployment is for: the Teach card's Last On lines and the GPIO log say Bottom Solenoid / Top Solenoid (Vercel status success 2026-12-04 09:58 local).
