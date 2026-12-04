@@ -12,7 +12,7 @@
 	let { data, form } = $props();
 
 	const SIDS = [1, 2, 3, 4, 5];
-	const MAX = 4095;
+	const limits = $derived((data.limits ?? SIDS.map(() => [0, 4095])) as [number, number][]);
 
 	const home = $derived(((form as any)?.home ?? data.home) as SharedHome);
 	const cameras = $derived((data.cameras ?? []) as { cameraName: string; capturedAt: string | null; current: boolean; off: number[] }[]);
@@ -31,7 +31,8 @@
 
 	function setValue(i: number, raw: number) {
 		if (!Number.isFinite(raw)) return;
-		values[i] = Math.max(0, Math.min(MAX, Math.round(raw)));
+		const [lo, hi] = limits[i];
+		values[i] = Math.max(lo, Math.min(hi, Math.round(raw)));
 	}
 
 	function when(iso: string | null) {
@@ -83,8 +84,8 @@
 					<label for="home-servo-{sid}" class="text-sm" style="color: var(--color-tron-text)">{JOINT_LABELS[i]} ({sid})</label>
 					<input
 						type="range"
-						min="0"
-						max={MAX}
+						min={limits[i][0]}
+						max={limits[i][1]}
 						step="1"
 						value={values[i]}
 						oninput={(e) => setValue(i, Number(e.currentTarget.value))}
@@ -94,8 +95,8 @@
 						id="home-servo-{sid}"
 						name="servo{sid}"
 						type="number"
-						min="0"
-						max={MAX}
+						min={limits[i][0]}
+						max={limits[i][1]}
 						step="1"
 						value={values[i]}
 						onchange={(e) => setValue(i, Number(e.currentTarget.value))}

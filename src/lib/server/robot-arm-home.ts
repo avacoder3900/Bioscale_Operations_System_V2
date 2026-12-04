@@ -19,7 +19,14 @@ import { HOME_SERVO_IDS, type JointSteps } from '$lib/robot-arm/home-calibration
 type User = { _id: string; username: string };
 
 const HOME_ID = 'home';
-const MAX_STEPS = 4095;
+/** Allowed steps per servo 1–5. Wrist roll (5) is capped 126–2500 on the Pi; Home stays inside it. */
+export const HOME_LIMITS: [number, number][] = [
+	[0, 4095],
+	[0, 4095],
+	[0, 4095],
+	[0, 4095],
+	[126, 2500]
+];
 
 export interface SharedHome {
 	/** Servos 1–5, encoder steps; null when there is no Home at all yet. */
@@ -82,7 +89,8 @@ export function cleanHomePositions(raw: unknown): number[] {
 	if (!Array.isArray(raw) || raw.length !== HOME_SERVO_IDS.length) throw new Error(`Home needs ${HOME_SERVO_IDS.length} values, servos 1–5.`);
 	return raw.map((v, i) => {
 		const n = typeof v === 'string' && v.trim() === '' ? NaN : Number(v);
-		if (!Number.isInteger(n) || n < 0 || n > MAX_STEPS) throw new Error(`Servo ${HOME_SERVO_IDS[i]} must be a whole number of steps, 0–${MAX_STEPS}.`);
+		const [lo, hi] = HOME_LIMITS[i];
+		if (!Number.isInteger(n) || n < lo || n > hi) throw new Error(`Servo ${HOME_SERVO_IDS[i]} must be a whole number of steps, ${lo}–${hi}.`);
 		return n;
 	});
 }

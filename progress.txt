@@ -29097,3 +29097,8 @@ the tab moves the arm; Return Home in the arm card drives to the saved value.
   homeStepsByCamera (Animate reference marker) uses the saved Home.
 - Home tab also lists each camera: Calibrated At Home / Needs New Calibration At Home.
 npm run check: 16 errors (= master baseline). vitest src/lib/robot-arm: 380 passed. Not pushed, not tried on the arm.
+Follow-up (camera review before merge): Camera Check's J1–J5 row now shows the Home Return Home aims at (saved
+Home, else the calibration's), so the (+n) offsets line up; a "Needs New Calibration At Home" chip shows when the
+calibration was taken away from the saved Home; Return To Home is enabled by a saved Home too. Home limits per
+servo: wrist roll 126–2500 (the Pi cap), others 0–4095. Production has one active calibration (camera
+"external", home 2039/878/3013/890/553). npm run check 16 (= baseline), vitest 380 passed.
