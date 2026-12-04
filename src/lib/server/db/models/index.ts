@@ -235,3 +235,8 @@ export { Ot2MoveSync } from './ot2-move-sync.js';
 export { RobotArmUnitRun } from './robot-arm-unit-run.js';
 // Chute barcode scans after a trapdoor fire (2026-11-16).
 export { RobotArmChuteScan } from './robot-arm-chute-scan.js';
+// Experimental Robot Arm Mode — Step Programs, their runs, the OT-2 step runner, robot software versions (STEP-PROGRAM-1, 2026-12-04).
+export { StepProgram } from './step-program.js';
+export { StepProgramRun } from './step-program-run.js';
+export { StepProgramRunner } from './step-program-runner.js';
+export { RobotSoftwareVersion } from './robot-software-version.js';
