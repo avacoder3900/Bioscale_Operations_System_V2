@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { nominalScenario, simulate, startTipIndex, type SimScenario } from '.';
 import { noTipHoverOps, probeOnce, pyRound } from './probe';
 import { guardedZoneAt, wellPoint, zoneAtXY } from './geometry';
-import { buildVectorProgram, VECTOR_SPECS } from '../__vectors__/build';
-import type { Step, StepProgram } from '../types';
+import { buildVectorProgram, REJECTED_PROBE, VECTOR_SPECS, type VectorProgramOptions } from '../__vectors__/build';
+import { startLedger, tubeDepthFor } from '../tube-model';
+import type { PlayArmStep, Step, StepProgram } from '../types';
 
 const CAL = { x: 125.181, y: 173.247, z: 34.491 };
-const prog = (over: Partial<Parameters<typeof buildVectorProgram>[0]> = {}) =>
-	buildVectorProgram({ ...VECTOR_SPECS['wax-1cart-fill'].options, rows: ['V'], ...over });
+/** A compiled program (the newest fixture's calibration), 1 cart, channel A only: one batch of row V (h9 … h12). */
+const prog = (over: Partial<VectorProgramOptions> = {}) =>
+	buildVectorProgram({ ...VECTOR_SPECS['wax-1cart-fill'].options, channels: { c: false, b: false, a: true }, ...over });
 const scen = (over: Partial<SimScenario> = {}): SimScenario => ({
 	decisions: { 1: 'fill', 2: 'fill', 3: 'fill' },
 	baseline: { x: 1.2, y: 0.8 },
@@ -104,17 +106,25 @@ describe('startTipIndex (spec §7.5)', () => {
 });
 
 describe('geometry', () => {
-	it('tube A3 top / bottom from the definition + slot 10 + offset', () => {
+	it('tube A3 top / bottom from the definition + slot 10 (y 271.5) + offset', () => {
 		const x = prog({ tuberackOffset: { x: 0.5, y: -0.25, z: 1 } });
-		expect(wellPoint(x, 'tuberack', 'A3', 'top')).toEqual({ x: 63.5, y: 271.5 + 71 - 0.25, z: 1 + 68.75 + 38.6 });
-		expect(wellPoint(x, 'tuberack', 'A3', 'bottom')?.z).toBeCloseTo(69.75, 10);
-		expect(wellPoint(x, 'tiprack', 'H12', 'top')).toEqual({ x: 132.5 + 113.38, y: 271.5 + 11.74, z: 21.62 + 45.66 });
+		// cosmas_and_damian_drybath_tuberack A3: x 64.5, y 73, z 67.25, depth 38.6
+		expect(wellPoint(x, 'tuberack', 'A3', 'top')).toEqual({ x: 0 + 0.5 + 64.5, y: 271.5 - 0.25 + 73, z: 1 + 67.25 + 38.6 });
+		expect(wellPoint(x, 'tuberack', 'A3', 'bottom')?.z).toBeCloseTo(68.25, 10);
+		// cosmasanddamian_96_tiprack_20ul H12: x 113.38, y 12.74, z 21.62, depth 45.66; the fixture's tip rack offset y 5
+		const h12 = wellPoint(x, 'tiprack', 'H12', 'top')!;
+		expect(h12.x).toBeCloseTo(132.5 + 113.38, 9);
+		expect(h12.y).toBeCloseTo(271.5 + 5 + 12.74, 9);
+		expect(h12.z).toBeCloseTo(21.62 + 45.66, 9);
 	});
-	it('zones: the stage wins; guarded only below liftedZ', () => {
+	it('zones: the stage wins; the stage, calibrator and scan are guarded only below liftedZ', () => {
 		const x = prog();
-		expect(zoneAtXY(x, { x: 300, y: 150 })).toBe('stage');
-		expect(guardedZoneAt(x, { x: 300, y: 150, z: 93 })).toBe('stage');
-		expect(guardedZoneAt(x, { x: 300, y: 150, z: 180 })).toBeNull();
+		expect(zoneAtXY(x, { x: 210, y: 220 })).toBe('stage');
+		expect(guardedZoneAt(x, { x: 210, y: 220, z: 85 })).toBe('stage');
+		expect(guardedZoneAt(x, { x: 210, y: 220, z: 180 })).toBeNull();
+		expect(guardedZoneAt(x, { x: 59, y: 204, z: 26 })).toBe('calibrator');
+		const scan = (findStep(x.tracks.ot2, 'ot2.c1.scan.move') as Extract<Step, { type: 'move' }>).to;
+		expect(guardedZoneAt(x, scan)).toBe('scan');
 		expect(zoneAtXY(x, { x: 63, y: 342 })).toBe('tube');
 		expect(zoneAtXY(x, { x: 5, y: 5 })).toBe('open');
 	});
@@ -122,34 +132,38 @@ describe('geometry', () => {
 
 describe('simulate', () => {
 	it('start-up: home, lift, pick-up at the start tip, the probe, the engine aspirate at the ledger depth', () => {
-		const r = simulate(prog(), scen({ trackerTipIndex: 5 }));
+		const x = prog({ tip: { firstTipIndex: 16, exact: false, refilled: false } });
+		const r = simulate(x, scen({ trackerTipIndex: 21 }));
 		expect(r.error).toBeNull();
 		const types = r.ot2.slice(0, 3).map((c) => [c.commandType, c.params]);
 		expect(types).toEqual([
 			['home', {}],
 			['home', { axes: ['rightZ'] }],
-			['pickUpTip', { pipetteId: 'pipette', labwareId: 'tiprack', wellName: 'F1', wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: 0 } } }]
+			['pickUpTip', { pipetteId: 'pipette', labwareId: 'tiprack', wellName: 'F3', wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: 0 } } }]
 		]);
-		const asp = r.ot2.filter((c) => c.stepId === 'ot2.start.park.b1.aspirate');
+		const asp = r.ot2.filter((c) => c.stepId === 'ot2.start.park.aspirate');
+		// the ledger: the whole tube, the first batch (8.4 µL) + the 11.5 µL remainder
+		const below = tubeDepthFor(x.setup.tubeModel, startLedger(x.setup.sourceVolume).source, 19.9)!;
+		expect(below).toBeGreaterThan(30);
 		expect(asp).toEqual([
 			{
 				commandType: 'aspirate',
-				params: { pipetteId: 'pipette', labwareId: 'tuberack', wellName: 'A3', wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: -36.8805 } }, volume: 17.9, flowRate: 7.56 },
-				stepId: 'ot2.start.park.b1.aspirate'
+				params: { pipetteId: 'pipette', labwareId: 'tuberack', wellName: 'A3', wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: -below } }, volume: 19.9, flowRate: 7.56 },
+				stepId: 'ot2.start.park.aspirate'
 			}
 		]);
 	});
 
 	it('after a blow-out the next aspirate is still the one engine aspirate (the engine prepares the plunger, §14.2)', () => {
 		const r = simulate(prog({ carts: 2 }), scen());
-		const asp = r.ot2.filter((c) => c.stepId === 'ot2.c1.fill.park.b1.aspirate').map((c) => c.commandType);
+		const asp = r.ot2.filter((c) => c.stepId === 'ot2.c1.fill.park.aspirate').map((c) => c.commandType);
 		expect(asp).toEqual(['aspirate']);
 		expect(r.ot2.some((c) => c.commandType === 'prepareToAspirate' || c.commandType === 'aspirateInPlace')).toBe(false);
 	});
 
 	it('park: a moveToWell at the ledger depth for max(holding, remainder)', () => {
 		const r = simulate(prog(), scen());
-		const park = r.ot2.filter((c) => c.stepId === 'ot2.start.park');
+		const park = r.ot2.filter((c) => c.stepId === 'ot2.start.park.park');
 		expect(park.map((c) => c.commandType)).toEqual(['moveToWell']);
 		expect(park[0].params).toMatchObject({ pipetteId: 'pipette', labwareId: 'tuberack', wellName: 'A3', wellLocation: { origin: 'top' }, forceDirect: false });
 	});
@@ -162,13 +176,13 @@ describe('simulate', () => {
 
 	it('the hole moves carry the probed adjust; dispense is in place at 0.325 × flow', () => {
 		const r = simulate(prog(), scen());
-		const arrive = r.ot2.find((c) => c.stepId === 'ot2.c1.fill.b1.V2.arrive');
-		// V2 = row 3 of a cart at (300, 150, 88) turned 90°: (318, 150); adjust (-0.7, -1.5)
-		expect(arrive?.params).toEqual({ pipetteId: 'pipette', coordinates: { x: 318 + -0.7, y: 150 + -1.5, z: 93 }, forceDirect: false });
-		const hop = r.ot2.find((c) => c.stepId === 'ot2.c1.fill.b1.V4.hop');
-		expect(hop?.params).toEqual({ pipetteId: 'pipette', coordinates: { x: 318 + -0.7, y: 144 + -1.5, z: 93 }, forceDirect: true });
-		const d = r.ot2.find((c) => c.stepId === 'ot2.c1.fill.b1.V4.dispense');
-		expect(d?.params).toEqual({ pipetteId: 'pipette', volume: 1.6, flowRate: 7.56 * 0.325 });
+		const arrive = r.ot2.find((c) => c.stepId === 'ot2.c1.fill.b1.h9.arrive');
+		// V2 of the cart at (199.181, 226.647, 84.8) turned 90°: (217.181, 226.647), dz +0.1; adjust (-0.7, -1.5)
+		expect(arrive?.params).toEqual({ pipetteId: 'pipette', coordinates: { x: 217.181 + -0.7, y: 226.647 + -1.5, z: 89.9 }, forceDirect: false });
+		const hop = r.ot2.find((c) => c.stepId === 'ot2.c1.fill.b1.h10.hop');
+		expect(hop?.params).toEqual({ pipetteId: 'pipette', coordinates: { x: 217.181 + -0.7, y: 220.647 + -1.5, z: 89.8 }, forceDirect: true });
+		const d = r.ot2.find((c) => c.stepId === 'ot2.c1.fill.b1.h10.dispense');
+		expect(d?.params).toEqual({ pipetteId: 'pipette', volume: 2.2, flowRate: 2.457 });
 	});
 
 	it('wind-down blow-out only when the tip still holds wax (the .py: if holding and wax)', () => {
@@ -178,7 +192,7 @@ describe('simulate', () => {
 		expect(skipped.error).toBeNull();
 		expect(skipped.ot2.filter((c) => c.stepId === 'ot2.end.blowout').map((c) => c.commandType)).toEqual(['blowout']);
 		expect(skipped.finalVars.holding).toBe(0);
-		// a skipped cart: the arm plays fail, no withdraw
+		// a skipped cart: the arm plays fail (it fires the bottom trapdoor), no withdraw
 		expect(skipped.arm.filter((a) => a.path === '/replay/start').map((a) => a.stepId)).toEqual(['arm.start.grab', 'arm.c1.skip.fail']);
 		expect(skipped.arm.some((a) => a.path === '/gpio/status')).toBe(true);
 	});
@@ -188,24 +202,26 @@ describe('simulate', () => {
 		expect(r.error).toBeNull();
 		const kinds = new Set(r.ot2.map((c) => c.commandType));
 		for (const k of ['aspirate', 'dispenseInPlace', 'dispense', 'blowout', 'touchTip']) expect(kinds.has(k)).toBe(false);
-		const wet = simulate(prog(), scen()).ot2.find((c) => c.stepId === 'ot2.start.park.b1.aspirate')!;
-		const dry = r.ot2.filter((c) => c.stepId === 'ot2.start.park.b1.aspirate');
+		const wet = simulate(prog(), scen()).ot2.find((c) => c.stepId === 'ot2.start.park.aspirate')!;
+		const dry = r.ot2.filter((c) => c.stepId === 'ot2.start.park.aspirate');
 		expect(dry).toEqual([
-			{ commandType: 'moveToWell', params: { pipetteId: 'pipette', labwareId: 'tuberack', wellName: 'A3', wellLocation: wet.params.wellLocation, forceDirect: false }, stepId: 'ot2.start.park.b1.aspirate' }
+			{ commandType: 'moveToWell', params: { pipetteId: 'pipette', labwareId: 'tuberack', wellName: 'A3', wellLocation: wet.params.wellLocation, forceDirect: false }, stepId: 'ot2.start.park.aspirate' }
 		]);
-		expect(r.arm.filter((a) => a.path === '/barcode/scan')).toEqual([{ method: 'POST', path: '/barcode/scan', body: { timeout_ms: 3000 }, stepId: 'ot2.c1.scan' }]);
+		expect(r.arm.filter((a) => a.path === '/barcode/scan')).toEqual([{ method: 'POST', path: '/barcode/scan', body: { timeout_ms: 5000 }, stepId: 'ot2.c1.scan.read' }]);
 		expect(r.finalVars['cart.1.barcode']).toBe('abc');
-		expect(r.finalVars.sourceVolume).toBe(56.4);
+		expect(r.finalVars.sourceVolume).toBeCloseTo(50 + 8.4, 9);
 	});
 
 	it('playArm sends the pre-check, the replay start, the wait and the arrival check', () => {
-		const r = simulate(prog(), scen());
+		const x = prog();
+		const grab = findStep(x.tracks.arm, 'arm.start.grab') as PlayArmStep;
+		const r = simulate(x, scen());
 		expect(r.arm.filter((a) => a.stepId === 'arm.start.grab')).toEqual([
 			{ method: 'GET', path: '/servos', stepId: 'arm.start.grab' },
 			{
 				method: 'POST',
 				path: '/replay/start',
-				body: { source: 'recording:sp-00000000-arm.start.grab', loops: 1, triggered_by: { _id: 'step-runner', username: 'Step Runner' }, enforce_preflight: true, preflight_tolerance_steps: 50 },
+				body: { source: `recording:${grab.recording}`, loops: 1, triggered_by: { _id: 'step-runner', username: 'Step Runner' }, enforce_preflight: true, preflight_tolerance_steps: 50 },
 				stepId: 'arm.start.grab'
 			},
 			{ method: 'GET', path: '/sessions/active', stepId: 'arm.start.grab' },
@@ -217,31 +233,29 @@ describe('simulate', () => {
 		const r = simulate(prog(), scen());
 		const t = (id: string) => r.timeline.find((x) => x.stepId === id)!;
 		expect(t('arm.start.grab').startS).toBeGreaterThanOrEqual(t('ot2.start.calibrated').startS);
-		expect(t('ot2.c1.scan.lift').startS).toBeGreaterThanOrEqual(t('arm.start.onstage').startS);
-		expect(t('arm.c1.fill.withdraw').startS).toBeGreaterThanOrEqual(t('ot2.c1.filled').startS);
+		expect(t('ot2.c1.scan.lift').startS).toBeGreaterThanOrEqual(t('arm.start.on-stage').startS);
+		expect(t('arm.c1.fill.withdraw').startS).toBeGreaterThanOrEqual(t('ot2.c1.fill.filled').startS);
 	});
 
 	it('probe rejected twice: the run fails with the .py message, then Safe Stop', () => {
-		const r = simulate(prog(), scen({ baseline: { x: -0.5, y: 0.3 }, probes: [{ xSteps: 40, ySteps: 20 }, { xSteps: 40, ySteps: 20 }] }));
-		expect(r.error).toMatch(/^Tip calibration REJECTED twice \(adjust \(-4\.6, -1\.8\) exceeds max_tip_adjust 4\.0mm\)/);
-		const stop = r.ot2.filter((c) => c.stepId.startsWith('stop.')).map((c) => [c.stepId, c.commandType]);
+		const r = simulate(prog(), scen({ baseline: { x: -6, y: 1.2 }, probes: [REJECTED_PROBE, REJECTED_PROBE] }));
+		expect(r.error).toMatch(/^Tip calibration REJECTED twice \(adjust \(-10\.6, -0\.9\) exceeds max_tip_adjust 10\.0mm\)/);
+		const stop = r.ot2.filter((c) => c.stepId.startsWith('safe.')).map((c) => [c.stepId, c.commandType]);
 		expect(stop).toEqual([
-			['stop.lift1', 'home'],
-			['stop.tube', 'moveToWell'],
-			['stop.lift2', 'home'],
-			['stop.droptip', 'moveToAddressableAreaForDropTip'],
-			['stop.droptip', 'dropTipInPlace'],
-			['stop.home', 'home']
+			['safe.lift', 'home'],
+			['safe.tube', 'moveToWell'],
+			['safe.lift-drop', 'home'],
+			['safe.drop', 'moveToAddressableAreaForDropTip'],
+			['safe.drop', 'dropTipInPlace'],
+			['safe.home', 'home']
 		]);
 		expect(r.arm).toEqual([]);
-		expect(r.finalVars.tipIndex).toBe(5); // firstTipIndex 3, two tips
+		expect(r.finalVars.tipIndex).toBe(18); // the BIMS exact tip 16, two tips
 	});
 
 	it('a rack run out wraps to A1 (the Tiprack Empty pause, Resume from A1)', () => {
-		const x = prog();
-		x.setup.firstTipIndex = 95;
-		x.setup.tipIndexExact = true;
-		const r = simulate(x, scen({ baseline: { x: -0.5, y: 0.3 }, probes: [{ xSteps: 40, ySteps: 20 }, { xSteps: 15, ySteps: 20 }] }));
+		const x = prog({ tip: { firstTipIndex: 95, exact: true, refilled: false } });
+		const r = simulate(x, scen({ baseline: { x: -6, y: 1.2 }, probes: [REJECTED_PROBE, { xSteps: 1, ySteps: 20 }] }));
 		expect(r.error).toBeNull();
 		expect(r.ot2.filter((c) => c.commandType === 'pickUpTip').map((c) => c.params.wellName)).toEqual(['H12', 'A1']);
 	});
@@ -256,16 +270,18 @@ describe('simulate', () => {
 		first.toZ = 140;
 		const r = simulate(x, scen());
 		expect(r.ot2.filter((c) => c.stepId === 'ot2.start.lift')).toEqual([]);
+		// parked in the tube: the tube's x / y
+		const tube = wellPoint(x, 'tuberack', 'A3', 'top')!;
 		expect(r.ot2.filter((c) => c.stepId === 'ot2.c1.scan.lift').map((c) => c.params)).toEqual([
-			{ pipetteId: 'pipette', coordinates: { x: 63, y: 342.5, z: 140 }, forceDirect: true }
+			{ pipetteId: 'pipette', coordinates: { x: tube.x, y: tube.y, z: 140 }, forceDirect: true }
 		]);
 	});
 
 	it('dropTip: the fixed trash with the recorded params (§14.3), then drop in place', () => {
 		const r = simulate(prog(), scen());
-		expect(r.ot2.filter((c) => c.stepId === 'ot2.end.droptip')).toEqual([
-			{ commandType: 'moveToAddressableAreaForDropTip', params: { pipetteId: 'pipette', addressableAreaName: 'fixedTrash', offset: { x: 0, y: 0, z: 0 }, forceDirect: false, alternateDropLocation: true, ignoreTipConfiguration: true }, stepId: 'ot2.end.droptip' },
-			{ commandType: 'dropTipInPlace', params: { pipetteId: 'pipette' }, stepId: 'ot2.end.droptip' }
+		expect(r.ot2.filter((c) => c.stepId === 'ot2.end.drop')).toEqual([
+			{ commandType: 'moveToAddressableAreaForDropTip', params: { pipetteId: 'pipette', addressableAreaName: 'fixedTrash', offset: { x: 0, y: 0, z: 0 }, forceDirect: false, alternateDropLocation: true, ignoreTipConfiguration: true }, stepId: 'ot2.end.drop' },
+			{ commandType: 'dropTipInPlace', params: { pipetteId: 'pipette' }, stepId: 'ot2.end.drop' }
 		]);
 	});
 
