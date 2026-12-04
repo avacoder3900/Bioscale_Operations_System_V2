@@ -17,7 +17,7 @@ import { initialState, Ot2Walker, type Report, type WalkState } from './walk';
 import { guardedZoneAt, hasWell, OT2_SLOT_ORIGINS, tipWells, wellPoint } from '../simulate/geometry';
 import { nominalScenario, simulate } from '../simulate';
 
-export const CHECKER_VERSION = 'step-checker/0.1.0';
+export const CHECKER_VERSION = 'step-checker/0.2.0';
 
 export { buildHbGraph, concurrent, doneBeforeStart, happensBefore, guardCovered, guardsCompatible, mayOverlap, stepsConcurrent } from './happens-before';
 export type { HbGraph, Guard } from './happens-before';

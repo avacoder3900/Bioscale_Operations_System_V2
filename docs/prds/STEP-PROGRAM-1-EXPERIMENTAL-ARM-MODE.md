@@ -509,6 +509,7 @@ Each rule has an id, and a failure is an error unless marked (warn). The checker
 - `lift-rule`: in `home` lift mode, every planned move to a different zone than the current one is preceded by a full `lift`. Within the stage, only `direct` moves in the same row are allowed low, at ≥ hole z + 5 − 0.001.
 - `safe-height`: every `lift.toZ` ≥ max zone top + 10, and no arm play may be concurrent with it (see collision).
 - `speed`: speeds lie in (0, 400] mm/s.
+- `depth`: over the stage no point below the lowest taught hole rim − 2.5 mm (the `.py`'s deepest dispense, from `meta.inputs.cart`); over the scan zone none below `meta.inputs.scanTipEnd.z`; tube-rack `moveToWell`, `touchTip` and `dispenseToWell` stay above the well floor + minTipClearance, within the max depth below the rim, and within 1 mm of the tube axis below the rim; tip-rack `moveToWell` never below a well's top.
 
 **Tips and liquid**
 - `tip.state`: aspirate, dispense, probe and touch steps need a tip; `pickUpTip` needs none; `dropTip` needs one.

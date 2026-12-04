@@ -58,6 +58,10 @@ export interface WalkFacts {
 }
 
 const HOP_TOL = 0.001;
+/** The .py's dispense_depth maximum: the deepest a tip goes below a cart hole's rim. */
+export const STAGE_MAX_BELOW_RIM_MM = 2.5;
+/** Below a tube's rim the tip stays on the tube's axis within this (x/y offset), mm. */
+export const TUBE_MAX_OFF_AXIS_MM = 1.0;
 /** Within one row the holes are 6 mm apart; without hole names a longer hop is taken as a row change. */
 const HOP_MAX_WITHOUT_NAMES = 8.5;
 const r6 = (n: number) => Math.round(n * 1e6) / 1e6;
@@ -101,6 +105,28 @@ export function initialState(program: StepProgram): WalkState {
 	};
 }
 
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/**
+ * The lowest point allowed over the stage: the lowest taught hole rim (the
+ * cart z + its per-hole dz, as stage_targets rounds them) minus the .py's
+ * deepest dispense. From meta.inputs.cart, which no Teach edit changes; null
+ * when the program does not carry it.
+ */
+export function stageFloorOf(program: StepProgram): number | null {
+	const cart = program.meta?.inputs?.cart as { z?: unknown; holeOffsets?: { dz?: unknown }[] } | undefined;
+	const z = num(cart?.z);
+	if (z === null) return null;
+	const dzs = (Array.isArray(cart?.holeOffsets) ? cart!.holeOffsets : []).map((o) => num(o?.dz) ?? 0);
+	const rims = [z, ...dzs.map((dz) => Math.round((z + dz) * 1000) / 1000)];
+	return Math.min(...rims) - STAGE_MAX_BELOW_RIM_MM;
+}
+
+/** The scan height (meta.inputs.scanTipEnd.z): nothing goes lower over the scan zone. Null when absent. */
+export function scanFloorOf(program: StepProgram): number | null {
+	return num((program.meta?.inputs?.scanTipEnd as { z?: unknown } | undefined)?.z);
+}
+
 /** Largest probe adjust any probe step allows (the bounds of applyAdjust moves). */
 export function maxAdjustOf(program: StepProgram): number {
 	let m = 0;
@@ -123,6 +149,8 @@ export class Ot2Walker {
 	private readonly maxAdj: number;
 	private readonly firstTipWell: string | null;
 	private readonly liquidMax: number;
+	private readonly stageFloor: number | null;
+	private readonly scanFloor: number | null;
 
 	constructor(
 		private readonly program: StepProgram,
@@ -134,6 +162,8 @@ export class Ot2Walker {
 		this.maxAdj = maxAdjustOf(program);
 		this.firstTipWell = tipWells(program)[0] ?? null;
 		this.liquidMax = Math.min(program.setup.maxPerAspiration, program.setup.tipCapacity);
+		this.stageFloor = stageFloorOf(program);
+		this.scanFloor = scanFloorOf(program);
 	}
 
 	walk(steps: Step[], states: WalkState[]): WalkState[] {
@@ -155,6 +185,42 @@ export class Ot2Walker {
 	private checkPoint(stepId: string, p: Point3) {
 		if (!inBounds(this.program, p)) {
 			this.report('bounds', stepId, `Point (${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}) is outside the deck`);
+		}
+		this.checkDepth(stepId, p);
+	}
+
+	/** The depth rule: never lower than the cart allows over the stage, nor below the scan height over the scan zone. */
+	private checkDepth(stepId: string, p: Point3) {
+		if (!(p.z < this.program.liftedZ)) return;
+		const zone = zoneAtXY(this.program, p);
+		if (zone === 'stage' && this.stageFloor !== null && p.z < this.stageFloor - 1e-9) {
+			this.report('depth', stepId, `Z ${p.z.toFixed(2)} is below ${this.stageFloor.toFixed(2)}, more than ${STAGE_MAX_BELOW_RIM_MM} mm under the lowest hole rim`);
+		}
+		if (zone === 'scan' && this.scanFloor !== null && p.z < this.scanFloor - 1e-9) {
+			this.report('depth', stepId, `Z ${p.z.toFixed(2)} is below the scan height ${this.scanFloor.toFixed(2)}`);
+		}
+	}
+
+	/**
+	 * The depth rule in a rack: in the tube rack the point stays above the well
+	 * floor + the tip clearance, within the tube model's max depth below the
+	 * rim, and on the tube's axis below the rim; in the tip rack never below a
+	 * well's top.
+	 */
+	private checkWellDepth(stepId: string, role: 'tiprack' | 'tuberack', well: string, p: Point3, offset: Point3) {
+		const top = wellPoint(this.program, role, well, 'top', { x: 0, y: 0, z: 0 });
+		const bottom = wellPoint(this.program, role, well, 'bottom', { x: 0, y: 0, z: 0 });
+		if (!top || !bottom) return;
+		if (role === 'tiprack') {
+			if (p.z < top.z - 1e-9) this.report('depth', stepId, `Z ${p.z.toFixed(2)} is below the tip rack top ${top.z.toFixed(2)}`);
+			return;
+		}
+		const tm = this.program.setup.tubeModel;
+		const floor = bottom.z + tm.minTipClearance;
+		if (p.z < floor - 1e-9) this.report('depth', stepId, `Z ${p.z.toFixed(2)} is below the tube floor + ${tm.minTipClearance} mm (${floor.toFixed(2)})`);
+		if (top.z - p.z > tm.maxDepthBelowRim + 1e-9) this.report('depth', stepId, `Z ${p.z.toFixed(2)} is more than ${tm.maxDepthBelowRim} mm below the rim`);
+		if (p.z < top.z - 1e-9 && Math.hypot(offset.x, offset.y) > TUBE_MAX_OFF_AXIS_MM + 1e-9) {
+			this.report('depth', stepId, `Below the rim the tip stays within ${TUBE_MAX_OFF_AXIS_MM} mm of the tube axis`);
 		}
 	}
 
@@ -334,7 +400,11 @@ export class Ot2Walker {
 			case 'moveToWell': {
 				this.checkSpeed(id, s.speed);
 				const to = this.well(id, s.labware, s.well, s.origin, s.offset);
-				if (to) this.planned(id, st, to);
+				if (to) {
+					const top = this.well(id, s.labware, s.well, 'top', { x: 0, y: 0, z: 0 });
+					this.checkWellDepth(id, s.labware, s.well, to, top ? { x: to.x - top.x, y: to.y - top.y, z: to.z - top.z } : s.offset);
+					this.planned(id, st, to);
+				}
 				break;
 			}
 			case 'pickUpTip': {
@@ -416,6 +486,7 @@ export class Ot2Walker {
 				this.tubeOnly(id, s.well, 'Drip-back');
 				if (!(s.volume > 0) || !(s.flowRate > 0)) this.report('structure.values', id, 'Volume and flow rate must be above 0');
 				const to = this.well(id, 'tuberack', s.well, 'top', s.offset);
+				if (to) this.checkWellDepth(id, 'tuberack', s.well, to, s.offset);
 				if (s.draw) {
 					if (s.volume > st.holding + 1e-9) this.report('liquid.dispense', id, `Dispenses ${s.volume} µL with ${+st.holding.toFixed(3)} µL held`);
 					if (to) this.planned(id, st, to);
@@ -440,6 +511,7 @@ export class Ot2Walker {
 				this.needTip(id, st, 'Touch tip');
 				this.tubeOnly(id, s.well, 'Touch tip');
 				const to = this.well(id, s.labware, s.well, 'top', { x: 0, y: 0, z: s.vOffset });
+				if (to) this.checkWellDepth(id, s.labware, s.well, to, { x: 0, y: 0, z: s.vOffset });
 				if (to) this.planned(id, st, to);
 				break;
 			}

@@ -302,6 +302,45 @@ describe('tips and liquid', () => {
 		p.setup.sourceVolume = 2100;
 		expectError(p, 'liquid.depth', 'ot2.start.park.aspirate', /past the tube table/);
 	});
+	it('depth: a descent deeper than 2.5 mm under the lowest hole rim (one hole, or every hole)', () => {
+		const p = base();
+		get(p, 'ot2.c1.fill.b1.h4.down', 'move').to.z -= 20;
+		expectError(p, 'depth', 'ot2.c1.fill.b1.h4.down');
+		const ot2Steps = (prog: StepProgram): Step[] => {
+			const out: Step[] = [];
+			const visit = (ss: Step[]) => ss.forEach((x) => (x.type === 'ifDecision' ? (visit(x.fill), visit(x.skip)) : out.push(x)));
+			visit(prog.tracks.ot2);
+			return out;
+		};
+		const q = base();
+		for (const x of ot2Steps(q)) if (x.type === 'move' && x.id.endsWith('.down')) x.to.z -= 0.6;
+		expectError(q, 'depth', 'ot2.c1.fill.b1.h1.down');
+		const r = base();
+		for (const x of ot2Steps(r)) if (x.type === 'move' && x.zone === 'stage') x.to.z -= 30;
+		expectError(r, 'depth', 'ot2.c1.fill.b1.h1.arrive');
+	});
+
+	it('depth: the scan move below the scan height', () => {
+		const p = base();
+		get(p, 'ot2.c1.scan.move', 'move').to.z = 20;
+		expectError(p, 'depth', 'ot2.c1.scan.move');
+	});
+
+	it('depth: tube moves past the floor clearance, past the max depth, or off the axis below the rim', () => {
+		const touch = base();
+		get(touch, 'ot2.c1.fill.b1.settle.touch', 'touchTip').vOffset = -40;
+		expectError(touch, 'depth', 'ot2.c1.fill.b1.settle.touch');
+		const drip = base();
+		get(drip, 'ot2.c1.fill.b1.settle.drip', 'dispenseToWell').offset.z = -40;
+		expectError(drip, 'depth', 'ot2.c1.fill.b1.settle.drip');
+		const deep = base();
+		get(deep, 'ot2.c1.fill.b1.settle.top', 'moveToWell').offset.z = -60;
+		expectError(deep, 'depth', 'ot2.c1.fill.b1.settle.top');
+		const side = base();
+		get(side, 'ot2.c1.fill.b1.settle.top', 'moveToWell').offset.x = 3;
+		expectError(side, 'depth', 'ot2.c1.fill.b1.settle.top', /axis/);
+	});
+
 	it('liquid.source: the dead volume would be eaten into', () => {
 		const p = base();
 		p.setup.sourceVolume = 60; // needs 50 + 75.6: the 5th hole of cart 1 takes it to 49
