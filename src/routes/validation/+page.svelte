@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { page } from '$app/stores';
 	import { TronCard, TronBadge, TronButton } from '$lib/components/ui';
 
 	let { data, form } = $props();
@@ -19,7 +20,8 @@
 	}
 
 	let expanded = $state<string | null>(null);
-	let search = $state('');
+	// Build SPUs lands here with ?spu=<UDI> once a build completes, so that unit is the one in view.
+	let search = $state($page.url.searchParams.get('spu') ?? '');
 
 	// Rows arrive sorted most-recently-tested first, and that stays the default.
 	// Clicking a sortable header switches to it, matching how the SPU Inventory

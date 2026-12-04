@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { goto } from '$app/navigation';
 	import { onMount, tick } from 'svelte';
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import {
@@ -319,6 +320,12 @@
 			await update({ reset: false });
 			busy = false;
 			applyResult(result);
+			if (result.type === 'success' && result.data?.completed) {
+				// Build finished: the SPU now needs validating, so land on SPU Validation with it in view.
+				const udi = (result.data?.udi as string | null | undefined) ?? '';
+				await goto(udi ? `/validation?spu=${encodeURIComponent(udi)}` : '/validation');
+				return;
+			}
 			if (result.type === 'success' && active && result.data?.kind === 'ok') {
 				// a procedure sends you back to its question; otherwise on to the next section still to do
 				let target = result.data?.openSection as number | undefined;

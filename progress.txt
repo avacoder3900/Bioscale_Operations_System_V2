@@ -29042,3 +29042,21 @@ Movement Log: video_view_fallback title "JPEG Fallback" -> "No Video"; filter gr
 BIMS server routes for snapshots are untouched (other pages and AprilTag tools may use them).
 Tests: video-events + h264-stream 20/20. npm run check: 16 errors (baseline), none in touched files.
 Not clicked through in a browser (no headless browser on this workstation).
+
+================================================================================
+2026-12-04 — feat/build-complete-to-validation — finishing the last sub-assembly sends the operator to SPU Validation; Testing section removed from the WI
+================================================================================
+Asked by Alejandro: the "Testing" tab after Sub-Assembly 5 (Magnetometer / Spectrophotometer /
+Heat test) is not part of assembly — those checks happen on the SPU Validation page — so it is
+gone from the WI, and completing Sub-Assembly 5 (the last sub-assembly) should take the user
+straight to SPU Validation.
+
+Document: removed via the connector as poorvi — device_wi_delete_steps (section 6 steps 1–3,
+v580) then device_wi_delete_section ("Testing", v581). The Cricut: Heat Shield procedure that
+Sub-Assembly 2 branches to is now section 6; nothing else renumbered.
+
+Code: completeSection() returns { completed: true, udi, spuId } when the section it confirmed
+was the last one (build → completed, SPU → validating as before). build/+page.svelte's
+sectionEnhance then goto('/validation?spu=<UDI>') (plain /validation for a build without a
+UDI). /validation/+page.svelte seeds its search box from ?spu= so the finished unit is the one
+in view. npm run check: 15 errors (all pre-existing).
