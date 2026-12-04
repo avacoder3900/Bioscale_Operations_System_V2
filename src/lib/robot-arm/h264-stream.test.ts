@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AnnexBSplitter, codecFromSps, describe as describeUnit, findStartCode } from './h264-stream';
+import { AnnexBSplitter, FramePacer, codecFromSps, describe as describeUnit, findStartCode } from './h264-stream';
 
 const SC4 = [0, 0, 0, 1];
 const SC3 = [0, 0, 1];
@@ -67,5 +67,59 @@ describe('describe / codecFromSps', () => {
 		const u = describeUnit(new Uint8Array(keyUnit()));
 		expect(u.key).toBe(true);
 		expect(codecFromSps(u.sps!)).toBe('avc1.42C01F');
+	});
+});
+
+describe('FramePacer', () => {
+	type U = { key: boolean; n: number };
+	const unit = (n: number): U => ({ key: n % 60 === 0, n });
+
+	/** Runs the pacer on a 5 ms tick; `arrive(t)` says which frames land at time t. */
+	function run(pacer: FramePacer<U>, ms: number, arrive: (t: number) => number, from = 0, next = { n: 0 }) {
+		const shown: { t: number; n: number }[] = [];
+		for (let t = from; t < from + ms; t += 5) {
+			for (let k = arrive(t); k > 0; k--) pacer.push(unit(next.n++));
+			for (const u of pacer.take(t)) shown.push({ t, n: u.n });
+		}
+		return shown;
+	}
+
+	it('plays 64 KB lumps (30 frames once a second) out evenly at 30 fps', () => {
+		const p = new FramePacer<U>(30);
+		const shown = run(p, 10_000, (t) => (t % 1000 === 0 ? 30 : 0));
+		expect(shown.length).toBeGreaterThanOrEqual(295);
+		const gaps = shown.slice(1).map((s, i) => s.t - shown[i].t);
+		expect(Math.max(...gaps)).toBeLessThanOrEqual(40);
+		expect(shown.map((s) => s.n)).toEqual([...Array(shown.length).keys()]);
+		expect(p.skips).toBe(0);
+	});
+
+	it('drains the leftover delay once delivery turns smooth', () => {
+		const p = new FramePacer<U>(30);
+		const next = { n: 0 };
+		run(p, 30_000, (t) => (t % 1000 === 0 ? 30 : 0), 0, next);
+		// Delivery turns smooth just after a lump: up to a second is queued.
+		p.push(unit(next.n++));
+		for (let i = 0; i < 25; i++) p.push(unit(next.n++));
+		expect(p.delayMs).toBeGreaterThan(500);
+		run(p, 15_000, (t) => (Math.floor((t + 5) / (1000 / 30)) - Math.floor(t / (1000 / 30))), 30_000, next);
+		expect(p.delayMs).toBeLessThanOrEqual(100);
+		expect(p.skips).toBe(0);
+	});
+
+	it('jumps to the newest keyframe past 3 s of backlog', () => {
+		const p = new FramePacer<U>(30);
+		for (let n = 0; n <= 91; n++) p.push(unit(n));
+		expect(p.skips).toBe(1);
+		expect(p.length).toBe(32); // frames 60..91
+		expect(p.take(0)[0].n).toBe(60);
+	});
+
+	it('a stall is not paid back with a burst', () => {
+		const p = new FramePacer<U>(30);
+		p.take(0);
+		expect(p.take(2000)).toEqual([]);
+		for (let n = 0; n < 10; n++) p.push(unit(n));
+		expect(p.take(2005).length).toBe(1);
 	});
 });
