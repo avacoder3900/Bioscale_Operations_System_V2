@@ -62,8 +62,8 @@ robot's.
 | `move` | `moveToCoordinates {pipetteId, coordinates (+adjust), forceDirect, speed?}` |
 | `moveToWell` | `moveToWell {pipetteId, labwareId, wellName, wellLocation{origin, offset}, speed?, forceDirect:false}` |
 | `pickUpTip` | `pickUpTip {…, wellLocation{origin:top, offset 0}}` |
-| `dropTip` | `moveToAddressableAreaForDropTip {fixedTrash, offset 0, forceDirect:false, alternateDropLocation:true}`, `dropTipInPlace` |
-| `aspirate` | plunger not ready: `moveToWell` top + `prepareToAspirate`; then `moveToWell` top −depth, `aspirateInPlace`. Dry: the `moveToWell` only |
+| `dropTip` | `moveToAddressableAreaForDropTip {fixedTrash, offset 0, forceDirect:false, alternateDropLocation:true, ignoreTipConfiguration:true}`, `dropTipInPlace` |
+| `aspirate` | the engine's `aspirate {pipetteId, labwareId, wellName, wellLocation{origin:top, offset z=−depth}, volume, flowRate}`; the engine prepares the plunger. Dry: `moveToWell` to the same location |
 | `dispense` | `dispenseInPlace` (wax only) |
 | `dispenseToWell` | `dispense` at the well location (wax only) |
 | `blowOut` | `blowout` at the well top (wax only, skipped when the tip is empty) |
@@ -71,7 +71,9 @@ robot's.
 | `park` | `moveToWell` top −`park_depth(sourceVolume, loaded, remainder)` |
 | `probeTip` | the `.py`'s `_probe_once`: lift, planned move to the calibrator, X and Y sweeps, exit moves, lift |
 
-`sourceVolume` follows the `.py`'s `source_volume`: it drops by every cart dispense, wax or dry.
+Every aspirate and park depth comes from the tube ledger, the `.py`'s own bookkeeping: `sourceVolume` drops by
+every cart dispense, wax or dry; `loaded` is the last aspirate's volume, cleared by a filled cart, a blow-out and a
+drop tip. The collision guard covers the stage, the calibrator and the scan position.
 
 ## Tests
 

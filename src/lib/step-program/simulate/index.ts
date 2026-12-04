@@ -16,12 +16,15 @@
  *    a placeholder for the path POST /recordings/restore returned at setup.
  *  - "poll until …" waits are ONE call in the vector: GET /sessions/active after
  *    a replay start, GET /conveyor/status after a conveyor pulse.
- *  - aspirate (draw) sends moveToWell top + prepareToAspirate first only when
- *    the plunger is not ready: at the run start, after a blow-out, a drop tip or
- *    a full home. A pick-up leaves it ready (the engine's prep after pick-up).
- *  - draw:false: aspirate is the moveToWell to the aspirate depth only;
+ *  - aspirate (draw) is the engine's own `aspirate` at the tube well location
+ *    (top, z -below_rim), exactly what the protocol sends; the engine prepares
+ *    the plunger itself (spec §14.2). Depths come from the tube ledger (§14.1).
+ *  - park is a moveToWell to its ledger depth.
+ *  - draw:false: aspirate is a moveToWell to the same location;
  *    dispense / dispenseToWell / blowOut send nothing.
- *  - blowOut sends nothing when the tip holds nothing (the .py's `if holding`).
+ *  - blowOut sends nothing when the tip holds nothing (the .py's `if holding`, §14.5).
+ *  - dropTip: moveToAddressableAreaForDropTip with the params the recordings
+ *    show (§14.3), then dropTipInPlace. touchTip: radius 1, speed 60 (§14.4).
  *  - a Safe Travel lift (toZ) sends moveToCoordinates (current x/y, toZ,
  *    forceDirect) — nothing when the tip is already at or above toZ, and the
  *    full Z home when the position is unknown.
@@ -92,7 +95,6 @@ export const SIM_SPEED = {
 	homeS: 6,
 	pickUpTipS: 3,
 	dropTipS: 3,
-	prepareS: 0.5,
 	blowOutS: 1,
 	touchTipS: 2,
 	scanS: 1,
@@ -130,7 +132,6 @@ interface Ot2State {
 	lifted: 'top' | 'safe' | false;
 	tip: boolean;
 	tipIndex: number;
-	ready: boolean;
 	holding: number;
 	sourceVolume: number;
 	ledger: TubeLedger;
@@ -175,7 +176,6 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 		lifted: false,
 		tip: false,
 		tipIndex: startTipIndex(program, scenario.trackerTipIndex),
-		ready: false,
 		holding: 0,
 		sourceVolume: program.setup.sourceVolume,
 		ledger: startLedger(program.setup.sourceVolume),
@@ -253,13 +253,13 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 			addressableAreaName: 'fixedTrash',
 			offset: zero(),
 			forceDirect: false,
-			alternateDropLocation: true
+			alternateDropLocation: true,
+			ignoreTipConfiguration: true
 		});
 		cmd(stepId, 'dropTipInPlace', { pipetteId: PIPETTE_ID });
 		const t = plannedTime(OT2_TRASH_POINT) + SIM_SPEED.dropTipS;
 		setPos({ ...OT2_TRASH_POINT });
 		st.tip = false;
-		st.ready = false;
 		st.holding = 0;
 		st.ledger = { source: st.ledger.source, holding: 0 };
 		syncLiquidVars();
@@ -287,7 +287,6 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 		const t = plannedTime(to) + SIM_SPEED.pickUpTipS;
 		setPos(to);
 		st.tip = true;
-		st.ready = true;
 		vars.tipIndex = st.tipIndex;
 		return t;
 	}
@@ -359,7 +358,6 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 				cmd(id, 'home', {});
 				st.pos = { x: OT2_HOME_XY.x, y: OT2_HOME_XY.y, z: TOP };
 				st.lifted = 'top';
-				st.ready = false;
 				return SIM_SPEED.homeS;
 			}
 			case 'lift': {
@@ -412,15 +410,18 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 					if (st.holding + step.volume > Math.min(program.setup.maxPerAspiration, program.setup.tipCapacity) + 1e-9) {
 						throw new SimFailure('Tip Would Overfill', true);
 					}
-					if (!st.ready) {
-						t += doMoveToWell(id, 'tuberack', step.well, 'top', zero());
-						cmd(id, 'prepareToAspirate', { pipetteId: PIPETTE_ID });
-						t += SIM_SPEED.prepareS;
-						st.ready = true;
-					}
-					t += doMoveToWell(id, 'tuberack', step.well, 'top', { x: 0, y: 0, z: -below });
-					cmd(id, 'aspirateInPlace', { pipetteId: PIPETTE_ID, volume: step.volume, flowRate: step.flowRate });
-					t += SIM_SPEED.commandOverheadS + step.volume / step.flowRate;
+					// The engine's own aspirate at the well location (spec §14.2): it moves there and prepares the plunger itself.
+					cmd(id, 'aspirate', {
+						pipetteId: PIPETTE_ID,
+						labwareId: LABWARE_ID.tuberack,
+						wellName: step.well,
+						wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: -below } },
+						volume: step.volume,
+						flowRate: step.flowRate
+					});
+					const to = wellOr('tuberack', step.well, 'top', { x: 0, y: 0, z: -below });
+					t += plannedTime(to) + step.volume / step.flowRate;
+					setPos(to);
 					st.holding += step.volume;
 					st.sourceVolume -= step.volume;
 				} else {
@@ -478,7 +479,6 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 					setPos(to);
 					st.sourceVolume += st.holding;
 					st.holding = 0;
-					st.ready = false;
 				}
 				st.ledger = ledgerAfter(step, st.ledger);
 				syncLiquidVars();

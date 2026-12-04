@@ -42,7 +42,7 @@ export interface CompileInputs {
 	tiprack: { loadName: string; definition: unknown; offset: Point3 };
 	tuberack: { loadName: string; definition: unknown; offset: Point3 };
 	tip: { firstTipIndex: number; exact: boolean; refilled: boolean };
-	/** Arm animations from ArmWaxFillSettings (grab / withdraw / fail). fail null = no fail route: a skipped cart stops the run. */
+	/** Arm animations from ArmWaxFillSettings (grab / withdraw / fail). fail null is refused: "Fail Animation Required" (spec §14.7). */
 	arm: { grab: ArmAnimationInput; withdraw: ArmAnimationInput; fail: ArmAnimationInput | null; rateHz?: number };
 	/** Provenance shown on the Teach page: field → "arm_wax_fill_calibrations.cartLocation.x" etc. */
 	sources: Record<string, string>;

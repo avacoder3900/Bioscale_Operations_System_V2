@@ -5,6 +5,8 @@ same OT-2 command sequence and the same arm call sequence as `expected`.
 
 Comparison rules (the golden test's, spec §6.7):
   - commands from setup (no stepId) are left out on both sides;
+  - the Safe Stop's commands (program.safeStop step ids) are compared with the
+    OT-2 track's, so a failing vector proves the Safe Stop sequence too;
   - the placeholder ids 'pipette' / 'tiprack' / 'tuberack' stand for the ids
     loadPipette / loadLabware returned;
   - coordinates and well offsets within 0.01 mm, every other number within 1e-6;
@@ -141,6 +143,11 @@ def run_vector(self, path):
         for t in ('ot2', 'arm'):
             for s in prog.walk(program['tracks'][t]):
                 track_of[s['id']] = t
+        # The Safe Stop runs on the OT-2 (the runner sends it on its own 'runner' track).
+        safe_ids = set()
+        for s in prog.walk(program.get('safeStop') or []):
+            track_of[s['id']] = 'ot2'
+            safe_ids.add(s['id'])
         ids = {h.executor.ids.get('pipette'): 'pipette', h.executor.ids.get('tiprack'): 'tiprack',
                h.executor.ids.get('tuberack'): 'tuberack'}
         got = [{'commandType': ct, 'params': placeholders(params, ids), 'stepId': sid}
@@ -164,9 +171,14 @@ def run_vector(self, path):
                                                                                b[1], d))
             self.assertEqual(len(g), len(w), '%s: %s-track arm call count' % (os.path.basename(path), t))
 
+        want_safe = [c['stepId'] for c in want if c['stepId'] in safe_ids]
         if expected.get('error'):
             self.assertEqual(state, 'failed')
+            # A failing run ends with the Safe Stop; the comparison above checked every one of its commands.
+            self.assertTrue(want_safe, '%s: expected a Safe Stop' % os.path.basename(path))
+            self.assertEqual(want_safe, [c['stepId'] for c in got if c['stepId'] in safe_ids])
         else:
+            self.assertEqual(want_safe, [], '%s: Safe Stop in a run that should complete' % os.path.basename(path))
             self.assertEqual(state, 'completed', h.states())
     finally:
         h.cleanup()

@@ -54,12 +54,12 @@ function expectError(p: StepProgram, rule: string, stepId?: string | null, messa
 
 describe('checkProgram: passing programs', () => {
 	const cases: [string, Partial<VectorProgramOptions>][] = [
-		['3 carts wax chainGrab', {}],
-		['2 carts wax no chainGrab, all rows', { carts: 2, chainGrab: false, rows: ['X', 'W', 'V'] }],
+		['3 carts wax chainGrab, all rows', {}],
+		['2 carts wax no chainGrab, row V', { carts: 2, chainGrab: false, channels: { c: false, b: false, a: true } }],
 		['2 carts dry arm-chute', { carts: 2, fluid: 'dry', scanSource: 'arm-chute' }],
 		['4 carts safe height', { carts: 4, liftMode: 'safeHeight' }],
 		['1 cart no final home', { carts: 1, finalHome: false }],
-		['24 carts', { carts: 24 }]
+		['24 carts, row V', { carts: 24, channels: { c: false, b: false, a: true } }]
 	];
 	for (const [name, over] of cases) {
 		it(name, () => {
@@ -73,8 +73,8 @@ describe('checkProgram: passing programs', () => {
 	it('summary: worst-case tips (probe retry), wax needed, seconds and step counts', () => {
 		const r = checkProgram(base(), CTX);
 		expect(r.summary.tipsWorstCase).toBe(2);
-		// 3 carts × 4 holes × 1.6 µL + 50 µL dead volume
-		expect(r.summary.waxNeededUl).toBeCloseTo(69.2, 6);
+		// 3 carts × 12 holes (3 × 2.2 + 1.8 per row) + 50 µL dead volume
+		expect(r.summary.waxNeededUl).toBeCloseTo(3 * 25.2 + 50, 6);
 		expect(r.summary.plannedSeconds.ot2).toBeGreaterThan(60);
 		expect(r.summary.plannedSeconds.arm).toBeGreaterThan(30);
 		expect(r.summary.steps.ot2).toBeGreaterThan(50);
@@ -91,13 +91,13 @@ describe('structure', () => {
 	});
 	it('structure.ids', () => {
 		const p = base();
-		get(p, 'ot2.c2.scan').id = 'ot2.c1.scan';
-		expectError(p, 'structure.ids', 'ot2.c1.scan');
+		get(p, 'ot2.c2.scan.read').id = 'ot2.c1.scan.read';
+		expectError(p, 'structure.ids', 'ot2.c1.scan.read');
 	});
 	it('structure.track-types: an arm play on the OT-2 track, a pick-up on the arm track', () => {
 		const p = base();
 		insertAfter(p, 'ot2.start.home', { ...get(p, 'arm.start.grab'), id: 'ot2.bad.play' });
-		insertAfter(p, 'arm.start.wait', { id: 'arm.bad.tip', label: 'Pick Up Tip', type: 'pickUpTip', well: 'next' });
+		insertAfter(p, 'arm.start.wait-calibrated', { id: 'arm.bad.tip', label: 'Pick Up Tip', type: 'pickUpTip', well: 'next' });
 		const r = expectError(p, 'structure.track-types', 'ot2.bad.play');
 		expect(r.errors.some((e) => e.rule === 'structure.track-types' && e.stepId === 'arm.bad.tip')).toBe(true);
 	});
@@ -114,8 +114,8 @@ describe('structure', () => {
 		p.zones = p.zones.filter((z) => z.name !== 'stage');
 		expectError(p, 'structure.zones');
 		const q = base();
-		get(q, 'ot2.c1.fill.b1.V2.arrive', 'move').zone = 'tube';
-		expectError(q, 'structure.zone', 'ot2.c1.fill.b1.V2.arrive');
+		get(q, 'ot2.c1.fill.b1.h1.arrive', 'move').zone = 'tube';
+		expectError(q, 'structure.zone', 'ot2.c1.fill.b1.h1.arrive');
 	});
 });
 
@@ -130,24 +130,24 @@ describe('signals', () => {
 	});
 	it('signals.matched: nothing sends it', () => {
 		const p = base();
-		insertAfter(p, 'arm.start.wait', { id: 'arm.nope', label: 'Wait', type: 'waitFor', name: 'nope' });
+		insertAfter(p, 'arm.start.wait-calibrated', { id: 'arm.nope', label: 'Wait', type: 'waitFor', name: 'nope' });
 		expectError(p, 'signals.matched', 'arm.nope', /Nothing sends/);
 	});
 	it('signals.matched: only sent on the same track', () => {
 		const p = base();
-		insertAfter(p, 'arm.start.wait', { id: 'arm.self.sig', label: 'Signal', type: 'signal', name: 'self' }, { id: 'arm.self.wait', label: 'Wait', type: 'waitFor', name: 'self' });
+		insertAfter(p, 'arm.start.wait-calibrated', { id: 'arm.self.sig', label: 'Signal', type: 'signal', name: 'self' }, { id: 'arm.self.wait', label: 'Wait', type: 'waitFor', name: 'self' });
 		expectError(p, 'signals.matched', 'arm.self.wait', /same track/);
 	});
 	it('signals.matched: sent only in the fill branch, waited on every path', () => {
 		const p = base();
 		// the arm waits for filled:2 outside its branch: a skipped cart 2 never sends it
-		insertBefore(p, 'arm.c2.decision', { id: 'arm.c2.badwait', label: 'Wait', type: 'waitFor', name: 'filled:2' });
+		insertBefore(p, 'arm.c2.decide', { id: 'arm.c2.badwait', label: 'Wait', type: 'waitFor', name: 'filled:2' });
 		expectError(p, 'signals.matched', 'arm.c2.badwait', /every path/);
 	});
 	it('signals.deadlock: the tracks wait on each other', () => {
 		const p = base();
 		insertBefore(p, 'ot2.start.probe', { id: 'ot2.wait.arm', label: 'Wait', type: 'waitFor', name: 'armReady' });
-		insertAfter(p, 'arm.start.wait', { id: 'arm.ready', label: 'Signal', type: 'signal', name: 'armReady' });
+		insertAfter(p, 'arm.start.wait-calibrated', { id: 'arm.ready', label: 'Signal', type: 'signal', name: 'armReady' });
 		expectError(p, 'signals.deadlock', undefined, /Deadlock/);
 	});
 });
@@ -155,18 +155,18 @@ describe('signals', () => {
 describe('variables', () => {
 	it('vars.defined: the arm branches on a decision it never waited for', () => {
 		const p = base();
-		remove(p, 'arm.c2.wait');
-		expectError(p, 'vars.defined', 'arm.c2.decision', /cart\.2\.decision/);
+		remove(p, 'arm.c2.wait-decided');
+		expectError(p, 'vars.defined', 'arm.c2.decide', /cart\.2\.decision/);
 	});
 	it('vars.defined: an adjusted move before the probe', () => {
 		const p = base();
-		const arrive = get(p, 'ot2.c1.fill.b1.V2.arrive', 'move');
+		const arrive = get(p, 'ot2.c1.fill.b1.h1.arrive', 'move');
 		insertBefore(p, 'ot2.start.probe', { ...arrive, id: 'ot2.early.move', to: { ...arrive.to, z: 150 } });
 		expectError(p, 'vars.defined', 'ot2.early.move', /adjust/);
 	});
 	it('vars.defined: checkCart before its scan', () => {
 		const p = base();
-		remove(p, 'ot2.c2.scan');
+		remove(p, 'ot2.c2.scan.read');
 		expectError(p, 'vars.defined', 'ot2.c2.check', /barcode/);
 	});
 	it('vars.names: a cart outside 1..carts', () => {
@@ -184,36 +184,36 @@ describe('motion', () => {
 	});
 	it('bounds: an adjusted hole near the edge counts the max adjust', () => {
 		const p = base();
-		p.bounds.max.x = 318 + 2; // V holes at x 318; adjust may add 4
-		expectError(p, 'bounds', 'ot2.c1.fill.b1.V2.arrive');
+		p.bounds.max.x = 199.181 + 2; // X2 at x 199.181; the adjust may add 10
+		expectError(p, 'bounds', 'ot2.c1.fill.b1.h1.arrive');
 	});
 	it('lift-rule: a planned move from the tube to the stage without a lift', () => {
 		const p = base();
-		remove(p, 'ot2.c1.fill.b1.V2.lift');
-		expectError(p, 'lift-rule', 'ot2.c1.fill.b1.V2.arrive', /Lift before moving from tube to stage/);
+		remove(p, 'ot2.c1.fill.b1.h1.lift');
+		expectError(p, 'lift-rule', 'ot2.c1.fill.b1.h1.arrive', /Lift before moving from tube to stage/);
 	});
 	it('lift-rule: a planned move low over the stage', () => {
 		const p = base();
-		get(p, 'ot2.c1.fill.b1.V4.hop', 'move').direct = false;
-		expectError(p, 'lift-rule', 'ot2.c1.fill.b1.V4.hop', /low over the stage/);
+		get(p, 'ot2.c1.fill.b1.h2.hop', 'move').direct = false;
+		expectError(p, 'lift-rule', 'ot2.c1.fill.b1.h2.hop', /low over the stage/);
 	});
 	it('lift-rule: a hop across rows', () => {
-		const p = base({ carts: 1, rows: ['W', 'V'], chainGrab: false });
-		// make the arrival into row V a hop
-		remove(p, 'ot2.c1.fill.b2.V2.lift');
-		remove(p, 'ot2.c1.fill.b2.V2.delay.arriveSettle');
-		get(p, 'ot2.c1.fill.b2.V2.arrive', 'move').direct = true;
+		const p = base({ carts: 1, channels: { c: false, b: true, a: true }, chainGrab: false });
+		// rows W (h5 … h8) and V (h9 … h12), one batch each: make the arrival into row V a hop
+		remove(p, 'ot2.c1.fill.b2.h9.lift');
+		remove(p, 'ot2.c1.fill.b2.h9.delay-arriveSettle');
+		get(p, 'ot2.c1.fill.b2.h9.arrive', 'move').direct = true;
 		remove(p, 'ot2.c1.fill.b1.lift');
 		remove(p, 'ot2.c1.fill.b1.blowout');
 		remove(p, 'ot2.c1.fill.b2.aspirate');
-		remove(p, 'ot2.c1.fill.b2.delay.afterAspirate');
-		for (const s of ['settle.move', 'delay.settle', 'settle.touch', 'settle.drip']) remove(p, `ot2.c1.fill.b2.${s}`);
-		expectError(p, 'lift-rule', 'ot2.c1.fill.b2.V2.arrive', /row W to row V/);
+		remove(p, 'ot2.c1.fill.b2.delay-afterAspirate');
+		for (const s of ['settle.top', 'settle.delay-settle', 'settle.touch', 'settle.drip']) remove(p, `ot2.c1.fill.b2.${s}`);
+		expectError(p, 'lift-rule', 'ot2.c1.fill.b2.h9.arrive', /row W to row V/);
 	});
 	it('lift-rule: a hop that dips below the hole height + 5', () => {
 		const p = base();
-		get(p, 'ot2.c1.fill.b1.V4.hop', 'move').to.z -= 2;
-		expectError(p, 'lift-rule', 'ot2.c1.fill.b1.V4.hop', /below the hole height/);
+		get(p, 'ot2.c1.fill.b1.h2.hop', 'move').to.z -= 2;
+		expectError(p, 'lift-rule', 'ot2.c1.fill.b1.h2.hop', /below the hole height/);
 	});
 	it('lift-rule: a direct move between zones low', () => {
 		const p = base();
@@ -225,16 +225,16 @@ describe('motion', () => {
 		const p = base();
 		remove(p, 'ot2.start.home');
 		remove(p, 'ot2.start.lift');
-		expectError(p, 'lift-rule', 'ot2.start.tip', /first move/);
+		expectError(p, 'lift-rule', 'ot2.start.pick', /first move/);
 	});
 	it('safe-height: below the zone tops + 10', () => {
 		const p = base({ liftMode: 'safeHeight' });
 		get(p, 'ot2.c1.scan.lift', 'lift').toZ = 120;
-		expectError(p, 'safe-height', 'ot2.c1.scan.lift', /below 135/);
+		expectError(p, 'safe-height', 'ot2.c1.scan.lift', /below 139\.75/); // the scan zone's top (the scan tip end, 129.75) + 10
 	});
 	it('safe-height: a safe lift while the arm may move', () => {
 		const p = base();
-		get(p, 'ot2.c1.fill.b1.lift', 'lift').toZ = 140; // the withdraw follows filled:1 right after this lift
+		get(p, 'ot2.c1.fill.b3.lift', 'lift').toZ = 140; // the withdraw follows filled:1 right after this lift
 		expectError(p, 'safe-height', undefined, /arm may move/);
 	});
 	it('speed', () => {
@@ -250,16 +250,16 @@ describe('motion', () => {
 describe('tips and liquid', () => {
 	it('tip.state: no tip for the probe and the aspirate', () => {
 		const p = base();
-		remove(p, 'ot2.start.tip');
+		remove(p, 'ot2.start.pick');
 		const r = expectError(p, 'tip.state', 'ot2.start.probe');
-		expect(r.errors.some((e) => e.rule === 'tip.state' && e.stepId === 'ot2.start.park.b1.aspirate')).toBe(true);
+		expect(r.errors.some((e) => e.rule === 'tip.state' && e.stepId === 'ot2.start.park.aspirate')).toBe(true);
 	});
 	it('tip.state: a pick-up with a tip on; a drop with none', () => {
 		const p = base();
-		insertAfter(p, 'ot2.start.tip', { id: 'ot2.tip2', label: 'Pick Up Tip', type: 'pickUpTip', well: 'next' });
+		insertAfter(p, 'ot2.start.pick', { id: 'ot2.tip2', label: 'Pick Up Tip', type: 'pickUpTip', well: 'next' });
 		expectError(p, 'tip.state', 'ot2.tip2');
 		const q = base();
-		insertAfter(q, 'ot2.end.droptip', { id: 'ot2.drop2', label: 'Drop Tip', type: 'dropTip' });
+		insertAfter(q, 'ot2.end.drop', { id: 'ot2.drop2', label: 'Drop Tip', type: 'dropTip' });
 		expectError(q, 'tip.state', 'ot2.drop2');
 	});
 	it('tip.count: a warning when the rack may run out, an error when even a full rack is short', () => {
@@ -275,75 +275,81 @@ describe('tips and liquid', () => {
 	});
 	it('liquid.capacity', () => {
 		const p = base();
-		get(p, 'ot2.start.park.b1.aspirate', 'aspirate').volume = 21.5;
-		expectError(p, 'liquid.capacity', 'ot2.start.park.b1.aspirate');
+		get(p, 'ot2.start.park.aspirate', 'aspirate').volume = 21.5;
+		expectError(p, 'liquid.capacity', 'ot2.start.park.aspirate');
 	});
 	it('liquid.dispense: more than held (no remainder left after the drip-back)', () => {
 		const p = base();
-		get(p, 'ot2.start.park.b1.aspirate', 'aspirate').volume = 6.4; // the batch only, no remainder
-		expectError(p, 'liquid.dispense', 'ot2.c1.fill.b1.V8.dispense');
+		get(p, 'ot2.start.park.aspirate', 'aspirate').volume = 8.4; // the batch only, no remainder
+		expectError(p, 'liquid.dispense', 'ot2.c1.fill.b1.h4.dispense');
 	});
 	it('liquid.where: aspirate from another well; dispense over the tip rack', () => {
 		const p = base();
-		get(p, 'ot2.start.park.b1.aspirate', 'aspirate').well = 'A1';
-		expectError(p, 'liquid.where', 'ot2.start.park.b1.aspirate');
+		get(p, 'ot2.start.park.aspirate', 'aspirate').well = 'A1';
+		expectError(p, 'liquid.where', 'ot2.start.park.aspirate');
 		const q = base();
-		insertAfter(q, 'ot2.start.park.b1.settle.drip', { id: 'ot2.lift.x', label: 'Lift', type: 'lift' }, { id: 'ot2.to.rack', label: 'Rack', type: 'moveToWell', labware: 'tiprack', well: 'A1', origin: 'top', offset: { x: 0, y: 0, z: 10 } }, { id: 'ot2.bad.disp', label: 'Dispense', type: 'dispense', volume: 1, flowRate: 2, draw: true });
+		insertAfter(q, 'ot2.start.park.settle.drip', { id: 'ot2.lift.x', label: 'Lift', type: 'lift' }, { id: 'ot2.to.rack', label: 'Rack', type: 'moveToWell', labware: 'tiprack', well: 'A1', origin: 'top', offset: { x: 0, y: 0, z: 10 } }, { id: 'ot2.bad.disp', label: 'Dispense', type: 'dispense', volume: 1, flowRate: 2, draw: true });
 		expectError(q, 'liquid.where', 'ot2.bad.disp');
 	});
 	it('liquid.depth: the tube model says too deep (Wax Tube Too Low)', () => {
 		const p = base();
 		p.setup.tubeModel.maxDepthBelowRim = 30;
-		expectError(p, 'liquid.depth', 'ot2.start.park.b1.aspirate', /Wax Tube Too Low/);
+		expectError(p, 'liquid.depth', 'ot2.start.park.aspirate', /Wax Tube Too Low/);
 		expect(rules(checkProgram(p, CTX))).toContain('liquid.depth');
 	});
 	it('liquid.depth: past the tube table', () => {
 		const p = base();
 		p.setup.sourceVolume = 2100;
-		expectError(p, 'liquid.depth', 'ot2.start.park.b1.aspirate', /past the tube table/);
+		expectError(p, 'liquid.depth', 'ot2.start.park.aspirate', /past the tube table/);
 	});
 	it('liquid.source: the dead volume would be eaten into', () => {
 		const p = base();
-		p.setup.sourceVolume = 60; // needs 50 + 19.2
-		expectError(p, 'liquid.source', 'ot2.c3.fill.b1.V2.dispense');
+		p.setup.sourceVolume = 60; // needs 50 + 75.6: the 5th hole of cart 1 takes it to 49
+		expectError(p, 'liquid.source', 'ot2.c1.fill.b2.h5.dispense');
 	});
 });
 
 describe('collision', () => {
 	it('collision.arm-vs-stage: the withdraw without waiting for filled', () => {
 		const p = base();
-		remove(p, 'arm.c1.fill.wait');
-		expectError(p, 'collision.arm-vs-stage', 'arm.c1.fill.withdrawgrab', /low at the stage/);
+		remove(p, 'arm.c1.fill.wait-filled');
+		expectError(p, 'collision.arm-vs-stage', 'arm.c1.fill.withdraw-grab', /low at the (scan|stage)/);
 	});
 	it('collision.arm-vs-stage: the first grab before the probe is done', () => {
 		const p = base();
-		get(p, 'arm.start.wait', 'waitFor').name = 'early';
-		insertAfter(p, 'ot2.start.tip', { id: 'ot2.early', label: 'Signal', type: 'signal', name: 'early' });
+		get(p, 'arm.start.wait-calibrated', 'waitFor').name = 'early';
+		insertAfter(p, 'ot2.start.pick', { id: 'ot2.early', label: 'Signal', type: 'signal', name: 'early' });
 		expectError(p, 'collision.arm-vs-stage', 'arm.start.grab', /calibrator/);
 	});
 	it('collision.arm-vs-stage: the OT-2 waits low in a hole while the arm plays the signal it waits for', () => {
 		const p = base();
-		// filled:1 sent with the tip still down in V2, then the OT-2 waits there for the withdraw
-		remove(p, 'ot2.c1.filled');
+		// filled:1 sent with the tip still down in X2, then the OT-2 waits there for the withdraw
+		remove(p, 'ot2.c1.fill.filled');
 		insertAfter(
 			p,
-			'ot2.c1.fill.b1.V2.dispense',
-			{ id: 'ot2.c1.filled', label: 'Signal', type: 'signal', name: 'filled:1' },
+			'ot2.c1.fill.b1.h1.dispense',
+			{ id: 'ot2.c1.fill.filled', label: 'Signal', type: 'signal', name: 'filled:1' },
 			{ id: 'ot2.c1.wait.withdrawn', label: 'Wait', type: 'waitFor', name: 'withdrawn:1' }
 		);
-		insertAfter(p, 'arm.c1.fill.withdrawgrab', { id: 'arm.c1.withdrawn', label: 'Signal', type: 'signal', name: 'withdrawn:1' });
-		expectError(p, 'collision.arm-vs-stage', 'arm.c1.fill.withdrawgrab', /ot2\.c1\.wait\.withdrawn/);
+		insertAfter(p, 'arm.c1.fill.withdraw-grab', { id: 'arm.c1.withdrawn', label: 'Signal', type: 'signal', name: 'withdrawn:1' });
+		expectError(p, 'collision.arm-vs-stage', 'arm.c1.fill.withdraw-grab', /ot2\.c1\.wait\.withdrawn/);
 	});
 	it('collision.arm-vs-stage: the OT-2 track ends low over the stage', () => {
 		const p = base({ carts: 1 });
-		const arrive = get(p, 'ot2.c1.fill.b1.V2.arrive', 'move');
+		const arrive = get(p, 'ot2.c1.fill.b1.h1.arrive', 'move');
 		const end = p.tracks.ot2.findIndex((s) => s.id === 'ot2.end.done');
 		p.tracks.ot2.splice(end, 0, { id: 'ot2.end.lift3', label: 'Lift', type: 'lift' }, { ...arrive, id: 'ot2.end.low', applyAdjust: false });
 		expectError(p, 'collision.arm-vs-stage', null, /end low at the stage/);
 	});
+	it('collision.arm-vs-stage: the scan zone is protected like the stage (§14.10)', () => {
+		const p = base();
+		// a fire while the OT-2 is low at the scan position reading cart 1
+		insertAfter(p, 'arm.start.on-stage', { id: 'arm.fire', label: 'Fire', type: 'fire', pin: 17, ms: 200 });
+		expectError(p, 'collision.arm-vs-stage', 'arm.fire', /low at the scan \(ot2\.c1\.scan\.move\)/);
+	});
 	it('a fire step counts as arm motion', () => {
 		const p = base();
-		insertAfter(p, 'arm.start.onstage', { id: 'arm.fire', label: 'Fire', type: 'fire', pin: 17, ms: 200 });
+		insertAfter(p, 'arm.start.on-stage', { id: 'arm.fire', label: 'Fire', type: 'fire', pin: 17, ms: 200 });
 		expectError(p, 'collision.arm-vs-stage', 'arm.fire');
 	});
 });
@@ -351,23 +357,23 @@ describe('collision', () => {
 describe('safe-stop and runner', () => {
 	it('safe-stop: must drop the tip', () => {
 		const p = base();
-		remove(p, 'stop.droptip');
+		remove(p, 'safe.drop');
 		expectError(p, 'safe-stop', null, /drop the tip/);
 	});
 	it('safe-stop: must start with a lift (it may start low over the stage)', () => {
 		const p = base();
-		remove(p, 'stop.lift1');
+		remove(p, 'safe.lift');
 		expectError(p, 'safe-stop', undefined, /start with a lift/);
 	});
 	it('safe-stop: no liquid handling inside', () => {
 		const p = base();
-		p.safeStop.splice(2, 0, { id: 'stop.asp', label: 'Aspirate', type: 'aspirate', volume: 1, flowRate: 1, well: 'A3', depth: 'tubeModel', draw: true });
-		expectError(p, 'safe-stop', 'stop.asp');
+		p.safeStop.splice(2, 0, { id: 'safe.asp', label: 'Aspirate', type: 'aspirate', volume: 1, flowRate: 1, well: 'A3', depth: 'tubeModel', draw: true });
+		expectError(p, 'safe-stop', 'safe.asp');
 	});
 	it('safe-stop: without the blow-out a wax tip is dropped full', () => {
 		const p = base();
-		remove(p, 'stop.blowout');
-		expectError(p, 'safe-stop', 'stop.droptip', /still holds wax/);
+		remove(p, 'safe.blowout');
+		expectError(p, 'safe-stop', 'safe.drop', /still holds wax/);
 	});
 	it('runner', () => {
 		const p = base();
@@ -393,14 +399,14 @@ describe('happens-before', () => {
 		expect(happensBefore(g, n('ot2.c1.scan.move'), n('arm.start.grab'))).toBe(false);
 	});
 	it('across branches: the withdraw of cart 1 (fill) is before cart 2 scan in every scenario that runs both', () => {
-		expect(happensBefore(g, n('arm.c1.fill.withdrawgrab'), n('ot2.c2.scan.move'))).toBe(true);
+		expect(happensBefore(g, n('arm.c1.fill.withdraw-grab'), n('ot2.c2.scan.move'))).toBe(true);
 		expect(happensBefore(g, n('arm.c1.skip.fail'), n('ot2.c2.scan.move'))).toBe(true);
 	});
-	it('concurrency: the withdraw runs alongside the blow-out and the park', () => {
-		expect(stepsConcurrent(g, 'arm.c1.fill.withdrawgrab', 'ot2.c1.fill.b1.blowout')).toBe(true);
-		expect(stepsConcurrent(g, 'arm.c1.fill.withdrawgrab', 'ot2.c1.fill.b1.V8.dispense')).toBe(false);
+	it('concurrency: the withdraw runs alongside the last blow-out and the park', () => {
+		expect(stepsConcurrent(g, 'arm.c1.fill.withdraw-grab', 'ot2.c1.fill.b3.blowout')).toBe(true);
+		expect(stepsConcurrent(g, 'arm.c1.fill.withdraw-grab', 'ot2.c1.fill.b3.h12.dispense')).toBe(false);
 		// never in the same scenario
-		expect(concurrent(g, n('arm.c1.skip.fail'), n('ot2.c1.fill.b1.blowout'))).toBe(false);
+		expect(concurrent(g, n('arm.c1.skip.fail'), n('ot2.c1.fill.b3.blowout'))).toBe(false);
 	});
 	it('guardCovered', () => {
 		expect(guardCovered({}, [{ 1: 'fill' }, { 1: 'skip' }])).toBe(true);

@@ -59,12 +59,16 @@ def zone_of(zones, point):
     return out
 
 
+# The zones no arm play may share with a low OT-2 (spec §7.6 / §11 collision; scan since §14.10).
+GUARDED_ZONES = ('stage', 'calibrator', 'scan')
+
+
 def in_arm_zone(zones, lifted_z, point):
-    """True when the point is in the stage or the calibrator zone below liftedZ:
-    the place no arm play may share with the OT-2 (spec §7.6 / §11 collision)."""
+    """True when the point is in the stage, the calibrator or the scan zone
+    below liftedZ: the place no arm play may share with the OT-2."""
     if point is None:
         return False
     if float(point['z']) >= float(lifted_z):
         return False
     names = zone_of(zones, point)
-    return 'stage' in names or 'calibrator' in names
+    return any(n in names for n in GUARDED_ZONES)

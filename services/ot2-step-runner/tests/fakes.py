@@ -101,7 +101,7 @@ class FakeRobot(object):
     def _position(self, ct, params):
         if ct == 'moveToCoordinates':
             return dict(params['coordinates'])
-        if ct in ('moveToWell', 'pickUpTip', 'touchTip', 'dispense', 'blowout'):
+        if ct in ('moveToWell', 'pickUpTip', 'touchTip', 'aspirate', 'dispense', 'blowout'):
             lw = self.labware.get(params.get('labwareId'))
             if lw is None:
                 return None

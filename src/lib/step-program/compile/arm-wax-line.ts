@@ -7,13 +7,22 @@
  * OT-2 track (one run, N carts, one tip):
  *   Start-Up   home · lift · pick up · probe · signal calibrated · park_for(1)
  *   Cart i     wait onStage:i · lift · scan move · scan · check · signal decided:i ·
- *              ifDecision i { fill: fill_cart … signal filled:i … park_for(i+1, clear_of=i)
+ *              ifDecision i { fill: lift (§14.6) · fill_cart … signal filled:i … park_for(i+1, clear_of=i)
  *                             skip: lift · tube top · signal clear:i · park }
  *   Wind-Down  finish(): lift · tube top · (blow out if the last cart was skipped) · lift · drop tip · home · signal done
  * Arm track:
  *   wait calibrated · play grab · signal onStage:1 ·
  *   per cart: wait decided:i · ifDecision i { fill: wait filled:i · withdraw (+ grab chained)
  *                                             skip: wait clear:i · fail · grab } · signal onStage:i+1
+ *   (no chainGrab: the fill branch's grab of the next cart waits for clear:i, §14.8)
+ *
+ * Decisions at integration (spec §14) this file carries:
+ *   §14.6  a full lift between the scan position and the fill branch's first settle
+ *          (the .py moves there without one; the lift rule wins);
+ *   §14.7  no fail animation → refused, "Fail Animation Required";
+ *   §14.9  dry = the .py with wax off: no settle ritual, no after-aspirate delay, no blow-outs;
+ *   §14.13 each animation plays at its own rateHz (a chained withdraw + grab at the
+ *          default rate, as the protocol mode's playChain does).
  */
 import type {
 	CompileOptions,
@@ -25,6 +34,7 @@ import type {
 	ZoneBox
 } from '../types';
 import { STEP_PROGRAM_SCHEMA } from '../types';
+import { DEFAULT_RATE_HZ } from '$lib/robot-arm/animation';
 import { composePlay, stampJsonl, type ComposedPlay } from './arm';
 import {
 	ARM_LINK_LOST_MS,
@@ -101,6 +111,9 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	const safeTravelZ = options.liftMode === 'safeHeight' ? finite(options.safeTravelZ, 'Safe Travel Z') : null;
 	const wax = options.fluid === 'wax';
 	const delays = resolveDelays(options.delays);
+	// §14.7: the protocol mode refuses to start a loop without a fail route, so does the compiler.
+	const fail = inputs.arm?.fail;
+	if (!fail) throw new Error('Fail Animation Required');
 
 	const cart = {
 		x: finite(inputs.cart.x, 'Cart X'),
@@ -308,7 +321,12 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 		const out: Step[] = [];
 		batches.forEach((batch, bi) => {
 			const bp = `ot2.c${i}.fill.b${bi + 1}`;
-			if (bi === 0) out.push(...settle(bp, group));
+			if (bi === 0) {
+				// §14.6: the .py goes from the scan position to the tube settle point without a lift; the lift rule wins.
+				// Dry has no settle ritual: the first hole's arrival lifts anyway.
+				const ritual = settle(bp, group);
+				if (ritual.length) out.push(lift(`${bp}.settle.lift`, group, true), ...ritual);
+			}
 			else out.push(...aspirateBatch(bp, batch.volume + remainder, group));
 			out.push(...dispenseBatch(bp, batch, i, group));
 			const last = bi + 1 === batches.length;
@@ -389,7 +407,9 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	const arm: Step[] = [];
 	const plays: { step: PlayArmStep; play: ComposedPlay }[] = [];
 	const play = (sid: string, label: string, group: string, parts: CompileInputs['arm']['grab'][], from: number[] | null): { step: PlayArmStep; end: number[] } => {
-		const p = composePlay(parts, from, inputs.arm.rateHz, label);
+		// §14.13: a single animation at its own rate (then arm.rateHz, then the default); a chain at the default, like playChain.
+		const rate = parts.length === 1 ? (parts[0].rateHz ?? inputs.arm.rateHz) : DEFAULT_RATE_HZ;
+		const p = composePlay(parts, from, rate, label);
 		const step: PlayArmStep = {
 			id: id(sid),
 			type: 'playArm',
@@ -408,7 +428,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 		plays.push({ step, play: p });
 		return { step, end: p.endPose };
 	};
-	const { grab, withdraw, fail } = inputs.arm;
+	const { grab, withdraw } = inputs.arm;
 	arm.push(waitFor('arm.start.wait-calibrated', 'calibrated', S, 'Wait For Calibrated'));
 	const g1 = play('arm.start.grab', 'Play Grab', S, [grab], null);
 	arm.push(g1.step);
@@ -438,15 +458,9 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 			}
 		}
 		const skipSteps: Step[] = [waitFor(`arm.c${i}.skip.wait-clear`, `clear:${i}`, G, `Wait For Clear ${i}`)];
-		let skipEnd = here;
-		if (fail) {
-			const f = play(`arm.c${i}.skip.fail`, 'Play Fail', G, [fail], here);
-			skipSteps.push(f.step);
-			skipEnd = f.end;
-		} else {
-			// No fail route: the skipped cart stays on the stage until the operator takes it off.
-			skipSteps.push({ id: id(`arm.c${i}.skip.pause`), type: 'pausePoint', label: 'Remove Skipped Cart', group: G, message: `Cart ${i} Skipped: No Fail Animation` });
-		}
+		const f = play(`arm.c${i}.skip.fail`, 'Play Fail', G, [fail], here);
+		skipSteps.push(f.step);
+		let skipEnd = f.end;
 		if (more) {
 			const g = play(`arm.c${i}.skip.grab`, 'Play Grab', G, [grab], skipEnd);
 			skipSteps.push(g.step);
@@ -533,8 +547,9 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 				arm: {
 					grab: animRef(grab),
 					withdraw: animRef(withdraw),
-					fail: fail ? animRef(fail) : null,
-					rateHz: inputs.arm.rateHz ?? null
+					fail: animRef(fail),
+					rateHz: inputs.arm.rateHz ?? null,
+					rates: { grab: grab.rateHz ?? null, withdraw: withdraw.rateHz ?? null, fail: fail.rateHz ?? null }
 				},
 				options,
 				delays,

@@ -40,7 +40,7 @@ def states(h):
 EXPECTED_1CART_WAX = (
     ['home', 'home', 'pickUpTip']
     + ['home'] + ['moveToCoordinates'] * 32 + ['home']          # probe: 12 X + 15 Y steps (scenario)
-    + ['home', 'moveToWell', 'moveToWell', 'aspirateInPlace',  # park_for(1): lift, tube top, aspirate
+    + ['home', 'moveToWell', 'aspirate',                       # park_for(1): lift, tube top, the engine aspirate
        'moveToWell', 'touchTip', 'dispense', 'moveToWell']       # settle ritual, park
     + ['home', 'moveToCoordinates']                              # lift, scan position
     + ['moveToWell', 'touchTip', 'dispense']                     # first batch: settle ritual
@@ -80,13 +80,15 @@ class TestWholeRuns(unittest.TestCase):
                                 'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0}}})
         # Aspirate at the tube model's depth (the .py's source_volume before the aspirate)
         m = p['setup']['tubeModel']
-        asp_move = [c for c in cmds if c[2] == 'ot2.start.park1.aspirate'][0][1]
+        asp = [c for c in cmds if c[2] == 'ot2.start.park1.aspirate']
         below = tube_model.tube_depth_for(m, p['setup']['sourceVolume'], 6.4 + 11.5)
-        self.assertAlmostEqual(asp_move['wellLocation']['offset']['z'], -below)
-        asp = [c for c in cmds if c[0] == 'aspirateInPlace'][0][1]
-        self.assertEqual(asp, {'pipetteId': 'pip-real-1', 'volume': 17.9, 'flowRate': 7.56})
-        # No prepareToAspirate right after a pick-up (the plunger is ready)
+        # One engine aspirate at the well location (spec §14.2): the engine prepares the plunger.
+        self.assertEqual([c[0] for c in asp], ['aspirate'])
+        self.assertEqual(asp[0][1], {'pipetteId': 'pip-real-1', 'labwareId': 'lw-10-real', 'wellName': 'A3',
+                                     'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': -below}},
+                                     'volume': 17.9, 'flowRate': 7.56})
         self.assertNotIn('prepareToAspirate', h.command_types())
+        self.assertNotIn('aspirateInPlace', h.command_types())
         # Park: tube_depth_for(source, max(loaded, remainder))
         park = [c for c in cmds if c[2] == 'ot2.start.park1.park'][0][1]
         self.assertAlmostEqual(park['wellLocation']['offset']['z'],
@@ -106,7 +108,12 @@ class TestWholeRuns(unittest.TestCase):
         drip = [c for c in cmds if c[0] == 'dispense'][0][1]
         self.assertEqual((drip['volume'], drip['flowRate'], drip['wellName']), (0.25, 3.78, 'A3'))
         drop = [c for c in cmds if c[0] == 'moveToAddressableAreaForDropTip'][0][1]
-        self.assertEqual(drop['addressableAreaName'], 'fixedTrash')
+        # The params the recordings show (spec §14.3)
+        self.assertEqual(drop, {'pipetteId': 'pip-real-1', 'addressableAreaName': 'fixedTrash',
+                                'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0}, 'forceDirect': False,
+                                'alternateDropLocation': True, 'ignoreTipConfiguration': True})
+        self.assertEqual(touch['radius'], 1.0)
+        self.assertEqual(touch['speed'], 60.0)
         # Final park after the last cart: nothing loaded -> the remainder's depth
         last_park = [c for c in cmds if c[2] == 'ot2.c1.next.park'][0][1]
         self.assertAlmostEqual(last_park['wellLocation']['offset']['z'],
@@ -148,16 +155,13 @@ class TestWholeRuns(unittest.TestCase):
                                     {'cart': 3, 'outcome': 'filled'}])
         types = h.command_types()
         self.assertEqual(types.count('dispenseInPlace'), 8)
-        self.assertEqual(types.count('aspirateInPlace'), 2)   # start-up + after cart 1 (cart 2 skipped keeps it)
-        # After each blow-out the next aspirate prepares the plunger at the tube top first
-        self.assertEqual(types.count('prepareToAspirate'), 1)
+        self.assertEqual(types.count('aspirate'), 2)   # start-up + after cart 1 (cart 2 skipped keeps it)
+        # After a blow-out the next aspirate is still the one engine aspirate (it prepares the plunger itself)
+        self.assertNotIn('prepareToAspirate', types)
         cmds = h.commands()
-        i = [c[0] for c in cmds].index('prepareToAspirate')
-        self.assertEqual(cmds[i - 1][0], 'moveToWell')
-        self.assertEqual(cmds[i - 1][1]['wellLocation']['offset']['z'], 0.0)
-        self.assertEqual(cmds[i + 1][0], 'moveToWell')
-        self.assertLess(cmds[i + 1][1]['wellLocation']['offset']['z'], 0)
-        self.assertEqual(cmds[i + 2][0], 'aspirateInPlace')
+        i = [c[0] for c in cmds].index('blowout')
+        after = [c for c in cmds[i:] if c[0] == 'aspirate'][0]
+        self.assertLess(after[1]['wellLocation']['offset']['z'], 0)
         # Skip path: cart 2 still holds the batch, so its park keeps the loaded depth
         m = p['setup']['tubeModel']
         sv_after_1 = p['setup']['sourceVolume'] - 6.4
@@ -172,7 +176,7 @@ class TestWholeRuns(unittest.TestCase):
         self.h = h = Harness(p, barcodes=['C1', 'C2'])
         self.assertEqual(h.run(), 'completed', h.states())
         types = h.command_types()
-        for ct in ('aspirateInPlace', 'dispenseInPlace', 'dispense', 'blowout', 'touchTip', 'prepareToAspirate'):
+        for ct in ('aspirate', 'aspirateInPlace', 'dispenseInPlace', 'dispense', 'blowout', 'touchTip', 'prepareToAspirate'):
             self.assertNotIn(ct, types)
         # Same moves: the aspirate point is still visited, the holes still dispensed "dry"
         self.assertEqual(types.count('moveToCoordinates'), 32 + 2 + 2 * 8)
@@ -232,7 +236,7 @@ class TestWholeRuns(unittest.TestCase):
         before_fail = [pth for m, pth, b, s in h.arm.log if s == 'arm.c1.fail']
         self.assertEqual(before_fail[:2], ['/servos', '/gpio/status'])
         # Cart 1 skipped and kept its batch, so cart 2 filled from it: one aspirate in the run.
-        self.assertEqual(h.command_types().count('aspirateInPlace'), 1)
+        self.assertEqual(h.command_types().count('aspirate'), 1)
 
     def test_lookahead_2(self):
         p = programs.build(carts=1, lookahead=2)

@@ -4,18 +4,15 @@
  *
  *  - inputsFromFixture: the CompileInputs / CompileOptions the protocol mode
  *    sent for a recorded run (its run-time parameters + the labware it loaded).
- *  - expandOt2: a SMALL OT-2-only expansion of a program into robot commands,
- *    following the runner mapping (spec §7.2) and the .py's own bookkeeping
- *    (source_volume, holding, tube_depth_for). Builder A's simulate() is the
- *    real reference; the orchestrator switches the golden test to it at
- *    integration. This copy exists only so the compiler can be proved against
- *    the robot's recording before simulate() lands.
- *  - normalizeRecording / compareCommands: the recording side and the match.
+ *    Also used by the shared vectors (../../__vectors__/build.ts).
+ *  - FAKE_ARM: stand-in arm animations (the golden comparison is OT-2 only).
+ *  - normalizeRecording / collapseProbeSweeps / compareCommands / recordedProbe:
+ *    the recording side and the match.
+ * The expansion itself is simulate() (../../simulate), the runner's reference;
+ * this builder's own OT-2-only expander was removed at integration.
  */
 import type { ArmAnimationInput, CompileInputs } from '../index';
-import type { CompileOptions, IfDecisionStep, Point3, Step, StepProgram } from '../../types';
-import { tipWells } from '../labware';
-import { TOUCH_TIP_RADIUS, TOUCH_TIP_SPEED_MM_S } from '../constants';
+import type { CompileOptions } from '../../types';
 
 export interface GoldenFixture {
 	runId: string;
@@ -34,7 +31,7 @@ export interface GoldenFixture {
 export interface Cmd {
 	commandType: string;
 	params: Record<string, any>;
-	/** The program step (expansion) or the recorded seq (recording). */
+	/** The program step id (simulation) or the recorded seq (recording). */
 	from: string;
 }
 
@@ -117,178 +114,13 @@ export function inputsFromFixture(f: GoldenFixture): { inputs: CompileInputs; op
 	return { inputs, options, trackerTipIndex: Number(f.waxRun?.pipetteTipState?.before?.nextTipIndex ?? 0) };
 }
 
-// ── The .py's tube model (source_height, tube_depth_for, park's fallback) ──
-
-function sourceHeight(table: [number, number][], bottomZ: number, v: number): number {
-	const keys = table.map((t) => t[0]);
-	// bisect.bisect_left(keys, v), then the .py interpolates between [i] and [i+1] (extrapolating below the first key).
-	let i = 0;
-	while (i < keys.length && keys[i] < v) i++;
-	const ratio = (v - keys[i]) / (keys[i + 1] - keys[i]);
-	return bottomZ + table[i][1] + (table[i + 1][1] - table[i][1]) * ratio;
-}
-
-function tubeDepthFor(p: StepProgram, sourceVolume: number, aspirateVolume: number): number | null {
-	const t = p.setup.tubeModel;
-	const end = t.rimZ - sourceHeight(t.table, t.bottomZ, sourceVolume - aspirateVolume);
-	if (end + t.coverMm > t.maxDepthBelowRim) return null;
-	const floor = t.bottomZ + t.minTipClearance;
-	let below = end + t.coverMm;
-	if (t.rimZ - below < floor) below = t.rimZ - floor;
-	return below;
-}
-
-// ── Expansion (OT-2 track only) ─────────────────────────────────────────────
-
-export interface ExpandScenario {
-	decisions: Record<number, 'fill' | 'skip'>;
-	baseline: { x: number; y: number };
-	probes: { xSteps: number | null; ySteps: number | null }[];
-	trackerTipIndex: number;
-}
-
-const pyRound1 = (v: number) => Math.round(v * 10) / 10;
-
-export function expandOt2(p: StepProgram, sc: ExpandScenario): { commands: Cmd[]; adjust: { x: number; y: number } } {
-	const out: Cmd[] = [];
-	const tips = tipWells(p.setup.labware.find((l) => l.role === 'tiprack')!.definition);
-	let tipIndex = p.setup.tiprackRefilled ? 0 : p.setup.tipIndexExact ? p.setup.firstTipIndex : Math.max(sc.trackerTipIndex, p.setup.firstTipIndex);
-	let adjust = { x: 0, y: 0 };
-	let sv = p.setup.sourceVolume; // the .py's source_volume: minus what went into carts
-	let holding = 0; // the .py's holding: the aspirated volume, minus dispenses into carts, 0 after a blow-out
-	let probeNo = 0;
-	const R = (step: Step) => step.id;
-	const push = (commandType: string, params: Record<string, any>, step: Step) => out.push({ commandType, params, from: R(step) });
-	const tubeLoc = (z: number) => ({ origin: 'top', offset: { x: 0, y: 0, z } });
-	const mtc = (to: Point3, direct: boolean, step: Step, speed?: number) =>
-		push('moveToCoordinates', { coordinates: { ...to }, forceDirect: direct, ...(speed !== undefined ? { speed } : {}) }, step);
-
-	const probe = (step: Extract<Step, { type: 'probeTip' }>) => {
-		if (!step.enabled) {
-			adjust = { x: 0, y: 0 };
-			return;
-		}
-		const sc1 = sc.probes[probeNo++];
-		if (!sc1) throw new Error('scenario has no probe outcome');
-		const { x: cx, y: cy, z } = step.calibrator;
-		push('home', { axes: ['rightZ'] }, step);
-		mtc({ x: cx, y: cy, z }, false, step);
-		const sweep = (x0: number, y0: number, axis: 'x' | 'y', steps: number | null) => {
-			mtc({ x: x0, y: y0, z }, true, step, 20);
-			let shift = 0.1;
-			let reached = false;
-			let n = 0;
-			while (!reached) {
-				mtc(axis === 'x' ? { x: x0 - shift, y: y0, z } : { x: x0, y: y0 - shift, z }, true, step, 5);
-				shift += 0.1;
-				if (shift > 5) break;
-				n += 1;
-				reached = steps !== null && n >= steps;
-			}
-			return { ok: reached, shift };
-		};
-		const xr = sweep(cx - 0.6, cy - 6.5, 'x', sc1.xSteps);
-		const xOffset = pyRound1(sc.baseline.x - xr.shift);
-		let yOffset = 0;
-		let yOk = false;
-		if (xr.ok) {
-			const yr = sweep(cx + 8.829, cy - 7.5, 'y', sc1.ySteps);
-			yOk = yr.ok;
-			yOffset = pyRound1(sc.baseline.y - yr.shift);
-		}
-		mtc({ x: cx + 2.0, y: cy + 1.0, z }, true, step, 20);
-		mtc({ x: cx + 2.0, y: cy + 1.0, z: z + 20 }, true, step, 20);
-		push('home', { axes: ['rightZ'] }, step);
-		if (!xr.ok || !yOk || Math.abs(xOffset) > step.maxAdjust || Math.abs(yOffset) > step.maxAdjust) {
-			throw new Error('this helper expands an accepted probe only (simulate() covers the retries)');
-		}
-		adjust = { x: xOffset, y: yOffset };
-	};
-
-	const run = (steps: Step[]) => {
-		for (const s of steps) {
-			switch (s.type) {
-				case 'home':
-					push('home', {}, s);
-					break;
-				case 'lift':
-					if (s.toZ !== undefined) throw new Error('this helper expands full lifts only');
-					push('home', { axes: ['rightZ'] }, s);
-					break;
-				case 'pickUpTip':
-					push('pickUpTip', { wellName: s.well === 'next' ? tips[tipIndex] : s.well, wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: 0 } } }, s);
-					if (s.well === 'next') tipIndex += 1;
-					break;
-				case 'probeTip':
-					probe(s);
-					break;
-				case 'move':
-					mtc(s.applyAdjust ? { x: s.to.x + adjust.x, y: s.to.y + adjust.y, z: s.to.z } : s.to, s.direct, s, s.speed);
-					break;
-				case 'moveToWell':
-					push('moveToWell', { wellName: s.well, wellLocation: { origin: s.origin, offset: { ...s.offset } } }, s);
-					break;
-				case 'aspirate': {
-					const below = s.depth === 'tubeModel' ? tubeDepthFor(p, sv, s.volume) : s.depth.belowTop;
-					if (below === null) throw new Error('Wax Tube Too Low');
-					push('moveToWell', { wellName: s.well, wellLocation: tubeLoc(-below) }, s);
-					if (s.draw) push('aspirateInPlace', { volume: s.volume, flowRate: s.flowRate }, s);
-					holding = s.volume; // aspirate_batch() returns aspirate_volume, drawn or not
-					break;
-				}
-				case 'dispense':
-					if (s.draw) push('dispenseInPlace', { volume: s.volume, flowRate: s.flowRate }, s);
-					sv -= s.volume;
-					holding -= s.volume;
-					break;
-				case 'dispenseToWell':
-					if (s.draw) push('dispense', { wellName: s.well, wellLocation: { origin: s.origin, offset: { ...s.offset } }, volume: s.volume, flowRate: s.flowRate }, s);
-					break;
-				case 'blowOut':
-					if (s.draw) push('blowout', { wellName: s.well, wellLocation: tubeLoc(0), flowRate: s.flowRate }, s);
-					holding = 0;
-					break;
-				case 'touchTip':
-					push('touchTip', { wellName: s.well, wellLocation: tubeLoc(s.vOffset), radius: TOUCH_TIP_RADIUS, speed: TOUCH_TIP_SPEED_MM_S }, s);
-					break;
-				case 'park': {
-					let below = tubeDepthFor(p, sv, Math.max(holding, s.remainder));
-					if (below === null) below = p.setup.tubeModel.rimZ - (p.setup.tubeModel.bottomZ + p.setup.tubeModel.minTipClearance);
-					push('moveToWell', { wellName: s.well, wellLocation: tubeLoc(-below) }, s);
-					break;
-				}
-				case 'dropTip':
-					push('moveToAddressableAreaForDropTip', { addressableAreaName: 'fixedTrash', offset: { x: 0, y: 0, z: 0 }, alternateDropLocation: true, ignoreTipConfiguration: true }, s);
-					push('dropTipInPlace', {}, s);
-					break;
-				case 'delay':
-					// Runner-local; compared against the run's waitForDuration commands.
-					push('waitForDuration', { seconds: s.seconds }, s);
-					break;
-				case 'ifDecision': {
-					const d = sc.decisions[(s as IfDecisionStep).cart];
-					if (!d) throw new Error(`scenario has no decision for cart ${s.cart}`);
-					run(d === 'fill' ? s.fill : s.skip);
-					break;
-				}
-				default:
-					// signal, waitFor, scanBarcode, checkCart, cartOutcome, note, pausePoint: no robot command.
-					break;
-			}
-		}
-	};
-	run(p.tracks.ot2);
-	return { commands: out, adjust };
-}
-
 // ── The recording side ──────────────────────────────────────────────────────
 
 /** The handshake and setup commands (allowed differences, spec §6.7). */
 export const IGNORED_RECORDED = new Set(['comment', 'waitForResume', 'loadLabware', 'loadPipette', 'reloadLabware']);
 
 /**
- * The robot's commands as the runner would send them: `aspirate` at a well
- * location becomes moveToWell + aspirateInPlace (§7.2). A repeated pause (a
+ * The robot's commands, handshake and setup left out. A repeated pause (a
  * Movement Log quirk: the first entry after a resume logged as a copy of the
  * pause) becomes a 'lost' marker standing for at most one command.
  */
@@ -302,13 +134,7 @@ export function normalizeRecording(f: GoldenFixture): Cmd[] {
 			continue;
 		}
 		if (IGNORED_RECORDED.has(c.commandType)) continue;
-		const p = c.params ?? {};
-		if (c.commandType === 'aspirate') {
-			out.push({ commandType: 'moveToWell', params: { wellName: p.wellName, wellLocation: p.wellLocation, labwareId: p.labwareId }, from });
-			out.push({ commandType: 'aspirateInPlace', params: { volume: p.volume, flowRate: p.flowRate }, from });
-			continue;
-		}
-		out.push({ commandType: c.commandType, params: p, from });
+		out.push({ commandType: c.commandType, params: c.params ?? {}, from });
 	}
 	return out;
 }
@@ -362,7 +188,8 @@ export function mismatch(e: Cmd, r: Cmd): string | null {
 			return a.count === b.count && pointNear(a.end, b.end) ? null : bad('count / end');
 		case 'moveToWell':
 			return a.wellName === b.wellName && locNear(a.wellLocation, b.wellLocation) ? null : bad('location');
-		case 'aspirateInPlace':
+		case 'aspirate':
+			return a.wellName === b.wellName && locNear(a.wellLocation, b.wellLocation) && near(a.volume, b.volume, UL) && near(a.flowRate, b.flowRate, UL) ? null : bad('location / volume / flowRate');
 		case 'dispenseInPlace':
 			return near(a.volume, b.volume, UL) && near(a.flowRate, b.flowRate, UL) ? null : bad('volume / flowRate');
 		case 'dispense':

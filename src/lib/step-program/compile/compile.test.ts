@@ -10,6 +10,7 @@ import { FAKE_ARM } from './test-support/golden';
 import { LIFTED_Z_MM } from './constants';
 import type { CompileOptions, IfDecisionStep, LiftStep, PlayArmStep, Step, StepProgram } from '../types';
 import { OT2_ONLY, ARM_ONLY, STEP_PROGRAM_SCHEMA } from '../types';
+import { checkProgram } from '../check';
 
 const COLS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'];
 const ROWS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
@@ -53,7 +54,13 @@ function options(over: Partial<CompileOptions> = {}): CompileOptions {
 }
 
 const CTX = { compiledAt: '2026-12-04T12:00:00.000Z', compiledBy: 'tester', name: 'Test Program' };
-const compile = (i: Partial<CompileInputs> = {}, o: Partial<CompileOptions> = {}, ctx = CTX) => compileArmWaxLine(inputs(i), options(o), ctx);
+/** Every program a test compiles must pass the safety check with zero errors. */
+function expectChecked(p: StepProgram): StepProgram {
+	const r = checkProgram(p, { checkedAt: CTX.compiledAt });
+	expect(r.errors, `${p.meta.carts} carts ${p.meta.fluid} ${JSON.stringify(p.meta.inputs.options)}`).toEqual([]);
+	return p;
+}
+const compile = (i: Partial<CompileInputs> = {}, o: Partial<CompileOptions> = {}, ctx = CTX) => expectChecked(compileArmWaxLine(inputs(i), options(o), ctx));
 
 /** Every step, branches included, in program order (fill branch before skip). */
 function flat(steps: Step[]): Step[] {
@@ -100,6 +107,37 @@ describe('plan (the .py planning)', () => {
 		const rows = planBatches(fillHoles(inputs().cart, { c: true, b: true, a: true }, { g1: 1.8, g2: 2.2, g3: 2.2, g4: 2.2 }), 11.5);
 		expect(rows.map((x) => x.holes.length)).toEqual([4, 4, 4]); // 8.4 µL ≤ 8.5: one trip per row
 		expect(() => planBatches(holes, 18)).toThrow(/Needs More Than 2 µL/);
+	});
+});
+
+describe('every compiled program passes the safety check with zero errors', () => {
+	const channelSets: CompileInputs['channels'][] = [
+		{ c: false, b: false, a: true },
+		{ c: true, b: false, a: false },
+		{ c: true, b: true, a: false },
+		{ c: false, b: false, a: false } // all three
+	];
+	for (const carts of [1, 2, 3, 24]) {
+		for (const fluid of ['wax', 'dry'] as const) {
+			for (const chainGrab of [true, false]) {
+				it(`${carts} carts, ${fluid}, chainGrab ${chainGrab ? 'on' : 'off'}`, () => {
+					compile({}, { carts, fluid, chainGrab });
+				});
+			}
+		}
+		it(`${carts} carts, safe height`, () => {
+			compile({}, { carts, liftMode: 'safeHeight', safeTravelZ: 140 });
+			compile({}, { carts, liftMode: 'safeHeight', safeTravelZ: 140, fluid: 'dry', chainGrab: false });
+		});
+	}
+	channelSets.forEach((channels) => {
+		it(`channels ${JSON.stringify(channels)}, wax and dry`, () => {
+			compile({ channels, gateVolumes: { g1: 1.8, g2: 2.2, g3: 2.2, g4: 2.2 } }, { carts: 2 });
+			compile({ channels, gateVolumes: { g1: 3, g2: 3, g3: 3, g4: 3 } }, { carts: 2, fluid: 'dry', chainGrab: false });
+		});
+	});
+	it('arm-chute scanner, no final home, tip calibration off', () => {
+		compile({ useTipCalibration: false }, { scanSource: 'arm-chute', finalHome: false });
 	});
 });
 
@@ -164,6 +202,7 @@ describe('compileArmWaxLine', () => {
 		const fill = (p.tracks.ot2.find((s) => s.id === 'ot2.c1.decide') as IfDecisionStep).fill.filter((s) => s.id.startsWith('ot2.c1.fill.b'));
 		const moves = fill.filter((s) => s.type === 'move' || s.type === 'lift' || s.type === 'dispense').map((s) => (s.type === 'move' ? `${s.direct ? 'direct' : 'planned'} ${s.to.z}` : s.type === 'dispense' ? `dispense ${s.hole} ${s.volume}@${s.flowRate}` : 'lift'));
 		expect(moves).toEqual([
+			'lift', // §14.6: the scan position → the settle point
 			'lift',
 			'planned 91.4', // V2 has dz +0.1
 			'direct 86.4',
@@ -213,6 +252,18 @@ describe('compileArmWaxLine', () => {
 			for (const w of waitsOn(arm)) expect(sOt2).toContain(w);
 			expect(new Set([...sOt2, ...sArm]).size).toBe(sOt2.length + sArm.length);
 		}
+	});
+
+	it('§14.6: the fill branch lifts from the scan position before the first settle (wax); dry needs no extra lift', () => {
+		const fill = (p: StepProgram) => (p.tracks.ot2.find((s) => s.id === 'ot2.c1.decide') as IfDecisionStep).fill;
+		expect(fill(compile()).slice(0, 2).map((s) => [s.id, s.type])).toEqual([
+			['ot2.c1.fill.b1.settle.lift', 'lift'],
+			['ot2.c1.fill.b1.settle.top', 'moveToWell']
+		]);
+		expect(fill(compile({}, { fluid: 'dry' })).slice(0, 2).map((s) => [s.id, s.type])).toEqual([
+			['ot2.c1.fill.b1.h9.lift', 'lift'],
+			['ot2.c1.fill.b1.h9.arrive', 'move']
+		]);
 	});
 
 	it('the skip branch: outcome, lift, tube top, clear, park with the batch still in the tip', () => {
@@ -361,9 +412,27 @@ describe('compileArmWaxLine', () => {
 			expect(JSON.stringify(compile())).toBe(JSON.stringify(compile()));
 		});
 
-		it('no fail animation: a skipped cart pauses for the operator before the next grab', () => {
-			const c1 = compile({ arm: { ...FAKE_ARM, fail: null } }).tracks.arm.find((s) => s.id === 'arm.c1.decide') as IfDecisionStep;
-			expect(c1.skip.map((s) => s.type)).toEqual(['waitFor', 'pausePoint', 'playArm']);
+		it('no fail animation: refused, like the protocol mode (§14.7)', () => {
+			expect(() => compile({ arm: { ...FAKE_ARM, fail: null } })).toThrow('Fail Animation Required');
+		});
+
+		it('each animation plays at its own rate; a chained withdraw + grab at the default (§14.13)', () => {
+			const slow = { ...FAKE_ARM, grab: { ...FAKE_ARM.grab, rateHz: 10 }, withdraw: { ...FAKE_ARM.withdraw, rateHz: 20 }, fail: { ...FAKE_ARM.fail, rateHz: 15 } };
+			const p = compile({ arm: { ...slow, rateHz: 25 } });
+			const byId = (id: string) => plays(flat(p.tracks.arm)).find((s) => s.id === id)!;
+			const frames = (s: PlayArmStep) => s.frameCount;
+			const base = compile({ arm: { ...FAKE_ARM } });
+			const baseById = (id: string) => plays(flat(base.tracks.arm)).find((s) => s.id === id)!;
+			// same keyframes, a lower rate: fewer frames, the same duration
+			expect(frames(byId('arm.start.grab'))).toBeLessThan(frames(baseById('arm.start.grab')));
+			expect(byId('arm.start.grab').durationS).toBeCloseTo(baseById('arm.start.grab').durationS, 6);
+			expect(frames(byId('arm.c3.fill.withdraw'))).toBeLessThan(frames(baseById('arm.c3.fill.withdraw')));
+			expect(frames(byId('arm.c3.fill.withdraw'))).toBeGreaterThan(frames(byId('arm.start.grab')));
+			expect(frames(byId('arm.c1.skip.fail'))).toBeLessThan(frames(baseById('arm.c1.skip.fail')));
+			expect(frames(byId('arm.c1.fill.withdraw-grab'))).toBe(frames(baseById('arm.c1.fill.withdraw-grab')));
+			// no own rate: arm.rateHz
+			const fallback = compile({ arm: { ...FAKE_ARM, rateHz: 10 } });
+			expect(plays(fallback.tracks.arm)[0].frameCount).toBe(frames(byId('arm.start.grab')));
 		});
 	});
 
