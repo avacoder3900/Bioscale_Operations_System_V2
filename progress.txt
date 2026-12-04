@@ -28932,3 +28932,27 @@ Source: branch master @ commit 884c63cc
 Retrieve this exact code: git checkout feat/cv-restart-hold at commit 884c63cc
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: Post Mortem fullscreen hold-to-restart (fill + shake), Restart squares centred
+Deployment: production — https://vercel.com/alejandro-valdezs-projects/bioscale-operations-system-mongodb/8iZ2yf8AAtRfBvPA3d8cHiWtPSb1
+Source: branch perf/arm-camera-single-copy @ commit 97ef023c (merge 9eee5cdc, PR #145)
+Retrieve this exact code: git checkout master at commit 9eee5cdc
+What this deployment is for: nothing user-visible in BIMS; records the cameras.py change already installed on arm-pi
+
+================================================================================
+2026-12-04 — perf/arm-video-pipe-wake — arm Pi video: 1 MiB ffmpeg input pipe; frame waiters woken instead of polling
+================================================================================
+Asked: fix what else in the image path costs CPU before the heat tests.
+Measured one 480p 30 fps 0.5 Mbit/s stream for 60 s (per-thread /proc stat + voluntary context switches):
+service 19.1 % of a core (feeder 5.5 % / 678 wake-ups/s, stream worker 4.9 %, capture 5.4 %, loop 2.4 %),
+ffmpeg 31 % / 797 wake-ups/s. Two causes: every 4 MB 1080p YUYV frame crossed a 64 KB pipe (~64 hand-offs),
+and _CameraWorker.wait_frame polled every 10 ms.
+ffmpeg alone on arm-pi (90 frames testsrc2 1080p yuyv, -benchmark): reading the raw input ~0.65 s CPU per 3 s,
+scale+convert to 480p adds little over that, x264 ultrafast 0.5M ~0.6 s. Scaling is not worth moving.
+1. video.py: F_SETPIPE_SZ on ffmpeg's stdin to VIDEO_PIPE_BYTES (default 1 MiB = pipe-max-size); failure keeps
+   the default pipe.
+2. cameras.py: threading.Condition on the worker's _lock, notify_all on each stored frame; wait_frame waits on it
+   (monotonic deadline, reads _latest directly under the lock). frames() (stream.mjpg) left as is.
+Installed on arm-pi 2026-12-04 (md5 guards; backups cameras.py.bak-pre-wake, video.py.bak-pre-pipe), restarted
+with no session and no streams. Checks: /health ok, snapshot 200, AprilTag route answers, ffmpeg pipe 1048576.
+After (same stream, 60 s): service 12.5 % (was 19.1), ffmpeg 449 wake-ups/s (was 797), CPU 34 % (31, scene noise);
+delivered 29.7 fps / 0.49 Mbit/s, same as before the change.
+npm run check: not run (Python-only change, no BIMS code touched).

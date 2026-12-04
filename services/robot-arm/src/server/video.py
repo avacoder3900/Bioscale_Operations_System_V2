@@ -52,6 +52,7 @@ import re
 import shutil
 import subprocess
 import threading
+import fcntl
 import time
 from collections import deque
 from pathlib import Path
@@ -85,6 +86,10 @@ MAX_STREAMS = int(_env_float("VIDEO_MAX_STREAMS", 3))
 REFUSE_C = _env_float("VIDEO_REFUSE_C", 82.0)
 STOP_C = _env_float("VIDEO_STOP_C", 84.0)
 THREADS = int(_env_float("VIDEO_X264_THREADS", 2))
+# Pipe into ffmpeg (2026-12-04): a 1080p YUYV frame is 4 MB, and through the
+# default 64 KB pipe it went over in ~64 hand-offs (feeder + ffmpeg woke ~700-800
+# times a second at 30 fps). 1 MiB = /proc/sys/fs/pipe-max-size on arm-pi.
+PIPE_BYTES = int(_env_float("VIDEO_PIPE_BYTES", 1 << 20))
 
 # Output height per choice; width follows the camera's aspect (scale=-2:h).
 RESOLUTIONS = {"480p": 480, "720p": 720, "1080p": 1080}
@@ -266,6 +271,10 @@ class _Stream:
         self._proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
         )
+        try:
+            fcntl.fcntl(self._proc.stdin.fileno(), fcntl.F_SETPIPE_SZ, PIPE_BYTES)
+        except (OSError, AttributeError, ValueError):
+            pass  # keeps the default pipe; slower, not broken
         t = _vlog.proc_ticks(self._proc.pid)
         self._cpu_t0 = (time.monotonic(), t or 0)
         threading.Thread(target=self._drain_stderr, name=f"video-err-{self.camera}", daemon=True).start()
