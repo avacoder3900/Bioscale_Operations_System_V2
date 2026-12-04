@@ -28925,4 +28925,5 @@ pointerdown starts a timer and a red fill that rises from the bottom of the squa
 pointer cancel drains it in 200 ms and sends nothing. The restart goes out only when the fill reaches the top.
 The button reads "Hold To / Restart" (then "Restarting"); long-press context menu and text selection are
 suppressed. Both squares now sit together in the middle of the band with the station names on the outside.
+A release before 3 s also shakes the button (400 ms) so a tap shows it wants a hold.
 post-mortem-inspect/+page.svelte: comment only. npm run check: 16 errors (baseline), none in these files.

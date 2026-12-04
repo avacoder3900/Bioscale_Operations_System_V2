@@ -3,7 +3,8 @@
 	// middle of the band, away from the Capture bars at the screen edges, with
 	// their station names on the outside. Each must be held for HOLD_MS: a red
 	// fill rises from the bottom while held and drains if let go early, and the
-	// restart is sent only when the fill reaches the top (2026-12-04).
+	// restart is sent only when the fill reaches the top. Letting go early shakes
+	// the button so a tap shows it wants a hold (2026-12-04).
 	import { restartStationAgent } from './cv-station-restart';
 
 	type Station = { _id: string; name: string; hostname: string };
@@ -16,8 +17,10 @@
 
 	let busy = $state<Record<string, boolean>>({});
 	let holding = $state<Record<string, boolean>>({});
+	let shaking = $state<Record<string, boolean>>({});
 	let result = $state<Record<string, { ok: boolean; text: string }>>({});
 	const timers: Record<string, ReturnType<typeof setTimeout>> = {};
+	const shakeTimers: Record<string, ReturnType<typeof setTimeout>> = {};
 
 	function startHold(s: Station) {
 		if (busy[s._id] || holding[s._id]) return;
@@ -32,6 +35,18 @@
 	function cancelHold(s: Station) {
 		clearTimeout(timers[s._id]);
 		holding[s._id] = false;
+	}
+
+	// Released before the fill reached the top: cancel and shake.
+	function releaseEarly(s: Station) {
+		if (!holding[s._id]) return;
+		cancelHold(s);
+		clearTimeout(shakeTimers[s._id]);
+		shaking[s._id] = false;
+		requestAnimationFrame(() => {
+			shaking[s._id] = true;
+			shakeTimers[s._id] = setTimeout(() => (shaking[s._id] = false), 400);
+		});
 	}
 
 	async function restart(s: Station) {
@@ -50,7 +65,10 @@
 		}
 	}
 
-	$effect(() => () => Object.values(timers).forEach(clearTimeout));
+	$effect(() => () => {
+		Object.values(timers).forEach(clearTimeout);
+		Object.values(shakeTimers).forEach(clearTimeout);
+	});
 </script>
 
 {#snippet square(s: Station)}
@@ -58,12 +76,12 @@
 		type="button"
 		aria-label="Hold To Restart {s.name}"
 		onpointerdown={() => startHold(s)}
-		onpointerup={() => cancelHold(s)}
+		onpointerup={() => releaseEarly(s)}
 		onpointerleave={() => cancelHold(s)}
 		onpointercancel={() => cancelHold(s)}
 		oncontextmenu={(e) => e.preventDefault()}
 		disabled={busy[s._id]}
-		class="relative aspect-square h-full shrink-0 touch-none select-none overflow-hidden rounded-lg border-4 border-[var(--color-tron-red,#ff3366)] font-bold text-[var(--color-tron-red,#ff3366)] disabled:opacity-50"
+		class="relative aspect-square h-full shrink-0 touch-none select-none overflow-hidden rounded-lg border-4 border-[var(--color-tron-red,#ff3366)] font-bold text-[var(--color-tron-red,#ff3366)] disabled:opacity-50 {shaking[s._id] ? 'hold-shake' : ''}"
 	>
 		<!-- The hold meter: rises over HOLD_MS while held, drains fast on release. -->
 		<span
@@ -114,3 +132,16 @@
 		</div>
 	{/if}
 </div>
+
+<style>
+	.hold-shake {
+		animation: hold-shake 400ms ease-in-out;
+	}
+	@keyframes hold-shake {
+		0%, 100% { transform: translateX(0); }
+		20% { transform: translateX(-8px); }
+		40% { transform: translateX(8px); }
+		60% { transform: translateX(-5px); }
+		80% { transform: translateX(5px); }
+	}
+</style>
