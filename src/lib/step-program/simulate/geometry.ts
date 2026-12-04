@@ -106,24 +106,28 @@ function inXY(p: { x: number; y: number }, z: { min: Point3; max: Point3 }): boo
 	return p.x >= z.min.x && p.x <= z.max.x && p.y >= z.min.y && p.y <= z.max.y;
 }
 
+/** The zones the collision rule protects (spec §11, §14.10): no arm motion while the OT-2 is low in one. */
+export const GUARDED_ZONES = ['stage', 'calibrator', 'scan'] as const;
+export type GuardedZone = (typeof GUARDED_ZONES)[number];
+
 /**
- * The zone a point's XY lies in. Stage and calibrator win over every other
- * zone (a scan point over the stage counts as the stage); the rest go in the
- * program's order. 'open' when no box holds it.
+ * The zone a point's XY lies in. The guarded zones win over every other zone,
+ * in GUARDED_ZONES order (a scan point over the stage counts as the stage);
+ * the rest go in the program's order. 'open' when no box holds it.
  */
 export function zoneAtXY(program: StepProgram, p: { x: number; y: number }): ZoneName {
-	for (const name of ['stage', 'calibrator'] as const) {
+	for (const name of GUARDED_ZONES) {
 		for (const z of program.zones) if (z.name === name && inXY(p, z)) return name;
 	}
 	for (const z of program.zones) if (inXY(p, z)) return z.name;
 	return 'open';
 }
 
-/** 'stage' / 'calibrator' when the point is over one of them and below liftedZ (the collision zones). */
-export function guardedZoneAt(program: StepProgram, p: Point3 | null): 'stage' | 'calibrator' | null {
+/** The guarded zone ('stage' / 'calibrator' / 'scan') the point is over, when it is below liftedZ (the collision zones). */
+export function guardedZoneAt(program: StepProgram, p: Point3 | null): GuardedZone | null {
 	if (!p || !(p.z < program.liftedZ)) return null;
 	const z = zoneAtXY(program, p);
-	return z === 'stage' || z === 'calibrator' ? z : null;
+	return (GUARDED_ZONES as readonly string[]).includes(z) ? (z as GuardedZone) : null;
 }
 
 /** Top of every zone box (the Safe Travel Height must clear it by 10 mm). */

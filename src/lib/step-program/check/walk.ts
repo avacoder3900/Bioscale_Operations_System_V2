@@ -12,6 +12,7 @@ import { aspirateBelowRim, ledgerAfter, parkBelowRim, startLedger, TubeModelErro
 import {
 	distXY,
 	guardedZoneAt,
+	type GuardedZone,
 	inBounds,
 	maxZoneTop,
 	OT2_HOME_XY,
@@ -48,8 +49,8 @@ export interface WalkState {
 export type Report = (rule: string, stepId: string | null, message: string, level?: 'error' | 'warn') => void;
 
 export interface WalkFacts {
-	/** OT-2 steps that start or end low over the stage / calibrator (the collision rule). */
-	inZone: Map<string, 'stage' | 'calibrator'>;
+	/** OT-2 steps that start or end low in a guarded zone: stage, calibrator, scan (the collision rule). */
+	inZone: Map<string, GuardedZone>;
 	/** Lifts with toZ, and planned moves that start from a Safe Travel lift. */
 	safeTravel: Set<string>;
 	/** Every distinct state seen (for the Safe Stop proof), keyed by its class. */

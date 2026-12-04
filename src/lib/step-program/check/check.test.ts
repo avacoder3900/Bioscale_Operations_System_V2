@@ -313,7 +313,7 @@ describe('collision', () => {
 	it('collision.arm-vs-stage: the withdraw without waiting for filled', () => {
 		const p = base();
 		remove(p, 'arm.c1.fill.wait');
-		expectError(p, 'collision.arm-vs-stage', 'arm.c1.fill.withdrawgrab', /low at the stage/);
+		expectError(p, 'collision.arm-vs-stage', 'arm.c1.fill.withdrawgrab', /low at the (scan|stage)/);
 	});
 	it('collision.arm-vs-stage: the first grab before the probe is done', () => {
 		const p = base();
@@ -340,6 +340,12 @@ describe('collision', () => {
 		const end = p.tracks.ot2.findIndex((s) => s.id === 'ot2.end.done');
 		p.tracks.ot2.splice(end, 0, { id: 'ot2.end.lift3', label: 'Lift', type: 'lift' }, { ...arrive, id: 'ot2.end.low', applyAdjust: false });
 		expectError(p, 'collision.arm-vs-stage', null, /end low at the stage/);
+	});
+	it('collision.arm-vs-stage: the scan zone is protected like the stage (§14.10)', () => {
+		const p = base();
+		// a fire while the OT-2 is low at the scan position reading cart 1
+		insertAfter(p, 'arm.start.onstage', { id: 'arm.fire', label: 'Fire', type: 'fire', pin: 17, ms: 200 });
+		expectError(p, 'collision.arm-vs-stage', 'arm.fire', /low at the scan \(ot2\.c1\.scan\.move\)/);
 	});
 	it('a fire step counts as arm motion', () => {
 		const p = base();
