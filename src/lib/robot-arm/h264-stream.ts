@@ -272,7 +272,7 @@ export async function playH264Stream(opts: VideoStreamOptions): Promise<void> {
 						optimizeForLatency: true
 					};
 					const support = await VideoDecoder.isConfigSupported(config);
-					if (!support.supported) throw new Error(`browser cannot decode ${config.codec}`);
+					if (!support.supported) throw new VideoUnsupported(`browser cannot decode ${config.codec}`);
 					decoder = new VideoDecoder({
 						output: (frame) => {
 							const canvas = opts.canvas();
@@ -306,17 +306,24 @@ export async function playH264Stream(opts: VideoStreamOptions): Promise<void> {
  *  a refused handshake. The caller can try the HTTP route instead. */
 export class VideoSocketUnavailable extends Error {}
 
+/** The Pi answered and said no ({"error": ...}): too hot, paused, viewer cap,
+ *  video not installed. The message is written for the operator. */
+export class VideoRefused extends Error {}
+
+/** This browser cannot decode the stream's H.264 profile. */
+export class VideoUnsupported extends Error {}
+
 async function httpChunks(url: string, signal: AbortSignal): Promise<AsyncGenerator<Uint8Array>> {
 	const res = await fetch(url, { signal, cache: 'no-store', referrerPolicy: 'no-referrer', credentials: 'omit' });
 	if (!res.ok || !res.body) {
-		let reason = `HTTP ${res.status}`;
+		let refusal: string | null = null;
 		try {
 			const body = await res.json();
-			if (body?.error) reason = String(body.error);
+			if (body?.error) refusal = String(body.error);
 		} catch {
 			// not JSON; keep the status
 		}
-		throw new Error(reason);
+		throw refusal ? new VideoRefused(refusal) : new Error(`HTTP ${res.status}`);
 	}
 	const reader = res.body.getReader();
 	return (async function* () {
@@ -355,7 +362,7 @@ function socketChunks(url: string, signal: AbortSignal): AsyncGenerator<Uint8Arr
 		if (typeof m.data === 'string') {
 			try {
 				const body = JSON.parse(m.data);
-				if (body?.error) failure = new Error(String(body.error));
+				if (body?.error) failure = new VideoRefused(String(body.error));
 			} catch {
 				// not ours; ignore
 			}

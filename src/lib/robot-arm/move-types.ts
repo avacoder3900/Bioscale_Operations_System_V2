@@ -68,7 +68,7 @@ export const MOVE_GROUPS: MoveGroup[] = [
 	{ id: 'video:stream', device: 'video', title: 'Stream', kinds: ['video_stream_start', 'video_stream_end'] },
 	{ id: 'video:viewer', device: 'video', title: 'Viewer', kinds: ['video_view_start', 'video_view_end'] },
 	{ id: 'video:heat', device: 'video', title: 'Heat', kinds: ['video_sample', 'video_cooldown', 'video_baseline', 'video_service_start'] },
-	{ id: 'video:problem', device: 'video', title: 'Refused Or Fallback', kinds: ['video_refused', 'video_auth_refused', 'video_view_fallback'] }
+	{ id: 'video:problem', device: 'video', title: 'Refused Or No Video', kinds: ['video_refused', 'video_auth_refused', 'video_view_fallback'] }
 ];
 
 const BY_ID = new Map(MOVE_GROUPS.map((g) => [g.id, g]));
