@@ -482,11 +482,14 @@ class _CameraWorker:
                             pass
                     continue
                 fmt, shape = kind
-                # Copy: the driver reuses its mmap buffers, and a lazily
-                # converted frame must not change under a reader.
+                # No copy: cap.read() already hands back a fresh array that
+                # owns its memory (OpenCV copies out of the driver's mmap
+                # buffer). Verified on arm-pi 2026-12-04, OpenCV 4.13, 1080p
+                # YUYV: 60/60 frames owndata, distinct addresses, unchanged
+                # after later reads. The extra copy cost ~3 % of a core.
                 with self._lock:
                     self._seq += 1
-                    self._latest = _Frame(frame.copy(), fmt, int(self.spec.quality), self._seq, time.time(), shape)
+                    self._latest = _Frame(frame, fmt, int(self.spec.quality), self._seq, time.time(), shape)
         finally:
             if cap is not None:
                 cap.release()

@@ -28900,3 +28900,18 @@ Dropped: "direct from the Pi", "requested N fps qNN", "JPEG", "N frames via BIMS
 
 npm run check: 16 errors, all pre-existing files. 20/20 video tests. Merged without waiting for Vercel
 (Alejandro's call for this change).
+
+================================================================================
+2026-12-04 — perf/arm-camera-single-copy — arm Pi camera capture: drop the redundant second frame copy
+================================================================================
+Asked: break down the arm service's idle CPU (~8 % of a core) and remove the second frame copy if it is safe.
+Measured per thread on arm-pi (/proc task stat, 120 s, no viewers, no ffmpeg): camera capture thread 7.8 %,
+event loop 1.2 %, 10 other threads 0.35 %, total 9.3 %. JPEG contributes nothing at idle (encoded only on request).
+One 1080p YUYV copy = ~1 ms on the Pi; the capture thread made two per frame at 30 fps.
+Safety test (service stopped ~30 s, read-only, no camera control writes): OpenCV 4.13 cap.read() with
+CONVERT_RGB 0 returned 60/60 frames owning their memory, 60 distinct addresses, 0 changed after later reads,
+so cap.read() already copies out of the driver's mmap buffer and frame.copy() in _CameraWorker._run was redundant.
+Change: services/robot-arm/src/server/cameras.py stores the frame cap.read() returned (comment records the test).
+Installed on arm-pi 2026-12-04 (backup cameras.py.bak-pre-nocopy; md5 93f3e4df -> e881657d), restarted with
+/sessions/active null; /health ok, snapshot 200, 5 s 480p30 video 200. After: capture thread 5.3 %, total 7.9 %.
+npm run check: not run (Python-only change, no BIMS code touched).
