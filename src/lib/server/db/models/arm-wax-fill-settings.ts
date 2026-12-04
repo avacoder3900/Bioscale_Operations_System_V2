@@ -97,6 +97,12 @@ const armWaxFillSettingsSchema = new Schema(
 		withdrawAnimation: animationRefSchema,
 		/** Plays when a cycle takes the fail route (today: the scan failed). May equal the withdraw animation. */
 		failAnimation: animationRefSchema,
+		/**
+		 * Run Mode per OT-2 (STEP-PROGRAM-1 §9.4, 2026-12-04): robotId → 'protocol' |
+		 * 'step-program'. A robot missing here runs the Protocol mode. Written only by
+		 * $lib/server/step-program saveRunMode.
+		 */
+		runModeByRobot: { type: Map, of: { type: String, enum: ['protocol', 'step-program'] }, default: undefined },
 		animationsChangedAt: Date,
 		animationsChangedBy: { _id: String, username: String },
 		updatedBy: { _id: String, username: String }

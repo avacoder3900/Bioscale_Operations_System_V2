@@ -1,0 +1,1097 @@
+"""Runs one Step Program (spec §7): preflight, setup, the two tracks, pause /
+resume / stop, Safe Stop, live guards, the end.
+
+Threads during a run:
+  ot2 track, arm track      one each; they meet only at signals
+  control poller            long-polls BIMS for pause/resume/stop
+  arm watchdog              1 s poll of the arm Pi; a lost link pauses the run
+The journal uploader and the heartbeat live in runner.py and outlive a run.
+
+The robot command each step becomes (the §7.2 mapping; src/lib/step-program/
+simulate is the TypeScript twin and the vectors in __vectors__ hold both to
+the same sequence) is written out step by step in Executor._ot2_step.
+"""
+import threading
+import time
+
+import deck
+import program as prog
+import tube_model
+from arm import ArmError, ArmNotReady
+from http_util import LinkError
+from probe import ProbeRejected, calibrate_tip
+from robot import CommandFailed, RobotError, duration_ms
+
+RUNNER_VERSION = 'ot2-step-runner/0.1.0'
+
+MOTION_TYPES = ('home', 'lift', 'park', 'move', 'moveToWell', 'pickUpTip', 'dropTip', 'aspirate', 'dispense',
+                'dispenseToWell', 'blowOut', 'touchTip')
+TIP_NEEDED = ('aspirate', 'dispense', 'dispenseToWell', 'blowOut', 'touchTip')
+SAFE_STOP_TYPES = ('lift', 'moveToWell', 'blowOut', 'dropTip', 'home', 'note')
+EPS = 1e-6
+UNKNOWN = 'unknown'   # gantry position never read yet: treated as possibly in the stage
+TRASH = 'trash'       # at the fixed trash: never the stage
+
+
+class RunStopped(Exception):
+    """The run is stopping (operator Stop or a failure elsewhere); unwind the track."""
+
+
+class RunFailed(Exception):
+    """A failure that ends the run with this short reason."""
+
+
+class Refused(Exception):
+    """Preflight / setup refused the run before any motion (short Title Case reason)."""
+
+
+class SafeStopFailed(Exception):
+    pass
+
+
+# ── control: pause / resume / stop ───────────────────────────────────────────
+
+class Control(object):
+    def __init__(self, emit_state):
+        self.cond = threading.Condition()
+        self.state = 'running'
+        self.reason = None
+        self.stop_requested = False
+        self.stop_reason = None
+        self.failure = None
+        self._emit_state = emit_state
+        self.resume_blocker = None  # callable -> reason string when Resume must be refused
+
+    def pause(self, reason):
+        with self.cond:
+            if self.stop_requested or self.state == 'paused':
+                return False
+            self.state = 'paused'
+            self.reason = reason
+            self.cond.notify_all()
+        self._emit_state('paused', reason)
+        return True
+
+    def resume(self):
+        with self.cond:
+            if self.stop_requested or self.state != 'paused':
+                return False
+            if self.resume_blocker:
+                why = self.resume_blocker()
+                if why:
+                    return why
+            self.state = 'running'
+            self.reason = None
+            self.cond.notify_all()
+        self._emit_state('running', None)
+        return True
+
+    def stop(self, reason='Operator Stop'):
+        with self.cond:
+            if self.stop_requested:
+                return False
+            self.stop_requested = True
+            self.stop_reason = reason
+            self.state = 'stopping'
+            self.cond.notify_all()
+        return True
+
+    def fail(self, reason):
+        with self.cond:
+            if self.failure is None:
+                self.failure = str(reason)
+            self.stop_requested = True
+            self.state = 'stopping'
+            self.cond.notify_all()
+
+    def checkpoint(self):
+        """Between steps: hold while paused; unwind when stopping."""
+        with self.cond:
+            while self.state == 'paused' and not self.stop_requested:
+                self.cond.wait(0.5)
+            if self.stop_requested:
+                raise RunStopped()
+
+    def hold(self, reason):
+        """A pause the run asks for itself (No Tip Detected, Tiprack Empty …): returns on Resume."""
+        self.pause(reason)
+        self.checkpoint()
+
+    def sleep(self, seconds):
+        """A delay a Stop cuts short (a Pause lets it finish)."""
+        end = time.monotonic() + max(0.0, seconds)
+        with self.cond:
+            while not self.stop_requested:
+                left = end - time.monotonic()
+                if left <= 0:
+                    return
+                self.cond.wait(min(left, 0.5))
+        raise RunStopped()
+
+
+# ── the executor ─────────────────────────────────────────────────────────────
+
+class Executor(object):
+    def __init__(self, assignment, robot, arm, journal, bims=None, scanner=None, calibrator=None, tracker_factory=None,
+                 watchdog_factory=None, log=None, config=None):
+        """assignment: the RunnerAssignment dict. arm: ArmClient whose on_call
+        this executor sets. tracker_factory(total) -> TipTracker.
+        config: {'delay_scale', 'control_poll', 'wait_poll_s'} (tests)."""
+        self.assignment = assignment
+        self.run_id = str(assignment.get('runId'))
+        self.robot = robot
+        self.arm = arm
+        self.journal = journal
+        self.bims = bims
+        self.scanner = scanner
+        self.calibrator = calibrator
+        self.tracker_factory = tracker_factory
+        self.watchdog_factory = watchdog_factory
+        self._log = log or (lambda msg: None)
+        self.config = dict(config or {})
+        self.program = None
+        self.state = 'preflight'
+        self.control = Control(self._emit_run_state)
+        self.control.resume_blocker = self._resume_blocker
+        self.control_seq = int(assignment.get('controlSeq') or 0)
+        self._control_lock = threading.Lock()
+        self._live = threading.Lock()
+        self._vars = threading.Lock()
+        self.signals = {}
+        self.vars = {}
+        self.ids = {}
+        self.watchdog = None
+        self.arm_link_up = None
+        self.track_of = {}
+        self.recording_paths = {}
+        self.baseline = None
+        self._done = threading.Event()
+        # live robot state (spec §7.6)
+        self.pos = UNKNOWN
+        self.inflight = []
+        self.arm_busy = False
+        self.has_tip = False
+        self.holding = 0.0
+        # The tube ledger (spec §14.1, tube-model.ts): the .py's own bookkeeping
+        # that every aspirate / park depth reads. source_volume drops only by
+        # cart dispenses; loaded is the last aspirate's volume, cleared by
+        # cartOutcome filled, blowOut and dropTip.
+        self.loaded = 0.0
+        self.source_volume = 0.0
+        self.adjust = None
+        self.pending = []
+        # True inside probeTip: every move waits until done (no lookahead),
+        # because each calibrator read must follow the 0.1 mm step it checks.
+        self._sync_only = False
+        self.tracker = None
+        self.robot_run_id = None
+
+    # ── events ───────────────────────────────────────────────────────────
+    def emit(self, track, step_id, kind, ok=True, detail=None, error=None, duration_ms=None):
+        try:
+            return self.journal.append(track, step_id, kind, ok, detail, error, duration_ms)
+        except Exception as e:  # the journal never stops motion
+            self._log('journal append failed: %s' % e)
+            return None
+
+    def _emit_run_state(self, state, reason, ok=True, error=None):
+        self.state = state
+        detail = {'state': state, 'runId': self.run_id, 'controlSeq': self.control_seq}
+        if reason:
+            detail['reason'] = reason
+        self.emit('runner', None, 'run_state', ok, detail, error)
+
+    def note(self, track, step_id, text):
+        self.emit(track, step_id, 'note', True, {'text': text})
+
+    def set_var(self, track, step_id, name, value):
+        with self._vars:
+            self.vars[name] = value
+        self.emit(track, step_id, 'var', True, {'name': name, 'value': value})
+
+    def _on_arm_call(self, method, path, body, status, ms, step_id):
+        # Session and conveyor polls are summarised by the step, not one row per 100 ms poll.
+        if path in ('/sessions/active', '/conveyor/status') and step_id is not None:
+            return
+        self.emit(self.track_of.get(step_id, 'runner'), step_id, 'arm_call', status is not None and 200 <= status < 300,
+                  {'method': method, 'path': path, 'status': status, 'ms': ms}, None if status else 'No Answer')
+
+    # ── control from BIMS ────────────────────────────────────────────────
+    def handle_control(self, ctl):
+        """{seq, action}: applied once, in seq order."""
+        try:
+            seq = int(ctl.get('seq'))
+        except (TypeError, ValueError, AttributeError):
+            return
+        action = ctl.get('action')
+        with self._control_lock:
+            if seq <= self.control_seq:
+                return
+            self.control_seq = seq
+        # BIMS acknowledges a control only from a run_state event carrying its
+        # controlSeq. A control that changes nothing (Resume refused, Pause while
+        # already paused, a second Stop) still answers with the current state,
+        # or BIMS keeps it pending and refuses the operator's next Resume.
+        if action == 'pause':
+            if not self.control.pause('Operator Pause'):
+                self._emit_run_state(self.state, self.control.reason)
+        elif action == 'resume':
+            r = self.control.resume()
+            if isinstance(r, str):
+                self.note('runner', None, 'Resume Refused: %s' % r)
+                self._emit_run_state(self.state, 'Resume Refused: %s' % r)
+            elif not r:
+                self._emit_run_state(self.state, self.control.reason)
+        elif action == 'stop':
+            if self.control.stop():
+                self._emit_run_state('stopping', 'Operator Stop')
+            else:
+                self._emit_run_state(self.state, self.control.reason)
+
+    def _resume_blocker(self):
+        if self.watchdog is not None and self.watchdog.up is False:
+            return 'Arm Link Down'
+        return None
+
+    def _control_poller(self):
+        backoff = 1.0
+        # An empty answer that comes back at once (BIMS has the run as ended, or
+        # cut the long-poll short) waits out this interval before the next poll.
+        min_interval = float(self.config.get('control_min_interval_s', 2.0))
+        while not self._done.is_set():
+            t0 = time.monotonic()
+            try:
+                ctl = self.bims.control(self.run_id, self.control_seq, int(self.config.get('control_wait_ms', 20000)))
+                backoff = 1.0
+                if ctl:
+                    self.handle_control(ctl)
+                else:
+                    left = min_interval - (time.monotonic() - t0)
+                    if left > 0:
+                        self._done.wait(left)
+            except Exception:
+                self._done.wait(backoff)
+                backoff = min(backoff * 2, 15.0)
+
+    # ── arm link ─────────────────────────────────────────────────────────
+    def _link_lost(self, snap):
+        self.arm_link_up = False
+        self.emit('runner', None, 'link', False, dict(peer='arm', **snap))
+        self.control.pause('Arm Link Lost')
+
+    def _link_back(self, snap):
+        self.arm_link_up = True
+        self.emit('runner', None, 'link', True, dict(peer='arm', **snap))
+
+    # ── the run ──────────────────────────────────────────────────────────
+    def run(self):
+        """The whole lifecycle. Returns the terminal state."""
+        self.emit('runner', None, 'run_state', True, {'state': 'preflight', 'runId': self.run_id,
+                                                        'controlSeq': self.control_seq, 'version': RUNNER_VERSION})
+        programs_json = self.assignment.get('programJson')
+        if not isinstance(programs_json, str) or not prog.verify_stamp(programs_json, self.assignment.get('stamp')):
+            return self._finish('failed', 'Program Stamp Mismatch')
+        try:
+            self.program = prog.parse(programs_json)
+        except prog.ProgramError as e:
+            return self._finish('failed', 'Program Refused: %s' % e)
+        for t in ('ot2', 'arm'):
+            for s in prog.walk(self.program['tracks'][t]):
+                self.track_of[s['id']] = t
+        for s in self.program.get('safeStop') or []:
+            self.track_of[s['id']] = 'runner'
+        self.arm.on_call = self._on_arm_call
+
+        try:
+            self.preflight()
+            self.setup()
+        except Refused as e:
+            self._teardown_robot_run()
+            self._close_calibrator()
+            return self._finish('failed', str(e))
+        except Exception as e:
+            self._teardown_robot_run()
+            self._close_calibrator()
+            return self._finish('failed', 'Setup Failed: %s' % e)
+
+        if self.control.stop_requested:
+            # Stopped during preflight / setup: no program step ran and nothing
+            # moved, so there is nothing for a Safe Stop to undo.
+            self._done.set()
+            self._teardown_robot_run()
+            self._close_calibrator()
+            return self._finish('stopped', self.control.stop_reason or 'Operator Stop')
+
+        poller = None
+        if self.bims is not None and self.config.get('control_poll', True):
+            poller = threading.Thread(target=self._control_poller, name='control-poller', daemon=True)
+            poller.start()
+        if self.watchdog_factory is not None:
+            self.watchdog = self.watchdog_factory(self.program['runner']['armLinkLostMs'], self._link_lost, self._link_back)
+            if self.watchdog is not None:
+                self.watchdog.start()
+
+        if self.control.state != 'paused':
+            # A Pause that came in during preflight / setup holds the tracks at
+            # their first step; BIMS already has 'paused' and must not see 'running'.
+            self._emit_run_state('running', None)
+        threads = [threading.Thread(target=self._track, args=(t,), name='track-' + t, daemon=True) for t in ('ot2', 'arm')]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+
+        failure = self.control.failure
+        stopped = self.control.stop_requested
+        end_state, reason, error = 'completed', None, None
+        if failure or stopped:
+            end_state = 'failed' if failure else 'stopped'
+            reason = failure or self.control.stop_reason or 'Operator Stop'
+            if self.state != 'stopping':
+                self._emit_run_state('stopping', reason)
+            try:
+                self.safe_stop()
+            except SafeStopFailed as e:
+                error = '%s; Safe Stop Failed: %s' % (reason, e)
+                end_state = 'failed'
+        if self.watchdog is not None:
+            self.watchdog.stop()
+        self._done.set()
+        self._teardown_robot_run()
+        self._close_calibrator()
+        return self._finish(end_state, reason, error)
+
+    def _close_calibrator(self):
+        if self.calibrator is not None:
+            try:
+                self.calibrator.close()
+            except Exception:
+                pass
+
+    def _finish(self, state, reason, error=None):
+        self._done.set()
+        ok = state == 'completed' or state == 'stopped'
+        self._emit_run_state(state, reason, ok, error or (reason if state == 'failed' else None))
+        try:
+            self.journal.sync()
+        except Exception:
+            pass
+        return state
+
+    def _teardown_robot_run(self):
+        if not self.robot_run_id:
+            return
+        try:
+            current = self.robot.current_maintenance_run()
+            if current == self.robot_run_id:
+                self.robot.delete_maintenance_run(self.robot_run_id)
+        except Exception as e:
+            self.note('runner', None, 'Maintenance Run Not Deleted: %s' % e)
+            self.robot_run_id = None
+            return
+        self.robot_run_id = None
+        # The journal's record that no maintenance run of ours is left (journal.recover reads it).
+        self.emit('runner', None, 'note', True, {'text': 'Maintenance Run Deleted', 'robotRunId': None})
+
+    # ── preflight (§7.1.4) ───────────────────────────────────────────────
+    def preflight(self):
+        p = self.program
+        try:
+            if self.robot.active_protocol_run() is not None:
+                raise Refused('Protocol Run Active')
+            if self.robot.current_maintenance_run():
+                raise Refused('Robot Busy')
+        except (LinkError, RobotError) as e:
+            raise Refused('Robot Not Answering') if not isinstance(e, Refused) else e
+        try:
+            self.arm.sessions_active()
+        except Exception:
+            raise Refused('Arm Not Answering')
+        first = prog.first_play(p)
+        if first is not None:
+            try:
+                torque_ok, misses = self.arm.at_pose(first['startPose'], 50)
+            except Exception:
+                raise Refused('Arm Not Answering')
+            if not torque_ok:
+                raise Refused('Arm Torque Off')
+            if misses:
+                raise Refused('Arm Not At Start Pose')
+        if prog.any_fires(p):
+            try:
+                if not self.arm.gpio_status().get('replay_fire'):
+                    raise Refused('Arm Replay Fire Off')
+            except Refused:
+                raise
+            except Exception:
+                raise Refused('Arm Not Answering')
+        if 'ot2-scanner' in prog.scan_sources(p):
+            if self.scanner is None or not self.scanner.available():
+                raise Refused('Scanner Bridge Not Answering')
+        if prog.probe_enabled(p):
+            if self.calibrator is None or not self.calibrator.find():
+                raise Refused('Calibrator Not Found')
+
+    # ── setup (§7.1.5) ───────────────────────────────────────────────────
+    def setup(self):
+        p = self.program
+        for s in prog.plays(p):
+            if s['recording'] in self.recording_paths:
+                continue
+            meta = {'source': 'step-runner', 'runId': self.run_id, 'stepId': s['id'], 'animation': s.get('animation'),
+                    'frameCount': s.get('frameCount'), 'durationS': s.get('durationS'), 'programStamp': self.assignment.get('stamp')}
+            try:
+                self.recording_paths[s['recording']] = self.arm.restore_recording(s['recording'], s['jsonl'], meta)
+            except ArmError as e:
+                raise Refused(str(e))
+            except LinkError:
+                raise Refused('Arm Not Answering')
+
+        self.robot_run_id = self.robot.create_maintenance_run()
+        # Journaled at once: after an unclean exit journal.recover deletes it,
+        # or every later run is refused Robot Busy.
+        self.emit('runner', None, 'note', True, {'text': 'Maintenance Run Created', 'robotRunId': self.robot_run_id})
+        for lw in p['setup']['labware']:
+            self.robot.add_labware_definition(lw['definition'])
+        for lw in p['setup']['labware']:
+            o = lw['offset']
+            if any(abs(float(o[a])) > 0 for a in ('x', 'y', 'z')):
+                self.robot.add_labware_offset(deck.definition_uri(lw['definition']), lw['slot'], o)
+        pip = p['setup']['pipette']
+        cmd = self._setup_command('loadPipette', {'pipetteName': pip['name'], 'mount': pip['mount']})
+        self.ids['pipette'] = (cmd.get('result') or {}).get('pipetteId')
+        if not self.ids['pipette']:
+            raise Refused('Pipette Not Loaded')
+        for role in ('tiprack', 'tuberack'):
+            lw = prog.labware(p, role)
+            d = lw['definition']
+            params = {'location': {'slotName': str(lw['slot'])}, 'loadName': lw['loadName'],
+                      'namespace': d.get('namespace'), 'version': d.get('version')}
+            cmd = self._setup_command('loadLabware', params)
+            self.ids[role] = (cmd.get('result') or {}).get('labwareId')
+            if not self.ids[role]:
+                raise Refused('Labware Not Loaded')
+
+        setup = p['setup']
+        tiprack = prog.labware(p, 'tiprack')
+        self.tip_wells = deck.well_names(tiprack['definition'])
+        total = len(self.tip_wells)
+        if 0 < int(setup.get('tipsInRack') or 0) <= total:
+            total = int(setup['tipsInRack'])
+        self.tracker = self.tracker_factory(total)
+        refilled = bool(self.assignment.get('tiprackRefilled', setup.get('tiprackRefilled')))
+        start = self.tracker.start(refilled, setup.get('firstTipIndex'), bool(setup.get('tipIndexExact')))
+        self.set_var('runner', None, 'tipIndex', start)
+        self.source_volume = float(setup['sourceVolume'])
+        self.set_var('runner', None, 'sourceVolume', self.source_volume)
+        self.set_var('runner', None, 'holding', 0.0)
+
+    def _setup_command(self, command_type, params):
+        cmd = self.robot.command(command_type, params)
+        self._emit_command('runner', None, cmd, command_type, params)
+        return cmd
+
+    def _emit_command(self, track, step_id, cmd, command_type, params):
+        detail = {'commandType': command_type, 'params': params, 'status': cmd.get('status'),
+                  'robotCommandId': cmd.get('id'), 'command': cmd}
+        self.emit(track, step_id, 'robot_command', cmd.get('status') != 'failed', detail,
+                  ((cmd.get('error') or {}).get('detail') if cmd.get('status') == 'failed' else None), duration_ms(cmd))
+
+    # ── tracks ───────────────────────────────────────────────────────────
+    def _track(self, track):
+        try:
+            self._run_steps(track, self.program['tracks'][track])
+            if track == 'ot2':
+                self.flush('ot2', None)
+        except RunStopped:
+            pass
+        except Exception as e:
+            reason = self._reason(e, track)
+            self._log('%s track failed: %s' % (track, reason))
+            self.control.fail(reason)
+            self._emit_run_state('stopping', reason, False, reason)
+        finally:
+            if track == 'ot2':
+                try:
+                    self.flush('ot2', None)
+                except Exception as e:
+                    self.control.fail(self._reason(e))
+
+    def _reason(self, e, track=None):
+        if isinstance(e, (RunFailed, ArmError, ProbeRejected, tube_model.TubeModelError)):
+            return str(e)
+        if isinstance(e, LinkError) and track == 'arm':
+            return 'Arm Not Answering'
+        if isinstance(e, CommandFailed):
+            return 'Robot Command Failed: %s' % e
+        if isinstance(e, (RobotError, LinkError)):
+            return 'Robot Not Answering: %s' % e
+        return '%s: %s' % (type(e).__name__, e)
+
+    def _run_steps(self, track, steps):
+        for step in steps:
+            if track == 'ot2' and step['type'] not in MOTION_TYPES:
+                self.flush(track, step['id'])
+            if self.control.state == 'paused' or self.control.stop_requested:
+                if track == 'ot2':
+                    self.flush(track, step['id'])
+            self.control.checkpoint()
+            self._run_step(track, step)
+
+    def _run_step(self, track, step):
+        t = step['type']
+        sid = step['id']
+        t0 = time.monotonic()
+        self.emit(track, sid, 'step_start', True, {'type': t, 'label': step.get('label')})
+        ok, err = True, None
+        try:
+            if t == 'ifDecision':
+                decision = self.vars.get('cart.%d.decision' % step['cart'])
+                if decision not in ('fill', 'skip'):
+                    raise RunFailed('Decision Not Set For Cart %d' % step['cart'])
+                self.emit(track, sid, 'step_end', True, {'type': t, 'branch': decision})
+                self._run_steps(track, step[decision])
+                return
+            self._guards(track, step)
+            if t in prog.OT2_ONLY:
+                self._ot2_step(step)
+            elif t in prog.ARM_ONLY:
+                self._arm_step(step)
+            else:
+                self._common_step(track, step)
+        except RunStopped:
+            ok, err = False, 'Stopped'
+            raise
+        except Exception as e:
+            ok, err = False, self._reason(e, track)
+            raise
+        finally:
+            if t != 'ifDecision':
+                self.emit(track, sid, 'step_end', ok, {'type': t}, err, int((time.monotonic() - t0) * 1000))
+
+    # ── live guards (§7.6) ───────────────────────────────────────────────
+    def _guards(self, track, step):
+        t = step['type']
+        setup = self.program['setup']
+        if t in TIP_NEEDED or (t == 'probeTip' and step.get('enabled')):
+            if not self.has_tip:
+                raise RunFailed('Tip State Mismatch: %s Without A Tip' % step.get('label', t))
+        if t == 'pickUpTip' and self.has_tip:
+            raise RunFailed('Tip State Mismatch: Tip Already On')
+        if t == 'dropTip' and not self.has_tip:
+            raise RunFailed('Tip State Mismatch: No Tip To Drop')
+        if t == 'aspirate' and step.get('draw'):
+            after = self.holding + float(step['volume'])
+            if after > float(setup['maxPerAspiration']) + EPS or after > float(setup['tipCapacity']) + EPS:
+                raise RunFailed('Tip Over Capacity')
+        if t in ('dispense', 'dispenseToWell') and step.get('draw'):
+            if float(step['volume']) > self.holding + EPS:
+                raise RunFailed('Dispense More Than Held')
+        if track == 'ot2' and t in MOTION_TYPES:
+            self._still_ours()
+
+    def _still_ours(self):
+        try:
+            current = self.robot.current_maintenance_run()
+        except Exception as e:
+            raise RobotError(str(e))
+        if current != self.robot_run_id:
+            self.robot_run_id = None  # not ours to delete or move
+            raise RunFailed('Robot Taken Over')
+
+    def _in_zone(self, point):
+        if point == UNKNOWN:
+            return True
+        if point is None or point == TRASH:
+            return False
+        if point.get('z') == float('inf'):
+            return False
+        if point.get('x') is None or point.get('y') is None:
+            return True
+        return deck.in_arm_zone(self.program['zones'], self.program['liftedZ'], point)
+
+    def _claim_ot2(self, target):
+        """Before an OT-2 command: refuse to enter / leave the stage or calibrator
+        low while an arm play runs; then mark the target in flight."""
+        with self._live:
+            if self.arm_busy and (self._in_zone(self.pos) or self._in_zone(target)):
+                raise RunFailed('Collision Guard: Arm Moving')
+            self.inflight.append(target)
+
+    def _claim_arm(self):
+        with self._live:
+            if self._in_zone(self.pos) or any(self._in_zone(p) for p in self.inflight):
+                raise RunFailed('Collision Guard: OT-2 In Arm Zone')
+            self.arm_busy = True
+
+    def _release_arm(self):
+        with self._live:
+            self.arm_busy = False
+
+    # ── OT-2 commands ────────────────────────────────────────────────────
+    def send(self, step_id, command_type, params, target, track='ot2'):
+        """One robot command (lookahead aware). target: where the tip ends up
+        (point, UNKNOWN or TRASH; None = unchanged)."""
+        self._claim_ot2(target if target is not None else self.pos)
+        la = int(self.program['runner'].get('lookahead') or 1)
+        if la <= 1 or track != 'ot2' or self._sync_only:
+            try:
+                cmd = self.robot.command(command_type, params)
+            except CommandFailed as e:
+                if e.command:
+                    self._emit_command(track, step_id, e.command, command_type, params)
+                with self._live:
+                    self.inflight = []
+                raise
+            except Exception:
+                with self._live:
+                    self.inflight = []
+                raise
+            self._emit_command(track, step_id, cmd, command_type, params)
+            self._arrived(cmd, target)
+            return cmd
+        cmd = self.robot.enqueue(command_type, params)
+        self.pending.append((cmd, command_type, params, step_id, target))
+        if len(self.pending) >= la:
+            self.flush(track, step_id)
+        return cmd
+
+    def flush(self, track, step_id):
+        """Wait until every queued command has settled (lookahead > 1)."""
+        if not self.pending:
+            return
+        pending, self.pending = self.pending, []
+        last = self.robot.wait_command(pending[-1][0])
+        failed = None
+        for i, (cmd, ct, params, sid, target) in enumerate(pending):
+            final = last if i == len(pending) - 1 else (cmd if cmd.get('status') in ('succeeded', 'failed') else self.robot.get_command(cmd['id']))
+            self._emit_command(track, sid, final, ct, params)
+            if final.get('status') == 'failed' and failed is None:
+                failed = (final, ct)
+            elif failed is None:
+                self._arrived(final, target, keep_inflight=True)
+        with self._live:
+            self.inflight = []
+        if failed:
+            self.robot.check(failed[0], failed[1])
+
+    def _arrived(self, cmd, target, keep_inflight=False):
+        """Where the tip is now: the robot's reported position when it gives
+        one, else the target this runner computed."""
+        pos = ((cmd.get('result') or {}).get('position'))
+        with self._live:
+            if isinstance(pos, dict) and all(isinstance(pos.get(a), (int, float)) for a in ('x', 'y', 'z')):
+                self.pos = {'x': float(pos['x']), 'y': float(pos['y']), 'z': float(pos['z'])}
+            elif target is not None:
+                self.pos = target
+            if not keep_inflight:
+                self.inflight = []
+
+    def _pid(self):
+        return self.ids['pipette']
+
+    def _lift_target(self):
+        """All the way up over the same x/y (x/y None when they were never known)."""
+        if isinstance(self.pos, dict):
+            return {'x': self.pos.get('x'), 'y': self.pos.get('y'), 'z': float('inf')}
+        return {'x': None, 'y': None, 'z': float('inf')}
+
+    def lift(self, step_id, to_z=None, track='ot2'):
+        """The lift rule: Z-only home of the mount; with toZ (safe height) a
+        straight rise to toZ at the current x/y (full home when x/y unknown)."""
+        mount = self.program['setup']['pipette']['mount']
+        axis = 'rightZ' if mount == 'right' else 'leftZ'
+        if to_z is not None:
+            self.flush(track, step_id)
+            z = self.pos.get('z') if isinstance(self.pos, dict) else None
+            if z is not None and z >= float(to_z):
+                # Already at or above the height (just homed): no move.
+                self.note(track, step_id, 'Already Above Lift Height')
+                return None
+            if isinstance(self.pos, dict) and self.pos.get('x') is not None and self.pos.get('y') is not None:
+                target = {'x': float(self.pos['x']), 'y': float(self.pos['y']), 'z': float(to_z)}
+                return self.send(step_id, 'moveToCoordinates',
+                                 {'pipetteId': self._pid(), 'coordinates': dict(target), 'forceDirect': True}, target, track)
+            # x/y unknown (never read since the start): the full lift is always safe.
+            self.note(track, step_id, 'Lift To Z Unknown Position: Full Lift')
+        return self.send(step_id, 'home', {'axes': [axis]}, self._lift_target(), track)
+
+    def _well_target(self, role, well, origin, offset):
+        try:
+            return deck.well_point(prog.labware(self.program, role), well, origin, offset)
+        except Exception:
+            return UNKNOWN
+
+    def _move_to_well(self, step_id, role, well, origin, offset, speed=None, track='ot2'):
+        params = {'pipetteId': self._pid(), 'labwareId': self.ids[role], 'wellName': well,
+                  'wellLocation': {'origin': origin, 'offset': {'x': float(offset['x']), 'y': float(offset['y']),
+                                                                'z': float(offset['z'])}}}
+        if speed is not None:
+            params['speed'] = float(speed)
+        params['forceDirect'] = False
+        return self.send(step_id, 'moveToWell', params, self._well_target(role, well, origin, offset), track)
+
+    def _move_to(self, step_id, x, y, z, direct, speed):
+        target = {'x': float(x), 'y': float(y), 'z': float(z)}
+        params = {'pipetteId': self._pid(), 'coordinates': dict(target), 'forceDirect': bool(direct)}
+        if speed is not None:
+            params['speed'] = float(speed)
+        return self.send(step_id, 'moveToCoordinates', params, target)
+
+    def _drop_tip(self, step_id, track='ot2'):
+        self.send(step_id, 'moveToAddressableAreaForDropTip',
+                  {'pipetteId': self._pid(), 'addressableAreaName': 'fixedTrash', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0},
+                   'forceDirect': False, 'alternateDropLocation': True, 'ignoreTipConfiguration': True}, TRASH, track)
+        self.send(step_id, 'dropTipInPlace', {'pipetteId': self._pid()}, None, track)
+        self.has_tip = False
+        self.holding = 0.0
+        self.loaded = 0.0
+
+    def _pick_up(self, step_id, well):
+        tracked = well == 'next'
+        if tracked:
+            if self.tracker.exhausted():
+                self.flush('ot2', step_id)
+                self.control.hold('Tiprack Empty')
+                self.tracker.reset_after_refill()
+            well = self.tip_wells[self.tracker.index]
+        self.send(step_id, 'pickUpTip', {'pipetteId': self._pid(), 'labwareId': self.ids['tiprack'], 'wellName': well,
+                                         'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0}}},
+                  self._well_target('tiprack', well, 'top', {'x': 0, 'y': 0, 'z': 0}))
+        self.has_tip = True
+        self.holding = 0.0
+        if tracked:
+            self.tracker.consume()
+            self.set_var('ot2', step_id, 'tipIndex', self.tracker.index)
+        self.emit('ot2', step_id, 'tips', True, {'used': [well], 'nextTipIndex': self.tracker.index if self.tracker else None})
+
+    def _ot2_step(self, step):
+        t = step['type']
+        sid = step['id']
+        pid = self._pid
+        setup = self.program['setup']
+        if t == 'home':
+            self.send(sid, 'home', {}, self._lift_target())
+        elif t == 'lift':
+            self.lift(sid, step.get('toZ'))
+        elif t == 'move':
+            to = step['to']
+            x, y = float(to['x']), float(to['y'])
+            if step.get('applyAdjust'):
+                adj = self.vars.get('adjust')
+                if not isinstance(adj, dict):
+                    raise RunFailed('Tip Adjust Not Set')
+                x, y = x + adj['x'], y + adj['y']
+            self._move_to(sid, x, y, float(to['z']), step['direct'], step.get('speed'))
+        elif t == 'moveToWell':
+            self._move_to_well(sid, step['labware'], step['well'], step['origin'], step['offset'], step.get('speed'))
+        elif t == 'pickUpTip':
+            self._pick_up(sid, step['well'])
+        elif t == 'dropTip':
+            self._drop_tip(sid)
+        elif t == 'park':
+            below = tube_model.park_depth(setup['tubeModel'], self.source_volume, self.loaded, float(step['remainder']))
+            self._move_to_well(sid, 'tuberack', step['well'], 'top', {'x': 0.0, 'y': 0.0, 'z': -below})
+        elif t == 'aspirate':
+            vol = float(step['volume'])
+            if step['depth'] == 'tubeModel':
+                below = tube_model.aspirate_depth(setup['tubeModel'], self.source_volume, vol)
+            else:
+                below = float(step['depth']['belowTop'])
+            at = {'x': 0.0, 'y': 0.0, 'z': -below}
+            if step['draw']:
+                # The engine's own aspirate at the well location, exactly what the
+                # protocol sends: the engine prepares the plunger itself (spec §14.2).
+                params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
+                          'wellLocation': {'origin': 'top', 'offset': dict(at)},
+                          'volume': vol, 'flowRate': float(step['flowRate'])}
+                self.send(sid, 'aspirate', params, self._well_target('tuberack', step['well'], 'top', at))
+                self.holding += vol
+                self.set_var('ot2', sid, 'holding', self.holding)
+            else:
+                # Dry: the move to the same location, nothing drawn.
+                self._move_to_well(sid, 'tuberack', step['well'], 'top', at)
+            self.loaded = vol
+        elif t == 'dispense':
+            vol = float(step['volume'])
+            if step['draw']:
+                self.send(sid, 'dispenseInPlace', {'pipetteId': pid(), 'volume': vol, 'flowRate': float(step['flowRate'])}, None)
+                self.holding = max(0.0, self.holding - vol)
+                self.set_var('ot2', sid, 'holding', self.holding)
+            # The ledger: the .py's source_volume drops by every cart dispense, wax or dry (its depth model reads it).
+            self.source_volume -= vol
+            self.set_var('ot2', sid, 'sourceVolume', self.source_volume)
+        elif t == 'dispenseToWell':
+            if step['draw']:
+                o = step['offset']
+                params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
+                          'wellLocation': {'origin': step.get('origin', 'top'),
+                                           'offset': {'x': float(o['x']), 'y': float(o['y']), 'z': float(o['z'])}},
+                          'volume': float(step['volume']), 'flowRate': float(step['flowRate'])}
+                self.send(sid, 'dispense', params, self._well_target('tuberack', step['well'], 'top', o))
+                self.holding = max(0.0, self.holding - float(step['volume']))
+                self.set_var('ot2', sid, 'holding', self.holding)
+        elif t == 'blowOut':
+            if step['draw'] and self.holding <= EPS:
+                # The .py's `if holding` (spec §14.5): nothing to blow out.
+                self.note('ot2', sid, 'Blow Out Skipped: Tip Empty')
+            elif step['draw']:
+                params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
+                          'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0}},
+                          'flowRate': float(step['flowRate'])}
+                self.send(sid, 'blowout', params, self._well_target('tuberack', step['well'], 'top', {'x': 0, 'y': 0, 'z': 0}))
+                self.holding = 0.0
+                self.set_var('ot2', sid, 'holding', 0.0)
+            # The ledger's holding is cleared by every blowOut step, sent or not.
+            self.loaded = 0.0
+        elif t == 'touchTip':
+            v = float(step['vOffset'])
+            params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
+                      'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': v}},
+                      'radius': 1.0, 'speed': 60.0}
+            self.send(sid, 'touchTip', params, self._well_target('tuberack', step['well'], 'top', {'x': 0, 'y': 0, 'z': v}))
+        elif t == 'probeTip':
+            self._probe(step)
+        elif t == 'scanBarcode':
+            self._scan(step)
+        elif t == 'checkCart':
+            self._check_cart(step)
+        else:
+            raise RunFailed('Unknown OT-2 Step %s' % t)
+
+    # ── probe ────────────────────────────────────────────────────────────
+    def _probe(self, step):
+        sid = step['id']
+        if step.get('enabled') and self.baseline is None:
+            try:
+                self.baseline = self.calibrator.baseline()
+                self.note('ot2', sid, 'Offset calibration: x=%s, y=%s' % self.baseline)
+            except Exception as e:
+                self.note('ot2', sid, 'Could not read offset calibration (%s)' % e)
+                self.control.hold('Calibrator Baseline Unreadable')
+                self.baseline = (0.0, 0.0)
+        ex = self
+
+        class Ops(object):
+            def lift(self):
+                ex.lift(sid)
+
+            def move(self, x, y, z, direct, speed):
+                ex._move_to(sid, x, y, z, direct, speed)
+
+            def pause(self, reason):
+                ex.flush('ot2', sid)
+                ex.control.hold(reason)
+
+            def has_tip(self):
+                return ex.has_tip
+
+            def drop_tip(self):
+                ex._drop_tip(sid)
+
+            def pick_up_next(self):
+                ex._pick_up(sid, 'next')
+
+            def comment(self, text):
+                ex.note('ot2', sid, text)
+
+        ser = self.calibrator.ser if (self.calibrator is not None and step.get('enabled')) else None
+        self.flush('ot2', sid)
+        self._sync_only = True
+        try:
+            adj = calibrate_tip(Ops(), ser, step, self.baseline or (0.0, 0.0))
+        finally:
+            self._sync_only = False
+        self.adjust = {'x': float(adj['x']), 'y': float(adj['y'])}
+        self.set_var('ot2', sid, 'adjust', self.adjust)
+
+    # ── barcode and cart check ───────────────────────────────────────────
+    def _scan(self, step):
+        sid = step['id']
+        cart = int(step['cart'])
+        if step['source'] == 'arm-chute':
+            code = self.arm.barcode_scan(step['timeoutMs'], step_id=sid)
+        else:
+            code = self.scanner.scan(step['timeoutMs'], 'step-run:%s:cart%d' % (self.run_id, cart)) if self.scanner else ''
+        code = code or ''
+        self.set_var('ot2', sid, 'cart.%d.barcode' % cart, code)
+        self.emit('ot2', sid, 'cart', True, {'cart': cart, 'barcode': code})
+
+    def _check_cart(self, step):
+        sid = step['id']
+        cart = int(step['cart'])
+        barcode = self.vars.get('cart.%d.barcode' % cart, '')
+        while True:
+            try:
+                if self.bims is None:
+                    raise LinkError('no BIMS client')
+                ans = self.bims.check_cart(self.run_id, cart, barcode, float(step['timeoutMs']) / 1000.0)
+                decision, reason = ans['decision'], ans.get('reason')
+                break
+            except Exception as e:
+                self.note('ot2', sid, 'Check Cart Offline: %s' % e)
+                if step['offline'] == 'skip':
+                    decision, reason = 'skip', 'BIMS Offline'
+                    break
+                self.control.hold('BIMS Offline')
+        self.set_var('ot2', sid, 'cart.%d.decision' % cart, decision)
+        self.emit('ot2', sid, 'cart', True, {'cart': cart, 'barcode': barcode, 'decision': decision, 'reason': reason})
+
+    # ── arm steps ────────────────────────────────────────────────────────
+    def _arm_step(self, step):
+        t = step['type']
+        sid = step['id']
+        if t == 'playArm':
+            while True:
+                try:
+                    self.arm.precheck(step, step_id=sid)
+                    break
+                except ArmNotReady as e:
+                    self.control.hold(str(e))
+                except LinkError:
+                    # Nothing has moved yet: wait for the link and the operator.
+                    self.control.hold('Arm Link Lost')
+            source = self.recording_paths.get(step['recording'])
+            if not source:
+                raise RunFailed('Recording Not Uploaded')
+            self._claim_arm()
+            t0 = time.monotonic()
+            try:
+                self.arm.replay_start(source, step_id=sid)
+                waited = self.arm.wait_session_end(step.get('durationS') or 0, step_id=sid,
+                                                   stop=lambda: self.control.stop_requested)
+            finally:
+                self._release_arm()
+            self.emit('arm', sid, 'arm_call', True, {'method': 'GET', 'path': '/sessions/active', 'status': 200,
+                                                       'ms': int((time.monotonic() - t0) * 1000), 'waitS': round(waited, 2)})
+            while True:
+                try:
+                    misses = self.arm.arrival(step['endPose'], step['arrivalTolerance'], step_id=sid)
+                    break
+                except LinkError:
+                    # The play has ended; only the read failed. A lost cable pauses
+                    # the run (spec §7.4); Resume reads the servos again (never replays).
+                    self.control.hold('Arm Link Lost')
+            if misses:
+                raise RunFailed('Arm Did Not Arrive')
+        elif t == 'fire':
+            self._claim_arm()
+            try:
+                self.arm.pulse(step['pin'], step['ms'], step_id=sid)
+            finally:
+                self._release_arm()
+        elif t == 'conveyor':
+            self._claim_arm()
+            try:
+                self.arm.conveyor(step['ms'], step_id=sid)
+            finally:
+                self._release_arm()
+
+    # ── steps on either track ────────────────────────────────────────────
+    def _signal_event(self, name):
+        with self._vars:
+            ev = self.signals.get(name)
+            if ev is None:
+                ev = self.signals[name] = threading.Event()
+            return ev
+
+    def _common_step(self, track, step):
+        t = step['type']
+        sid = step['id']
+        if t == 'signal':
+            self._signal_event(step['name']).set()
+            self.emit(track, sid, 'signal', True, {'name': step['name']})
+        elif t == 'waitFor':
+            ev = self._signal_event(step['name'])
+            limit = step.get('timeoutS')
+            poll = float(self.config.get('wait_poll_s', 0.05))
+            # Only running time counts against the limit: a pause has no time
+            # limit (spec §7.3), so time spent paused never times a wait out.
+            waited = 0.0
+            last = time.monotonic()
+            while not ev.wait(poll):
+                if self.control.stop_requested:
+                    raise RunStopped()
+                now = time.monotonic()
+                if self.control.state != 'paused':
+                    waited += now - last
+                last = now
+                if limit is not None and waited > float(limit):
+                    raise RunFailed('Wait Timed Out: %s' % step['name'])
+        elif t == 'pausePoint':
+            self.control.hold(step.get('message') or 'Pause Point')
+        elif t == 'note':
+            self.note(track, sid, step.get('text', ''))
+        elif t == 'delay':
+            self.control.sleep(float(step['seconds']) * float(self.config.get('delay_scale', 1.0)))
+        elif t == 'cartOutcome':
+            if step['outcome'] == 'filled':
+                # The ledger: the .py's park_for(cart, source_volume, 0) after a fill.
+                self.loaded = 0.0
+            self.emit(track, sid, 'cart', True, {'cart': int(step['cart']), 'outcome': step['outcome']})
+        else:
+            raise RunFailed('Unknown Step %s' % t)
+
+    # ── Safe Stop (§7.3) ─────────────────────────────────────────────────
+    def _default_safe_stop(self):
+        tm = self.program['setup']['tubeModel']
+        flow = None
+        for s in prog.walk(self.program['tracks']['ot2']):
+            if s['type'] == 'blowOut':
+                flow = s['flowRate']
+        steps = [{'id': 'safe.lift1', 'type': 'lift', 'label': 'Lift'},
+                 {'id': 'safe.tube', 'type': 'moveToWell', 'label': 'Tube Top', 'labware': 'tuberack', 'well': tm['well'],
+                  'origin': 'top', 'offset': {'x': 0, 'y': 0, 'z': 0}}]
+        if flow is not None:
+            steps.append({'id': 'safe.blowout', 'type': 'blowOut', 'label': 'Blow Out', 'labware': 'tuberack',
+                          'well': tm['well'], 'flowRate': flow, 'draw': True})
+        steps += [{'id': 'safe.lift2', 'type': 'lift', 'label': 'Lift'},
+                  {'id': 'safe.drop', 'type': 'dropTip', 'label': 'Drop Tip'},
+                  {'id': 'safe.home', 'type': 'home', 'label': 'Home'}]
+        return steps
+
+    def safe_stop(self):
+        """lift -> tube top -> blow out if holding wax -> lift -> drop tip if on -> home,
+        from the live state. Raises SafeStopFailed (the robot is left where it is)."""
+        if not self.robot_run_id or 'pipette' not in self.ids:
+            return
+        try:
+            self.flush('runner', None)
+        except Exception as e:
+            raise SafeStopFailed(self._reason(e))
+        try:
+            current = self.robot.current_maintenance_run()
+        except Exception as e:
+            raise SafeStopFailed('Robot Not Answering: %s' % e)
+        if current != self.robot_run_id:
+            self.robot_run_id = None
+            raise SafeStopFailed('Robot Taken Over')
+        steps = self.program.get('safeStop') or self._default_safe_stop()
+        wax = self.program['meta'].get('fluid') == 'wax'
+        self._emit_run_state('stopping', 'Safe Stop')
+        with self._live:
+            self.arm_busy = False
+        for s in steps:
+            t = s['type']
+            sid = s['id']
+            try:
+                if t == 'lift':
+                    self.lift(sid, None, track='runner')
+                elif t == 'moveToWell':
+                    self._move_to_well(sid, s['labware'], s['well'], s['origin'], s['offset'], s.get('speed'), track='runner')
+                elif t == 'blowOut':
+                    if wax and self.holding > EPS and self.has_tip and s.get('draw', True):
+                        params = {'pipetteId': self._pid(), 'labwareId': self.ids['tuberack'], 'wellName': s['well'],
+                                  'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0}},
+                                  'flowRate': float(s['flowRate'])}
+                        self.send(sid, 'blowout', params, None, track='runner')
+                        self.holding = 0.0
+                elif t == 'dropTip':
+                    if self.has_tip:
+                        self._drop_tip(sid, track='runner')
+                elif t == 'home':
+                    self.send(sid, 'home', {}, {'x': 0.0, 'y': 0.0, 'z': float('inf')}, track='runner')
+                elif t == 'note':
+                    self.note('runner', sid, s.get('text', ''))
+            except Exception as e:
+                raise SafeStopFailed(self._reason(e))

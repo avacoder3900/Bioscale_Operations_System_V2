@@ -55,6 +55,22 @@ import {
 } from '$lib/server/arm-wax-fill';
 import type { Actions, PageServerLoad } from './$types';
 import { armDriverAtStop, armPiDrives, startArmDriver, stopArmDriver } from '$lib/server/arm-loop-drive';
+// STEP-PROGRAM-1 (experimental Robot Arm Mode): Run Mode, the Step Program panel and the startLoop guard.
+import { getSettings } from '$lib/server/arm-wax-fill';
+import {
+	StepProgramError,
+	controlStepRun,
+	getActiveStepRun,
+	getRunMode,
+	listStepPrograms,
+	runModeReadiness,
+	saveRunMode,
+	startStepRun,
+	stepRunGuard
+} from '$lib/server/step-program/service';
+import type { RunnerControlAction } from '$lib/step-program/types';
+import { parseRunMode } from '$lib/components/step-program/forms';
+import type { StepProgramPanelData } from '$lib/components/step-program/step-view';
 
 // startLoop runs the whole OT-2 start (freshness gate, create, play) in one
 // action, and the wait actions (awaitParked, cycleScanRead, cycleFillWait,
@@ -65,8 +81,75 @@ export const load: PageServerLoad = async ({ locals }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
 	const page = await loadArmWaxFill();
-	return JSON.parse(JSON.stringify(page)) as typeof page;
+	const stepProgram = await loadStepProgramPanel(page.settings.robotId);
+	return { ...(JSON.parse(JSON.stringify(page)) as typeof page), stepProgram: JSON.parse(JSON.stringify(stepProgram)) as StepProgramPanelData };
 };
+
+// ── Step Program (STEP-PROGRAM-1 §10) ─────────────────────────────────────
+// The service stubs answer StepProgramError(501) until the server side lands:
+// the page then shows Protocol mode and an unavailable Run Mode section.
+const notImplemented = (err: unknown) => err instanceof StepProgramError && err.status === 501;
+const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+async function loadStepProgramPanel(robotId: string | null): Promise<StepProgramPanelData> {
+	const empty: StepProgramPanelData = { available: false, error: null, mode: 'protocol', readiness: null, programs: [], activeRun: null };
+	if (!robotId) return { ...empty, available: true };
+	let mode: StepProgramPanelData['mode'];
+	try {
+		mode = await getRunMode(robotId);
+	} catch (err) {
+		if (notImplemented(err)) return empty;
+		console.error('[step-program] run mode', err);
+		// §14.14: an active step run is shown whatever the mode read answered.
+		const activeRun = await getActiveStepRun(robotId).catch((e: unknown) => {
+			console.error('[step-program] active run', e);
+			return null;
+		});
+		return { ...empty, error: errText(err), activeRun };
+	}
+	const errors: string[] = [];
+	const soft = async <T>(p: Promise<T>, fallback: T): Promise<T> => {
+		try {
+			return await p;
+		} catch (err) {
+			if (!notImplemented(err)) {
+				console.error('[step-program]', err);
+				errors.push(errText(err));
+			}
+			return fallback;
+		}
+	};
+	const [readiness, programs, activeRun] = await Promise.all([
+		soft(runModeReadiness(robotId), null),
+		soft(listStepPrograms(robotId), []),
+		soft(getActiveStepRun(robotId), null)
+	]);
+	return {
+		available: true,
+		error: errors.length ? errors.join(' · ') : null,
+		mode,
+		readiness,
+		programs: programs.filter((p) => p.checkOk && !p.archived),
+		activeRun
+	};
+}
+
+function stepFail(err: unknown) {
+	if (err instanceof StepProgramError) return fail(err.status === 501 ? 503 : err.status, { error: err.status === 501 ? 'Step Programs Not Available' : err.message });
+	console.error('[step-program]', err);
+	return fail(500, { error: errText(err) });
+}
+
+async function controlStep({ request, locals }: Ev, action: RunnerControlAction) {
+	const { d, user } = await writer({ request, locals }, action !== 'pause' && action !== 'stop');
+	const runId = field(d, 'runId');
+	if (!runId) return fail(400, { error: 'runId missing.' });
+	try {
+		return { stepRun: json(await controlStepRun(user, runId, action)) };
+	} catch (err) {
+		return stepFail(err);
+	}
+}
 
 const who = (locals: App.Locals) => ({ _id: locals.user!._id, username: locals.user!.username });
 const field = (d: FormData, k: string) => d.get(k)?.toString() ?? null;
@@ -188,6 +271,17 @@ export const actions: Actions = {
 
 	startLoop: async (ev) => {
 		const { d, user } = await writer(ev, true);
+		// STEP-PROGRAM-1: never start a protocol loop on a robot a Step Program run holds.
+		// A 501 (service not built yet) lets the loop start as before; any other failure refuses.
+		try {
+			const robotForGuard = (await getSettings()).robotId;
+			if (robotForGuard && (await stepRunGuard({ robotId: robotForGuard }))) return fail(409, { error: 'Step Program Run Active' });
+		} catch (err) {
+			if (!notImplemented(err)) {
+				console.error('[step-program] startLoop guard', err);
+				return fail(503, { error: `Step Program Check Failed: ${errText(err)}` });
+			}
+		}
 		try {
 			const started = await startLoop(user, field(d, 'runs'), { startAt: field(d, 'startAt'), barcode: field(d, 'barcode'), tiprackRefilled: field(d, 'tiprackRefilled') });
 			// Setup "Arm Pi Drives The Loop" (on by default): the Pi runs the steps; else, or when it cannot, the browser does.
@@ -443,6 +537,17 @@ export const actions: Actions = {
 	// loop, or started on the Robots page — is cancelled the way the Robots page cancels it.
 	cancelBlockingRun: async (ev) => {
 		const { d, user } = await writer(ev, true);
+		// STEP-PROGRAM-1: the wax run a Step Program run records on is never cancelled from here
+		// (it would revert carts the runner is still filling). Read-only check; a read error refuses.
+		try {
+			const robotForGuard = (await getSettings()).robotId;
+			if (await stepRunGuard({ robotId: robotForGuard, waxRunId: field(d, 'runId') })) return fail(409, { error: 'Step Program Run Active' });
+		} catch (err) {
+			if (!notImplemented(err)) {
+				console.error('[step-program] cancelBlockingRun guard', err);
+				return fail(503, { error: `Step Program Check Failed: ${errText(err)}` });
+			}
+		}
 		try {
 			return json(await cancelBlockingRun(user, field(d, 'runId')));
 		} catch (err) {
@@ -460,5 +565,37 @@ export const actions: Actions = {
 		} catch (err) {
 			return failFrom(err);
 		}
-	}
+	},
+
+	// ── Step Program (STEP-PROGRAM-1 §10) ──────────────────────────────────
+	// Run Mode of the selected robot: Protocol (this page's loop) or Step Program (experimental).
+	saveRunMode: async (ev) => {
+		const { d, user } = await writer(ev);
+		const robotId = field(d, 'robotId');
+		if (!robotId) return fail(400, { error: 'No Robot Chosen' });
+		const mode = parseRunMode(field(d, 'mode'));
+		if (!mode.ok) return fail(400, { error: mode.error });
+		try {
+			await saveRunMode(user, robotId, mode.value);
+			return { success: mode.value === 'step-program' ? 'Run Mode: Step Program' : 'Run Mode: Protocol' };
+		} catch (err) {
+			return stepFail(err);
+		}
+	},
+
+	startStepRun: async (ev) => {
+		const { d, user } = await writer(ev, true);
+		const programId = field(d, 'programId');
+		if (!programId) return fail(400, { error: 'Choose A Step Program' });
+		try {
+			return { stepRun: json(await startStepRun(user, { programId, tiprackRefilled: checked(d, 'tiprackRefilled') })) };
+		} catch (err) {
+			return stepFail(err);
+		}
+	},
+
+	// Pause and Stop need only manufacturing:write, so anyone who can watch the line can halt it.
+	pauseStepRun: (ev) => controlStep(ev, 'pause'),
+	resumeStepRun: (ev) => controlStep(ev, 'resume'),
+	stopStepRun: (ev) => controlStep(ev, 'stop')
 };

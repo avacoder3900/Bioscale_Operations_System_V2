@@ -29237,3 +29237,38 @@ Source: branch master @ commit 0bca255c (PR #154)
 Retrieve this exact code: git checkout master at commit 0bca255c
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: Home tab without drag sliders.
+
+================================================================================
+2026-12-04 — feat/step-program-mode — Experimental Robot Arm Mode (Step Programs): spec, contract, build started
+================================================================================
+Alejandro wants step-by-step control of the OT-2 instead of large Python protocols, as a SECOND, experimental
+mode for the robot-arm line; the protocol mode stays untouched. Read-only analysis of the 63 recorded arm+OT-2
+loops (2026-10-28 → 2026-11-19: 90 carts asked, 14 filled) justified it: ~20 s of the OT-2's 59 s per cart is
+spent paused waiting for BIMS, 220 s per cart wall clock, >=12 loops died on BIMS/robot state disagreement, 6 on
+the analysis freshness gate, 14/14 internet-queue fallbacks failed. Design: BIMS compiles a Step Program (two
+tracks, OT-2 + arm, meeting at signals), checks it, and a runner on the OT-2's own Pi executes it
+(localhost:31950 + the USB cable to the arm Pi); BIMS only downloads and watches.
+Spec: docs/prds/STEP-PROGRAM-1-EXPERIMENTAL-ARM-MODE.md. Contract (commit 3133edbc): src/lib/step-program/types.ts,
+compile/check/simulate stubs, src/lib/server/step-program/service.ts. Five builders in worktrees
+../Bioscale_V2-wt-sp-{a-check,b-compile,c-server,d-ui,e-runner} (branches feat/step-program-*), each followed by a
+review pass; I integrate on feat/step-program-mode. Nothing touches a robot or a Pi; install on B14/B07 waits for
+Alejandro's go. Rule recorded: never update OT-2 software. The 'reading label' loop error was already fixed on
+master (b9d996d4, 2026-11-05). npm run check baseline on this branch: 13 errors, all in unrelated files.
+
+================================================================================
+2026-12-04 — feat/step-program-mode — Experimental Robot Arm Mode (Step Programs), integrated + idle runner on B07
+================================================================================
+Second, experimental OT-2 mode for the robot-arm line; Protocol mode untouched (only additive edits to shared files:
+startLoop / cancelBlockingRun guard via read-only stepRunGuard, runModeByRobot on ArmWaxFillSettings, heartbeat hook).
+Spec: docs/prds/STEP-PROGRAM-1-EXPERIMENTAL-ARM-MODE.md (decisions §14.1-14.17).
+- src/lib/step-program/: contract, compiler (compileArmWaxLine, mirrors the .py), safety check (happens-before +
+  collision + new depth rule, CHECKER 0.2.0), simulator; golden comparison vs 3 recorded B07 runs matches every
+  OT-2 command; 7 vectors shared with the runner's Python tests.
+- src/lib/server/step-program/ + models step_programs / step_program_runs / step_program_runners /
+  robot_software_versions; agent wire /api/agent/step-runner/{assignment,events,control,heartbeat,check-cart}.
+- UI: Run tab Setup mode switch + step run panel (Pause / Resume / Stop), Teach > Step Programs.
+- services/ot2-step-runner/: Python runner for the OT-2's own Pi (journal store-and-forward, arm watchdog).
+- 3-lens review found 21 defects (1 critical); all fixed except hand tip swap during Pause (deferred, §14.17).
+- B07: runner installed and enabled at /data/ot2-step-runner (docs/hardware/B07-STEP-RUNNER-INSTALL-2026-12-04.md),
+  idle (no run, no motion); ot2-bridge untouched. No run of the new mode has been started.
+Gate: npm run check 13 errors (baseline 13); vitest 1926 passed; runner unittest 100 OK.
