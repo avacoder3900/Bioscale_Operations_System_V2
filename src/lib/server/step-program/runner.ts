@@ -245,42 +245,61 @@ export async function runnerEvents(
 	const inserted = await insertNewRows(rows);
 	const fresh = cleaned.events.filter((e) => inserted.has(eventRowId(String(run._id), e.seq)));
 
+	// Effects are applied by seq, not by "row inserted in this call": the run keeps
+	// the highest seq whose effects landed (appliedThroughSeq), so a batch whose
+	// effects failed part way (a DB error, a killed function) is applied on the
+	// runner's retry even though its rows are already stored. The effects are
+	// idempotent (conditional updates), so a concurrent duplicate is harmless.
+	const appliedFrom = Number(run.appliedThroughSeq ?? run.lastEventSeq ?? 0) || 0;
+	const toApply = cleaned.events.filter((e) => e.seq > appliedFrom).sort((a, b) => a.seq - b.seq);
+	let appliedThrough = appliedFrom;
+	let failure: unknown = null;
+
 	const set: Record<string, unknown> = { 'links.bims': true };
 	let labels: Map<string, string> | null = null;
 	let newestAt: Date | null = null;
-	for (const e of fresh) {
-		const at = new Date(e.at);
-		if (Number.isFinite(at.getTime()) && (!newestAt || at > newestAt)) newestAt = at;
-		switch (e.kind) {
-			case 'run_state':
-				await applyRunState(run, e, now);
-				break;
-			case 'step_start':
-				if (e.track === 'ot2' || e.track === 'arm') {
-					labels ??= labelsOf(String(((await StepProgramRun.findById(run._id).select('programJson').lean()) as RunDoc | null)?.programJson ?? ''));
-					const stepId = e.stepId ?? '';
-					const label = typeof e.detail?.label === 'string' ? e.detail.label : (labels.get(stepId) ?? stepId);
-					set[`current.${e.track}`] = { stepId, label, at: Number.isFinite(at.getTime()) ? at : now };
-				}
-				break;
-			case 'cart':
-				await applyCart(run, e, now);
-				break;
-			case 'tips':
-				await applyTips(run, e, now);
-				break;
-			case 'link':
-				if (e.detail?.peer === 'arm' || e.detail?.peer === 'bims') set[`links.${e.detail.peer}`] = e.detail.up !== false;
-				break;
+	try {
+		for (const e of toApply) {
+			const at = new Date(e.at);
+			if (Number.isFinite(at.getTime()) && (!newestAt || at > newestAt)) newestAt = at;
+			switch (e.kind) {
+				case 'run_state':
+					await applyRunState(run, e, now);
+					break;
+				case 'step_start':
+					if (e.track === 'ot2' || e.track === 'arm') {
+						labels ??= labelsOf(String(((await StepProgramRun.findById(run._id).select('programJson').lean()) as RunDoc | null)?.programJson ?? ''));
+						const stepId = e.stepId ?? '';
+						const label = typeof e.detail?.label === 'string' ? e.detail.label : (labels.get(stepId) ?? stepId);
+						set[`current.${e.track}`] = { stepId, label, at: Number.isFinite(at.getTime()) ? at : now };
+					}
+					break;
+				case 'cart':
+					await applyCart(run, e, now);
+					break;
+				case 'tips':
+					await applyTips(run, e, now);
+					break;
+				case 'link':
+					if (e.detail?.peer === 'arm' || e.detail?.peer === 'bims') set[`links.${e.detail.peer}`] = e.detail.up !== false;
+					break;
+			}
+			appliedThrough = Math.max(appliedThrough, e.seq);
 		}
+	} catch (err) {
+		failure = err;
 	}
 	const maxSeq = fresh.reduce((m, e) => Math.max(m, e.seq), 0);
 	const update: Record<string, unknown> = { $set: { ...set, lastEventAt: newestAt ?? now } };
+	const max: Record<string, number> = { appliedThroughSeq: appliedThrough };
 	if (fresh.length) {
 		update.$inc = { eventCount: fresh.length };
-		update.$max = { lastEventSeq: maxSeq };
+		max.lastEventSeq = maxSeq;
 	}
+	update.$max = max;
+	// What did land is recorded even when an effect failed; the runner retries the batch for the rest.
 	await StepProgramRun.updateOne({ _id: run._id }, update);
+	if (failure) throw failure;
 	if (isActive(run.status)) await renewRunLease(String(run._id));
 
 	const after = (await StepProgramRun.findById(run._id).select('control status').lean()) as RunDoc | null;
@@ -304,6 +323,8 @@ export async function runnerHeartbeat(deviceId: string, rawBody: unknown): Promi
 	const armLink = o(body.armLink);
 	const runId = s(body.runId, 64);
 	const state = s(body.state, 32);
+	// Runs whose journal the runner has not finished uploading: never lost, their end is on its way.
+	const pendingRunIds = Array.isArray(body.pendingRunIds) ? body.pendingRunIds.map((v) => s(v, 64)).filter((v): v is string => !!v).slice(0, 50) : [];
 	await StepProgramRunner.updateOne(
 		{ _id: deviceId },
 		{
@@ -335,6 +356,7 @@ export async function runnerHeartbeat(deviceId: string, rawBody: unknown): Promi
 		const cutoff = new Date(now.getTime() - RUNNER_FRESH_MS);
 		const lost = (await StepProgramRun.find({
 			deviceId,
+			_id: { $nin: pendingRunIds },
 			status: { $in: ['preflight', 'running', 'paused', 'stopping'] },
 			$and: [{ $or: [{ lastEventAt: null }, { lastEventAt: { $lt: cutoff } }] }, { $or: [{ assignedAt: null }, { assignedAt: { $lt: cutoff } }] }]
 		})

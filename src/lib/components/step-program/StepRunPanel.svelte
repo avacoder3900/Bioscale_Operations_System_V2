@@ -110,6 +110,9 @@
 	const link = (v: boolean | null) => (v === null ? '—' : v ? 'Up' : 'Down');
 	const linkCls = (v: boolean | null) => (v === null ? '' : v ? 'text-green-300' : 'text-red-300');
 	const pending = $derived(run?.control && !run.control.acked ? run.control.action : null);
+	// runs.ts RUNNER_SILENT_MS: a runner silent this long gets its run ended in BIMS by another Stop.
+	const RUNNER_SILENT_MS = 5 * 60_000;
+	const runnerSilent = $derived(!!run && Date.now() - new Date(run.lastEventAt ?? run.startedAt).getTime() > RUNNER_SILENT_MS);
 	const CONTROL_SENT: Record<string, string> = { pause: 'Pause Sent', resume: 'Resume Sent', stop: 'Stop Sent' };
 	const statusCls = (s: StepRunView['status']) =>
 		s === 'completed'
@@ -138,7 +141,7 @@
 					<button type="button" onclick={() => void control('pause')} disabled={busy || run.status === 'queued' || run.status === 'stopping' || pending === 'pause' || pending === 'stop'}
 						class="{mainBtn} border-amber-500/60 bg-amber-900/15 text-amber-300 hover:bg-amber-900/25">Pause</button>
 				{/if}
-				<button type="button" onclick={() => void control('stop')} disabled={busy || run.status === 'stopping' || pending === 'stop'}
+				<button type="button" onclick={() => void control('stop')} disabled={busy || ((run.status === 'stopping' || pending === 'stop') && !runnerSilent)}
 					class="{mainBtn} border-red-500 bg-red-600 text-white hover:bg-red-500">Stop</button>
 			</div>
 		{:else}

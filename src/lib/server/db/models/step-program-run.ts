@@ -77,6 +77,8 @@ const stepProgramRunSchema = new Schema(
 			arm: { type: currentStepSchema, default: null }
 		},
 		lastEventSeq: { type: Number, default: 0 },
+		/** The highest event seq whose effects landed (null on runs from before it: lastEventSeq stands in). */
+		appliedThroughSeq: { type: Number, default: null },
 		eventCount: { type: Number, default: 0 },
 		lastEventAt: { type: Date, default: null },
 		links: {

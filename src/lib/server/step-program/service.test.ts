@@ -110,7 +110,8 @@ import {
 	runnerEvents,
 	runnerHeartbeat,
 	saveRunMode,
-	startStepRun
+	startStepRun,
+	stepRunGuard
 } from './service';
 import { stampOf } from './common';
 
@@ -365,6 +366,33 @@ describe('controls', () => {
 		const r = await runnerEvents(DEVICE, 'r1', [ev(1, 'note', { text: 'back' })] as any);
 		expect(r.control).toEqual({ seq: 1, action: 'stop' });
 	});
+
+	it('a second Stop ends the run in BIMS when the runner died after the first one', async () => {
+		const old = new Date(Date.now() - 10 * 60_000);
+		M.StepProgramRunner.reset([{ _id: DEVICE, lastSeenAt: old }]);
+		M.StepProgramRun.reset([{ _id: 'r1', robot: { _id: 'robot-b14' }, deviceId: DEVICE, status: 'stopping', control: [{ seq: 1, action: 'stop', at: old, ackedAt: old }], controlSeq: 1, carts: 1, fluid: 'wax', cartOutcomes: [{ cart: 1 }], waxRunId: 'w1', startedAt: old, lastEventAt: old }]);
+		const v = await controlStepRun(USER, 'r1', 'stop');
+		expect(v).toMatchObject({ status: 'stopped', error: 'Stopped In BIMS: Runner Silent' });
+		expect(h.finalize).toHaveLength(1);
+	});
+
+	it('a second Stop is still refused while the runner is alive', async () => {
+		freshRunner();
+		M.StepProgramRun.reset([{ _id: 'r1', robot: { _id: 'robot-b14' }, deviceId: DEVICE, status: 'stopping', control: [{ seq: 1, action: 'stop', at: new Date(), ackedAt: new Date() }], controlSeq: 1, carts: 1, cartOutcomes: [{ cart: 1 }], startedAt: new Date(), lastEventAt: new Date() }]);
+		expect(await refusal(controlStepRun(USER, 'r1', 'stop'))).toBe('409 Stop Already Sent');
+	});
+});
+
+describe('stepRunGuard (the Protocol mode guards)', () => {
+	it('matches an active run by robot or by its wax run, and writes nothing', async () => {
+		seedRun({ status: 'queued', startedAt: new Date(Date.now() - 60 * 60_000) });   // stale: a reaper would fail it
+		expect(await stepRunGuard({ robotId: 'robot-b14' })).toBe(true);
+		expect(await stepRunGuard({ robotId: 'robot-r04', waxRunId: 'w1' })).toBe(true);
+		expect(await stepRunGuard({ robotId: 'robot-r04', waxRunId: 'w-other' })).toBe(false);
+		expect(await stepRunGuard({})).toBe(false);
+		expect(M.StepProgramRun.get('r1')!.status).toBe('queued');
+		expect(h.finalize).toEqual([]);
+	});
 });
 
 // ── runner side ────────────────────────────────────────────────────────────
@@ -474,6 +502,33 @@ describe('runnerEvents', () => {
 		await runnerEvents(DEVICE, 'r1', [ev(7, 'run_state', { state: 'running' })] as any);
 		expect(M.StepProgramRun.get('r1')!.status).toBe('completed');
 		expect(h.finalize).toHaveLength(1);
+	});
+
+	it('effects that failed part way are applied on the retry of the same batch', async () => {
+		seedRun({ status: 'running' });
+		const batch = [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' }), ev(3, 'run_state', { state: 'completed' })];
+		const real = M.StepProgramRun.updateOne.bind(M.StepProgramRun);
+		let broke = false;
+		const spy = vi.spyOn(M.StepProgramRun, 'updateOne').mockImplementation(((f: any, u: any, o: any) => {
+			if (!broke && u?.$set?.status === 'completed') {
+				broke = true;
+				return Promise.reject(new Error('db hiccup'));
+			}
+			return real(f, u, o);
+		}) as any);
+		try {
+			await expect(runnerEvents(DEVICE, 'r1', batch as any)).rejects.toThrow('db hiccup');
+		} finally {
+			spy.mockRestore();
+		}
+		expect(M.StepProgramRun.get('r1')!.status).toBe('running');
+		expect(M.RobotArmMove.all()).toHaveLength(3);
+		// The runner retries the batch: rows already stored, the missing effect still lands, the rest is not redone.
+		const r = await runnerEvents(DEVICE, 'r1', batch as any);
+		expect(r.accepted).toBe(0);
+		expect(M.StepProgramRun.get('r1')!).toMatchObject({ status: 'completed', appliedThroughSeq: 3 });
+		expect(h.attach).toEqual([{ barcode: 'CART-A', waxRunId: 'w1' }]);
+		expect(h.finalize).toEqual([expect.objectContaining({ status: 'completed', filledBarcodes: ['CART-A'] })]);
 	});
 
 	it('a fill decision uploaded after the run ended never puts a cart on the closed wax run', async () => {
@@ -588,5 +643,14 @@ describe('runnerHeartbeat', () => {
 		seedRun({ status: 'running', assignedAt: new Date(Date.now() - 120_000), lastEventAt: new Date(Date.now() - 120_000) });
 		await runnerHeartbeat(DEVICE, { state: 'idle', runId: null });
 		expect(M.StepProgramRun.get('r1')!).toMatchObject({ status: 'failed', error: 'Runner Lost The Run' });
+	});
+	it('a run whose journal the runner is still uploading is never called lost', async () => {
+		seedRun({ status: 'running', assignedAt: new Date(Date.now() - 120_000), lastEventAt: new Date(Date.now() - 120_000) });
+		await runnerHeartbeat(DEVICE, { state: 'idle', runId: null, pendingRunIds: ['r1'] });
+		expect(M.StepProgramRun.get('r1')!.status).toBe('running');
+		// The journal lands: the run ends as the runner says, the filled cart is advanced.
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' }), ev(3, 'run_state', { state: 'completed' })] as any);
+		expect(M.StepProgramRun.get('r1')!.status).toBe('completed');
+		expect(h.finalize).toEqual([expect.objectContaining({ status: 'completed', filledBarcodes: ['CART-A'] })]);
 	});
 });

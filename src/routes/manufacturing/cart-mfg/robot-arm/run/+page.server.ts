@@ -66,7 +66,7 @@ import {
 	runModeReadiness,
 	saveRunMode,
 	startStepRun,
-	stepRunActiveOn
+	stepRunGuard
 } from '$lib/server/step-program/service';
 import type { RunnerControlAction } from '$lib/step-program/types';
 import { parseRunMode } from '$lib/components/step-program/forms';
@@ -275,7 +275,7 @@ export const actions: Actions = {
 		// A 501 (service not built yet) lets the loop start as before; any other failure refuses.
 		try {
 			const robotForGuard = (await getSettings()).robotId;
-			if (robotForGuard && (await stepRunActiveOn(robotForGuard))) return fail(409, { error: 'Step Program Run Active' });
+			if (robotForGuard && (await stepRunGuard({ robotId: robotForGuard }))) return fail(409, { error: 'Step Program Run Active' });
 		} catch (err) {
 			if (!notImplemented(err)) {
 				console.error('[step-program] startLoop guard', err);
@@ -537,6 +537,17 @@ export const actions: Actions = {
 	// loop, or started on the Robots page — is cancelled the way the Robots page cancels it.
 	cancelBlockingRun: async (ev) => {
 		const { d, user } = await writer(ev, true);
+		// STEP-PROGRAM-1: the wax run a Step Program run records on is never cancelled from here
+		// (it would revert carts the runner is still filling). Read-only check; a read error refuses.
+		try {
+			const robotForGuard = (await getSettings()).robotId;
+			if (await stepRunGuard({ robotId: robotForGuard, waxRunId: field(d, 'runId') })) return fail(409, { error: 'Step Program Run Active' });
+		} catch (err) {
+			if (!notImplemented(err)) {
+				console.error('[step-program] cancelBlockingRun guard', err);
+				return fail(503, { error: `Step Program Check Failed: ${errText(err)}` });
+			}
+		}
 		try {
 			return json(await cancelBlockingRun(user, field(d, 'runId')));
 		} catch (err) {

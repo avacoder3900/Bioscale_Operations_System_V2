@@ -596,15 +596,9 @@ export async function controlStepRun(user: User, runId: string, action: RunnerCo
 	await connectDB();
 	const run = (await StepProgramRun.findById(runId).select('-programJson').lean()) as Doc | null;
 	if (!run) throw new StepProgramError(404, 'Run Not Found');
-	const refusal = controlRefusal(String(run.status), action, run.control ?? []);
-	if (refusal) throw new StepProgramError(409, refusal);
-	if (action === 'stop' && run.status === 'queued') {
-		await endRunInBims(String(run._id), 'stopped', 'Stopped Before The Runner Took It', user);
-		await audit(user, 'step_program.control', RUNS, String(run._id), { action, seq: null, endedInBims: true });
-		return (await getStepRun(runId))!;
-	}
-	if (action === 'stop') {
+	if (action === 'stop' && !isTerminal(String(run.status)) && run.status !== 'queued') {
 		// A runner silent for minutes cannot act on a stop: end the run here so the robot is not held forever.
+		// Checked before the refusals: a runner that died after a first Stop still lets a second Stop end the run.
 		const { doc } = await runnerState(String(run.deviceId));
 		const last = Math.max(doc?.lastSeenAt ? new Date(doc.lastSeenAt).getTime() : 0, run.lastEventAt ? new Date(run.lastEventAt).getTime() : 0);
 		if (Date.now() - last > RUNNER_SILENT_MS) {
@@ -612,6 +606,13 @@ export async function controlStepRun(user: User, runId: string, action: RunnerCo
 			await audit(user, 'step_program.control', RUNS, String(run._id), { action, seq: null, endedInBims: true, runnerSilent: true });
 			return (await getStepRun(runId))!;
 		}
+	}
+	const refusal = controlRefusal(String(run.status), action, run.control ?? []);
+	if (refusal) throw new StepProgramError(409, refusal);
+	if (action === 'stop' && run.status === 'queued') {
+		await endRunInBims(String(run._id), 'stopped', 'Stopped Before The Runner Took It', user);
+		await audit(user, 'step_program.control', RUNS, String(run._id), { action, seq: null, endedInBims: true });
+		return (await getStepRun(runId))!;
 	}
 	const seq = (Number(run.controlSeq) || 0) + 1;
 	const r = await StepProgramRun.updateOne(
@@ -655,6 +656,22 @@ export async function stepRunActiveOn(robotId: string): Promise<boolean> {
 	await connectDB();
 	await reapStaleQueued({ 'robot._id': robotId });
 	return !!(await StepProgramRun.exists({ 'robot._id': robotId, status: { $in: [...ACTIVE_STATUSES] } }));
+}
+
+/**
+ * The Protocol mode's guards (startLoop, cancelBlockingRun): is a Step Program
+ * run active on this robot, or does an active one own this WaxFillingRun?
+ * Read-only on purpose (no reaping, no end effects), so a write fault in the
+ * step-program collections can never block the Protocol mode; a read error
+ * still throws and the caller refuses (fail safe, spec §14.16).
+ */
+export async function stepRunGuard(q: { robotId?: string | null; waxRunId?: string | null }): Promise<boolean> {
+	const or: Record<string, unknown>[] = [];
+	if (q.robotId) or.push({ 'robot._id': q.robotId });
+	if (q.waxRunId) or.push({ waxRunId: q.waxRunId });
+	if (!or.length) return false;
+	await connectDB();
+	return !!(await StepProgramRun.exists({ status: { $in: [...ACTIVE_STATUSES] }, $or: or }));
 }
 
 // ── Runner side (routes under /api/agent/step-runner, AGENT_API_KEY) ────────
