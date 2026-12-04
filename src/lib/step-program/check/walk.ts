@@ -1,0 +1,499 @@
+/**
+ * The OT-2 track walked over EVERY path (STEP-PROGRAM-1 §11 motion, tips and
+ * liquid rules). Each program point carries the set of robot states it can be
+ * reached in: both branches of every ifDecision are walked and their states
+ * united, so a later step is checked against all of them. States differ only in
+ * what the decisions changed (volumes, tips), so the set stays small.
+ *
+ * The probe is walked at its worst: it may take a second tip.
+ */
+import type { Point3, ProbeTipStep, Step, StepProgram } from '../types';
+import { aspirateBelowRim, ledgerAfter, parkBelowRim, startLedger, TubeModelError, type TubeLedger } from '../tube-model';
+import {
+	distXY,
+	guardedZoneAt,
+	inBounds,
+	maxZoneTop,
+	OT2_HOME_XY,
+	OT2_TRASH_POINT,
+	tipWells,
+	topZ,
+	wellPoint,
+	zoneAtXY
+} from '../simulate/geometry';
+import { probeExtremes } from '../simulate/probe';
+
+export interface WalkState {
+	pos: Point3 | null;
+	lifted: 'top' | 'safe' | false;
+	tip: boolean;
+	/** Tips picked up so far, worst case. */
+	tips: number;
+	/** Physical µL in the tip / in the tube (draw:true steps only). */
+	holding: number;
+	source: number;
+	ledger: TubeLedger;
+	/** µL dispensed into carts (draw:true). */
+	waxOut: number;
+	/** Low over the stage after a planned arrival: the hop rules' bookkeeping. */
+	stage: {
+		arrivalZ: number;
+		clearance: number | null;
+		lastRow: string | null;
+		hop: { stepId: string; z: number } | null;
+		hopSinceRow: string | null;
+	} | null;
+}
+
+export type Report = (rule: string, stepId: string | null, message: string, level?: 'error' | 'warn') => void;
+
+export interface WalkFacts {
+	/** OT-2 steps that start or end low over the stage / calibrator (the collision rule). */
+	inZone: Map<string, 'stage' | 'calibrator'>;
+	/** Lifts with toZ, and planned moves that start from a Safe Travel lift. */
+	safeTravel: Set<string>;
+	/** Every distinct state seen (for the Safe Stop proof), keyed by its class. */
+	stopStates: Map<string, WalkState>;
+}
+
+const HOP_TOL = 0.001;
+/** Within one row the holes are 6 mm apart; without hole names a longer hop is taken as a row change. */
+const HOP_MAX_WITHOUT_NAMES = 8.5;
+const r6 = (n: number) => Math.round(n * 1e6) / 1e6;
+
+export function rowOf(hole: string): string {
+	return hole.replace(/\d+$/, '');
+}
+
+function key(s: WalkState): string {
+	return JSON.stringify([
+		s.pos && [r6(s.pos.x), r6(s.pos.y), r6(s.pos.z)],
+		s.lifted,
+		s.tip,
+		s.tips,
+		r6(s.holding),
+		r6(s.source),
+		r6(s.ledger.source),
+		r6(s.ledger.holding),
+		r6(s.waxOut),
+		s.stage && [r6(s.stage.arrivalZ), s.stage.clearance === null ? null : r6(s.stage.clearance), s.stage.lastRow, s.stage.hop?.stepId ?? null, s.stage.hop ? r6(s.stage.hop.z) : null, s.stage.hopSinceRow]
+	]);
+}
+
+export function dedupe(states: WalkState[]): WalkState[] {
+	const m = new Map<string, WalkState>();
+	for (const s of states) m.set(key(s), s);
+	return [...m.values()];
+}
+
+export function initialState(program: StepProgram): WalkState {
+	return {
+		pos: null,
+		lifted: false,
+		tip: false,
+		tips: 0,
+		holding: 0,
+		source: program.setup.sourceVolume,
+		ledger: startLedger(program.setup.sourceVolume),
+		waxOut: 0,
+		stage: null
+	};
+}
+
+/** Largest probe adjust any probe step allows (the bounds of applyAdjust moves). */
+export function maxAdjustOf(program: StepProgram): number {
+	let m = 0;
+	const visit = (steps: Step[]) => {
+		for (const s of steps) {
+			if (s.type === 'probeTip' && s.enabled && Number.isFinite(s.maxAdjust)) m = Math.max(m, Math.abs(s.maxAdjust));
+			if (s.type === 'ifDecision') {
+				visit(s.fill ?? []);
+				visit(s.skip ?? []);
+			}
+		}
+	};
+	visit(program.tracks.ot2 ?? []);
+	return m;
+}
+
+export class Ot2Walker {
+	readonly facts: WalkFacts = { inZone: new Map(), safeTravel: new Set(), stopStates: new Map() };
+	private readonly TOP: number;
+	private readonly maxAdj: number;
+	private readonly firstTipWell: string | null;
+	private readonly liquidMax: number;
+
+	constructor(
+		private readonly program: StepProgram,
+		private readonly report: Report,
+		/** false while walking the Safe Stop: no facts recorded. */
+		private readonly recordFacts = true
+	) {
+		this.TOP = topZ(program);
+		this.maxAdj = maxAdjustOf(program);
+		this.firstTipWell = tipWells(program)[0] ?? null;
+		this.liquidMax = Math.min(program.setup.maxPerAspiration, program.setup.tipCapacity);
+	}
+
+	walk(steps: Step[], states: WalkState[]): WalkState[] {
+		let cur = dedupe(states);
+		for (const s of steps) {
+			if (s.type === 'ifDecision') {
+				const a = this.walk(s.fill ?? [], cur);
+				const b = this.walk(s.skip ?? [], cur);
+				cur = dedupe([...a, ...b]);
+				continue;
+			}
+			cur = dedupe(cur.map((st) => this.step(s, st)));
+		}
+		return cur;
+	}
+
+	// ── helpers ──────────────────────────────────────────────────────────────
+
+	private checkPoint(stepId: string, p: Point3) {
+		if (!inBounds(this.program, p)) {
+			this.report('bounds', stepId, `Point (${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}) is outside the deck`);
+		}
+	}
+
+	private checkSpeed(stepId: string, speed: number | undefined) {
+		if (speed === undefined) return;
+		if (!(Number.isFinite(speed) && speed > 0 && speed <= 400)) this.report('speed', stepId, `Speed ${speed} mm/s is outside 0 to 400`);
+	}
+
+	private markZone(stepId: string, p: Point3 | null) {
+		if (!this.recordFacts) return;
+		const z = guardedZoneAt(this.program, p);
+		if (z && !this.facts.inZone.has(stepId)) this.facts.inZone.set(stepId, z);
+	}
+
+	private needTip(stepId: string, st: WalkState, what: string) {
+		if (!st.tip) this.report('tip.state', stepId, `${what} needs a tip`);
+	}
+
+	/** A pending hop that was not followed by a descent must still be at the arrival height. */
+	private settleHop(st: WalkState) {
+		const h = st.stage?.hop;
+		if (st.stage && h) {
+			if (h.z < st.stage.arrivalZ - HOP_TOL) this.report('lift-rule', h.stepId, 'Hop is below the arrival height over the cart');
+			st.stage.hop = null;
+		}
+	}
+
+	/** A PLANNED move (the engine: up/over/down) to `to`. */
+	private planned(stepId: string, st: WalkState, to: Point3, zoneOverride?: string) {
+		this.settleHop(st);
+		this.checkPoint(stepId, to);
+		const from = st.pos;
+		const zoneNow = from ? zoneAtXY(this.program, from) : null;
+		const zoneTo = zoneOverride ?? zoneAtXY(this.program, to);
+		if (!st.lifted) {
+			if (!from) this.report('lift-rule', stepId, 'Lift or home before the first move');
+			else if (zoneTo !== zoneNow) this.report('lift-rule', stepId, `Lift before moving from ${zoneNow} to ${zoneTo}`);
+			else if (zoneTo === 'stage' || zoneTo === 'calibrator') this.report('lift-rule', stepId, `Planned move low over the ${zoneTo}`);
+		}
+		if (st.lifted === 'safe' && this.recordFacts) this.facts.safeTravel.add(stepId);
+		this.markZone(stepId, from);
+		this.markZone(stepId, to);
+		st.pos = { ...to };
+		st.lifted = to.z >= this.program.liftedZ ? 'top' : false;
+		st.stage = zoneTo === 'stage' && to.z < this.program.liftedZ
+			? { arrivalZ: to.z, clearance: null, lastRow: null, hop: null, hopSinceRow: null }
+			: null;
+	}
+
+	/** A DIRECT (straight line) move to `to`. */
+	private direct(stepId: string, st: WalkState, to: Point3) {
+		this.checkPoint(stepId, to);
+		const from = st.pos;
+		this.markZone(stepId, from);
+		this.markZone(stepId, to);
+		if (!from) {
+			this.report('lift-rule', stepId, 'Position unknown before a direct move');
+			st.pos = { ...to };
+			st.lifted = false;
+			st.stage = null;
+			return;
+		}
+		const lz = this.program.liftedZ;
+		const dxy = distXY(from, to);
+		const zoneFrom = zoneAtXY(this.program, from);
+		const zoneTo = zoneAtXY(this.program, to);
+		if (dxy <= 0.01) {
+			// vertical
+			if (st.stage && to.z < from.z) {
+				const h = st.stage.hop;
+				if (h) {
+					if (st.stage.clearance !== null && h.z - to.z < st.stage.clearance - HOP_TOL) {
+						this.report('lift-rule', h.stepId, 'Hop is below the hole height + 5 mm');
+					}
+					st.stage.hop = null;
+				} else if (st.stage.clearance === null) {
+					st.stage.clearance = st.stage.arrivalZ - to.z;
+				}
+			} else if (to.z >= from.z) {
+				// rising in place: fine
+			}
+		} else if (from.z >= lz && to.z >= lz) {
+			this.settleHop(st);
+			st.stage = null;
+		} else if (zoneFrom === 'stage' && zoneTo === 'stage' && st.stage) {
+			this.settleHop(st);
+			if (st.stage.lastRow === null && dxy > HOP_MAX_WITHOUT_NAMES) {
+				this.report('lift-rule', stepId, 'Hop is too long for one row; lift between rows');
+			}
+			st.stage.hop = { stepId, z: to.z };
+			if (!st.stage.hopSinceRow) st.stage.hopSinceRow = stepId;
+		} else {
+			this.report('lift-rule', stepId, `Direct move from ${zoneFrom} to ${zoneTo} below the lift height`);
+			st.stage = null;
+		}
+		st.pos = { ...to };
+		st.lifted = to.z >= lz ? 'top' : st.lifted === 'safe' && to.z >= from.z ? 'safe' : false;
+	}
+
+	private well(stepId: string, role: 'tiprack' | 'tuberack', well: string, origin: 'top' | 'bottom', offset: Point3): Point3 | null {
+		const p = wellPoint(this.program, role, well, origin, offset);
+		if (!p) this.report('structure.labware', stepId, `No well ${well} in the ${role === 'tiprack' ? 'tip rack' : 'tube rack'}`);
+		return p;
+	}
+
+	private tubeOnly(stepId: string, well: string, what: string) {
+		if (well !== this.program.setup.tubeModel.well) this.report('liquid.where', stepId, `${what} only at the wax tube ${this.program.setup.tubeModel.well}`);
+	}
+
+	// ── one step ─────────────────────────────────────────────────────────────
+
+	step(s: Step, input: WalkState): WalkState {
+		const st: WalkState = { ...input, pos: input.pos && { ...input.pos }, ledger: { ...input.ledger }, stage: input.stage && { ...input.stage, hop: input.stage.hop && { ...input.stage.hop } } };
+		const p = this.program;
+		const id = s.id;
+		const tm = p.setup.tubeModel;
+		// Any step that starts or ends low over the stage / calibrator counts, motion or not.
+		this.markZone(id, input.pos);
+		switch (s.type) {
+			case 'home':
+				this.settleHop(st);
+				this.markZone(id, st.pos);
+				st.pos = { x: OT2_HOME_XY.x, y: OT2_HOME_XY.y, z: this.TOP };
+				st.lifted = 'top';
+				st.stage = null;
+				break;
+			case 'lift': {
+				this.settleHop(st);
+				this.markZone(id, st.pos);
+				if (s.toZ === undefined || !st.pos) {
+					if (st.pos) st.pos = { ...st.pos, z: this.TOP };
+					st.lifted = 'top';
+				} else {
+					if (!Number.isFinite(s.toZ)) {
+						this.report('safe-height', id, 'Safe travel Z is not a number');
+						break;
+					}
+					const need = maxZoneTop(p) + 10;
+					if (s.toZ < need - 1e-9) this.report('safe-height', id, `Safe travel Z ${s.toZ} is below ${need.toFixed(2)} (zone tops + 10 mm)`);
+					this.checkPoint(id, { ...st.pos, z: s.toZ });
+					if (this.recordFacts) this.facts.safeTravel.add(id);
+					st.pos = { ...st.pos, z: Math.max(st.pos.z, s.toZ) };
+					st.lifted = st.pos.z >= p.liftedZ ? 'top' : 'safe';
+				}
+				st.stage = null;
+				break;
+			}
+			case 'park': {
+				this.needTip(id, st, 'Park');
+				let below: number | null = null;
+				try {
+					const r = parkBelowRim(tm, st.ledger.source, st.ledger.holding, s.remainder);
+					if (r.fallback) this.report('liquid.depth', id, 'Wax Tube Too Low');
+					below = r.belowRim;
+				} catch (e) {
+					this.report('liquid.depth', id, e instanceof TubeModelError ? e.message : 'Wax Tube Too Low');
+				}
+				if (s.well !== tm.well) this.report('liquid.where', id, `Park only in the wax tube ${tm.well}`);
+				const to = this.well(id, 'tuberack', s.well, 'top', { x: 0, y: 0, z: -(below ?? 0) });
+				if (to) this.planned(id, st, to);
+				break;
+			}
+			case 'move': {
+				this.checkSpeed(id, s.speed);
+				const to = s.to;
+				if (s.applyAdjust && this.maxAdj > 0) {
+					for (const dx of [-this.maxAdj, this.maxAdj]) for (const dy of [-this.maxAdj, this.maxAdj]) this.checkPoint(id, { x: to.x + dx, y: to.y + dy, z: to.z });
+				}
+				const zones = p.zones.filter((z) => to.x >= z.min.x && to.x <= z.max.x && to.y >= z.min.y && to.y <= z.max.y).map((z) => z.name);
+				if (!(zones.includes(s.zone) || (zones.length === 0 && s.zone === 'open'))) {
+					this.report('structure.zone', id, `Zone says ${s.zone}, the point is in ${zones.join(', ') || 'open'}`);
+				}
+				if (s.direct) this.direct(id, st, to);
+				else this.planned(id, st, to);
+				break;
+			}
+			case 'moveToWell': {
+				this.checkSpeed(id, s.speed);
+				const to = this.well(id, s.labware, s.well, s.origin, s.offset);
+				if (to) this.planned(id, st, to);
+				break;
+			}
+			case 'pickUpTip': {
+				if (st.tip) this.report('tip.state', id, 'A tip is already on');
+				const w = s.well === 'next' ? this.firstTipWell : s.well;
+				const to = w ? this.well(id, 'tiprack', w, 'top', { x: 0, y: 0, z: 0 }) : null;
+				if (!w) this.report('structure.labware', id, 'The tip rack has no wells');
+				if (to) this.planned(id, st, to, 'tiprack');
+				st.tip = true;
+				st.tips += 1;
+				break;
+			}
+			case 'dropTip':
+				if (!st.tip) this.report('tip.state', id, 'No tip to drop');
+				this.planned(id, st, { ...OT2_TRASH_POINT }, 'trash');
+				st.tip = false;
+				st.holding = 0;
+				st.ledger = ledgerAfter(s, st.ledger);
+				break;
+			case 'aspirate': {
+				this.needTip(id, st, 'Aspirate');
+				this.tubeOnly(id, s.well, 'Aspirate');
+				if (!(s.volume > 0) || !(s.flowRate > 0)) this.report('structure.values', id, 'Volume and flow rate must be above 0');
+				let below: number | null = null;
+				try {
+					below = aspirateBelowRim(tm, st.ledger, s.depth, s.volume);
+				} catch (e) {
+					this.report('liquid.depth', id, e instanceof TubeModelError ? e.message : 'Wax Tube Too Low');
+					below = 0;
+				}
+				if (below === null) {
+					this.report('liquid.depth', id, 'Wax Tube Too Low');
+					below = tm.rimZ - (tm.bottomZ + tm.minTipClearance);
+				} else if (s.depth !== 'tubeModel') {
+					if (below > tm.maxDepthBelowRim + 1e-9 || tm.rimZ - below < tm.bottomZ + tm.minTipClearance - 1e-9) {
+						this.report('liquid.depth', id, 'Wax Tube Too Low');
+					}
+				}
+				const held = s.draw ? st.holding : 0;
+				if (held + s.volume > this.liquidMax + 1e-9) {
+					this.report('liquid.capacity', id, `Tip would hold ${+(held + s.volume).toFixed(3)} µL, over ${this.liquidMax} µL`);
+				}
+				const top = this.well(id, 'tuberack', s.well, 'top', { x: 0, y: 0, z: 0 });
+				const at = this.well(id, 'tuberack', s.well, 'top', { x: 0, y: 0, z: -below });
+				if (top && st.pos && zoneAtXY(p, st.pos) !== zoneAtXY(p, top)) this.planned(id, st, top);
+				if (at) this.planned(id, st, at);
+				if (s.draw) {
+					st.holding += s.volume;
+					st.source -= s.volume;
+				}
+				st.ledger = ledgerAfter(s, st.ledger);
+				break;
+			}
+			case 'dispense': {
+				this.needTip(id, st, 'Dispense');
+				if (!(s.volume > 0) || !(s.flowRate > 0)) this.report('structure.values', id, 'Volume and flow rate must be above 0');
+				const zone = st.pos ? zoneAtXY(p, st.pos) : null;
+				if (zone !== 'stage' && zone !== 'tube') this.report('liquid.where', id, `Dispense only over the cart or at the tube, not ${zone ?? 'an unknown place'}`);
+				if (s.draw) {
+					if (s.volume > st.holding + 1e-9) this.report('liquid.dispense', id, `Dispenses ${s.volume} µL with ${+st.holding.toFixed(3)} µL held`);
+					st.holding -= s.volume;
+					if (zone === 'stage') st.waxOut += s.volume;
+				}
+				if (st.stage && s.hole) {
+					const row = rowOf(s.hole);
+					if (st.stage.lastRow !== null && row !== st.stage.lastRow && st.stage.hopSinceRow) {
+						this.report('lift-rule', st.stage.hopSinceRow, `Hop crosses from row ${st.stage.lastRow} to row ${row}; lift between rows`);
+					}
+					st.stage.lastRow = row;
+					st.stage.hopSinceRow = null;
+				}
+				st.ledger = ledgerAfter(s, st.ledger);
+				if (st.ledger.source < tm.deadVolume - 1e-6) this.report('liquid.source', id, `Wax tube would drop below its ${tm.deadVolume} µL dead volume`);
+				this.markZone(id, st.pos);
+				break;
+			}
+			case 'dispenseToWell': {
+				this.needTip(id, st, 'Dispense');
+				this.tubeOnly(id, s.well, 'Drip-back');
+				if (!(s.volume > 0) || !(s.flowRate > 0)) this.report('structure.values', id, 'Volume and flow rate must be above 0');
+				const to = this.well(id, 'tuberack', s.well, 'top', s.offset);
+				if (s.draw) {
+					if (s.volume > st.holding + 1e-9) this.report('liquid.dispense', id, `Dispenses ${s.volume} µL with ${+st.holding.toFixed(3)} µL held`);
+					if (to) this.planned(id, st, to);
+					st.holding -= s.volume;
+					st.source += s.volume;
+				}
+				break;
+			}
+			case 'blowOut': {
+				this.tubeOnly(id, s.well, 'Blow-out');
+				if (!(s.flowRate > 0)) this.report('structure.values', id, 'Flow rate must be above 0');
+				if (s.draw && st.tip && st.holding > 1e-9) {
+					const to = this.well(id, 'tuberack', s.well, 'top', { x: 0, y: 0, z: 0 });
+					if (to) this.planned(id, st, to);
+					st.source += st.holding;
+					st.holding = 0;
+				}
+				st.ledger = ledgerAfter(s, st.ledger);
+				break;
+			}
+			case 'touchTip': {
+				this.needTip(id, st, 'Touch tip');
+				this.tubeOnly(id, s.well, 'Touch tip');
+				const to = this.well(id, s.labware, s.well, 'top', { x: 0, y: 0, z: s.vOffset });
+				if (to) this.planned(id, st, to);
+				break;
+			}
+			case 'probeTip':
+				this.probe(s, st);
+				break;
+			case 'scanBarcode':
+			case 'checkCart':
+				if (!(s.timeoutMs > 0)) this.report('structure.values', id, 'Timeout must be above 0');
+				this.markZone(id, st.pos);
+				break;
+			case 'cartOutcome':
+				st.ledger = ledgerAfter(s, st.ledger);
+				break;
+			case 'delay':
+				if (!(Number.isFinite(s.seconds) && s.seconds >= 0)) this.report('structure.values', id, 'Delay must be 0 s or more');
+				this.markZone(id, st.pos);
+				break;
+			case 'signal':
+			case 'waitFor':
+			case 'pausePoint':
+			case 'note':
+				this.markZone(id, st.pos);
+				break;
+			default:
+				// arm steps on the OT-2 track are reported by structure.track-types
+				break;
+		}
+		this.markZone(id, st.pos);
+		if (this.recordFacts) {
+			const cls = JSON.stringify([st.tip, st.holding > 1e-9, st.pos ? zoneAtXY(p, st.pos) : null, st.pos ? st.pos.z < p.liftedZ : null, st.lifted]);
+			if (!this.facts.stopStates.has(cls)) this.facts.stopStates.set(cls, st);
+		}
+		return st;
+	}
+
+	private probe(s: ProbeTipStep, st: WalkState) {
+		const id = s.id;
+		if (!s.enabled) return;
+		this.needTip(id, st, 'Probe');
+		if (!(Number.isFinite(s.maxAdjust) && s.maxAdjust > 0)) this.report('structure.values', id, 'Max adjust must be above 0');
+		for (const q of probeExtremes(s)) this.checkPoint(id, q);
+		if (this.recordFacts) {
+			// The probe works low at the calibrator: always in the collision zone.
+			const z = guardedZoneAt(this.program, { x: s.calibrator.x, y: s.calibrator.y, z: s.calibrator.z });
+			this.facts.inZone.set(id, z ?? 'calibrator');
+			// A run stopped mid-probe is low at the calibrator with the tip on.
+			const mid: WalkState = { ...st, pos: { x: s.calibrator.x, y: s.calibrator.y, z: s.calibrator.z }, lifted: false, stage: null };
+			const cls = JSON.stringify(['probe', mid.tip, mid.holding > 1e-9]);
+			if (!this.facts.stopStates.has(cls)) this.facts.stopStates.set(cls, mid);
+		}
+		this.settleHop(st);
+		if (s.retryWithFreshTip) st.tips += 1; // worst case: rejected once, a fresh tip
+		st.pos = { x: s.calibrator.x + 2.0, y: s.calibrator.y + 1.0, z: this.TOP };
+		st.lifted = 'top';
+		st.stage = null;
+	}
+}
