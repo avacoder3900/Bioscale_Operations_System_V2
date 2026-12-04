@@ -1,0 +1,24 @@
+/**
+ * Step runner control long-poll (STEP-PROGRAM-1 §7.3, §8):
+ * GET ?deviceId=&runId=&after=<seq>&waitMs=≤20000 → 200 {seq, action} for the
+ * newest pause / resume / stop after `after`, or 204. AGENT_API_KEY.
+ */
+import { json } from '@sveltejs/kit';
+import { requireAgentApiKey } from '$lib/server/api-auth';
+import { runnerControl } from '$lib/server/step-program/service';
+import { noContent, stepRunnerError } from '$lib/server/step-program/http';
+import type { RequestHandler } from './$types';
+
+export const GET: RequestHandler = async ({ request, url }) => {
+	requireAgentApiKey(request);
+	try {
+		const deviceId = url.searchParams.get('deviceId') ?? '';
+		const runId = url.searchParams.get('runId') ?? '';
+		const after = Number(url.searchParams.get('after') ?? 0);
+		const waitMs = Number(url.searchParams.get('waitMs') ?? 0);
+		const c = await runnerControl(deviceId, runId, after, waitMs);
+		return c ? json(c) : noContent();
+	} catch (e) {
+		return stepRunnerError(e, 'control');
+	}
+};
