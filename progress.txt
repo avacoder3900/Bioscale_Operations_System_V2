@@ -28963,3 +28963,8 @@ npm run check: not run (Python-only change, no BIMS code touched).
 The "Hold To / Restart" text overflowed the squares. The buttons are now 16rem-wide rectangles with
 one line "Hold To Restart" (text-2xl), so the fill also shows on both sides of the finger. Gap between the two
 groups 4rem -> 2.5rem so labels + buttons fit between the Capture bars. npm run check: 16 errors (baseline).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/2RD9KK7svDAfc34NUkSFYperawG4
+Source: branch master @ commit 39f8f179 (code change in 66dcc080)
+Retrieve this exact code: git checkout master at commit 39f8f179
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Post Mortem fullscreen Restart buttons as wide rectangles with one-line Hold To Restart
