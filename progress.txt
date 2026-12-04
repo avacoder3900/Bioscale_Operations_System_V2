@@ -29302,3 +29302,8 @@ Files: runs.ts, service.ts, step-program-run.ts (control enum + leaveCarts), typ
 run/+page.svelte, spec §14.19-21, tests (service.test.ts, step-run-recover-cancel.test.ts, test_recover.py).
 Gate: npm run check 13 errors (baseline 13); vitest 1939 passed; runner unittest 107 OK.
 Not pushed, not deployed.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/8U2nRz1VadRDivupwgjYAbLtkfz8
+Source: branch master @ commit e3ea3385 (merge of feat/step-program-recover-cancel @ d172d8e5)
+Retrieve this exact code: git checkout e3ea3385
+What this deployment is for: Recover and Cancel during a Step Program run (experimental mode only). B07's runner is
+still 0.1.0 until reinstalled (0.2.0 adds the no-motion 'abort').
