@@ -100,6 +100,11 @@ PIPE_BYTES = int(_env_float("VIDEO_PIPE_BYTES", 1 << 20))
 # Y0-U-Y1-V macropixels, 0.6 ms) so ffmpeg reads 1 MB instead of 4 MB a frame.
 # Measured on arm-pi: 480p encode CPU -42 %, picture slightly closer to an
 # area-averaged reference (17.4 vs 16.4 dB on a 1-pixel line pattern).
+# 720p from 1080p (1.5x) is shrunk straight to the output size with INTER_LINEAR:
+# 2.0 ms of CPU vs 9.8 ms for INTER_AREA (OpenCV spreads AREA over 4 cores, which
+# hides its cost). arm-pi: 720p encode 64 % -> 39 % of a core + 6 % shrink; on a
+# real arm frame 40.9 dB vs 35.5 dB today against an area-averaged reference
+# (worse only on 1-pixel line patterns: 14.6 vs 18.9 dB).
 PRESHRINK = _env_float("VIDEO_PRESHRINK", 1) != 0 and cv2 is not None
 
 # Output height per choice; width follows the camera's aspect (scale=-2:h).
@@ -289,8 +294,14 @@ class _Stream:
             rate = ["-crf", str(CRF), "-maxrate", f"{kbps}k", "-bufsize", f"{kbps}k"]
         self.kbps_ceiling = kbps
         info = _ffmpeg()
-        self._shrink = PRESHRINK and fmt == "yuyv" and out_h <= height // 2 and width % 4 == 0 and height % 2 == 0
-        in_w, in_h = (width // 2, height // 2) if self._shrink else (width, height)
+        # _shrink = (macropixel width, height, interpolation) the feeder resizes to, or None.
+        self._shrink = None
+        if PRESHRINK and fmt == "yuyv" and width % 4 == 0 and height % 2 == 0 and out_h < height:
+            if out_h <= height // 2:
+                self._shrink = (width // 4, height // 2, cv2.INTER_AREA)  # exact 2x box
+            elif out_w % 2 == 0:
+                self._shrink = (out_w // 2, out_h, cv2.INTER_LINEAR)  # straight to the output size
+        in_w, in_h = (self._shrink[0] * 2, self._shrink[1]) if self._shrink else (width, height)
         vf = f"scale=-2:{out_h}:flags=fast_bilinear,format=yuv420p" if out_h != in_h else "format=yuv420p"
         cmd = [
             info["path"], "-hide_banner", "-loglevel", "error",
@@ -323,9 +334,10 @@ class _Stream:
         proc = self._proc
         if proc is None or proc.stdin is None:
             raise BrokenPipeError
-        if getattr(self, "_shrink", False):
+        shrink = getattr(self, "_shrink", None)
+        if shrink:
             h, w = raw.shape[:2]
-            raw = cv2.resize(raw.reshape(h, w // 2, 4), (w // 4, h // 2), interpolation=cv2.INTER_AREA)
+            raw = cv2.resize(raw.reshape(h, w // 2, 4), shrink[:2], interpolation=shrink[2])
         w0 = time.monotonic()
         proc.stdin.write(memoryview(raw).cast("B") if raw.flags["C_CONTIGUOUS"] else raw.tobytes())
         # Time spent here beyond a moment = the encoder waiting on the viewer's network.
