@@ -28915,3 +28915,14 @@ Change: services/robot-arm/src/server/cameras.py stores the frame cap.read() ret
 Installed on arm-pi 2026-12-04 (backup cameras.py.bak-pre-nocopy; md5 93f3e4df -> e881657d), restarted with
 /sessions/active null; /health ok, snapshot 200, 5 s 480p30 video 200. After: capture thread 5.3 %, total 7.9 %.
 npm run check: not run (Python-only change, no BIMS code touched).
+
+================================================================================
+2026-12-04 — feat/cv-restart-hold — Post Mortem fullscreen: hold 3 s to restart a CV station, buttons centred
+================================================================================
+The fullscreen tablet layout's Restart squares sat at the far left/right of the band under the feed, right
+beside the blue Capture bars, and fired on a single tap. CvStationRestartPair.svelte now needs a 3 s hold:
+pointerdown starts a timer and a red fill that rises from the bottom of the square; lifting, sliding off or a
+pointer cancel drains it in 200 ms and sends nothing. The restart goes out only when the fill reaches the top.
+The button reads "Hold To / Restart" (then "Restarting"); long-press context menu and text selection are
+suppressed. Both squares now sit together in the middle of the band with the station names on the outside.
+post-mortem-inspect/+page.svelte: comment only. npm run check: 16 errors (baseline), none in these files.
