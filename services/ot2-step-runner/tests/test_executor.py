@@ -1,0 +1,567 @@
+"""Whole runs against the fakes (spec §7.9): every step type, pause/resume,
+stop and Safe Stop, the arm link watchdog, BIMS offline, checkCart's offline
+policy, the stamp check, preflight refusals, failures and the live guards."""
+import json
+import os
+import sys
+import threading
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+for p in (ROOT, HERE):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import fakes  # noqa: E402
+import programs  # noqa: E402
+import tube_model  # noqa: E402
+from harness import Harness  # noqa: E402
+
+
+def wait_until(pred, timeout=10.0, what='condition'):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return
+        time.sleep(0.005)
+    raise AssertionError('timed out waiting for %s' % what)
+
+
+def started(h, step_id):
+    return lambda: any(e['kind'] == 'step_start' and e['stepId'] == step_id for e in list(h.journal.events))
+
+
+def states(h):
+    return [s for s, _ in h.states()]
+
+
+EXPECTED_1CART_WAX = (
+    ['home', 'home', 'pickUpTip']
+    + ['home'] + ['moveToCoordinates'] * 32 + ['home']          # probe: 12 X + 15 Y steps (scenario)
+    + ['home', 'moveToWell', 'moveToWell', 'aspirateInPlace',  # park_for(1): lift, tube top, aspirate
+       'moveToWell', 'touchTip', 'dispense', 'moveToWell']       # settle ritual, park
+    + ['home', 'moveToCoordinates']                              # lift, scan position
+    + ['moveToWell', 'touchTip', 'dispense']                     # first batch: settle ritual
+    + ['home', 'moveToCoordinates', 'moveToCoordinates', 'dispenseInPlace']
+    + ['moveToCoordinates', 'moveToCoordinates', 'dispenseInPlace'] * 3
+    + ['home', 'blowout']                                        # leave the stage, blow out at the tube
+    + ['home', 'moveToWell', 'moveToWell']                       # park_for(2, clear_of=1): last cart, no aspirate
+    + ['home', 'moveToWell']                                     # finish: blow out skipped, tip empty
+    + ['home', 'moveToAddressableAreaForDropTip', 'dropTipInPlace', 'home'])
+
+
+class TestWholeRuns(unittest.TestCase):
+    def tearDown(self):
+        h = getattr(self, 'h', None)
+        if h:
+            h.cleanup()
+
+    def test_wax_1cart_exact_sequence(self):
+        p = programs.build(carts=1)
+        self.h = h = Harness(p, barcodes=['CART-1'], probes=[(12, 15)], baseline=(0.0, 0.0))
+        self.assertEqual(h.run(), 'completed')
+        self.assertEqual(h.command_types(), EXPECTED_1CART_WAX)
+        self.assertEqual(states(h), ['preflight', 'running', 'completed'])
+        cmds = h.commands()
+        # Setup: definitions, offsets, pipette, racks
+        self.assertEqual([c['commandType'] for c in h.robot_fake.commands[:3]], ['loadPipette', 'loadLabware', 'loadLabware'])
+        self.assertEqual(h.robot_fake.commands[1]['params']['location'], {'slotName': '11'})
+        self.assertEqual(h.robot_fake.commands[2]['params']['location'], {'slotName': '10'})
+        self.assertEqual(list(h.robot_fake.offsets.values()), [programs.TUBE_OFFSET])
+        # Real ids from loadPipette / loadLabware on every command
+        self.assertTrue(all(c[1].get('pipetteId') in (None, 'pip-real-1') for c in cmds))
+        lift = cmds[1]
+        self.assertEqual(lift[1], {'axes': ['rightZ']})
+        self.assertEqual(cmds[0][1], {})
+        pick = cmds[2][1]
+        self.assertEqual(pick, {'pipetteId': 'pip-real-1', 'labwareId': 'lw-11-real', 'wellName': 'A1',
+                                'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0}}})
+        # Aspirate at the tube model's depth (the .py's source_volume before the aspirate)
+        m = p['setup']['tubeModel']
+        asp_move = [c for c in cmds if c[2] == 'ot2.start.park1.aspirate'][0][1]
+        below = tube_model.tube_depth_for(m, p['setup']['sourceVolume'], 6.4 + 11.5)
+        self.assertAlmostEqual(asp_move['wellLocation']['offset']['z'], -below)
+        asp = [c for c in cmds if c[0] == 'aspirateInPlace'][0][1]
+        self.assertEqual(asp, {'pipetteId': 'pip-real-1', 'volume': 17.9, 'flowRate': 7.56})
+        # No prepareToAspirate right after a pick-up (the plunger is ready)
+        self.assertNotIn('prepareToAspirate', h.command_types())
+        # Park: tube_depth_for(source, max(loaded, remainder))
+        park = [c for c in cmds if c[2] == 'ot2.start.park1.park'][0][1]
+        self.assertAlmostEqual(park['wellLocation']['offset']['z'],
+                               -tube_model.park_depth(m, p['setup']['sourceVolume'], 17.9, 11.5))
+        # Holes get the probe adjust (x -1.3, y -1.6)
+        arrive = [c for c in cmds if c[2] == 'ot2.c1.fill.b1.h1.arrive'][0][1]
+        self.assertAlmostEqual(arrive['coordinates']['x'], 200.0 - 1.3)
+        self.assertAlmostEqual(arrive['coordinates']['y'], 132.0 - 1.6)
+        self.assertEqual(arrive['coordinates']['z'], 105.0)
+        self.assertFalse(arrive['forceDirect'])
+        hop = [c for c in cmds if c[2] == 'ot2.c1.fill.b1.h2.hop'][0][1]
+        self.assertTrue(hop['forceDirect'])
+        disp = [c for c in cmds if c[0] == 'dispenseInPlace'][0][1]
+        self.assertEqual(disp, {'pipetteId': 'pip-real-1', 'volume': 1.6, 'flowRate': 2.457})
+        touch = [c for c in cmds if c[0] == 'touchTip'][0][1]
+        self.assertEqual(touch['wellLocation'], {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': -2.3}})
+        drip = [c for c in cmds if c[0] == 'dispense'][0][1]
+        self.assertEqual((drip['volume'], drip['flowRate'], drip['wellName']), (0.25, 3.78, 'A3'))
+        drop = [c for c in cmds if c[0] == 'moveToAddressableAreaForDropTip'][0][1]
+        self.assertEqual(drop['addressableAreaName'], 'fixedTrash')
+        # Final park after the last cart: nothing loaded -> the remainder's depth
+        last_park = [c for c in cmds if c[2] == 'ot2.c1.next.park'][0][1]
+        self.assertAlmostEqual(last_park['wellLocation']['offset']['z'],
+                               -tube_model.park_depth(m, p['setup']['sourceVolume'] - 6.4, 0, 11.5))
+        # Cart bookkeeping events
+        carts = [e['detail'] for e in h.events('cart')]
+        self.assertEqual(carts, [{'cart': 1, 'barcode': 'CART-1'},
+                                 {'cart': 1, 'barcode': 'CART-1', 'decision': 'fill', 'reason': None},
+                                 {'cart': 1, 'outcome': 'filled'}])
+        self.assertEqual(h.bims_fake.check_calls[0]['barcode'], 'CART-1')
+        tips = h.events('tips')
+        self.assertEqual(tips[0]['detail'], {'used': ['A1'], 'nextTipIndex': 1})
+        # The tracker file moved on
+        with open(os.path.join(h.tmp, 'tip_tracker_testhost.json')) as f:
+            self.assertEqual(json.load(f)['next_tip_index'], 1)
+        # Arm: uploads, then grab and withdraw with arrival checks
+        plays = [(m, pth, s) for m, pth, b, s in h.arm.log if pth == '/replay/start']
+        self.assertEqual([s for _, _, s in plays], ['arm.grab1', 'arm.c1.withdraw'])
+        start = [b for m, pth, b, s in h.arm.log if pth == '/replay/start'][0]
+        self.assertEqual(start, {'source': 'recordings/sp-abcd1234-arm.grab1.jsonl', 'loops': 1,
+                                 'triggered_by': {'_id': 'step-runner', 'username': 'Step Runner'},
+                                 'enforce_preflight': True, 'preflight_tolerance_steps': 50})
+        restores = [b for m, pth, b, s in h.arm.log if pth == '/recordings/restore']
+        self.assertTrue(all(r['replace'] is True for r in restores))
+        # The maintenance run was deleted at the end
+        self.assertEqual(h.robot_fake.deleted, ['mrun-1'])
+        # Every robot command journalled with its id and duration
+        rc = h.events('robot_command')
+        self.assertTrue(all(e['detail']['robotCommandId'] and e['durationMs'] == 10 for e in rc))
+
+    def test_wax_3cart_fill_skip_fill_chain_grab(self):
+        p = programs.build(carts=3, chain=True)
+        self.h = h = Harness(p, barcodes=['C1', 'C2', 'C3'], decisions={1: 'fill', 2: 'skip', 3: 'fill'})
+        self.assertEqual(h.run(), 'completed', h.states())
+        plays = [s for m, pth, b, s in h.arm.log if pth == '/replay/start']
+        self.assertEqual(plays, ['arm.grab1', 'arm.c1.withdrawgrab', 'arm.c2.fail', 'arm.c2.skip.grab', 'arm.c3.withdraw'])
+        outcomes = [e['detail'] for e in h.events('cart') if 'outcome' in e['detail']]
+        self.assertEqual(outcomes, [{'cart': 1, 'outcome': 'filled'}, {'cart': 2, 'outcome': 'skipped'},
+                                    {'cart': 3, 'outcome': 'filled'}])
+        types = h.command_types()
+        self.assertEqual(types.count('dispenseInPlace'), 8)
+        self.assertEqual(types.count('aspirateInPlace'), 2)   # start-up + after cart 1 (cart 2 skipped keeps it)
+        # After each blow-out the next aspirate prepares the plunger at the tube top first
+        self.assertEqual(types.count('prepareToAspirate'), 1)
+        cmds = h.commands()
+        i = [c[0] for c in cmds].index('prepareToAspirate')
+        self.assertEqual(cmds[i - 1][0], 'moveToWell')
+        self.assertEqual(cmds[i - 1][1]['wellLocation']['offset']['z'], 0.0)
+        self.assertEqual(cmds[i + 1][0], 'moveToWell')
+        self.assertLess(cmds[i + 1][1]['wellLocation']['offset']['z'], 0)
+        self.assertEqual(cmds[i + 2][0], 'aspirateInPlace')
+        # Skip path: cart 2 still holds the batch, so its park keeps the loaded depth
+        m = p['setup']['tubeModel']
+        sv_after_1 = p['setup']['sourceVolume'] - 6.4
+        park2 = [c for c in cmds if c[2] == 'ot2.c2.skip.park'][0][1]
+        self.assertAlmostEqual(park2['wellLocation']['offset']['z'], -tube_model.park_depth(m, sv_after_1, 17.9, 11.5))
+        # Wind-down after a filled last cart: blow out skipped (tip empty)
+        self.assertFalse([c for c in cmds if c[2] == 'ot2.end.blowout'])
+        self.assertAlmostEqual(h.var('sourceVolume'), p['setup']['sourceVolume'] - 2 * 6.4)
+
+    def test_dry_2cart(self):
+        p = programs.build(carts=2, fluid='dry')
+        self.h = h = Harness(p, barcodes=['C1', 'C2'])
+        self.assertEqual(h.run(), 'completed', h.states())
+        types = h.command_types()
+        for ct in ('aspirateInPlace', 'dispenseInPlace', 'dispense', 'blowout', 'touchTip', 'prepareToAspirate'):
+            self.assertNotIn(ct, types)
+        # Same moves: the aspirate point is still visited, the holes still dispensed "dry"
+        self.assertEqual(types.count('moveToCoordinates'), 32 + 2 + 2 * 8)
+        self.assertEqual(h.var('holding'), 0.0)
+
+    def test_safe_height(self):
+        p = programs.build(carts=1, lift_mode='safeHeight')
+        self.h = h = Harness(p, barcodes=['C1'])
+        self.assertEqual(h.run(), 'completed', h.states())
+        cmds = h.commands()
+        scan_lift = [c for c in cmds if c[2] == 'ot2.c1.scan.lift'][0]
+        self.assertEqual(scan_lift[0], 'moveToCoordinates')
+        park = [c for c in cmds if c[2] == 'ot2.start.park1.park'][0][1]
+        self.assertTrue(scan_lift[1]['forceDirect'])
+        self.assertEqual(scan_lift[1]['coordinates']['z'], 125.0)
+        # Rises straight up over where the park left the tip
+        pos = h.robot_fake._position('moveToWell', park)
+        self.assertAlmostEqual(scan_lift[1]['coordinates']['x'], pos['x'])
+        self.assertAlmostEqual(scan_lift[1]['coordinates']['y'], pos['y'])
+        end = [c for c in cmds if c[2] == 'ot2.c1.fill.b1.end'][0]
+        self.assertEqual(end[0], 'moveToCoordinates')
+        self.assertAlmostEqual(end[1]['coordinates']['x'], 182.0 - 1.3)
+        # Lifts the arm may overlap stay full Z homes
+        self.assertEqual([c for c in cmds if c[2] == 'ot2.c1.next.lift'][0][0], 'home')
+
+    def test_lift_to_z_right_after_home_sends_nothing(self):
+        p = programs.build(carts=1)
+        start = p['tracks']['ot2']
+        i = [k for k, s in enumerate(start) if s['type'] == 'home'][0]
+        start.insert(i + 1, {'id': 'ot2.start.high', 'label': 'Lift', 'type': 'lift', 'toZ': 140})
+        self.h = h = Harness(p, barcodes=['C1'])
+        self.assertEqual(h.run(), 'completed', h.states())
+        self.assertEqual([c for c in h.commands() if c[2] == 'ot2.start.high'], [])
+        notes = [e for e in h.events('note') if e.get('stepId') == 'ot2.start.high']
+        self.assertTrue(notes, 'expected an Already Above Lift Height note')
+
+    def test_every_step_type_extras_arm_chute(self):
+        p = programs.build(carts=2, extras=True, scan_source='arm-chute')
+        p['tracks']['ot2'].insert(1, {'id': 'ot2.start.pause', 'type': 'pausePoint', 'label': 'Check', 'message': 'Check Deck'})
+        p['tracks']['ot2'].insert(1, {'id': 'ot2.start.note', 'type': 'note', 'label': 'Note', 'text': 'Hello'})
+        self.h = h = Harness(p, barcodes=['C1', 'C2'], decisions={1: 'skip', 2: 'fill'})
+        h.start()
+        wait_until(lambda: ('paused', 'Check Deck') in h.states(), what='pause point')
+        n = len(h.robot_fake.commands)
+        time.sleep(0.1)
+        self.assertEqual(len(h.robot_fake.commands), n)
+        h.executor.handle_control({'seq': 1, 'action': 'resume'})
+        self.assertEqual(h.wait(), 'completed', h.states())
+        paths = [(m, pth, b) for m, pth, b, s in h.arm.log if s in ('arm.end.fire', 'arm.end.conveyor')]
+        self.assertEqual(paths[0], ('POST', '/gpio/pulse', {'pin': 17, 'ms': 300}))
+        self.assertEqual(paths[1], ('POST', '/conveyor/pulse', {'ms': 500}))
+        self.assertTrue(all(pth == '/conveyor/status' for m, pth, b in paths[2:]))
+        scans = [b for m, pth, b, s in h.arm.log if pth == '/barcode/scan']
+        self.assertEqual(scans, [{'timeout_ms': 3000}, {'timeout_ms': 3000}])
+        self.assertEqual([e['detail']['text'] for e in h.events('note') if e['stepId'] == 'arm.end.note'], ['Line Done'])
+        # Cart 1 skipped -> fail play carries fires -> /gpio/status pre-check before it
+        before_fail = [pth for m, pth, b, s in h.arm.log if s == 'arm.c1.fail']
+        self.assertEqual(before_fail[:2], ['/servos', '/gpio/status'])
+        # Cart 1 skipped and kept its batch, so cart 2 filled from it: one aspirate in the run.
+        self.assertEqual(h.command_types().count('aspirateInPlace'), 1)
+
+    def test_lookahead_2(self):
+        p = programs.build(carts=1, lookahead=2)
+        self.h = h = Harness(p, barcodes=['C1'])
+        self.assertEqual(h.run(), 'completed', h.states())
+        self.assertEqual(h.command_types(), EXPECTED_1CART_WAX)
+        queued = [q for (m, path, q, b) in h.robot_fake.requests if path.endswith('/commands') and m == 'POST'
+                  and q.get('waitUntilComplete') == 'false']
+        self.assertTrue(queued)
+
+
+class TestControl(unittest.TestCase):
+    def tearDown(self):
+        h = getattr(self, 'h', None)
+        if h:
+            h.cleanup()
+
+    def test_pause_resume(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        reached, release = h.robot_fake.gate('moveToCoordinates', 33)   # the scan move
+        h.start()
+        self.assertTrue(reached.wait(10))
+        h.executor.handle_control({'seq': 1, 'action': 'pause'})
+        release.set()
+        wait_until(lambda: h.executor.state == 'paused')
+        time.sleep(0.15)
+        n = len(h.robot_fake.commands)
+        time.sleep(0.2)
+        self.assertEqual(len(h.robot_fake.commands), n, 'robot moved while paused')
+        h.executor.handle_control({'seq': 1, 'action': 'resume'})  # stale seq: ignored
+        time.sleep(0.05)
+        self.assertEqual(h.executor.state, 'paused')
+        h.executor.handle_control({'seq': 2, 'action': 'resume'})
+        self.assertEqual(h.wait(), 'completed')
+        self.assertEqual(h.command_types(), EXPECTED_1CART_WAX)
+        self.assertEqual(states(h), ['preflight', 'running', 'paused', 'running', 'completed'])
+
+    def test_stop_runs_safe_stop(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        reached, release = h.robot_fake.gate('dispenseInPlace', 2)
+        h.start()
+        self.assertTrue(reached.wait(10))
+        h.executor.handle_control({'seq': 1, 'action': 'stop'})
+        release.set()
+        self.assertEqual(h.wait(), 'stopped')
+        safe = [(c[0], c[2]) for c in h.commands() if c[2].startswith('safe.')]
+        self.assertEqual(safe, [('home', 'safe.lift1'), ('moveToWell', 'safe.tube'), ('blowout', 'safe.blowout'),
+                                ('home', 'safe.lift2'), ('moveToAddressableAreaForDropTip', 'safe.drop'),
+                                ('dropTipInPlace', 'safe.drop'), ('home', 'safe.home')])
+        self.assertEqual(safe and h.commands()[-1][1], {})
+        st = states(h)
+        self.assertEqual(st[-1], 'stopped')
+        self.assertIn('stopping', st)
+        # Nothing of the program ran after the stop's current step
+        prog_after = [c[2] for c in h.commands() if c[2].startswith('ot2.c1.fill.b1.h3')]
+        self.assertEqual(prog_after, [])
+        self.assertEqual(h.robot_fake.deleted, ['mrun-1'])
+
+    def test_stop_with_no_tip_skips_blowout_and_drop(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        reached, release = h.robot_fake.gate('home', 2)
+        h.start()
+        self.assertTrue(reached.wait(10))
+        h.executor.handle_control({'seq': 1, 'action': 'stop'})
+        release.set()
+        self.assertEqual(h.wait(), 'stopped')
+        safe = [c[0] for c in h.commands() if c[2].startswith('safe.')]
+        self.assertEqual(safe, ['home', 'moveToWell', 'home', 'home'])
+
+    def test_arm_link_lost_auto_pause(self):
+        from arm import ArmClient
+        from watchdog import ArmWatchdog
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        dogs = []
+
+        def factory(lost_ms, on_lost, on_back):
+            wd = ArmWatchdog(ArmClient(fakes.ARM_URL, 'arm-key', http=h.router), 300, on_lost, on_back, period_s=0.05)
+            dogs.append(wd)
+            return wd
+        h.watchdog_factory = factory
+        # Hold the OT-2 at the scan so the arm is idle in its waitFor when the cable goes.
+        h.bims_fake.check_down = True
+        h.start()
+        wait_until(started(h, 'arm.c1.wait.decided'), what='arm idle')
+        h.arm_fake.down = True
+        wait_until(lambda: any(e['kind'] == 'link' and e['detail'].get('peer') == 'arm' and not e['ok']
+                               for e in list(h.journal.events)), what='link lost event')
+        wait_until(lambda: ('paused', 'Arm Link Lost') in h.states() or ('paused', 'BIMS Offline') in h.states())
+        h.executor.handle_control({'seq': 1, 'action': 'resume'})   # refused while the link is down
+        time.sleep(0.1)
+        self.assertEqual(h.executor.state, 'paused')
+        self.assertTrue([e for e in h.events('note') if 'Resume Refused: Arm Link Down' in e['detail']['text']])
+        h.arm_fake.down = False
+        wait_until(lambda: any(e['kind'] == 'link' and e['ok'] for e in list(h.journal.events)), what='link back')
+        time.sleep(0.1)
+        self.assertEqual(h.executor.state, 'paused')   # stays paused until Resume
+        h.bims_fake.check_down = False
+        h.executor.handle_control({'seq': 2, 'action': 'resume'})
+        self.assertEqual(h.wait(), 'completed', h.states())
+        self.assertFalse(dogs[0].is_alive() and dogs[0]._stop_evt.is_set() is False)
+
+    def test_check_cart_offline_pause_then_resume(self):
+        self.h = h = Harness(programs.build(carts=1, offline='pause'), barcodes=['C1'])
+        h.bims_fake.check_down = True
+        h.start()
+        wait_until(lambda: ('paused', 'BIMS Offline') in h.states(), what='BIMS offline pause')
+        h.bims_fake.check_down = False
+        h.executor.handle_control({'seq': 1, 'action': 'resume'})
+        self.assertEqual(h.wait(), 'completed', h.states())
+        self.assertEqual(h.var('cart.1.decision'), 'fill')
+        self.assertGreaterEqual(len(h.bims_fake.check_calls), 2)
+
+    def test_check_cart_offline_skip(self):
+        self.h = h = Harness(programs.build(carts=1, offline='skip'), barcodes=['C1'])
+        h.bims_fake.check_down = True
+        self.assertEqual(h.run(), 'completed', h.states())
+        dec = [e['detail'] for e in h.events('cart') if 'decision' in e['detail']]
+        self.assertEqual(dec, [{'cart': 1, 'barcode': 'C1', 'decision': 'skip', 'reason': 'BIMS Offline'}])
+        self.assertEqual([s for m, pth, b, s in h.arm.log if pth == '/replay/start'], ['arm.grab1', 'arm.c1.fail'])
+
+    def test_bims_offline_run_continues_journal_uploads_later(self):
+        self.h = h = Harness(programs.build(carts=1, offline='skip'), barcodes=['C1'], uploader=True)
+        h.bims_fake.down = True   # BIMS unreachable for the whole run
+        self.assertEqual(h.run(), 'completed', h.states())
+        self.assertFalse(h.uploader.upload_once())
+        self.assertEqual(h.bims_fake.all_events('run-1'), [])
+        h.bims_fake.down = False
+        while h.uploader.upload_once():
+            pass
+        got = h.bims_fake.all_events('run-1')
+        self.assertEqual(len(got), len(h.journal.events))
+        self.assertEqual([e['seq'] for e in got], list(range(1, len(got) + 1)))
+        self.assertTrue(all(b <= 200 for b in h.bims_fake.batches))
+        self.assertEqual(got[-1]['detail']['state'], 'completed')
+
+    def test_tiprack_empty_pause(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'], tracker=96 - 1)
+        # tracker 95 -> the start-up pick takes H12, then the probe's fresh-tip retry finds the rack empty
+        h.serial.probes = [(45, 2), (10, 10)]
+        h.start()
+        wait_until(lambda: ('paused', 'Tiprack Empty') in h.states(), what='tiprack empty')
+        h.executor.handle_control({'seq': 1, 'action': 'resume'})
+        self.assertEqual(h.wait(), 'completed', h.states())
+        used = [e['detail']['used'][0] for e in h.events('tips')]
+        self.assertEqual(used, ['H12', 'A1'])
+        with open(os.path.join(h.tmp, 'tip_tracker_testhost.json')) as f:
+            self.assertEqual(json.load(f)['next_tip_index'], 1)
+
+    def test_no_tip_detected_pause(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        h.serial.probes = [(None, None), (10, 10)]
+        h.start()
+        wait_until(lambda: ('paused', 'No Tip Detected') in h.states(), what='no tip pause')
+        h.executor.handle_control({'seq': 1, 'action': 'resume'})
+        self.assertEqual(h.wait(), 'completed', h.states())
+        self.assertEqual(h.var('adjust'), {'x': -1.1, 'y': -1.1})
+
+    def test_baseline_unreadable_pause_then_zero(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'], baseline_ok=False)
+        h.start()
+        wait_until(lambda: ('paused', 'Calibrator Baseline Unreadable') in h.states(), what='baseline pause')
+        h.executor.handle_control({'seq': 1, 'action': 'resume'})
+        self.assertEqual(h.wait(), 'completed', h.states())
+        self.assertEqual(h.var('adjust'), {'x': -1.3, 'y': -1.6})
+
+
+class TestRefusalsAndFailures(unittest.TestCase):
+    def tearDown(self):
+        h = getattr(self, 'h', None)
+        if h:
+            h.cleanup()
+
+    def refused(self, h, reason):
+        self.assertEqual(h.run(), 'failed')
+        self.assertEqual(h.states()[-1], ('failed', reason))
+        self.assertEqual(h.robot_fake.commands, [])
+        self.assertEqual(h.arm_fake.plays, [])
+
+    def test_stamp_mismatch(self):
+        self.h = h = Harness(programs.build())
+        h.executor.assignment['stamp'] = '0' * 64
+        self.refused(h, 'Program Stamp Mismatch')
+        self.assertIsNone(h.robot_fake.run_id)
+
+    def test_program_tampered_after_stamp(self):
+        self.h = h = Harness(programs.build())
+        h.executor.assignment['programJson'] = h.executor.assignment['programJson'].replace('"carts": 1', '"carts": 2')
+        self.refused(h, 'Program Stamp Mismatch')
+
+    def test_robot_busy(self):
+        self.h = h = Harness(programs.build())
+        h.robot_fake.foreign_run = 'studio-run'
+        self.refused(h, 'Robot Busy')
+
+    def test_protocol_run_active(self):
+        self.h = h = Harness(programs.build())
+        h.robot_fake.protocol_runs = [{'id': 'r1', 'current': True, 'status': 'paused'}]
+        self.refused(h, 'Protocol Run Active')
+
+    def test_terminal_protocol_run_is_fine(self):
+        self.h = h = Harness(programs.build(), barcodes=['C1'])
+        h.robot_fake.protocol_runs = [{'id': 'r1', 'current': True, 'status': 'succeeded'}]
+        self.assertEqual(h.run(), 'completed')
+
+    def test_arm_not_answering(self):
+        self.h = h = Harness(programs.build())
+        h.arm_fake.down = True
+        self.refused(h, 'Arm Not Answering')
+
+    def test_arm_not_at_start_pose(self):
+        self.h = h = Harness(programs.build())
+        h.arm_fake.positions[2] += 60
+        self.refused(h, 'Arm Not At Start Pose')
+
+    def test_arm_torque_off(self):
+        self.h = h = Harness(programs.build())
+        h.arm_fake.torque = False
+        self.refused(h, 'Arm Torque Off')
+
+    def test_replay_fire_off(self):
+        self.h = h = Harness(programs.build())
+        h.arm_fake.replay_fire = False
+        self.refused(h, 'Arm Replay Fire Off')
+
+    def test_scanner_bridge_down(self):
+        self.h = h = Harness(programs.build())
+        h.bridge_fake.down = True
+        self.refused(h, 'Scanner Bridge Not Answering')
+
+    def test_calibrator_missing(self):
+        self.h = h = Harness(programs.build())
+        h.calibrator._open = lambda port: (_ for _ in ()).throw(IOError('no device'))
+        h.calibrator._clock = iter([0, 100, 200, 300]).__next__
+        self.refused(h, 'Calibrator Not Found')
+
+    def test_arrival_miss_fails_without_retry(self):
+        p = programs.build(carts=1)
+        self.h = h = Harness(p, barcodes=['C1'])
+        h.arm_fake.arrival_miss.add('sp-abcd1234-arm.grab1')
+        self.assertEqual(h.run(), 'failed')
+        self.assertEqual(h.states()[-1][1], 'Arm Did Not Arrive')
+        self.assertEqual(h.arm_fake.plays, ['sp-abcd1234-arm.grab1'])
+        safe = [c[0] for c in h.commands() if c[2].startswith('safe.')]
+        self.assertEqual(safe[-1], 'home')
+
+    def test_robot_command_failure_safe_stop(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        h.robot_fake.fail_on = {'dispenseInPlace': 2}
+        self.assertEqual(h.run(), 'failed')
+        reason = h.states()[-1][1]
+        self.assertTrue(reason.startswith('Robot Command Failed'), reason)
+        safe = [c[0] for c in h.commands() if c[2].startswith('safe.')]
+        self.assertEqual(safe, ['home', 'moveToWell', 'blowout', 'home', 'moveToAddressableAreaForDropTip',
+                                'dropTipInPlace', 'home'])
+        failed = [e for e in h.events('robot_command') if not e['ok']]
+        self.assertEqual(failed[0]['detail']['commandType'], 'dispenseInPlace')
+
+    def test_safe_stop_failure_reports_both(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        h.robot_fake.fail_on = {'dispenseInPlace': 1, 'blowout': 1}
+        self.assertEqual(h.run(), 'failed')
+        last = h.events('run_state')[-1]
+        self.assertIn('Safe Stop Failed', last['error'])
+        self.assertIn('Robot Command Failed', last['error'])
+        # Left where it is: nothing after the failed blow-out
+        self.assertEqual(h.commands()[-1][0], 'blowout')
+
+    def test_robot_taken_over(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        h.robot_fake.taken_over_after = 10
+        self.assertEqual(h.run(), 'failed')
+        self.assertIn('Robot Taken Over', json.dumps(h.events('run_state')[-1]))
+        self.assertEqual(h.robot_fake.deleted, [])   # not ours to delete
+        self.assertFalse([c for c in h.commands() if c[2].startswith('safe.')])
+
+    def test_wait_timeout(self):
+        # The arm never signals onStage:1; the OT-2's wait has a 0.2 s limit.
+        p2 = programs.build(carts=1)
+        p2['tracks']['arm'] = [s for s in p2['tracks']['arm'] if s['type'] != 'signal']
+        for s in p2['tracks']['ot2']:
+            if s['type'] == 'waitFor':
+                s['timeoutS'] = 0.2
+        self.h = h = Harness(p2, barcodes=['C1'])
+        self.assertEqual(h.run(), 'failed')
+        self.assertEqual(h.states()[-1][1], 'Wait Timed Out: onStage:1')
+
+    def test_live_guard_dispense_more_than_held(self):
+        p = programs.build(carts=1)
+        for s in p['tracks']['ot2']:
+            if s['type'] == 'ifDecision':
+                for f in s['fill']:
+                    if f['type'] == 'dispense':
+                        f['volume'] = 50.0
+                        break
+        self.h = h = Harness(p, barcodes=['C1'])
+        self.assertEqual(h.run(), 'failed')
+        self.assertEqual(h.states()[-1][1], 'Dispense More Than Held')
+        self.assertNotIn('dispenseInPlace', h.command_types())
+
+    def test_live_guard_ot2_refuses_calibrator_while_arm_plays(self):
+        # A broken program: the first grab waits only for 'homed', so it can overlap the probe.
+        p = programs.build(carts=1)
+        p['tracks']['ot2'].insert(1, {'id': 'ot2.homed', 'type': 'signal', 'label': 'Homed', 'name': 'homed'})
+        p['tracks']['arm'][0] = {'id': 'arm.wait.homed', 'type': 'waitFor', 'label': 'Wait', 'name': 'homed'}
+        self.h = h = Harness(p, barcodes=['C1'])
+        h.arm_fake.polls_active = 20   # a 2 s play
+        reached, release = h.robot_fake.gate('pickUpTip', 1)
+        h.start()
+        self.assertTrue(reached.wait(10))
+        wait_until(lambda: h.arm_fake.plays, what='the grab to start')
+        release.set()
+        self.assertEqual(h.wait(), 'failed')
+        self.assertEqual(h.states()[-1][1], 'Collision Guard: Arm Moving')
+        # The calibrator move was never sent
+        self.assertEqual(h.command_types().count('moveToCoordinates'), 0)
+
+    def test_live_guard_arm_refuses_play_while_ot2_in_stage(self):
+        p = programs.build(carts=1)
+        p['tracks']['ot2'][1:1] = [
+            {'id': 'ot2.into.stage', 'type': 'move', 'label': 'Into Stage', 'to': {'x': 200.0, 'y': 140.0, 'z': 105.0},
+             'direct': False, 'zone': 'stage'},
+            {'id': 'ot2.instage', 'type': 'signal', 'label': 'In Stage', 'name': 'inStage'},
+            {'id': 'ot2.instage.wait', 'type': 'delay', 'label': 'Delay', 'seconds': 0.5}]
+        p['tracks']['arm'][0] = {'id': 'arm.wait.instage', 'type': 'waitFor', 'label': 'Wait', 'name': 'inStage'}
+        self.h = h = Harness(p, barcodes=['C1'], config={'delay_scale': 1.0})
+        self.assertEqual(h.run(), 'failed')
+        self.assertEqual(h.states()[-1][1], 'Collision Guard: OT-2 In Arm Zone')
+        self.assertEqual(h.arm_fake.plays, [])
+
+
+if __name__ == '__main__':
+    unittest.main()
