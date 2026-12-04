@@ -3,40 +3,19 @@
 	 * ARM-02 — live view of a camera mounted on the robot arm.
 	 *
 	 * Mounted in the arm +layout.svelte, so the SvelteKit layout instance (and
-	 * therefore this component and its polling loop) survives navigation
-	 * between the Control / Jog / Calibrate / Runs tabs. Switching tabs does
-	 * not restart the feed.
+	 * therefore this component and its stream) survives navigation between the
+	 * arm tabs. Switching tabs does not restart the feed.
 	 *
-	 * Two transports, negotiated once per mount:
+	 * H.264 video only, played straight from the Pi (video.py): a WebSocket
+	 * first (the Cloudflare tunnel lumps HTTP responses), the HTTP stream for a
+	 * Pi without video.ws. The Pi's origins are raced with a small status
+	 * request: its Tailscale name (~0.1 s on the tailnet) and its Cloudflare
+	 * tunnel. The first to answer wins.
 	 *
-	 *   proxy  — snapshot-polling through a BIMS route. Works for any viewer
-	 *            that can reach BIMS, including a phone on cellular with no
-	 *            tailnet. This is the floor, and it is never removed.
-	 *   direct — frames PULLED straight from the Pi, one in flight at a time:
-	 *            fetch snapshot.jpg, show it, ask for the next. Same method as
-	 *            the CV stations' live view (post-mortem-inspect, 2026-10-14).
-	 *            Requires the viewer to reach one of the Pi's origins.
-	 *
-	 * Why pull and not the MJPEG stream (2026-10-20, measured at 720p): the Pi
-	 * pushed ~11 Mbit/s, the Cloudflare tunnel carried ~2.7, and the unsent
-	 * frames queued in sockets and proxies. A browser cannot skip ahead in a
-	 * multipart stream, so the view fell seconds behind. Pulling drops frames
-	 * instead of queuing them, so lag is bounded at about one round trip.
-	 * Live frames ask the Pi for a lighter re-encode (?q=&w=); AprilTag
-	 * detection still reads the camera's raw pixels.
-	 *
-	 * Origins are raced: the Pi's Tailscale name (peer-to-peer for a viewer
-	 * on the tailnet, ~0.1 s/frame) and its Cloudflare tunnel (~0.6 s). The
-	 * first to answer wins, so tailnet viewers get the fast route and
-	 * everyone else still gets a picture.
-	 *
-	 * Direct is attempted, not assumed: we probe first and fall back to proxy
-	 * on any failure, including later ones. A feed that quietly degrades to
-	 * stills is a much better outcome than a feed that stops.
-	 *
-	 * In both modes frames are preloaded into a detached Image before being
-	 * swapped in, so a slow or failed frame leaves the previous one on screen
-	 * instead of flashing an empty box.
+	 * No still-frame fallback (removed 2026-12-04, Alejandro): when video cannot
+	 * play, the box says "No Video: <reason>" with a Retry button, and tries
+	 * again on its own every 30 s. A Pi refusal (too hot, paused for a heat
+	 * test, viewer cap) carries its own operator-ready reason.
 	 */
 	import { untrack } from 'svelte';
 	import type { CameraStatus } from '$lib/server/robot-arm-client';
@@ -44,7 +23,9 @@
 	import { cameraRotation } from '$lib/robot-arm/camera-rotation.svelte';
 	import {
 		VIDEO_RESOLUTIONS,
+		VideoRefused,
 		VideoSocketUnavailable,
+		VideoUnsupported,
 		playH264Stream,
 		videoSupported,
 		type VideoPlayStats,
@@ -64,62 +45,55 @@
 	// Deliberately not `as const`: these are compared against and bound to
 	// values that arrive as plain number/string from localStorage and <select>,
 	// and a literal-union type here only produces cast noise at every use site.
-	// Proxy stays at <= 10 fps: every proxied frame is a Vercel invocation.
-	// Direct mode's choice is a cap on the pull loop; the link sets the real
-	// rate (one frame in flight), and frames never touch BIMS.
-	const FPS_OPTIONS: number[] = [1, 5, 10];
 	const DIRECT_FPS_OPTIONS: number[] = [20, 30];
 	const SIZES = { S: 320, M: 480, L: 640 };
 	type SizeKey = keyof typeof SIZES;
 	const SIZE_KEYS = Object.keys(SIZES) as SizeKey[];
 	// Pixels requested from the Pi, separate from the size drawn on screen
-	// (2026-12-03, Alejandro: 480p / 720p / 1080p). Direct mode plays H.264
-	// video at this size (video.py on the Pi); JPEG frames, the fallback, are
-	// fetched at the same width (1080p = the camera's whole frame).
+	// (2026-12-03, Alejandro: 480p / 720p / 1080p).
 	type ResolutionKey = VideoResolution;
-	const JPEG_WIDTH: Record<ResolutionKey, number | null> = { '480p': 854, '720p': 1280, '1080p': null };
-	// Consecutive video failures before this mount settles on JPEG frames.
+	// Failed attempts in a row before the box says No Video (a Pi refusal says it at once).
 	const VIDEO_MAX_FAILURES = 3;
+	// While No Video is shown, try again this often on our own.
+	const AUTO_RETRY_MS = 30_000;
 	// Video bitrate in kbit/s; 0 = Auto (constant quality under the Pi's
 	// per-resolution ceiling). A number is the target the Pi encodes at.
 	const BITRATE_OPTIONS: number[] = [0, 200, 350, 500, 1000, 6000];
 	const STORAGE_KEY = 'bims.armCamera.v1';
+	const PROBE_TIMEOUT_MS = 8000;
 
-	// A frame older than this is called out. The Pi has its own staleness
-	// notion (cameras.py _STALE_AFTER_S) but that is a load-time snapshot;
-	// once we are polling, what matters is whether *we* are still getting
-	// frames. A frozen image that reads as live is the dangerous failure here.
+	// Operator-facing reasons, shown as "No Video: <reason>" (2026-12-04).
+	const NO_VIDEO = {
+		unreachable: "Can't Reach The Arm Pi",
+		browser: "This Browser Can't Play H.264",
+		lost: 'Connection Lost'
+	};
+
+	// A frame older than this is called out: a frozen picture that reads as
+	// live is the dangerous failure here.
 	const STALE_AFTER_MS = 3000;
-
-	// Direct-mode live frames: a lighter JPEG than the stored one, sized to
-	// what is on screen (the CV stations use q75 for the same reason).
-	const LIVE_Q = 70;
-	// Consecutive failed direct frames before giving up on the route.
-	const DIRECT_MAX_FAILURES = 6;
-	const DIRECT_FRAME_TIMEOUT_MS = 6000;
 
 	// Resolved by the reconcile effect below, never seeded from `cameras` here:
 	// a one-shot seed captures an empty list on first paint and never recovers.
 	let selected = $state('');
-	let fps = $state<number>(5);
 	let directFps = $state<number>(30);
 	let bitrate = $state<number>(500);
 	let size = $state<SizeKey>('M');
 	let resolution = $state<ResolutionKey>('480p');
 	let collapsed = $state(false);
 
-	let displaySrc = $state<string | null>(null);
 	let frameCount = $state(0);
 	let lastFrameAt = $state<number | null>(null);
-	let failures = $state(0);
 	let now = $state(Date.now());
 	let tabVisible = $state(true);
 
-	// --- transport ---------------------------------------------------------
-	// Starts at 'proxy' so the feed works before negotiation finishes, and so
-	// every failure path has somewhere safe to land.
-	let transport = $state<'proxy' | 'direct'>('proxy');
+	// --- route to the Pi -----------------------------------------------------
 	let cred = $state<{ origin: string; token: string; expiresAt: number } | null>(null);
+	// The video effect follows this, not `cred`: a token refresh replaces `cred`
+	// every 15 min and must not restart a playing stream.
+	let haveRoute = $derived(cred !== null);
+	// Plain variable: a route race is in flight (auto-retry leaves it alone).
+	let racing = false;
 	// Which raced origin won, for the health strip.
 	let route = $state<'tailnet' | 'tunnel' | 'public' | null>(null);
 	// Recent frame times, for a measured (not requested) frame rate.
@@ -127,19 +101,40 @@
 	let measuredFps = $state<number | null>(null);
 	// Plain variable, not $state, on purpose: this is control flow for an
 	// effect that also reads it, and a reactive flag there re-triggers the very
-	// effect that sets it.
+	// effect that sets it. Retry clears it and bumps retryTick.
 	let negotiated = false;
-	// The route race has finished (won or given up): until then the strip says Connecting.
-	let directSettled = $state(false);
+	let retryTick = $state(0);
+	// No route answered (or BIMS could not mint a token).
+	let routeFailed = $state(false);
+	// Why there is no video, once we have stopped trying for now; null while it plays or connects.
+	let noVideo = $state<string | null>(null);
+	// Failed video attempts in a row, for "Reconnecting…".
+	let attemptFailures = $state(0);
+
+	// --- H.264 video state -----------------------------------------------------
+	let videoState = $state<'off' | 'trying' | 'on'>('off');
+	let videoKbps = $state<number | null>(null);
+	// Delay the play-out buffer adds (the tunnel delivers in lumps at first).
+	let videoDelayMs = $state<number | null>(null);
+	let videoGaveUp = $state(false);
+	// WebSocket first: the Cloudflare tunnel holds the first ~30 s of an HTTP
+	// response back in 64 KB lumps, WebSocket messages it passes straight on.
+	// Plain variable: set once per visit when the socket cannot open (an older
+	// Pi), and the HTTP route is used from then on.
+	let socketUnavailable = false;
+
+	// Checked in an effect, not at setup: videoSupported() reads browser globals.
+	$effect(() => {
+		if (!videoSupported()) noVideo = NO_VIDEO.browser;
+	});
 
 	let selectedStatus = $derived(cameras.find((c) => c.name === selected) ?? null);
 	let running = $derived(collapsed ? false : tabVisible && !!selected);
 	// Only meaningful while we are actually asking for frames. A deliberately
 	// paused feed is not stale, and labelling it "stale" would train the
 	// operator to ignore the one warning that matters.
-	// Both transports now see every frame land, so one client-side clock covers both.
-	let stale = $derived(running && lastFrameAt !== null && now - lastFrameAt > STALE_AFTER_MS);
-	let reconnecting = $derived(failures > 0);
+	let stale = $derived(running && videoState === 'on' && lastFrameAt !== null && now - lastFrameAt > STALE_AFTER_MS);
+	let reconnecting = $derived(!noVideo && videoState !== 'on' && attemptFailures > 0);
 
 	// Server-reported geometry, e.g. [480, 640, 3] -> "640x480".
 	let reportedSize = $derived(
@@ -150,10 +145,8 @@
 				: null
 	);
 
-	// Frame geometry for the rotated viewport. The <img>'s own decoded size is
-	// the truth (it follows a hardware.yaml change at once); the Pi's report
-	// covers the gap before the first frame, and an MJPEG stream whose load
-	// event never fires.
+	// Frame geometry for the rotated viewport. The decoded video's own size is
+	// the truth; the Pi's report covers the gap before the first frame.
 	let naturalSize = $state<[number, number] | null>(null);
 	let frameDims = $derived.by((): [number, number] => {
 		if (naturalSize) return naturalSize;
@@ -176,29 +169,6 @@
 		naturalSize = null;
 	});
 
-	function preload(url: string, timeoutMs?: number): Promise<void> {
-		return new Promise((resolve, reject) => {
-			const img = new Image();
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			const done = (fn: () => void) => {
-				if (timer) clearTimeout(timer);
-				fn();
-			};
-			img.onload = () => done(resolve);
-			img.onerror = () => done(() => reject(new Error('frame load failed')));
-			if (timeoutMs) {
-				// An origin that black-holes packets never fires either event, so
-				// without this a probe against an unreachable Pi hangs forever and
-				// the fallback never happens. Clearing src aborts the request.
-				timer = setTimeout(() => {
-					img.src = '';
-					reject(new Error('timed out'));
-				}, timeoutMs);
-			}
-			img.src = url;
-		});
-	}
-
 	// --- persistence ------------------------------------------------------
 	// Restore once. This effect tracks `cameras`, which changes identity on
 	// every layout invalidation; without the guard a background data refresh
@@ -212,7 +182,6 @@
 			const raw = localStorage.getItem(STORAGE_KEY);
 			if (!raw) return;
 			const saved = JSON.parse(raw);
-			if (typeof saved.fps === 'number' && FPS_OPTIONS.includes(saved.fps)) fps = saved.fps;
 			if (typeof saved.bitrate === 'number' && BITRATE_OPTIONS.includes(saved.bitrate)) bitrate = saved.bitrate;
 			if (typeof saved.directFps === 'number' && DIRECT_FPS_OPTIONS.includes(saved.directFps)) {
 				directFps = saved.directFps;
@@ -243,7 +212,7 @@
 	});
 
 	$effect(() => {
-		const snapshot = JSON.stringify({ fps, directFps, bitrate, size, resolution, collapsed, selected });
+		const snapshot = JSON.stringify({ directFps, bitrate, size, resolution, collapsed, selected });
 		try {
 			localStorage.setItem(STORAGE_KEY, snapshot);
 		} catch {
@@ -266,118 +235,86 @@
 		return () => clearInterval(id);
 	});
 
-	// --- transport negotiation ----------------------------------------------
-	// Runs once per mount, the first time a camera is actually being watched.
-	// Deliberately not retried: a viewer who joins the tailnet mid-session keeps
-	// the working proxy feed until reload, which is a far better failure than
-	// re-probing an unreachable host every few seconds forever.
+	// --- route negotiation ---------------------------------------------------
+	// Once per mount (and again on Retry), the first time a camera is watched.
+	// A status request, not a picture: it proves the origin answers and the
+	// token is accepted, and it costs the Pi nothing.
+	function probe(origin: string, token: string): Promise<string> {
+		const ctl = new AbortController();
+		const timer = setTimeout(() => ctl.abort(), PROBE_TIMEOUT_MS);
+		return fetch(`${origin}/cameras/video/status?token=${encodeURIComponent(token)}&t=${Date.now()}`, {
+			signal: ctl.signal,
+			cache: 'no-store',
+			credentials: 'omit',
+			referrerPolicy: 'no-referrer'
+		})
+			.then((res) => {
+				if (!res.ok) throw new Error(`HTTP ${res.status}`);
+				return origin;
+			})
+			.finally(() => clearTimeout(timer));
+	}
+
 	$effect(() => {
 		const name = selected;
-		if (!name || !running || negotiated) return;
+		void retryTick;
+		if (!name || !running || negotiated || !videoSupported()) return;
 		negotiated = true;
+		routeFailed = false;
+		racing = true;
 
 		let cancelled = false;
 		(async () => {
-			// Measured on a real load: the first attempt lost to a cold connection
-			// and fell back, and only a later remount reached direct — so the
-			// operator got the good feed by accident, not by design. The origin
-			// itself answers this probe in ~25ms once warm, so the budget was
-			// never about the server; it was about TLS setup and DNS on the very
-			// first request. Hence a wider timeout plus a couple of retries.
-			//
-			// Retrying is safe precisely because it is not load-bearing: proxy is
-			// already streaming throughout, so a slow probe costs nothing but a
-			// few seconds of stills. Still bounded — an unreachable host must not
-			// be re-probed forever.
-			const PROBE_TIMEOUT_MS = 8000;
+			// TLS setup and DNS on the very first request can lose a cold race,
+			// hence a wide timeout plus a couple of retries, still bounded.
 			const ATTEMPTS = 3;
-
 			for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
 				if (cancelled) return;
 				try {
 					const res = await fetch('/api/robot-arm/cameras/stream-url');
-					if (!res.ok || cancelled) return;
+					if (!res.ok) throw new Error(`HTTP ${res.status}`);
 					const body = await res.json();
-					// available:false is a settled answer (no public origin
-					// configured, or the Pi cannot mint) — retrying cannot change
-					// it, so stop rather than burn attempts.
-					if (cancelled || !body?.available || !body.token) return;
+					if (cancelled) return;
+					// available:false is a settled answer (no public origin, or the
+					// Pi cannot mint): retrying now cannot change it.
+					if (!body?.available || !body.token) break;
 					const origins: string[] = Array.isArray(body.origins)
 						? body.origins.map(String)
 						: body.origin
 							? [String(body.origin)]
 							: [];
-					if (!origins.length) return;
+					if (!origins.length) break;
 					const token = String(body.token);
-
-					// Race every origin with one small live frame; the first to
-					// load wins. On the tailnet the Pi's ts.net name answers in
-					// ~0.1 s and beats the tunnel; off it, the tunnel answers and
-					// the ts.net probe just loses (or fails) in the background.
-					const origin = await Promise.any(
-						origins.map((o) =>
-							preload(liveFrameUrl(o, name, token), PROBE_TIMEOUT_MS).then(() => o)
-						)
-					);
+					const origin = await Promise.any(origins.map((o) => probe(o, token)));
 					if (cancelled) return;
-
-					cred = {
-						origin,
-						token,
-						expiresAt: Date.now() + Number(body.expiresInS ?? 900) * 1000
-					};
+					cred = { origin, token, expiresAt: Date.now() + Number(body.expiresInS ?? 900) * 1000 };
 					route = routeOf(origin);
-					transport = 'direct';
-					// Client-side frame stats describe the polling loop and mean
-					// nothing for a streamed connection. Clear them rather than
-					// leaving a frozen count that looks like a stalled feed.
-					frameCount = 0;
-					lastFrameAt = null;
-					failures = 0;
-					frameTimes = [];
-					measuredFps = null;
 					return;
 				} catch {
-					// Unreachable, blocked, slow, or an expired token. Never log the
-					// failure: the URL carries the credential. Mint a fresh token on
-					// the next pass rather than reusing one that may have been the
-					// problem.
-					if (cancelled || attempt === ATTEMPTS) return;
+					// Never log the failure: the URL carries the credential.
+					if (cancelled || attempt === ATTEMPTS) break;
 					await new Promise((r) => setTimeout(r, 1500 * attempt));
 				}
 			}
+			if (cancelled) return;
+			routeFailed = true;
+			noVideo = NO_VIDEO.unreachable;
 		})().finally(() => {
-			if (!cancelled) directSettled = true;
+			if (!cancelled) racing = false;
 		});
 
 		return () => {
 			cancelled = true;
+			racing = false;
+			// Unmounted or paused mid-race: let the next watch race again.
+			if (!untrack(() => cred)) negotiated = false;
 		};
 	});
 
-	// --- direct mode: pull one frame at a time --------------------------------
 	function routeOf(origin: string): 'tailnet' | 'tunnel' | 'public' {
 		if (/\.ts\.net$/.test(origin)) return 'tailnet';
 		if (/\.trycloudflare\.com$/.test(origin)) return 'tunnel';
 		return 'public';
-	}
-
-	// JPEG frames are fetched at the chosen resolution's width; 1080p gets the
-	// whole frame. A Pi build without q/w ignores them.
-	function liveWidth(): number | null {
-		return JPEG_WIDTH[resolution];
-	}
-
-	function liveFrameUrl(origin: string, name: string, token: string): string {
-		const w = liveWidth();
-		// No q/w at all for the full frame: the Pi then serves the JPEG it
-		// already holds for that frame (quality 80, shared by every viewer and
-		// by tag detection), so 'full' costs the Pi nothing extra to encode.
-		const sizing = w ? `&q=${LIVE_Q}&w=${w}` : '';
-		return (
-			`${origin}/cameras/${encodeURIComponent(name)}/snapshot.jpg` +
-			`?token=${encodeURIComponent(token)}${sizing}&t=${Date.now()}`
-		);
 	}
 
 	function noteFrame() {
@@ -416,100 +353,44 @@
 		}
 	}
 
-	$effect(() => {
-		const name = selected;
-		const active = running;
-		const minInterval = 1000 / directFps;
-		if (transport !== 'direct' || !name || !active || videoState === 'on') return;
-
-		let cancelled = false;
-		let timer: ReturnType<typeof setTimeout>;
-		// Local on purpose, as in the proxy loop: reading reactive state in
-		// here would re-run this effect for every frame it shows.
-		let localFailures = 0;
-
-		async function tick() {
-			if (cancelled) return;
-			const before = untrack(() => cred);
-			if (!before) return;
-			if (before.expiresAt - Date.now() < 60_000) await refreshToken();
-			const c = untrack(() => cred);
-			if (cancelled || !c) return;
-			const t0 = Date.now();
-			const url = liveFrameUrl(c.origin, name, c.token);
-			try {
-				await preload(url, DIRECT_FRAME_TIMEOUT_MS);
-				if (cancelled) return;
-				displaySrc = url;
-				noteFrame();
-				localFailures = 0;
-				failures = 0;
-			} catch {
-				if (cancelled) return;
-				localFailures += 1;
-				failures = localFailures;
-				// The usual quiet cause is an aged-out token: re-mint once early.
-				if (localFailures === 2) await refreshToken();
-				if (localFailures >= DIRECT_MAX_FAILURES) {
-					fallBackToProxy();
-					return;
-				}
-			}
-			// One frame in flight; the next request starts when this one lands,
-			// no sooner than the fps cap allows. Back off on failure.
-			const delay =
-				localFailures > 0
-					? Math.min(500 * localFailures, 3000)
-					: Math.max(0, minInterval - (Date.now() - t0));
-			timer = setTimeout(tick, delay);
+	// Try again: a new route race if none answered, else a new video attempt.
+	function retry() {
+		if (!videoSupported() || racing) return;
+		if (untrack(() => routeFailed) || !untrack(() => cred)) {
+			negotiated = false;
+			cred = null;
+			route = null;
+			retryTick += 1;
 		}
+		attemptFailures = 0;
+		videoGaveUp = false;
+	}
 
-		tick();
-		return () => {
-			cancelled = true;
-			clearTimeout(timer);
-		};
+	// While No Video is on screen and someone is watching, try again every 30 s,
+	// so the feed comes back by itself after a heat pause or a cool-down.
+	$effect(() => {
+		if (!noVideo || !running || !videoSupported()) return;
+		const id = setInterval(retry, AUTO_RETRY_MS);
+		return () => clearInterval(id);
 	});
-
-	// --- direct mode: H.264 video (preferred) ---------------------------------
-	// Plays /cameras/{name}/video.h264 at the chosen resolution and fps. JPEG
-	// frames keep coming until the first video frame is drawn, and come back
-	// whenever video stops; after VIDEO_MAX_FAILURES failures in a row (Pi
-	// without video.py, no ffmpeg, Pi too hot, browser without WebCodecs) this
-	// mount stays on JPEG frames. Changing resolution or fps gives video a new try.
-	let videoState = $state<'off' | 'trying' | 'on'>('off');
-	let videoError = $state<string | null>(null);
-	let videoKbps = $state<number | null>(null);
-	// Delay the play-out buffer adds (the tunnel delivers in lumps at first).
-	let videoDelayMs = $state<number | null>(null);
-	let videoGaveUp = $state(false);
-	// WebSocket first: the Cloudflare tunnel holds the first ~30 s of an HTTP
-	// response back in 64 KB lumps, WebSocket messages it passes straight on.
-	// Plain variable: set once per visit when the socket cannot open (an older
-	// Pi), and the HTTP route is used from then on.
-	let socketUnavailable = false;
 
 	// The line under the picture (wording set by Alejandro 2026-12-04).
 	let stripText = $derived.by(() => {
 		const parts: string[] = [];
 		if (reportedSize) parts.push(`Camera Resolution: ${reportedSize}`);
+		if (noVideo && videoState !== 'on') {
+			parts.push('No Video');
+			return parts.join(' · ');
+		}
 		const tunnel = route === 'tailnet' ? 'Tailscale' : route === 'tunnel' ? 'Cloudflare' : null;
-		const head = () => {
-			parts.push(`H.264 Video Resolution: ${resolution}`);
-			if (tunnel) parts.push(`Tunnel: ${tunnel}`);
-		};
-		if (transport === 'direct' && videoState === 'on') {
-			head();
+		parts.push(`H.264 Video Resolution: ${resolution}`);
+		if (tunnel) parts.push(`Tunnel: ${tunnel}`);
+		if (videoState === 'on') {
 			parts.push(`Frame Rate: ${measuredFps ?? '…'} of ${directFps} fps`);
 			if (videoKbps !== null) parts.push(`Bitrate: ${(videoKbps / 1000).toFixed(1)} Mbit/s`);
 			if (videoDelayMs !== null && videoDelayMs >= 300) parts.push(`Delay: ${(videoDelayMs / 1000).toFixed(1)} s`);
-		} else if (transport === 'direct' && videoError) {
-			parts.push(`Video Error: ${videoError}`);
-		} else if (videoSupported() && !videoGaveUp && (transport === 'direct' || !directSettled)) {
-			head();
-			parts.push('Connecting…');
 		} else {
-			parts.push('Video Unavailable');
+			parts.push(reconnecting ? 'Reconnecting…' : 'Connecting…');
 		}
 		return parts.join(' · ');
 	});
@@ -519,6 +400,7 @@
 		void resolution;
 		void directFps;
 		void bitrate;
+		attemptFailures = 0;
 		videoGaveUp = false;
 	});
 
@@ -608,13 +490,14 @@
 		const res = resolution;
 		const capFps = directFps;
 		const kbps = bitrate;
-		if (transport !== 'direct' || !name || !active || videoGaveUp || !videoSupported()) return;
+		if (!haveRoute || !name || !active || videoGaveUp || !videoSupported()) return;
 
 		const controller = new AbortController();
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let localFailures = 0;
 		let current: Attempt | null = null;
+		let reason = NO_VIDEO.lost;
 
 		async function attempt() {
 			if (cancelled) return;
@@ -662,13 +545,13 @@
 						if (a.firstFrameMs === null) a.firstFrameMs = Date.now() - a.startedAt;
 						if (untrack(() => videoState) !== 'on') {
 							videoState = 'on';
-							videoError = null;
+							noVideo = null;
 							localFailures = 0;
+							attemptFailures = 0;
 						}
 						const ns = untrack(() => naturalSize);
 						if (!ns || ns[0] !== width || ns[1] !== height) naturalSize = [width, height];
 						noteFrame();
-						failures = 0;
 						const now = Date.now();
 						delayPeak = Math.max(delayPeak, delayMs);
 						if (now - rateFrom.t >= 2000) {
@@ -680,8 +563,10 @@
 					}
 				});
 				if (cancelled) return;
-				// The Pi ended the stream (camera reopened, heat guard): try again.
+				// The Pi ended the stream (camera reopened, heat guard, paused): try
+				// again; a refusal on the next attempt says why.
 				localFailures += 1;
+				reason = NO_VIDEO.lost;
 				endAttempt(a, 'stream_ended');
 			} catch (err) {
 				if (cancelled) return;
@@ -694,20 +579,28 @@
 					return;
 				}
 				localFailures += 1;
-				videoError = err instanceof Error ? err.message : String(err);
-				endAttempt(a, 'error', videoError);
+				const message = err instanceof Error ? err.message : String(err);
+				// A refusal or an unplayable stream will not change in a second:
+				// say so now instead of after three tries.
+				if (err instanceof VideoRefused) {
+					reason = message;
+					localFailures = VIDEO_MAX_FAILURES;
+				} else if (err instanceof VideoUnsupported) {
+					reason = NO_VIDEO.browser;
+					localFailures = VIDEO_MAX_FAILURES;
+				} else {
+					reason = NO_VIDEO.lost;
+				}
+				endAttempt(a, 'error', message);
 			}
 			videoState = 'off';
 			videoKbps = null;
 			videoDelayMs = null;
+			attemptFailures = localFailures;
 			if (localFailures >= VIDEO_MAX_FAILURES) {
 				videoGaveUp = true;
-				postVideoLog({
-					event: 'view_fallback',
-					...attemptFields(a),
-					error: untrack(() => videoError),
-					failures: localFailures
-				});
+				noVideo = reason;
+				postVideoLog({ event: 'view_fallback', ...attemptFields(a), error: reason, failures: localFailures });
 				return;
 			}
 			timer = setTimeout(attempt, 1000 * localFailures);
@@ -736,64 +629,6 @@
 			videoDelayMs = null;
 		};
 	});
-
-	function fallBackToProxy() {
-		if (transport !== 'direct') return;
-		transport = 'proxy';
-		cred = null;
-		route = null;
-		measuredFps = null;
-		frameTimes = [];
-	}
-
-	// Frames are preloaded before display, so an <img> error here means the
-	// route itself broke; go back to the transport that always works.
-	function handleStreamError() {
-		fallBackToProxy();
-	}
-
-	// --- the polling loop ---------------------------------------------------
-	$effect(() => {
-		const name = selected;
-		const interval = 1000 / fps;
-		const active = running;
-		if (!name || !active || transport !== 'proxy') return;
-
-		let cancelled = false;
-		let timer: ReturnType<typeof setTimeout>;
-		// Loop control is intentionally local, not $state: reading reactive
-		// state inside the loop would make the effect re-subscribe to values it
-		// writes, and re-entrant polling loops are how you DoS your own Pi.
-		let localFailures = 0;
-
-		async function tick() {
-			if (cancelled) return;
-			const url = `/api/robot-arm/cameras/${encodeURIComponent(name)}/snapshot?t=${Date.now()}`;
-			try {
-				await preload(url);
-				if (cancelled) return;
-				displaySrc = url;
-				noteFrame();
-				localFailures = 0;
-				failures = 0;
-			} catch {
-				if (cancelled) return;
-				localFailures += 1;
-				failures = localFailures;
-			}
-			// Back off on failure rather than hammering an unreachable Pi.
-			const delay =
-				localFailures > 0 ? Math.min(1000 * localFailures, 5000) : interval;
-			timer = setTimeout(tick, delay);
-		}
-
-		tick();
-		return () => {
-			cancelled = true;
-			clearTimeout(timer);
-		};
-	});
-
 </script>
 
 <section
@@ -827,8 +662,10 @@
 				<span class="h-2 w-2 shrink-0 rounded-full bg-red-500" title="Reconnecting"></span>
 			{:else if stale}
 				<span class="h-2 w-2 shrink-0 rounded-full bg-amber-500" title="Stale"></span>
-			{:else if !collapsed && running && (displaySrc || videoState === 'on')}
+			{:else if !collapsed && running && videoState === 'on'}
 				<span class="h-2 w-2 shrink-0 rounded-full bg-green-500" title="Live"></span>
+			{:else if !collapsed && noVideo}
+				<span class="h-2 w-2 shrink-0 rounded-full bg-red-500" title="No Video"></span>
 			{:else if !collapsed}
 				<span
 					class="h-2 w-2 shrink-0 rounded-full"
@@ -883,58 +720,43 @@
 								bind:this={canvasEl}
 								aria-label="Live video from arm camera {selected}"
 								class="block h-full w-full object-fill transition-opacity"
-								class:opacity-40={stale || reconnecting}
+								class:opacity-40={stale}
 							></canvas>
-						</RotatedFrame>
-					{:else if displaySrc}
-						<RotatedFrame width={frameDims[0]} height={frameDims[1]} rotation={cameraRotation.deg}>
-							<!--
-								No crossorigin attribute: an <img> may load cross-origin
-								without CORS, and asking for it here would require the Pi
-								to send headers it does not, breaking direct mode outright.
-								We only display these pixels, never read them back.
-							-->
-							<img
-								src={displaySrc}
-								alt="Live view from arm camera {selected}"
-								class="block h-full w-full object-fill transition-opacity"
-								class:opacity-40={stale || reconnecting}
-								referrerpolicy="no-referrer"
-								onload={(e) => {
-									const img = e.currentTarget as HTMLImageElement;
-									if (img.naturalWidth && img.naturalHeight) {
-										naturalSize = [img.naturalWidth, img.naturalHeight];
-									}
-								}}
-								onerror={handleStreamError}
-							/>
 						</RotatedFrame>
 					{:else}
 						<div
-							class="flex aspect-[4/3] w-full items-center justify-center text-[length:var(--arm-text-body,0.75rem)]"
+							class="flex aspect-[4/3] w-full flex-col items-center justify-center gap-2 px-3 text-center text-[length:var(--arm-text-body,0.75rem)]"
 							style="color: var(--color-tron-text-secondary)"
 						>
 							{#if !tabVisible}
 								Paused In Background
+							{:else if noVideo}
+								<span style="color: var(--color-tron-text)">No Video: {noVideo}</span>
+								{#if videoSupported()}
+									<button
+										type="button"
+										onclick={retry}
+										class="min-h-[36px] rounded border px-3"
+										style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
+									>
+										Retry
+									</button>
+								{/if}
+							{:else if reconnecting}
+								Reconnecting…
 							{:else}
 								Connecting…
 							{/if}
 						</div>
 					{/if}
 
-					{#if reconnecting}
-						<div
-							class="absolute inset-x-0 bottom-0 bg-red-600/80 px-2 py-1 text-center text-[length:var(--arm-text-small,11px)] text-white"
-						>
-							Reconnecting… {failures} failed frame{failures === 1 ? '' : 's'}
-						</div>
-					{:else if stale}
+					{#if stale}
 						<div
 							class="absolute inset-x-0 bottom-0 bg-amber-600/80 px-2 py-1 text-center text-[length:var(--arm-text-small,11px)] text-white"
 						>
 							No new frame for {Math.round((now - (lastFrameAt ?? now)) / 1000)}s
 						</div>
-					{:else if (displaySrc || videoState === 'on') && !running}
+					{:else if videoState === 'on' && !running}
 						<!-- A frozen frame with no label is indistinguishable from a
 						     live one. Always say why it stopped. -->
 						<div
@@ -981,36 +803,17 @@
 						<span style="color: var(--color-tron-text-secondary)">{selected}</span>
 					{/if}
 
-					<!--
-						Two rates, one per transport: proxy polls through BIMS (max 10),
-						direct asks the Pi to cap its stream (up to 30). Changing the
-						direct rate reopens the stream with the new cap.
-					-->
-					{#if transport === 'direct'}
-						<select
-							bind:value={directFps}
-							title="Most frames per second to pull straight from the Pi (the connection may allow fewer)"
-							class="rounded border px-2 py-1"
-							style="border-color: var(--color-tron-border); background: var(--color-tron-bg); color: var(--color-tron-text)"
-							aria-label="Frame rate"
-						>
-							{#each DIRECT_FPS_OPTIONS as option (option)}
-								<option value={option}>{option} fps</option>
-							{/each}
-						</select>
-					{:else}
-						<select
-							bind:value={fps}
-							title="How often BIMS fetches a new frame (direct streaming allows up to 30 fps)"
-							class="rounded border px-2 py-1"
-							style="border-color: var(--color-tron-border); background: var(--color-tron-bg); color: var(--color-tron-text)"
-							aria-label="Frame rate"
-						>
-							{#each FPS_OPTIONS as option (option)}
-								<option value={option}>{option} fps</option>
-							{/each}
-						</select>
-					{/if}
+					<select
+						bind:value={directFps}
+						title="Most frames per second the Pi sends"
+						class="rounded border px-2 py-1"
+						style="border-color: var(--color-tron-border); background: var(--color-tron-bg); color: var(--color-tron-text)"
+						aria-label="Frame rate"
+					>
+						{#each DIRECT_FPS_OPTIONS as option (option)}
+							<option value={option}>{option} fps</option>
+						{/each}
+					</select>
 
 					<select
 						bind:value={size}
@@ -1035,18 +838,16 @@
 						{/each}
 					</select>
 
-					{#if transport === 'direct'}
-						<select
-							bind:value={bitrate}
-							class="rounded border px-2 py-1"
-							style="border-color: var(--color-tron-border); background: var(--color-tron-bg); color: var(--color-tron-text)"
-							aria-label="Bitrate"
-						>
-							{#each BITRATE_OPTIONS as option (option)}
-								<option value={option}>{option ? `${option / 1000} Mbit/s` : 'Auto Bitrate'}</option>
-							{/each}
-						</select>
-					{/if}
+					<select
+						bind:value={bitrate}
+						class="rounded border px-2 py-1"
+						style="border-color: var(--color-tron-border); background: var(--color-tron-bg); color: var(--color-tron-text)"
+						aria-label="Bitrate"
+					>
+						{#each BITRATE_OPTIONS as option (option)}
+							<option value={option}>{option ? `${option / 1000} Mbit/s` : 'Auto Bitrate'}</option>
+						{/each}
+					</select>
 
 					<!-- View-only: detection and coordinates keep the camera's own orientation. -->
 					<span class="inline-flex items-center gap-1">
