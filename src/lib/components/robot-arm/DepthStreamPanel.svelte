@@ -101,20 +101,20 @@
 	<details bind:open>
 		<summary class="flex cursor-pointer flex-wrap items-center justify-between gap-3">
 			<div>
-				<h2 class="text-sm font-semibold tracking-wide" style="color: var(--color-tron-text)">DEPTH STREAM</h2>
-				<p class="text-xs" style="color: var(--color-tron-text-secondary)">
+				<h2 class="text-[length:var(--cal-arm-depth-stream-heading,14px)] font-semibold tracking-wide" style="color: var(--color-tron-text)">DEPTH STREAM</h2>
+				<p class="text-[length:var(--cal-arm-depth-stream-text,12px)]" style="color: var(--color-tron-text-secondary)">
 					{#if cfg}{cfg.mode} ({cfg.width}×{cfg.height} @ {cfg.fps} fps){cfg.persisted ? ', remembered' : ''}{st?.running ? ` · streaming${st.measured_fps != null ? ` ${st.measured_fps} fps` : ''}` : ' · idle'}{/if}
 				</p>
 			</div>
-			<span class="text-xs" style="color: var(--color-tron-text-secondary)">{open ? 'Hide' : 'Show'}</span>
+			<span class="text-[length:var(--cal-arm-depth-stream-text,12px)]" style="color: var(--color-tron-text-secondary)">{open ? 'Hide' : 'Show'}</span>
 		</summary>
 
 		{#if !armReachable}
-			<p class="mt-3 text-xs" style="color: var(--color-tron-text-secondary)">Arm Pi Unreachable</p>
+			<p class="mt-3 text-[length:var(--cal-arm-depth-stream-text,12px)]" style="color: var(--color-tron-text-secondary)">Arm Pi Unreachable</p>
 		{:else if !installed}
-			<p class="mt-3 text-xs" style="color: #f59e0b">{notInstalledReason}</p>
+			<p class="mt-3 text-[length:var(--cal-arm-depth-stream-text,12px)]" style="color: #f59e0b">{notInstalledReason}</p>
 		{:else if cfg}
-			<div class="mt-3 flex flex-wrap items-end gap-4 text-xs">
+			<div class="mt-3 flex flex-wrap items-end gap-4 text-[length:var(--cal-arm-depth-stream-text,12px)]">
 				<fieldset class="flex items-center gap-3" disabled={busy}>
 					<legend class="mb-1" style="color: var(--color-tron-text-secondary)">Resolution</legend>
 					{#each Object.entries(cfg.modes) as [k, wh] (k)}
@@ -138,7 +138,7 @@
 				{#if error}<span class="text-red-300">{error}</span>{/if}
 			</div>
 
-			<div class="mt-3 grid gap-x-6 gap-y-1 font-mono text-xs sm:grid-cols-2 lg:grid-cols-4" style="color: var(--color-tron-text)">
+			<div class="mt-3 grid gap-x-6 gap-y-1 font-mono text-[length:var(--cal-arm-depth-stream-value,12px)] sm:grid-cols-2 lg:grid-cols-4" style="color: var(--color-tron-text)">
 				<div><span style="color: var(--color-tron-text-secondary)">Stream</span> {st?.running ? 'running' : 'idle'}{st?.device ? ` on ${st.device}` : ''}</div>
 				<div><span style="color: var(--color-tron-text-secondary)">Measured</span> {st?.measured_fps != null ? `${st.measured_fps} fps` : '—'} <span style="color: var(--color-tron-text-secondary)">of {cfg.fps}</span></div>
 				<div><span style="color: var(--color-tron-text-secondary)">Reader CPU</span> {st?.child_cpu_pct != null ? `${st.child_cpu_pct} %` : '—'}</div>
@@ -149,9 +149,9 @@
 				{#if st?.error}<div class="sm:col-span-2 lg:col-span-4" style="color: #f59e0b">{st.error}</div>{/if}
 			</div>
 		{:else if error}
-			<p class="mt-3 text-xs text-red-300">{error}</p>
+			<p class="mt-3 text-[length:var(--cal-arm-depth-stream-message,12px)] text-red-300">{error}</p>
 		{:else}
-			<p class="mt-3 text-xs" style="color: var(--color-tron-text-secondary)">Reading…</p>
+			<p class="mt-3 text-[length:var(--cal-arm-depth-stream-text,12px)]" style="color: var(--color-tron-text-secondary)">Reading…</p>
 		{/if}
 	</details>
 </section>

@@ -14,6 +14,7 @@ import {
 	createSequence,
 	deleteArchivedPoses,
 	duplicateMoveSet,
+	duplicatePose,
 	duplicateSequence,
 	listMoveSets,
 	listPoses,
@@ -22,6 +23,8 @@ import {
 	playSequence,
 	playbackActive,
 	readArm,
+	renameMoveSet,
+	renameSequence,
 	savePoseFromLeader,
 	setMoveSetArchivedWithPoses,
 	setPoseArchived,
@@ -167,7 +170,7 @@ export const actions: Actions = {
 		if (!id) return fail(400, { error: 'Pose id missing.' });
 		try {
 			await setPoseArchived(who(locals), id, field(d, 'restore') !== '1');
-			return { success: field(d, 'restore') === '1' ? 'Pose restored.' : 'Pose archived. Move sets that use it keep working.' };
+			return { success: field(d, 'restore') === '1' ? 'Pose Restored.' : 'Pose Archived.' };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -225,6 +228,45 @@ export const actions: Actions = {
 	},
 
 	// Duplicate: the copy lands in the library as "<name> Copy"; the page stays on the list.
+	// Teach library parity (2026-12-04): poses get Duplicate; move sets and sequences get Rename.
+	duplicatePose: async ({ request, locals }) => {
+		if (!locals.user) return fail(401, { error: 'Unauthorized' });
+		requirePermission(locals.user, 'manufacturing:write');
+		const id = field(await request.formData(), 'id');
+		if (!id) return fail(400, { error: 'Pose id missing.' });
+		try {
+			return { success: `Duplicated as "${friendlyName((await duplicatePose(who(locals), id)).name)}".` };
+		} catch (err) {
+			return failFrom(err);
+		}
+	},
+
+	renameMoveSet: async ({ request, locals }) => {
+		if (!locals.user) return fail(401, { error: 'Unauthorized' });
+		requirePermission(locals.user, 'manufacturing:write');
+		const d = await request.formData();
+		const id = field(d, 'id');
+		if (!id) return fail(400, { error: 'Move set id missing.' });
+		try {
+			return { success: `Renamed to "${friendlyName((await renameMoveSet(who(locals), id, field(d, 'name'))).name)}".` };
+		} catch (err) {
+			return failFrom(err);
+		}
+	},
+
+	renameSequence: async ({ request, locals }) => {
+		if (!locals.user) return fail(401, { error: 'Unauthorized' });
+		requirePermission(locals.user, 'manufacturing:write');
+		const d = await request.formData();
+		const id = field(d, 'id');
+		if (!id) return fail(400, { error: 'Sequence id missing.' });
+		try {
+			return { success: `Renamed to "${friendlyName((await renameSequence(who(locals), id, field(d, 'name'))).name)}".` };
+		} catch (err) {
+			return failFrom(err);
+		}
+	},
+
 	duplicateMoveSet: async ({ request, locals }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');

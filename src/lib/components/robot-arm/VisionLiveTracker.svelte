@@ -135,24 +135,24 @@
 <section class="rounded border p-3 sm:p-4" style="border-color: var(--color-tron-border); background: var(--color-tron-surface);">
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<div>
-			<h2 class="text-sm font-semibold tracking-wide" style="color: var(--color-tron-text)">LIVE TAGS</h2>
+			<h2 class="text-[length:var(--cal-arm-live-tracker-heading,14px)] font-semibold tracking-wide" style="color: var(--color-tron-text)">LIVE TAGS</h2>
 		</div>
 		<div class="flex items-center gap-2">
-			<label class="text-xs" style="color: var(--color-tron-text-secondary)" title="Consecutive frames the Pi stacks pixel by pixel into one image before the detector runs. Cuts sensor noise by about the square root of the count for 33 ms per frame at 30 fps and no extra detect. 5 = 1/6 s (what a step check uses; a calibration takes 5 detections of 5-frame stacks). The arm must hold still while the stack is captured.">
+			<label class="text-[length:var(--cal-arm-live-tracker-text,12px)]" style="color: var(--color-tron-text-secondary)" title="Consecutive frames the Pi stacks pixel by pixel into one image before the detector runs. Cuts sensor noise by about the square root of the count for 33 ms per frame at 30 fps and no extra detect. 5 = 1/6 s (what a step check uses; a calibration takes 5 detections of 5-frame stacks). The arm must hold still while the stack is captured.">
 				Average
-				<select bind:value={average} class="ml-1 rounded border bg-black/40 px-1 py-0.5 text-xs" style="border-color: var(--color-tron-border); color: var(--color-tron-text)">
+				<select bind:value={average} class="ml-1 rounded border bg-black/40 px-1 py-0.5 text-[length:var(--cal-arm-live-tracker-field,12px)]" style="border-color: var(--color-tron-border); color: var(--color-tron-text)">
 					{#each AVERAGE_OPTIONS as f}<option value={f}>{f}</option>{/each}
 				</select>
 			</label>
-			<label class="text-xs" style="color: var(--color-tron-text-secondary)" title="Separate detections the Pi averages each tag's corners over before answering. 1 = live; 3 or 5 = steadier numbers for a parked arm (each detection ~0.6 s). The jitter column shows what was averaged away.">
+			<label class="text-[length:var(--cal-arm-live-tracker-text,12px)]" style="color: var(--color-tron-text-secondary)" title="Separate detections the Pi averages each tag's corners over before answering. 1 = live; 3 or 5 = steadier numbers for a parked arm (each detection ~0.6 s). The jitter column shows what was averaged away.">
 				Detections
-				<select bind:value={frames} class="ml-1 rounded border bg-black/40 px-1 py-0.5 text-xs" style="border-color: var(--color-tron-border); color: var(--color-tron-text)">
+				<select bind:value={frames} class="ml-1 rounded border bg-black/40 px-1 py-0.5 text-[length:var(--cal-arm-live-tracker-field,12px)]" style="border-color: var(--color-tron-border); color: var(--color-tron-text)">
 					{#each FRAME_OPTIONS as f}<option value={f}>{f}</option>{/each}
 				</select>
 			</label>
-			<label class="text-xs" style="color: var(--color-tron-text-secondary)">
+			<label class="text-[length:var(--cal-arm-live-tracker-text,12px)]" style="color: var(--color-tron-text-secondary)">
 				Per s
-				<select bind:value={rate} class="ml-1 rounded border bg-black/40 px-1 py-0.5 text-xs" style="border-color: var(--color-tron-border); color: var(--color-tron-text)">
+				<select bind:value={rate} class="ml-1 rounded border bg-black/40 px-1 py-0.5 text-[length:var(--cal-arm-live-tracker-field,12px)]" style="border-color: var(--color-tron-border); color: var(--color-tron-text)">
 					{#each RATE_OPTIONS as f}<option value={f}>{f}</option>{/each}
 				</select>
 			</label>
@@ -160,7 +160,7 @@
 				type="button"
 				disabled={!calibration || suspended}
 				onclick={() => (running = !running)}
-				class="min-h-[40px] rounded px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+				class="min-h-[40px] rounded px-4 text-[length:var(--cal-arm-live-tracker-button,14px)] font-semibold disabled:cursor-not-allowed disabled:opacity-40"
 				style="background: {running ? 'rgba(239,68,68,0.15)' : 'rgba(56,189,248,0.15)'}; color: {running ? '#fca5a5' : 'var(--color-tron-cyan)'}; border: 1px solid {running ? '#ef4444' : 'var(--color-tron-cyan)'};"
 				title={suspended ? 'Off while the arm returns home' : ''}
 			>
@@ -169,17 +169,17 @@
 		</div>
 	</div>
 	{#if suspended}
-		<p class="mt-2 text-xs" style="color: #f59e0b">Live tags off: arm returning home.</p>
+		<p class="mt-2 text-[length:var(--cal-arm-live-tracker-text,12px)]" style="color: #f59e0b">Live tags off: arm returning home.</p>
 	{/if}
 
 	{#if !calibration}
-		<p class="mt-3 text-xs" style="color: var(--color-tron-text-secondary)">
+		<p class="mt-3 text-[length:var(--cal-arm-live-tracker-text,12px)]" style="color: var(--color-tron-text-secondary)">
 			Camera <span class="font-mono">{camera || '—'}</span> Not Calibrated
 		</p>
 	{:else}
 		{#if assessment}
 			{@const v = VERDICT[assessment.verdict]}
-			<div class="mt-3 flex flex-wrap items-center gap-3 text-xs">
+			<div class="mt-3 flex flex-wrap items-center gap-3 text-[length:var(--cal-arm-live-tracker-text,12px)]">
 				<span class="rounded px-2 py-1 font-semibold" style="color: {v.color}; border: 1px solid {v.color};">{v.label}</span>
 				<span style="color: var(--color-tron-text-secondary)">
 					{assessment.okCount}/{assessment.markers.length} at home
@@ -189,16 +189,16 @@
 				</span>
 			</div>
 			{#if assessment.cameraShift}
-				<p class="mt-1 text-xs" style="color: {assessment.cameraShift.compensated ? '#f59e0b' : 'var(--color-tron-text-secondary)'}">
+				<p class="mt-1 text-[length:var(--cal-arm-live-tracker-text,12px)]" style="color: {assessment.cameraShift.compensated ? '#f59e0b' : 'var(--color-tron-text-secondary)'}">
 					Camera {assessment.cameraShift.compensated ? 'has shifted' : 'steady'}: {fmt(assessment.cameraShift.mm)} mm / {fmt(assessment.cameraShift.deg)}°
 					on {assessment.cameraShift.fixedUsed}/{assessment.cameraShift.fixedSeen} fixed tag(s){assessment.cameraShift.compensated ? ' · compensated' : ''}
 				</p>
 			{:else}
-				<p class="mt-1 text-xs" style="color: var(--color-tron-text-secondary)">No fixed tag in view.</p>
+				<p class="mt-1 text-[length:var(--cal-arm-live-tracker-text,12px)]" style="color: var(--color-tron-text-secondary)">No fixed tag in view.</p>
 			{/if}
 		{/if}
-		{#if error}<p class="mt-2 text-xs text-red-300">{error}</p>{/if}
-		{#if stale}<p class="mt-2 text-xs" style="color: #f59e0b">No new detection for {Math.round((now - (lastAt ?? now)) / 1000)} s.</p>{/if}
+		{#if error}<p class="mt-2 text-[length:var(--cal-arm-live-tracker-message,12px)] text-red-300">{error}</p>{/if}
+		{#if stale}<p class="mt-2 text-[length:var(--cal-arm-live-tracker-text,12px)]" style="color: #f59e0b">No new detection for {Math.round((now - (lastAt ?? now)) / 1000)} s.</p>{/if}
 
 		<div class="mt-3 grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
 			<VisionStage
@@ -210,7 +210,7 @@
 				alt="Live camera frame with detected tags"
 			/>
 			<div class="overflow-x-auto">
-				<table class="w-full text-xs">
+				<table class="w-full text-[length:var(--cal-arm-live-tracker-table,12px)]">
 					<thead>
 						<tr class="text-left" style="color: var(--color-tron-text-secondary)">
 							<th class="py-1 pr-2 font-medium">Tag</th>
@@ -231,7 +231,7 @@
 							<tr class="border-t" style="border-color: var(--color-tron-border)">
 								<td class="py-1 pr-2" style="color: var(--color-tron-text)">
 									<span class="font-mono" style="color: var(--color-tron-text-secondary)">#{c.tagId}</span> {c.name}
-									<span class="ml-1 text-[10px] uppercase" style="color: var(--color-tron-text-secondary)">{c.role}</span>
+									<span class="ml-1 text-[length:var(--cal-arm-live-tracker-badge,10px)] uppercase" style="color: var(--color-tron-text-secondary)">{c.role}</span>
 								</td>
 								<td class="py-1 pr-2 font-semibold" style="color: {STATUS_COLOR[st]}">{STATUS_LABEL[st]}</td>
 								<td class="py-1 pr-2 text-right font-mono {a?.over.includes('mm') ? 'font-semibold' : ''}" style="color: {cellColor(a, 'mm')}" title={a?.over.includes('mm') ? `Over the ${tolMm} mm tolerance: this is why the tag reads MOVED` : ''}>{fmt(a?.offMm)}</td>
@@ -250,7 +250,7 @@
 						{/each}
 					</tbody>
 				</table>
-				<p class="mt-2 text-[11px]" style="color: var(--color-tron-text-secondary)">
+				<p class="mt-2 text-[length:var(--cal-arm-live-tracker-text-small,11px)]" style="color: var(--color-tron-text-secondary)">
 					Tolerance {calibration.tolerances.positionMm} mm{calibration.tolerances.angleDeg > 0 ? `, ${calibration.tolerances.angleDeg}°` : ' (angle not checked)'}.
 					{#if det?.frameSource}Detected on {det.frameSource === 'raw' ? 'the sensor\'s own pixels' : 'a decoded JPEG'}{(det.framesAveraged ?? 1) > 1 ? `, ${det.framesAveraged} frames stacked per image${det.captureMs != null ? ` in ${det.captureMs} ms` : ''}${det.motionLuma != null ? `, motion ${det.motionLuma.toFixed(1)}` : ''}` : ''}{(det.framesUsed ?? 1) > 1 ? `, corners averaged over ${det.framesUsed} detections` : ''}.{/if}
 					{#if average > 1 && det && det.framesAveraged == null}The Pi did not stack frames.{/if}

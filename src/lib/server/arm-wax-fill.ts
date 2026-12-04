@@ -324,7 +324,7 @@ export async function getSettings(): Promise<SettingsView> {
  * Whether the scan only asks that a barcode is THERE (Alejandro, 2026-11-06):
  * any barcode passes, nothing is looked up, the cart is not put on the wax run
  * and not advanced; only an empty read takes the fail route. Always so on the
- * rehearsal protocol; on any protocol when Setup's "Barcode Present Only" is on.
+ * rehearsal protocol; on any protocol when Setup's "Accept Any Barcode, Record Nothing" is on.
  */
 export function scanPresenceOnly(settings: Pick<SettingsView, 'scanPresenceOnly'>, protocol: Pick<ProtocolView, 'rehearsal'> | null | undefined): boolean {
 	return !!protocol?.rehearsal || settings.scanPresenceOnly;
@@ -1450,7 +1450,7 @@ export function readiness(
 	}
 	if (settings.failAnimation)
 		notes.push(
-			`If the scan fails — ${scanPresenceOnly(settings, protocol) ? `nothing read (${protocol?.rehearsal ? 'the rehearsal' : 'Barcode Present Only'} accepts any barcode)` : 'nothing read, or the cart is not a backed cart'} — the fail animation "${settings.failAnimation.name ?? ''}" plays instead of the fill; that loop is skipped and the run continues with the next cart.`
+			`If the scan fails — ${scanPresenceOnly(settings, protocol) ? `nothing read (${protocol?.rehearsal ? 'the rehearsal accepts any barcode' : 'Accept Any Barcode, Record Nothing is on'})` : 'nothing read, or the cart is not a backed cart'} — the fail animation "${settings.failAnimation.name ?? ''}" plays instead of the fill; that loop is skipped and the run continues with the next cart.`
 		);
 	if (active) blocking.push(`A loop is already running (started ${active.startedAt ? new Date(active.startedAt).toLocaleString() : ''}).`);
 	if (robotConflict) blocking.push(conflictLine(robotConflict));
@@ -2700,7 +2700,7 @@ export async function cycleDecide(user: User, loopId: string): Promise<LoopView>
 	const rehearsal = !!protocol?.rehearsal;
 	const robot = await loopRobot(loop);
 	if (scanPresenceOnly(settings, protocol)) {
-		// REHEARSAL, or Setup's Barcode Present Only: the barcode was read at the scan and that is all that happens to the cart.
+		// REHEARSAL, or Setup's Accept Any Barcode, Record Nothing: the barcode was read at the scan and that is all that happens to the cart.
 		await audit(user, rehearsal ? 'arm_wax_fill.rehearsal_cart' : 'arm_wax_fill.presence_only_cart', 'arm_wax_fill_runs', loopId, {
 			cycle: cycle.index,
 			waxRunId: loop.waxRunId ?? null,

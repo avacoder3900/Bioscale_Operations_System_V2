@@ -1012,6 +1012,43 @@ export function sliderRange(values: number[], pad = 400, minSpan = 1200): { min:
 	return { min: Math.round(min), max: Math.round(max) };
 }
 
+/**
+ * Per-servo caps for the pose editor and the word for each direction
+ * (servo 1..6 at index 0..5). Measured by moving the arm by hand, 2026-12-04:
+ *  1 Base        741–3288 seen → capped 800–3250. Lower = Left.
+ *  2 Shoulder    880 (≈ the home calibration, 878) – 2750 (2791 seen). Higher = Up.
+ *                Only true fully extended (shoulder alone meets the floor near 2133); not capped for that.
+ *  3 Elbow       800 (plastic housing, 806 seen) – 3000 (2996 seen, a little overextension). Higher = Out.
+ *  4 Wrist Flex  875–3150 (876–3154 seen), plastic both ends. Higher = Out.
+ *  5 Wrist Roll  126 – 2500. 126 is the servo's own EEPROM limit (126–3966), left alone on purpose;
+ *                by hand it turns to about −560 (reads below 0 since install_position_sign_fix.py).
+ *                A wire runs through it; centre ≈ 444. Higher = Counter-Clockwise.
+ *  6 Gripper     2152–2446 seen → 2100 (extra grip) – 2440. Higher = Open. Kept at 2440 although
+ *                older poses sit at 2500–2570: the caps are for poses edited from 2026-12-04 on.
+ * Only the editor's buttons and number box obey these; a value already past a
+ * cap (an older pose) is left where it is and may only move back toward the range.
+ */
+export const JOINT_LIMITS: { min: number; max: number; lower: string; higher: string }[] = [
+	{ min: 800, max: 3250, lower: 'Left', higher: 'Right' },
+	{ min: 880, max: 2750, lower: 'Down', higher: 'Up' },
+	{ min: 800, max: 3000, lower: 'In', higher: 'Out' },
+	{ min: 875, max: 3150, lower: 'In', higher: 'Out' },
+	{ min: 126, max: 2500, lower: 'Clockwise', higher: 'Counter-Clockwise' },
+	{ min: 2100, max: 2440, lower: 'Closed', higher: 'Open' }
+];
+
+/**
+ * `next` held inside servo `s`'s caps. A current value already outside them
+ * is not snapped back: it may stay or move toward the range, never further out.
+ */
+export function clampToJointLimits(s: number, current: number, next: number): number {
+	const lim = JOINT_LIMITS[s] ?? { min: 0, max: ENCODER_MAX };
+	// The servo reads signed (bit 15), so a cap may sit below 0 (wrist roll).
+	const lo = Math.min(lim.min, current);
+	const hi = Math.max(lim.max, current);
+	return Math.round(Math.max(lo, Math.min(hi, next)));
+}
+
 /** Evenly spaced, round axis ticks between min and max (inclusive ends). */
 export function axisTicks(min: number, max: number, target = 6): number[] {
 	const span = max - min;

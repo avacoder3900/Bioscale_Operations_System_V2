@@ -1,7 +1,7 @@
 <script lang="ts">
-	// The Deck Calibration Studio on the arm line (see +page.server.ts).
-	import Studio from '../../../deck-calibration/+page.svelte';
+	// The arm line's rack page (../RackStudio.svelte, the arm copy of the Deck Calibration Studio).
+	import RackStudio from '../RackStudio.svelte';
 	let { data } = $props();
 </script>
 
-<Studio {data} />
+<RackStudio {data} />

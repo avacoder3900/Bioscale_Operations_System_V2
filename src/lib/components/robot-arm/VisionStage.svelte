@@ -62,7 +62,7 @@
 	{#if src}
 		<img {src} {alt} class="absolute inset-0 h-full w-full select-none object-fill" draggable="false" />
 	{:else}
-		<div class="absolute inset-0 flex items-center justify-center text-xs" style="color: var(--color-tron-text-secondary)">{emptyText}</div>
+		<div class="absolute inset-0 flex items-center justify-center text-[length:var(--cal-arm-vision-stage-text,12px)]" style="color: var(--color-tron-text-secondary)">{emptyText}</div>
 	{/if}
 	<svg viewBox="0 0 {w} {h}" preserveAspectRatio="none" class="pointer-events-none absolute inset-0 h-full w-full">
 		{#each tags as t (t.key)}

@@ -77,32 +77,32 @@
 		return !!z && !!size && size < minTagSizeMm(z, fx);
 	}
 
-	const input = 'mt-1 w-full rounded border bg-black/40 px-2 py-1 text-sm';
+	const input = 'mt-1 w-full rounded border bg-black/40 px-2 py-1 text-[length:var(--cal-arm-tag-calibrator-field,14px)]';
 	const inputStyle = 'border-color: var(--color-tron-border); color: var(--color-tron-text)';
 </script>
 
 <section class="rounded border p-3 sm:p-4" style="border-color: var(--color-tron-border); background: var(--color-tron-surface);">
 	<div class="flex flex-wrap items-start justify-between gap-3">
 		<div>
-			<h2 class="text-sm font-semibold tracking-wide" style="color: var(--color-tron-text)">CALIBRATE</h2>
+			<h2 class="text-[length:var(--cal-arm-tag-calibrator-heading,14px)] font-semibold tracking-wide" style="color: var(--color-tron-text)">CALIBRATE</h2>
 		</div>
 		<button
 			type="button"
 			onclick={detect}
 			disabled={!camera || detecting}
-			class="min-h-[40px] rounded px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+			class="min-h-[40px] rounded px-4 text-[length:var(--cal-arm-tag-calibrator-button-large,14px)] font-semibold disabled:cursor-not-allowed disabled:opacity-40"
 			style="background: rgba(56,189,248,0.15); color: var(--color-tron-cyan); border: 1px solid var(--color-tron-cyan);"
 		>
 			{detecting ? 'Detecting…' : det ? 'Detect Again' : 'Detect Tags'}
 		</button>
 	</div>
 
-	{#if detectError}<p class="mt-2 text-xs text-red-300">{detectError}</p>{/if}
+	{#if detectError}<p class="mt-2 text-[length:var(--cal-arm-tag-calibrator-message,12px)] text-red-300">{detectError}</p>{/if}
 
 	{#if det?.available}
 		<div class="mt-3 grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
 			<VisionStage src={det.frame} width={det.width} height={det.height} tags={stageTags} alt="Detected tags" />
-			<div class="space-y-2 text-xs">
+			<div class="space-y-2 text-[length:var(--cal-arm-tag-calibrator-text,12px)]">
 				<p style="color: var(--color-tron-text-secondary)">
 					{det.tags.length} tag(s) in view · {det.width}×{det.height}
 					· intrinsics: {det.intrinsics?.source ?? '—'}{det.intrinsics?.source === 'nominal' ? ' (approximate mm)' : ''}
@@ -126,7 +126,7 @@
 										class="underline decoration-dotted underline-offset-2 hover:decoration-solid"
 										style="color: var(--color-tron-cyan)">{reg.name} ▾</button
 									>
-									<span class="text-[10px] uppercase" style="color: var(--color-tron-text-secondary)">{reg.role} · {reg.sizeMm} mm</span>
+									<span class="text-[length:var(--cal-arm-tag-calibrator-badge,10px)] uppercase" style="color: var(--color-tron-text-secondary)">{reg.role} · {reg.sizeMm} mm</span>
 								{:else}
 									<span style="color: #f59e0b">Not Registered</span>
 								{/if}
@@ -178,7 +178,7 @@
 											<input name="group" list="arm-tag-groups" maxlength="40" value={reg?.group ?? ''} class={input} style={inputStyle} />
 										</label>
 										<div class="flex flex-wrap items-center gap-3 sm:col-span-2">
-											<button type="submit" class="min-h-[32px] rounded px-3 text-xs font-semibold" style="color: #4ade80; border: 1px solid #4ade80;">
+											<button type="submit" class="min-h-[32px] rounded px-3 text-[length:var(--cal-arm-tag-calibrator-button,12px)] font-semibold" style="color: #4ade80; border: 1px solid #4ade80;">
 												{reg ? `Save Tag ${d.id}` : `Register Tag ${d.id}`}
 											</button>
 											{#if reg}
@@ -190,11 +190,11 @@
 													onclick={(e) => {
 														if (!confirm(`Archive "${reg.name}" (#${d.id})? It can be restored from the Tag Registry.`)) e.preventDefault();
 													}}
-													class="text-xs underline"
+													class="text-[length:var(--cal-arm-tag-calibrator-button,12px)] underline"
 													style="color: var(--color-tron-text-secondary)">Archive</button
 												>
 											{/if}
-											<button type="button" onclick={() => (openId = null)} class="text-xs" style="color: var(--color-tron-text-secondary)">Cancel</button>
+											<button type="button" onclick={() => (openId = null)} class="text-[length:var(--cal-arm-tag-calibrator-button,12px)]" style="color: var(--color-tron-text-secondary)">Cancel</button>
 										</div>
 									</form>
 								{/key}
@@ -225,27 +225,27 @@
 		class="mt-4 flex flex-wrap items-end gap-3"
 	>
 		<input type="hidden" name="camera" value={camera} />
-		<label class="block text-xs" style="color: var(--color-tron-text-secondary)">
+		<label class="block text-[length:var(--cal-arm-tag-calibrator-text,12px)]" style="color: var(--color-tron-text-secondary)">
 			Position Tolerance (mm)
 			<input name="positionMm" type="number" step="0.5" min="0.5" max="100" value={calibration?.tolerances.positionMm ?? DEFAULT_TOLERANCES.positionMm} class="{input} w-28" style={inputStyle} />
 		</label>
-		<label class="block text-xs" style="color: var(--color-tron-text-secondary)">
+		<label class="block text-[length:var(--cal-arm-tag-calibrator-text,12px)]" style="color: var(--color-tron-text-secondary)">
 			<span title="Rotation about the tag's own normal. Tilt is shown live but never judged (its direction is ambiguous for a small tag seen head-on).">Spin Tolerance (°)</span>
 			<input name="angleDeg" type="number" step="0.5" min="0" max="90" value={calibration?.tolerances.angleDeg ?? DEFAULT_TOLERANCES.angleDeg} class="{input} w-28" style={inputStyle} />
 		</label>
-		<label class="block min-w-[12rem] flex-1 text-xs" style="color: var(--color-tron-text-secondary)">
+		<label class="block min-w-[12rem] flex-1 text-[length:var(--cal-arm-tag-calibrator-text,12px)]" style="color: var(--color-tron-text-secondary)">
 			Note
 			<input name="note" maxlength="200" placeholder="What Changed" class={input} style={inputStyle} />
 		</label>
 		<button
 			type="submit"
 			disabled={blocked || saving || !camera || !byTagId.size}
-			class="min-h-[40px] rounded px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+			class="min-h-[40px] rounded px-4 text-[length:var(--cal-arm-tag-calibrator-button-large,14px)] font-semibold disabled:cursor-not-allowed disabled:opacity-40"
 			style="background: rgba(74,222,128,0.12); color: #4ade80; border: 1px solid #4ade80;"
 			title={byTagId.size ? 'Read the servos, detect once more on the server, read the servos again, and save both as home' : 'Register tags first'}
 		>
 			{saving ? 'Saving…' : 'Save Calibration'}
 		</button>
-		{#if blocked}<span class="text-xs" style="color: #f59e0b">{blockReason}</span>{/if}
+		{#if blocked}<span class="text-[length:var(--cal-arm-tag-calibrator-text,12px)]" style="color: #f59e0b">{blockReason}</span>{/if}
 	</form>
 </section>

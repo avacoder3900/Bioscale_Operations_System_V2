@@ -163,13 +163,13 @@
 
 <div class="mx-auto max-w-7xl space-y-3">
 	<div class="flex flex-wrap items-center justify-between gap-2">
-		<h1 class="text-base font-semibold" style="color: var(--color-tron-cyan)">Camera Check</h1>
-		<label class="text-xs" style="color: var(--color-tron-text-secondary)">
+		<h1 class="text-[length:var(--cal-arm-header-heading)] font-semibold" style="color: var(--color-tron-cyan)">Camera Check</h1>
+		<label class="text-[length:var(--cal-arm-header-text)]" style="color: var(--color-tron-text-secondary)">
 			Camera
 			<select
 				value={camera}
 				onchange={(e) => pickCamera((e.currentTarget as HTMLSelectElement).value)}
-				class="ml-1 rounded border bg-black/40 px-2 py-1 text-sm"
+				class="ml-1 rounded border bg-black/40 px-2 py-1 text-[length:var(--cal-arm-header-field)]"
 				style="border-color: var(--color-tron-border); color: var(--color-tron-text)"
 			>
 				{#each cameraNames as n}<option value={n}>{n}{calibrations.some((c) => c.cameraName === n) ? '' : ' (Not Calibrated)'}</option>{/each}
@@ -178,19 +178,19 @@
 		</label>
 	</div>
 
-	{#if data.camerasError}<p class="text-xs" style="color: #f59e0b">The Pi did not list its cameras: {data.camerasError}</p>{/if}
-	{#if data.tagsError}<p class="text-xs text-red-300">{data.tagsError}</p>{/if}
-	{#if data.calibrationsError}<p class="text-xs text-red-300">{data.calibrationsError}</p>{/if}
+	{#if data.camerasError}<p class="text-[length:var(--cal-arm-header-text)]" style="color: #f59e0b">The Pi did not list its cameras: {data.camerasError}</p>{/if}
+	{#if data.tagsError}<p class="text-[length:var(--cal-arm-header-message-small)] text-red-300">{data.tagsError}</p>{/if}
+	{#if data.calibrationsError}<p class="text-[length:var(--cal-arm-header-message-small)] text-red-300">{data.calibrationsError}</p>{/if}
 
 	{#if flash?.error}
-		<div class="rounded border border-red-500/40 bg-red-900/10 p-3 text-sm text-red-300">{flash.error}</div>
+		<div class="rounded border border-red-500/40 bg-red-900/10 p-3 text-[length:var(--cal-arm-header-message)] text-red-300">{flash.error}</div>
 	{:else if flash?.warning}
-		<div class="rounded border border-amber-500/40 bg-amber-900/10 p-3 text-sm text-amber-300">{flash.warning}</div>
+		<div class="rounded border border-amber-500/40 bg-amber-900/10 p-3 text-[length:var(--cal-arm-header-message)] text-amber-300">{flash.warning}</div>
 	{:else if flash?.success}
-		<div class="rounded border border-green-500/40 bg-green-900/10 p-3 text-sm text-green-300">{flash.success}</div>
+		<div class="rounded border border-green-500/40 bg-green-900/10 p-3 text-[length:var(--cal-arm-header-message)] text-green-300">{flash.success}</div>
 	{/if}
 	{#if flash?.warnings?.length}
-		<ul class="list-disc space-y-0.5 rounded border border-amber-500/40 bg-amber-900/10 p-3 pl-6 text-xs text-amber-300">
+		<ul class="list-disc space-y-0.5 rounded border border-amber-500/40 bg-amber-900/10 p-3 pl-6 text-[length:var(--cal-arm-header-message-small)] text-amber-300">
 			{#each flash.warnings as w}<li>{w}</li>{/each}
 		</ul>
 	{/if}
@@ -199,8 +199,8 @@
 	<section class="rounded border p-3 sm:p-4" style="border-color: var(--color-tron-border); background: var(--color-tron-surface);">
 		<div class="flex flex-wrap items-start justify-between gap-3">
 			<div>
-				<h2 class="text-sm font-semibold tracking-wide" style="color: var(--color-tron-text)">HOME CHECK</h2>
-				<p class="text-xs" style="color: var(--color-tron-text-secondary)">
+				<h2 class="text-[length:var(--cal-arm-home-check-heading)] font-semibold tracking-wide" style="color: var(--color-tron-text)">HOME CHECK</h2>
+				<p class="text-[length:var(--cal-arm-home-check-text)]" style="color: var(--color-tron-text-secondary)">
 					{#if calibration}
 						Calibrated {when(calibration.capturedAt)}{calibration.capturedBy?.username ? ` by ${calibration.capturedBy.username}` : ''}
 						· {calibration.tags.length} tag(s) ({calibration.tags.filter((t) => t.role === 'fixed').length} fixed)
@@ -215,7 +215,7 @@
 			</div>
 			{#if calibration?.lastCheck}
 				{@const v = verdict(calibration.lastCheck.verdict)}
-				<div class="text-right text-xs" style="color: var(--color-tron-text-secondary)">
+				<div class="text-right text-[length:var(--cal-arm-home-check-text)]" style="color: var(--color-tron-text-secondary)">
 					Last {calibration.lastCheck.kind} {when(calibration.lastCheck.at)}{calibration.lastCheck.by?.username ? ` by ${calibration.lastCheck.by.username}` : ''}
 					<div class="font-semibold" style="color: {v.color}">{v.label}</div>
 				</div>
@@ -226,23 +226,23 @@
 			<div class="mt-3 grid gap-4 md:grid-cols-2">
 				<figure>
 					<VisionStage src={calibration.thumbnailDataUrl} width={calibration.frameWidth} height={calibration.frameHeight} tags={referenceTags} alt="Calibration frame" />
-					<figcaption class="mt-1 text-center text-[11px]" style="color: var(--color-tron-text-secondary)">Calibration (Home)</figcaption>
+					<figcaption class="mt-1 text-center text-[length:var(--cal-arm-home-check-text-small)]" style="color: var(--color-tron-text-secondary)">Calibration (Home)</figcaption>
 				</figure>
 				{#if shownResult}
 					{@const v = verdict(shownResult.home.verdict)}
 					<figure>
 						<VisionStage src={shownResult.snapshotDataUrl} width={calibration.frameWidth} height={calibration.frameHeight} tags={resultTags} alt="Camera frame at the check" emptyText="No Camera Frame" />
-						<figcaption class="mt-1 text-center text-[11px] font-semibold" style="color: {v.color}">Now · {v.label}</figcaption>
+						<figcaption class="mt-1 text-center text-[length:var(--cal-arm-home-check-text-small)] font-semibold" style="color: {v.color}">Now · {v.label}</figcaption>
 					</figure>
 				{:else}
-					<div class="flex items-center justify-center rounded border border-dashed p-6 text-center text-xs" style="border-color: var(--color-tron-border); color: var(--color-tron-text-secondary)">
+					<div class="flex items-center justify-center rounded border border-dashed p-6 text-center text-[length:var(--cal-arm-home-check-text)]" style="border-color: var(--color-tron-border); color: var(--color-tron-text-secondary)">
 						No Check Yet
 					</div>
 				{/if}
 			</div>
 
 			{#if joints.length}
-				<div class="mt-3 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs" style="color: var(--color-tron-text-secondary)">
+				<div class="mt-3 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[length:var(--cal-arm-home-check-value)]" style="color: var(--color-tron-text-secondary)">
 					{#each joints as [sid, steps]}
 						{@const res = shownResult?.residuals?.[sid]}
 						{@const load = homeLoad(sid)}
@@ -256,13 +256,13 @@
 				</div>
 			{/if}
 			{#if shownResult?.frozen}
-				<div class="mt-3 rounded border border-red-500/60 bg-red-900/20 p-3 text-sm text-red-200">
+				<div class="mt-3 rounded border border-red-500/60 bg-red-900/20 p-3 text-[length:var(--cal-arm-home-check-message)] text-red-200">
 					<div class="font-semibold">FROZEN — Return The Arm To Home By Hand</div>
-					<div class="mt-1 text-xs">{shownResult.message}</div>
+					<div class="mt-1 text-[length:var(--cal-arm-home-check-text)]">{shownResult.message}</div>
 				</div>
 			{/if}
 			{#if loop}
-				<p class="mt-2 text-xs" style="color: {loop.error ? '#fca5a5' : 'var(--color-tron-text-secondary)'}">
+				<p class="mt-2 text-[length:var(--cal-arm-home-check-text)]" style="color: {loop.error ? '#fca5a5' : 'var(--color-tron-text-secondary)'}">
 					{#if loop.closing}
 						Closing The Claw…
 					{:else if loop.running}
@@ -274,16 +274,16 @@
 					{/if}
 				</p>
 				{#if !loop.running && !loop.frozen}
-					<p class="mt-0.5 text-xs" style="color: {loop.clawClosed ? '#4ade80' : '#fca5a5'}">
+					<p class="mt-0.5 text-[length:var(--cal-arm-home-check-text)]" style="color: {loop.clawClosed ? '#4ade80' : '#fca5a5'}">
 						{loop.clawClosed ? 'Claw closed.' : `Claw NOT confirmed closed${loop.clawError ? `: ${loop.clawError}` : '.'}`}
 					</p>
 				{/if}
 			{/if}
 			{#if shownResult?.moved?.length}
-				<p class="mt-1 text-xs" style="color: var(--color-tron-text-secondary)">Moved{shownResult.attempt ? ` (attempt ${shownResult.attempt})` : ''}: {shownResult.moved.map((m) => `J${m.sid} ${m.delta > 0 ? '+' : ''}${m.delta}`).join(', ')}</p>
+				<p class="mt-1 text-[length:var(--cal-arm-home-check-text)]" style="color: var(--color-tron-text-secondary)">Moved{shownResult.attempt ? ` (attempt ${shownResult.attempt})` : ''}: {shownResult.moved.map((m) => `J${m.sid} ${m.delta > 0 ? '+' : ''}${m.delta}`).join(', ')}</p>
 			{/if}
 			{#if shownResult?.warnings?.length}
-				<ul class="mt-1 space-y-0.5 text-xs" style="color: #f59e0b">{#each shownResult.warnings as w}<li>{w}</li>{/each}</ul>
+				<ul class="mt-1 space-y-0.5 text-[length:var(--cal-arm-home-check-text)]" style="color: #f59e0b">{#each shownResult.warnings as w}<li>{w}</li>{/each}</ul>
 			{/if}
 
 			<div class="mt-3 flex flex-wrap items-center gap-2">
@@ -292,7 +292,7 @@
 						type="button"
 						onclick={stopReturning}
 						disabled={loop.stopping}
-						class="min-h-[44px] rounded px-4 text-sm font-semibold disabled:opacity-40"
+						class="min-h-[44px] rounded px-4 text-[length:var(--cal-arm-home-check-button)] font-semibold disabled:opacity-40"
 						style="background: rgba(239,68,68,0.15); color: #fca5a5; border: 1px solid #ef4444;"
 						title="Stops within one jog, then closes the mouth"
 					>
@@ -303,7 +303,7 @@
 						type="button"
 						onclick={runReturnHome}
 						disabled={blocked || !calibration.jointSteps || !!homeBusy}
-						class="min-h-[44px] rounded px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+						class="min-h-[44px] rounded px-4 text-[length:var(--cal-arm-home-check-button)] font-semibold disabled:cursor-not-allowed disabled:opacity-40"
 						style="background: rgba(56,189,248,0.15); color: var(--color-tron-cyan); border: 1px solid var(--color-tron-cyan);"
 						title={calibration.jointSteps ? 'Open the mouth, servo 2 home, all joints home, close the claw; keeps going until done (Stop any time; max 90 s)' : 'This calibration has no encoder home'}
 					>
@@ -315,7 +315,7 @@
 					<button
 						type="submit"
 						disabled={!armReachable || !!homeBusy}
-						class="min-h-[44px] rounded px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+						class="min-h-[44px] rounded px-4 text-[length:var(--cal-arm-home-check-button)] font-semibold disabled:cursor-not-allowed disabled:opacity-40"
 						style="background: rgba(56,189,248,0.15); color: var(--color-tron-cyan); border: 1px solid var(--color-tron-cyan);"
 					>
 						{homeBusy === 'check' ? 'Checking…' : 'Check Without Moving'}
@@ -323,12 +323,12 @@
 				</form>
 				<form method="POST" action="?/retireCalibration" use:enhance onsubmit={(e) => { if (!confirm('Retire this calibration? Home check and Return to home stop working for this camera until you recalibrate.')) e.preventDefault(); }}>
 					<input type="hidden" name="id" value={calibration._id} />
-					<button type="submit" class="min-h-[44px] px-2 text-xs underline" style="color: var(--color-tron-text-secondary)">Retire</button>
+					<button type="submit" class="min-h-[44px] px-2 text-[length:var(--cal-arm-home-check-button-small)] underline" style="color: var(--color-tron-text-secondary)">Retire</button>
 				</form>
-				{#if blocked}<span class="text-xs" style="color: #f59e0b">{blockReason}</span>{/if}
+				{#if blocked}<span class="text-[length:var(--cal-arm-home-check-text)]" style="color: #f59e0b">{blockReason}</span>{/if}
 			</div>
 
-			<details class="mt-3 text-xs" style="color: var(--color-tron-text-secondary)">
+			<details class="mt-3 text-[length:var(--cal-arm-home-check-text)]" style="color: var(--color-tron-text-secondary)">
 				<summary class="cursor-pointer">
 					Home Settings: Servo 1 Safe Range ±{Math.round(stepsToDeg(calibration.homing.baseRangeSteps))}° · Mouth Opens {calibration.homing.gripperOpenSteps} steps
 				</summary>
@@ -336,13 +336,13 @@
 					<input type="hidden" name="id" value={calibration._id} />
 					<label class="block">
 						Servo 1 Range (±°)
-						<input name="baseRangeDeg" type="number" min="1" max="180" step="1" required value={Math.round(stepsToDeg(calibration.homing.baseRangeSteps))} class="mt-1 block w-28 rounded border bg-black/40 px-2 py-1 text-sm" style="border-color: var(--color-tron-border); color: var(--color-tron-text)" />
+						<input name="baseRangeDeg" type="number" min="1" max="180" step="1" required value={Math.round(stepsToDeg(calibration.homing.baseRangeSteps))} class="mt-1 block w-28 rounded border bg-black/40 px-2 py-1 text-[length:var(--cal-arm-home-check-field)]" style="border-color: var(--color-tron-border); color: var(--color-tron-text)" />
 					</label>
 					<label class="block">
 						Mouth Opens (steps)
-						<input name="gripperOpenSteps" type="number" min="0" max={MAX_JOG_STEPS} step="1" required value={calibration.homing.gripperOpenSteps} class="mt-1 block w-28 rounded border bg-black/40 px-2 py-1 text-sm" style="border-color: var(--color-tron-border); color: var(--color-tron-text)" />
+						<input name="gripperOpenSteps" type="number" min="0" max={MAX_JOG_STEPS} step="1" required value={calibration.homing.gripperOpenSteps} class="mt-1 block w-28 rounded border bg-black/40 px-2 py-1 text-[length:var(--cal-arm-home-check-field)]" style="border-color: var(--color-tron-border); color: var(--color-tron-text)" />
 					</label>
-					<button type="submit" class="min-h-[34px] rounded px-3 text-xs font-semibold" style="color: #4ade80; border: 1px solid #4ade80;">Save Home Settings</button>
+					<button type="submit" class="min-h-[34px] rounded px-3 text-[length:var(--cal-arm-home-check-button-small)] font-semibold" style="color: #4ade80; border: 1px solid #4ade80;">Save Home Settings</button>
 				</form>
 			</details>
 		{/if}
@@ -361,11 +361,11 @@
 	{#if history.length}
 		<section class="rounded border p-3 sm:p-4" style="border-color: var(--color-tron-border); background: var(--color-tron-surface);">
 			<div class="flex items-center justify-between gap-2">
-				<h2 class="text-sm font-semibold tracking-wide" style="color: var(--color-tron-text)">CALIBRATION HISTORY</h2>
+				<h2 class="text-[length:var(--cal-arm-calibration-history-heading)] font-semibold tracking-wide" style="color: var(--color-tron-text)">CALIBRATION HISTORY</h2>
 				<button
 					type="button"
 					onclick={() => setHistoryHidden(!historyHidden)}
-					class="min-h-[36px] rounded border px-3 text-xs"
+					class="min-h-[36px] rounded border px-3 text-[length:var(--cal-arm-calibration-history-button)]"
 					style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
 					aria-expanded={!historyHidden}
 				>
@@ -373,7 +373,7 @@
 				</button>
 			</div>
 			{#if !historyHidden}
-			<ul class="mt-2 space-y-1 text-xs" style="color: var(--color-tron-text-secondary)">
+			<ul class="mt-2 space-y-1 text-[length:var(--cal-arm-calibration-history-text)]" style="color: var(--color-tron-text-secondary)">
 				{#each history as h (h._id)}
 					<li>
 						<span class="font-mono">{h.cameraName}</span> · {when(h.capturedAt)}{h.capturedBy?.username ? ` by ${h.capturedBy.username}` : ''}

@@ -18,6 +18,7 @@
 	import { page } from '$app/stores';
 	import RobotArmCameraPanel from '$lib/components/RobotArmCameraPanel.svelte';
 	import RobotArmConnectionPanel from '$lib/components/RobotArmConnectionPanel.svelte';
+	import { armTextStyle } from '$lib/robot-arm/text-sizes';
 	import type { CameraStatus, ArmPreflight, ArmThermal } from '$lib/server/robot-arm-client';
 
 	interface Props {
@@ -71,20 +72,21 @@
 	// fault — so the state worth showing is `value`.
 	let dryRun = $derived(data.arm.preflight?.checks?.dry_run?.value ?? null);
 
-	// Text sizes for the Robot Arm page. Every font size on Run, the tab bar and the
-	// Status rail uses one of these through var(--arm-text-<name>); change a size here.
-	// The comment after each is the size it replaced (2026-11-24).
+	// Text sizes for the tab bar (and the Run tab's robot link chip and run controller)
+	// through var(--arm-text-<name>); change a size here.
+	// The comment after each lists every piece of text it sizes (2026-11-24).
 	const TEXT_SIZES = {
-		micro: '11px', // 9px
-		tiny: '12px', // 10px
-		small: '13px', // 11px
-		body: '16px', // 12px, text-xs
-		label: '16px', // 14px, text-sm
-		title: '18px' // 16px, text-base
+		micro: '11px', // not used anywhere now
+		tiny: '12px', // A custom labware definition isn't on this robot — re-upload the protocol bundled with its labware (the Opentrons app does this automatically; the cloud import does not).,
+		//   Cable / Wi-Fi ‹rtt› ms, Queue
+		small: '13px', // Unknown error, DRY RUN, Arm Unreachable
+		body: '16px', // ‹displayStatus›, ‹visibleError›, Why it failed, Cart Mfg, ‹label›, Maintenance, Status,
+		//   Cannot reach the robot-arm Pi: ‹error›
+		label: '16px', // ▶ Resume / Play, ⏸ Pause, ■ Stop, Robot Arm
+		title: '18px' // not used anywhere now
 	};
-	const textSizeStyle = Object.entries(TEXT_SIZES)
-		.map(([name, size]) => `--arm-text-${name}: ${size}`)
-		.join('; ');
+	// Teach, Calibrate and the Status rail: one set per bubble in $lib/robot-arm/text-sizes.ts.
+	const textSizeStyle = [...Object.entries(TEXT_SIZES).map(([name, size]) => `--arm-text-${name}: ${size}`), armTextStyle()].join('; ');
 
 	// Status shows or removes the Arm status card and the Arm Camera panel. Removing
 	// unmounts them, so the camera feed stops too. Per-browser view choice.

@@ -1210,6 +1210,27 @@ export async function updateSequence(user: User, id: string, input: { name: unkn
 	return sequenceSummary(await RobotArmSequence.findById(id).lean());
 }
 
+/** Rename from the Teach library (2026-12-04): the name only; steps, items and notes stay. */
+export async function renameMoveSet(user: User, id: string, rawName: unknown): Promise<MoveSetSummary> {
+	await connectDB();
+	const before = (await RobotArmMoveSet.findById(id).select('name').lean()) as any;
+	if (!before) throw new AnimateError('Move set not found.', 404);
+	const name = cleanName(rawName, 'move set');
+	await RobotArmMoveSet.updateOne({ _id: id }, { $set: { name, updatedBy: opRef(user) } });
+	await audit(user, 'robot_arm.animate.move_set_rename', 'robot_arm_move_sets', id, { before: before.name, after: name });
+	return moveSetSummary(await RobotArmMoveSet.findById(id).lean());
+}
+
+export async function renameSequence(user: User, id: string, rawName: unknown): Promise<SequenceSummary> {
+	await connectDB();
+	const before = (await RobotArmSequence.findById(id).select('name').lean()) as any;
+	if (!before) throw new AnimateError('Sequence not found.', 404);
+	const name = cleanName(rawName, 'sequence');
+	await RobotArmSequence.updateOne({ _id: id }, { $set: { name, updatedBy: opRef(user) } });
+	await audit(user, 'robot_arm.animate.sequence_rename', 'robot_arm_sequences', id, { before: before.name, after: name });
+	return sequenceSummary(await RobotArmSequence.findById(id).lean());
+}
+
 /** Archive = to the R2 trash, refused while a Run animation uses it; restore = back from R2. */
 export async function setSequenceArchived(user: User, id: string, archived: boolean): Promise<void> {
 	await connectDB();

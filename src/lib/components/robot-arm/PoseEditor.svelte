@@ -1,6 +1,10 @@
 <script lang="ts">
 	/**
-	 * ARM-06 §13 — the pose editor: one slider per servo, with an axis.
+	 * ARM-06 §13 — the pose editor: one row of controls per servo.
+	 *
+	 * 2026-12-04: the drag slider is gone (a drag sent big jerky moves). Each
+	 * servo has −50 −10 −1 [box] +1 +10 +50, kept inside JOINT_LIMITS, with the
+	 * direction word on each side. "Slider" below means that servo's value.
 	 *
 	 * With Live on, every slider change drives that servo of the real arm to
 	 * the slider's value (an absolute goal, POST /api/robot-arm/animate/live),
@@ -40,12 +44,12 @@
 	import { enhance } from '$app/forms';
 	import { onDestroy } from 'svelte';
 	import {
-		axisTicks,
+		clampToJointLimits,
 		friendlyName,
 		heatLevel,
-		sliderRange,
 		DEG_PER_STEP,
 		ENCODER_MAX,
+		JOINT_LIMITS,
 		SERVO_COUNT,
 		SERVO_TEMP_STOP_C
 	} from '$lib/robot-arm/animation';
@@ -162,9 +166,6 @@
 		return typeof v === 'number' && Number.isFinite(v) ? v : null;
 	};
 
-	const ranges = $derived(
-		SERVOS.map((s) => sliderRange([...allPoses.filter((p) => !p.archived).map((p) => p.positions[s]), ...(armPos ? [armPos[s]] : []), ...(refValue(s) != null ? [refValue(s)!] : []), values[s]]))
-	);
 	const dirty = $derived(!!pose && values.some((v, i) => v !== pose.positions[i]));
 	const offBy = $derived(armPos ? Math.max(...values.map((v, i) => Math.abs(v - armPos![i]))) : Infinity);
 	const atValues = $derived(offBy <= AT_POSE_STEPS);
@@ -282,9 +283,8 @@
 	function setValue(s: number, v: number) {
 		// Sliders only move the arm: nothing changes them until Live or Edit Values is on.
 		if (!unlocked || !Number.isFinite(v)) return;
-		// The slider's range follows the value (sliderRange includes it), so only the encoder bounds apply.
-		const next = Math.round(Math.max(0, Math.min(ENCODER_MAX, v)));
-		values[s] = next;
+		// Held inside the servo's caps (JOINT_LIMITS); a value already past one may only come back.
+		values[s] = clampToJointLimits(s, values[s], v);
 		if (live) void pump();
 	}
 
@@ -295,7 +295,7 @@
 	 * own servo, the number as typed.
 	 */
 	async function startLive() {
-		if (editing && dirty && !confirm('Live sets the sliders to the pose (or where the arm is). Discard the unsaved values?')) return;
+		if (editing && dirty && !confirm('Live sets the values to the pose (or where the arm is). Discard the unsaved values?')) return;
 		editing = false;
 		await readArmNow();
 		if (!armPos || !canLive) {
@@ -307,7 +307,7 @@
 		values = atPose ? [...pose!.positions] : [...now];
 		sent = [...values];
 		live = true;
-		note = { text: atPose ? 'Sliders At The Pose' : 'Sliders At The Arm', kind: 'ok' };
+		note = { text: atPose ? 'Values At The Pose' : 'Values At The Arm', kind: 'ok' };
 	}
 
 	function reset() {
@@ -318,32 +318,33 @@
 	}
 
 	const deg = (v: number) => ((v - 2048) * DEG_PER_STEP).toFixed(1);
-	const pct = (v: number, s: number) => {
-		const r = ranges[s];
-		return r.max > r.min ? ((v - r.min) / (r.max - r.min)) * 100 : 50;
+	/** Where `v` sits between servo `s`'s caps, 0–100 % (held at the ends when past a cap). */
+	const gauge = (v: number, s: number) => {
+		const { min, max } = JOINT_LIMITS[s];
+		return Math.max(0, Math.min(100, ((v - min) / (max - min)) * 100));
 	};
 	const heatColor = (t: number | null) => {
 		const l = heatLevel(t);
 		return l === 'stop' ? '#ef4444' : l === 'hot' ? '#f97316' : l === 'warm' ? '#fbbf24' : 'var(--color-tron-text-secondary)';
 	};
-	const btn = 'min-h-[38px] rounded px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40';
+	const btn = 'min-h-[38px] rounded px-3 text-[length:var(--teach-pose-editor-button,14px)] font-semibold disabled:cursor-not-allowed disabled:opacity-40';
 	const cyan = 'background: rgba(56,189,248,0.15); color: var(--color-tron-cyan); border: 1px solid var(--color-tron-cyan);';
 	const green = 'background: rgba(74,222,128,0.12); color: #4ade80; border: 1px solid #4ade80;';
 	const amber = 'background: rgba(245,158,11,0.15); color: #fbbf24; border: 1px solid #f59e0b;';
-	const nudge = 'h-8 w-9 rounded border font-mono text-xs disabled:opacity-30';
+	const nudge = 'h-9 w-12 rounded border font-mono text-[length:var(--teach-pose-editor-nudge-button,12px)] disabled:opacity-30';
 	const nudgeStyle = 'border-color: var(--color-tron-border); color: var(--color-tron-text-secondary);';
-	const input = 'rounded border bg-black/40 px-2 py-1 text-sm';
+	const input = 'rounded border bg-black/40 px-2 py-1';
 	const inputStyle = 'border-color: var(--color-tron-border); color: var(--color-tron-text)';
 </script>
 
 <section class="rounded border p-3 sm:p-4" style="border-color: {live ? '#4ade80' : 'var(--color-tron-border)'}; background: var(--color-tron-surface);">
 	<div class="flex flex-wrap items-center gap-3">
-		<h2 class="text-sm font-semibold tracking-wide" style="color: var(--color-tron-text)">
-			{pose ? friendlyName(pose.name) : 'New Pose'}
+		<h2 class="text-[length:var(--teach-pose-editor-title,14px)] font-semibold tracking-wide" style="color: var(--color-tron-text)">
+			{pose ? friendlyName(pose.name) : 'Pose Editor'}
 		</h2>
-		{#if live}<span class="rounded px-2 py-0.5 text-[11px] font-semibold" style="background: rgba(74,222,128,0.15); color: #4ade80">LIVE</span>
-		{:else if editing}<span class="rounded px-2 py-0.5 text-[11px] font-semibold" style="background: rgba(245,158,11,0.15); color: #fbbf24" title="The numbers are open; the arm does not move">EDITING VALUES</span>{/if}
-		{#if dirty}<span class="text-[11px]" style="color: #fbbf24">Unsaved Changes</span>{/if}
+		{#if live}<span class="rounded px-2 py-0.5 text-[length:var(--teach-pose-editor-status-chip,11px)] font-semibold" style="background: rgba(74,222,128,0.15); color: #4ade80">LIVE</span>
+		{:else if editing}<span class="rounded px-2 py-0.5 text-[length:var(--teach-pose-editor-status-chip,11px)] font-semibold" style="background: rgba(245,158,11,0.15); color: #fbbf24" title="The numbers are open; the arm does not move">EDITING VALUES</span>{/if}
+		{#if dirty}<span class="text-[length:var(--teach-pose-editor-status-chip,11px)]" style="color: #fbbf24">Unsaved Changes</span>{/if}
 		<span class="grow"></span>
 		{#if live}
 			<button type="button" class={btn} style={cyan} onclick={() => (live = false)}>Stop Live</button>
@@ -353,94 +354,95 @@
 			{/if}
 			{@render beforeLive?.()}
 			<button type="button" class={btn} style={editing ? amber : cyan} onclick={() => (editing = !editing)} title={editing ? 'Lock the numbers again' : 'Change the numbers without moving the arm; Save Pose keeps them'}>{editing ? 'Stop Editing' : 'Edit Values'}</button>
-			<button type="button" class={btn} style={green} disabled={!canLive} onclick={startLive} title="The arm does not move until a slider does; then only that servo moves">Live</button>
+			<button type="button" class={btn} style={green} disabled={!canLive} onclick={startLive} title="The arm does not move until a value changes; then only that servo moves">Live</button>
 		{/if}
-		{#if onclose}<button type="button" class="text-xs underline" style="color: var(--color-tron-text-secondary)" onclick={() => { live = false; onclose?.(); }}>Close</button>{/if}
-		<label class="flex w-full items-center gap-1 text-[11px] sm:w-auto" style="color: var(--color-tron-text-secondary)" title="The green dot above each slider stays on this reference; hover a dot for its number and where the arm really is">
+		{#if onclose}<button type="button" class="text-[length:var(--teach-pose-editor-link-button,12px)] underline" style="color: var(--color-tron-text-secondary)" onclick={() => { live = false; onclose?.(); }}>Close</button>{/if}
+		<label class="flex w-full items-center gap-1 text-[length:var(--teach-pose-editor-marker,11px)] sm:w-auto" style="color: var(--color-tron-text-secondary)" title="The green ● value under each servo is this reference; ↺ goes back to it">
 			<span class="inline-block h-2 w-2 rounded-full" style="background: #4ade80"></span> Marker
-			<select bind:value={refChoice} class="{input} py-0.5 text-[11px]" style={inputStyle} aria-label="Reference marker">
+			<select bind:value={refChoice} class="{input} py-0.5 text-[length:var(--teach-pose-editor-marker,11px)]" style={inputStyle} aria-label="Reference marker">
 				{#each refOptions as o (o.id)}<option value={o.id} disabled={!o.values}>{o.label}</option>{/each}
 			</select>
 		</label>
+		<!-- °C Max removed 2026-12-04: servo temperatures are always on the Status card. -->
 	</div>
 
 	{#if why}
-		<p class="mt-2 text-xs" style="color: #f59e0b">{why}</p>
+		<p class="mt-2 text-[length:var(--teach-pose-editor-message,12px)]" style="color: #f59e0b">{why}</p>
 	{:else if note}
-		<p class="mt-2 text-xs" style="color: {note.kind === 'error' ? '#fca5a5' : note.kind === 'warn' ? '#fbbf24' : '#4ade80'}">{note.text}</p>
+		<p class="mt-2 text-[length:var(--teach-pose-editor-message,12px)]" style="color: {note.kind === 'error' ? '#fca5a5' : note.kind === 'warn' ? '#fbbf24' : '#4ade80'}">{note.text}</p>
 	{/if}
 
-	<div class="mt-3 space-y-4">
+	<div class="mt-4 space-y-5">
 		{#each SERVOS as s (s)}
-			{@const r = ranges[s]}
-			{@const ticks = axisTicks(r.min, r.max, 6)}
-			<div class="grid grid-cols-[6.5rem_1fr] items-start gap-x-3 gap-y-1 sm:grid-cols-[7.5rem_1fr]">
-				<div class="pt-1">
-					<div class="text-sm" style="color: var(--color-tron-text)">{JOINT_LABELS[s]}</div>
-					<div class="text-[10px]" style="color: var(--color-tron-text-secondary)">
+			{@const lim = JOINT_LIMITS[s]}
+			<!-- One servo (2026-12-04, sized for 16px text): name | lower word, −50 … +50, higher word;
+			     the tiny gauge under the buttons; the values always on the line beneath. -->
+			<div class="grid grid-cols-[8rem_1fr] items-start gap-x-3 sm:grid-cols-[9rem_1fr]">
+				<div class="pt-0.5">
+					<div class="text-[length:var(--teach-pose-editor-joint-name,14px)] leading-tight" style="color: var(--color-tron-text)">{JOINT_LABELS[s]}</div>
+					<div class="text-[length:var(--teach-pose-editor-servo-number,10px)] leading-tight" style="color: var(--color-tron-text-secondary)">
 						Servo {s + 1}
 						<span class="ml-1 font-mono" style="color: {heatColor(temps[s])}" title="Servo temperature">{temps[s] != null ? `${temps[s]}°C` : ''}</span>
 					</div>
 				</div>
 				<div class="min-w-0">
-					<!-- markers: saved pose value and where the arm is -->
-					<div class="relative mx-2 h-3">
-						{#if pose}
-							<span class="absolute -translate-x-1/2 text-[10px] leading-none" style="left: {pct(pose.positions[s], s)}%; color: var(--color-tron-text-secondary)" title="Saved: {pose.positions[s]}">▼</span>
-						{/if}
-						{#if refValue(s) != null}
-							<span class="absolute top-1 h-2 w-2 -translate-x-1/2 rounded-full" style="left: {pct(refValue(s)!, s)}%; background: #4ade80" title="{ref.label}: {refValue(s)}{armPos ? ` · arm now: ${armPos[s]}` : ''}{opened && opened[s] !== refValue(s) ? ` · when this editor opened: ${opened[s]}` : ''}"></span>
-						{/if}
+					<!-- No drag slider (2026-12-04): a drag sent big jerky moves. Buttons and the box only, inside JOINT_LIMITS;
+					     the word on each side is where a lower / higher number moves the joint. -->
+					<div class="flex flex-wrap items-center gap-1.5">
+						<span class="w-24 shrink-0 text-right text-[length:var(--teach-pose-editor-direction,12px)]" style="color: var(--color-tron-text-secondary)">{lim.lower}</span>
+						<div class="relative flex items-center gap-1.5">
+							{#each [-50, -10, -1] as d (d)}
+								<button type="button" class={nudge} style={nudgeStyle} disabled={!unlocked} onclick={() => setValue(s, values[s] + d)} aria-label="minus {-d}">−{-d}</button>
+							{/each}
+							<!-- Exact entry: type a step value and press Enter (or leave the box) to apply it. -->
+							<input
+								type="number"
+								min={lim.min}
+								max={lim.max}
+								step="1"
+								value={values[s]}
+								disabled={!unlocked}
+								onchange={(e) => { setValue(s, Math.round(Number(e.currentTarget.value))); e.currentTarget.value = String(values[s]); }}
+								onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } }}
+								class="{input} h-9 w-28 text-center font-mono text-[length:var(--teach-pose-editor-value-box,14px)] tabular-nums disabled:cursor-not-allowed disabled:opacity-40"
+								style={inputStyle}
+								aria-label="{JOINT_LABELS[s]} value (steps)"
+								title="Absolute encoder goal, {lim.min}–{lim.max}. Enter applies it. Angle from the servo's centre: {deg(values[s])}°"
+							/>
+							{#each [1, 10, 50] as d (d)}
+								<button type="button" class={nudge} style={nudgeStyle} disabled={!unlocked} onclick={() => setValue(s, values[s] + d)} aria-label="plus {d}">+{d}</button>
+							{/each}
+							<!-- Tiny gauge (2026-12-04): where the value sits between the caps; not draggable.
+							     Absolute under the buttons, so it is exactly their width. -->
+							<div class="pointer-events-none absolute left-0 right-0 top-full mt-1.5 h-2" aria-hidden="true">
+								<div class="absolute left-0 right-0 top-[3px] h-0.5 rounded-full" style="background: var(--color-tron-border)"></div>
+								{#if refValue(s) != null}
+									<span class="absolute top-[1px] h-1.5 w-1.5 -translate-x-1/2 rounded-full" style="left: {gauge(refValue(s)!, s)}%; background: #4ade80"></span>
+								{/if}
+								<span class="absolute top-0 h-2 w-1 -translate-x-1/2 rounded-sm" style="left: {gauge(values[s], s)}%; background: var(--color-tron-cyan)"></span>
+							</div>
+						</div>
+						<span class="text-[length:var(--teach-pose-editor-direction,12px)]" style="color: var(--color-tron-text-secondary)">{lim.higher}</span>
 					</div>
-					<input
-						type="range"
-						min={r.min}
-						max={r.max}
-						step="1"
-						value={values[s]}
-						disabled={!unlocked}
-						oninput={(e) => setValue(s, Number(e.currentTarget.value))}
-						class="w-full accent-cyan-400 disabled:cursor-not-allowed disabled:opacity-40"
-						aria-label="{JOINT_LABELS[s]} (servo {s + 1})"
-					/>
-					<!-- axis -->
-					<div class="relative mx-2 h-5">
-						{#each ticks as t (t)}
-							<span class="absolute top-0 h-1.5 w-px" style="left: {pct(t, s)}%; background: var(--color-tron-border)"></span>
-							<span class="absolute top-1.5 -translate-x-1/2 font-mono text-[9px]" style="left: {pct(t, s)}%; color: var(--color-tron-text-secondary)">{t}</span>
-						{/each}
-					</div>
-				</div>
-				<div class="col-start-2 flex flex-wrap items-center gap-1">
-					<button type="button" class={nudge} style={nudgeStyle} disabled={!unlocked} onclick={() => setValue(s, values[s] - 10)} aria-label="minus 10">−10</button>
-					<button type="button" class={nudge} style={nudgeStyle} disabled={!unlocked} onclick={() => setValue(s, values[s] - 1)} aria-label="minus 1">−1</button>
-					<!-- Exact entry: type a step value and press Enter (or leave the box) to apply it; the slider follows. -->
-					<input
-						type="number"
-						min="0"
-						max={ENCODER_MAX}
-						step="1"
-						value={values[s]}
-						disabled={!unlocked}
-						onchange={(e) => { setValue(s, Math.round(Number(e.currentTarget.value))); e.currentTarget.value = String(values[s]); }}
-						onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } }}
-						class="{input} w-24 text-center font-mono tabular-nums disabled:cursor-not-allowed disabled:opacity-40"
-						style={inputStyle}
-						aria-label="{JOINT_LABELS[s]} value (steps)"
-						title="Absolute encoder goal, 0–{ENCODER_MAX}. Enter applies it."
-					/>
-					<button type="button" class={nudge} style={nudgeStyle} disabled={!unlocked} onclick={() => setValue(s, values[s] + 1)} aria-label="plus 1">+1</button>
-					<button type="button" class={nudge} style={nudgeStyle} disabled={!unlocked} onclick={() => setValue(s, values[s] + 10)} aria-label="plus 10">+10</button>
-					<span class="ml-1 w-14 text-right font-mono text-[10px]" style="color: var(--color-tron-text-secondary)" title="Angle from the servo's centre">{deg(values[s])}°</span>
-					{#if armPos}
-						<span class="ml-2 font-mono text-[10px] tabular-nums" style="color: var(--color-tron-text-secondary)" title="Where this servo's encoder reads right now">Arm Now {armPos[s]}</span>
-					{/if}
-					{#if refValue(s) != null}
-						<!-- the reference marker's value in words, and a way back to it -->
-						<span class="ml-2 font-mono text-[10px]" style="color: {values[s] === refValue(s) ? 'var(--color-tron-text-secondary)' : '#4ade80'}" title="{ref.label}: {refValue(s)}{armPos ? ` · arm now: ${armPos[s]}` : ''}">● {refValue(s)}</span>
-						{#if values[s] !== refValue(s)}
-							<button type="button" class="{nudge} w-7" style={nudgeStyle} disabled={!unlocked} onclick={() => setValue(s, refValue(s)!)} title="Back to {refValue(s)} ({ref.label})" aria-label="back to the reference value">↺</button>
-						{/if}
+					<!-- The values, always on their own line under the gauge, lined up with the −50 button.
+					     The angle (degrees) is off the page (2026-12-04): it is in the number box's hover text. -->
+					{#if armPos || refValue(s) != null}
+						<div class="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1 sm:pl-[6.375rem]">
+							{#if armPos}
+								<span class="font-mono text-[length:var(--teach-pose-editor-readout,10px)] tabular-nums" style="color: var(--color-tron-text-secondary)" title="Where this servo's encoder reads right now">Arm Now {armPos[s]}</span>
+							{/if}
+							{#if refValue(s) != null}
+								<!-- the reference marker's value, and a way back to it -->
+								<!-- The marker's name sits left of its ● value (2026-12-04); a long name shortens with … and shows whole on hover. -->
+								<span class="flex min-w-0 max-w-full items-center gap-2">
+									<span class="min-w-0 max-w-[18rem] truncate text-[length:var(--teach-pose-editor-readout,10px)]" style="color: {values[s] === refValue(s) ? 'var(--color-tron-text-secondary)' : '#4ade80'}" title={ref.label}>{ref.label}</span>
+									<span class="shrink-0 font-mono text-[length:var(--teach-pose-editor-readout,10px)]" style="color: {values[s] === refValue(s) ? 'var(--color-tron-text-secondary)' : '#4ade80'}" title="{ref.label}: {refValue(s)}{armPos ? ` · arm now: ${armPos[s]}` : ''}">● {refValue(s)}</span>
+									{#if values[s] !== refValue(s)}
+										<button type="button" class="{nudge} w-9" style={nudgeStyle} disabled={!unlocked} onclick={() => setValue(s, refValue(s)!)} title="Back to {refValue(s)} ({ref.label})" aria-label="back to the reference value">↺</button>
+									{/if}
+								</span>
+							{/if}
+						</div>
 					{/if}
 				</div>
 			</div>
@@ -454,13 +456,13 @@
 				<input type="hidden" name="positions" value={JSON.stringify(values)} />
 				<button type="submit" class={btn} style={green} disabled={!dirty}>Save Pose</button>
 			</form>
-			<button type="button" class="text-xs underline disabled:opacity-40" style="color: var(--color-tron-text-secondary)" disabled={!dirty || !unlocked} onclick={reset} title={live ? 'Sliders (and the arm) back to the saved pose' : editing ? 'The numbers back to the saved pose' : 'Press Live or Edit Values first'}>Reset To Saved</button>
+			<button type="button" class="text-[length:var(--teach-pose-editor-link-button,12px)] underline disabled:opacity-40" style="color: var(--color-tron-text-secondary)" disabled={!dirty || !unlocked} onclick={reset} title={live ? 'Values (and the arm) back to the saved pose' : editing ? 'The numbers back to the saved pose' : 'Press Live or Edit Values first'}>Reset To Saved</button>
 		{/if}
 		<form method="POST" action="?/createPose" use:enhance={() => async ({ result, update }) => { await update({ reset: false }); if (result.type === 'success') newName = ''; }} class="flex flex-wrap items-end gap-2">
 			<input type="hidden" name="positions" value={JSON.stringify(values)} />
-			<label class="block text-xs" style="color: var(--color-tron-text-secondary)">
+			<label class="block text-[length:var(--teach-pose-editor-name-label,12px)]" style="color: var(--color-tron-text-secondary)">
 				{pose ? 'New Pose Name' : 'Name'}
-				<input name="name" bind:value={newName} required maxlength="80" placeholder="e.g. Over Tray" class="{input} mt-1 block w-48" style={inputStyle} />
+				<input name="name" bind:value={newName} required maxlength="80" placeholder="e.g. Over Tray" class="{input} text-[length:var(--teach-pose-editor-name-box,14px)] mt-1 block w-48" style={inputStyle} />
 			</label>
 			<button type="submit" class={btn} style={cyan} disabled={!newName.trim()}>Save As New</button>
 		</form>

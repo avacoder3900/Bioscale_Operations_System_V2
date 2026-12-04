@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+	clampToJointLimits,
 	autoDurationS,
 	buildPath,
 	bulkPoseMessage,
@@ -492,5 +493,27 @@ describe('step PID (2026-11-19)', () => {
 			{ name: 'two', keyframes: [kf('c', C)], join: { durationS: null, easing: 'ease' } }
 		]);
 		expect(flat.filter((k) => k.gains).map((k) => k.name)).toEqual(['one · b']);
+	});
+});
+
+describe('clampToJointLimits (pose editor caps, 2026-12-04)', () => {
+	it('holds a nudge at the cap', () => {
+		expect(clampToJointLimits(0, 3240, 3290)).toBe(3250);
+		expect(clampToJointLimits(1, 900, 850)).toBe(880);
+		expect(clampToJointLimits(5, 2110, 2060)).toBe(2100);
+	});
+	it('lets a value already past a cap stay or come back, never go further', () => {
+		expect(clampToJointLimits(5, 2570, 2569)).toBe(2569);
+		expect(clampToJointLimits(5, 2570, 2620)).toBe(2570);
+		expect(clampToJointLimits(2, 3010, 3005)).toBe(3005);
+		expect(clampToJointLimits(2, 2995, 3020)).toBe(3000);
+	});
+	it('caps the wrist roll at the servo limit 126 and at 2500', () => {
+		expect(clampToJointLimits(4, 140, 90)).toBe(126);
+		expect(clampToJointLimits(4, 2480, 2520)).toBe(2500);
+	});
+	it('lets a signed read below the cap only come back up', () => {
+		expect(clampToJointLimits(4, -300, -310)).toBe(-300);
+		expect(clampToJointLimits(4, -300, -250)).toBe(-250);
 	});
 });
