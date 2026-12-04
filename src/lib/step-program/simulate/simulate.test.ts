@@ -1,0 +1,266 @@
+import { describe, expect, it } from 'vitest';
+import { nominalScenario, simulate, startTipIndex, type SimScenario } from '.';
+import { noTipHoverOps, probeOnce, pyRound } from './probe';
+import { guardedZoneAt, wellPoint, zoneAtXY } from './geometry';
+import { buildVectorProgram, VECTOR_SPECS } from '../__vectors__/build';
+import type { Step, StepProgram } from '../types';
+
+const CAL = { x: 125.181, y: 173.247, z: 34.491 };
+const prog = (over: Partial<Parameters<typeof buildVectorProgram>[0]> = {}) =>
+	buildVectorProgram({ ...VECTOR_SPECS['wax-1cart-fill'].options, rows: ['V'], ...over });
+const scen = (over: Partial<SimScenario> = {}): SimScenario => ({
+	decisions: { 1: 'fill', 2: 'fill', 3: 'fill' },
+	baseline: { x: 1.2, y: 0.8 },
+	probes: [{ xSteps: 18, ySteps: 22 }],
+	trackerTipIndex: 0,
+	...over
+});
+const findStep = (steps: Step[], id: string): Step | undefined => {
+	for (const s of steps) {
+		if (s.id === id) return s;
+		if (s.type === 'ifDecision') {
+			const f = findStep(s.fill, id) ?? findStep(s.skip, id);
+			if (f) return f;
+		}
+	}
+	return undefined;
+};
+
+describe('pyRound = Python round(x, n)', () => {
+	it('matches CPython (values printed by python 3)', () => {
+		expect(pyRound(0.25, 1)).toBe(0.2);
+		expect(pyRound(0.35, 1)).toBe(0.3);
+		expect(pyRound(-0.25, 1)).toBe(-0.2);
+		expect(pyRound(2.675, 2)).toBe(2.67);
+		expect(pyRound(-4.6000000000000005, 1)).toBe(-4.6);
+		expect(pyRound(1.2 - 1.9000000000000006, 1)).toBe(-0.7);
+		expect(pyRound(-0.5 - 4.100000000000001, 1)).toBe(-4.6);
+		expect(pyRound(0.05, 1)).toBe(0.1);
+		expect(pyRound(9.96, 1)).toBe(10);
+	});
+});
+
+describe('probeOnce (_probe_once)', () => {
+	const micro = (ops: ReturnType<typeof probeOnce>['ops']) => ops.filter((o) => o.kind === 'move' && o.speed === 5);
+	it('X on read 18, Y on read 22: 18 + 22 micro-moves, adjust (-0.7, -1.5) like the .py', () => {
+		const r = probeOnce(CAL, 4, { x: 1.2, y: 0.8 }, { xSteps: 18, ySteps: 22 });
+		expect(r.ok).toBe(true);
+		expect(r.adj).toEqual({ x: -0.7, y: -1.5 });
+		expect(micro(r.ops)).toHaveLength(40);
+		// lift, onto the calibrator (planned), X start, 18 steps, Y start, 22 steps, 2 exit moves, lift
+		expect(r.ops).toHaveLength(1 + 1 + 1 + 18 + 1 + 22 + 2 + 1);
+		expect(r.ops[1]).toEqual({ kind: 'move', to: { x: CAL.x, y: CAL.y, z: CAL.z }, forceDirect: false });
+		expect(r.ops[2]).toEqual({ kind: 'move', to: { x: CAL.x - 0.6, y: CAL.y - 6.5, z: CAL.z }, forceDirect: true, speed: 20 });
+		// first micro-move: x_pos - 0.1; the shift accumulates by float addition
+		expect(r.ops[3]).toEqual({ kind: 'move', to: { x: CAL.x - 0.6 - 0.1, y: CAL.y - 6.5, z: CAL.z }, forceDirect: true, speed: 5 });
+		expect(r.ops[4]).toEqual({ kind: 'move', to: { x: CAL.x - 0.6 - (0.1 + 0.1), y: CAL.y - 6.5, z: CAL.z }, forceDirect: true, speed: 5 });
+		expect(r.ops[21]).toEqual({ kind: 'move', to: { x: CAL.x + 8.829, y: CAL.y - 7.5, z: CAL.z }, forceDirect: true, speed: 20 });
+		expect(r.ops.at(-3)).toEqual({ kind: 'move', to: { x: CAL.x + 2.0, y: CAL.y + 1.0, z: CAL.z }, forceDirect: true, speed: 20 });
+		expect(r.ops.at(-2)).toEqual({ kind: 'move', to: { x: CAL.x + 2.0, y: CAL.y + 1.0, z: CAL.z + 20 }, forceDirect: true, speed: 20 });
+		expect(r.ops.at(-1)).toEqual({ kind: 'lift' });
+	});
+	it('X never answers: 50 steps (shift passes 5 mm), no Y sweep, rejected not reached', () => {
+		const r = probeOnce(CAL, 4, { x: 1.2, y: 0.8 }, { xSteps: null, ySteps: 5 });
+		expect(r.ok).toBe(false);
+		expect(r.why).toBe('X limit switch not reached within 5mm');
+		expect(micro(r.ops)).toHaveLength(50);
+		expect(r.adj).toEqual({ x: -3.9, y: 0 });
+	});
+	it('read 49 is the last read; 50 never happens', () => {
+		expect(probeOnce(CAL, 9, { x: 0, y: 0 }, { xSteps: 49, ySteps: 1 }).ok).toBe(true);
+		const r = probeOnce(CAL, 9, { x: 0, y: 0 }, { xSteps: 50, ySteps: 1 });
+		expect(r.why).toBe('X limit switch not reached within 5mm');
+	});
+	it('Y not reached', () => {
+		const r = probeOnce(CAL, 4, { x: 1.2, y: 0.8 }, { xSteps: 18, ySteps: null });
+		expect(r.why).toBe('Y limit switch not reached within 5mm');
+	});
+	it('over max_tip_adjust: the .py message', () => {
+		const r = probeOnce(CAL, 4, { x: -0.5, y: 0.3 }, { xSteps: 40, ySteps: 20 });
+		expect(r.ok).toBe(false);
+		expect(r.why).toBe('adjust (-4.6, -1.8) exceeds max_tip_adjust 4.0mm');
+	});
+	it('the No Tip hover: lift, planned to cal + (2, 1, 60) at 20 mm/s', () => {
+		expect(noTipHoverOps(CAL)).toEqual([{ kind: 'lift' }, { kind: 'move', to: { x: CAL.x + 2.0, y: CAL.y + 1.0, z: CAL.z + 60 }, forceDirect: false, speed: 20 }]);
+	});
+});
+
+describe('startTipIndex (spec §7.5)', () => {
+	const p = (first: number, exact: boolean, refilled: boolean) => {
+		const x = prog();
+		x.setup.firstTipIndex = first;
+		x.setup.tipIndexExact = exact;
+		x.setup.tiprackRefilled = refilled;
+		return x;
+	};
+	it('refilled → 0; exact → firstTipIndex; else max(tracker, first); tracker out of range → 0', () => {
+		expect(startTipIndex(p(10, false, true), 30)).toBe(0);
+		expect(startTipIndex(p(10, true, false), 30)).toBe(10);
+		expect(startTipIndex(p(10, false, false), 30)).toBe(30);
+		expect(startTipIndex(p(40, false, false), 30)).toBe(40);
+		expect(startTipIndex(p(-1, false, false), 7)).toBe(7);
+		expect(startTipIndex(p(-1, false, false), 400)).toBe(0);
+	});
+});
+
+describe('geometry', () => {
+	it('tube A3 top / bottom from the definition + slot 10 + offset', () => {
+		const x = prog({ tuberackOffset: { x: 0.5, y: -0.25, z: 1 } });
+		expect(wellPoint(x, 'tuberack', 'A3', 'top')).toEqual({ x: 63.5, y: 271 + 71 - 0.25, z: 1 + 68.75 + 38.6 });
+		expect(wellPoint(x, 'tuberack', 'A3', 'bottom')?.z).toBeCloseTo(69.75, 10);
+		expect(wellPoint(x, 'tiprack', 'H12', 'top')).toEqual({ x: 132.5 + 113.38, y: 271 + 11.74, z: 21.62 + 45.66 });
+	});
+	it('zones: the stage wins; guarded only below liftedZ', () => {
+		const x = prog();
+		expect(zoneAtXY(x, { x: 300, y: 150 })).toBe('stage');
+		expect(guardedZoneAt(x, { x: 300, y: 150, z: 93 })).toBe('stage');
+		expect(guardedZoneAt(x, { x: 300, y: 150, z: 180 })).toBeNull();
+		expect(zoneAtXY(x, { x: 63, y: 342 })).toBe('tube');
+		expect(zoneAtXY(x, { x: 5, y: 5 })).toBe('open');
+	});
+});
+
+describe('simulate', () => {
+	it('start-up: home, lift, pick-up at the start tip, the probe, park (no prepare after a pick-up)', () => {
+		const r = simulate(prog(), scen({ trackerTipIndex: 5 }));
+		expect(r.error).toBeNull();
+		const types = r.ot2.slice(0, 3).map((c) => [c.commandType, c.params]);
+		expect(types).toEqual([
+			['home', {}],
+			['home', { axes: ['rightZ'] }],
+			['pickUpTip', { pipetteId: 'pipette', labwareId: 'tiprack', wellName: 'F1', wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: 0 } } }]
+		]);
+		const asp = r.ot2.filter((c) => c.stepId === 'ot2.start.park.b1.aspirate');
+		expect(asp.map((c) => c.commandType)).toEqual(['moveToWell', 'aspirateInPlace']);
+		expect(asp[0].params).toEqual({ pipetteId: 'pipette', labwareId: 'tuberack', wellName: 'A3', wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: -36.8805 } }, forceDirect: false });
+		expect(asp[1].params).toEqual({ pipetteId: 'pipette', volume: 17.9, flowRate: 7.56 });
+	});
+
+	it('after a blow-out the next aspirate prepares the plunger at the tube top first', () => {
+		const r = simulate(prog({ carts: 2 }), scen());
+		const asp = r.ot2.filter((c) => c.stepId === 'ot2.c1.fill.park.b1.aspirate').map((c) => c.commandType);
+		expect(asp).toEqual(['moveToWell', 'prepareToAspirate', 'moveToWell', 'aspirateInPlace']);
+	});
+
+	it('the hole moves carry the probed adjust; dispense is in place at 0.325 × flow', () => {
+		const r = simulate(prog(), scen());
+		const arrive = r.ot2.find((c) => c.stepId === 'ot2.c1.fill.b1.V2.arrive');
+		// V2 = row 3 of a cart at (300, 150, 88) turned 90°: (318, 150); adjust (-0.7, -1.5)
+		expect(arrive?.params).toEqual({ pipetteId: 'pipette', coordinates: { x: 318 + -0.7, y: 150 + -1.5, z: 93 }, forceDirect: false });
+		const hop = r.ot2.find((c) => c.stepId === 'ot2.c1.fill.b1.V4.hop');
+		expect(hop?.params).toEqual({ pipetteId: 'pipette', coordinates: { x: 318 + -0.7, y: 144 + -1.5, z: 93 }, forceDirect: true });
+		const d = r.ot2.find((c) => c.stepId === 'ot2.c1.fill.b1.V4.dispense');
+		expect(d?.params).toEqual({ pipetteId: 'pipette', volume: 1.6, flowRate: 7.56 * 0.325 });
+	});
+
+	it('wind-down blow-out only when the tip still holds wax (the .py: if holding and wax)', () => {
+		const filled = simulate(prog(), scen());
+		expect(filled.ot2.some((c) => c.stepId === 'ot2.end.blowout')).toBe(false);
+		const skipped = simulate(prog(), scen({ decisions: { 1: 'skip' } }));
+		expect(skipped.error).toBeNull();
+		expect(skipped.ot2.filter((c) => c.stepId === 'ot2.end.blowout').map((c) => c.commandType)).toEqual(['blowout']);
+		expect(skipped.finalVars.holding).toBe(0);
+		// a skipped cart: the arm plays fail, no withdraw
+		expect(skipped.arm.filter((a) => a.path === '/replay/start').map((a) => a.stepId)).toEqual(['arm.start.grab', 'arm.c1.skip.fail']);
+		expect(skipped.arm.some((a) => a.path === '/gpio/status')).toBe(true);
+	});
+
+	it('dry: aspirate is only the move; no dispense, drip, touch-off or blow-out commands', () => {
+		const r = simulate(prog({ fluid: 'dry', scanSource: 'arm-chute' }), scen({ barcodes: { 1: 'abc' } }));
+		expect(r.error).toBeNull();
+		const kinds = new Set(r.ot2.map((c) => c.commandType));
+		for (const k of ['aspirateInPlace', 'dispenseInPlace', 'dispense', 'blowout', 'touchTip', 'prepareToAspirate']) expect(kinds.has(k)).toBe(false);
+		expect(r.arm.filter((a) => a.path === '/barcode/scan')).toEqual([{ method: 'POST', path: '/barcode/scan', body: { timeout_ms: 3000 }, stepId: 'ot2.c1.scan' }]);
+		expect(r.finalVars['cart.1.barcode']).toBe('abc');
+		expect(r.finalVars.sourceVolume).toBe(56.4);
+	});
+
+	it('playArm sends the pre-check, the replay start, the wait and the arrival check', () => {
+		const r = simulate(prog(), scen());
+		expect(r.arm.filter((a) => a.stepId === 'arm.start.grab')).toEqual([
+			{ method: 'GET', path: '/servos', stepId: 'arm.start.grab' },
+			{
+				method: 'POST',
+				path: '/replay/start',
+				body: { source: 'recording:sp-00000000-arm.start.grab', loops: 1, triggered_by: { _id: 'step-runner', username: 'Step Runner' }, enforce_preflight: true, preflight_tolerance_steps: 50 },
+				stepId: 'arm.start.grab'
+			},
+			{ method: 'GET', path: '/sessions/active', stepId: 'arm.start.grab' },
+			{ method: 'GET', path: '/servos', stepId: 'arm.start.grab' }
+		]);
+	});
+
+	it('timeline: the arm grab starts only after calibrated; the OT-2 scan only after onStage:1', () => {
+		const r = simulate(prog(), scen());
+		const t = (id: string) => r.timeline.find((x) => x.stepId === id)!;
+		expect(t('arm.start.grab').startS).toBeGreaterThanOrEqual(t('ot2.start.calibrated').startS);
+		expect(t('ot2.c1.scan.lift').startS).toBeGreaterThanOrEqual(t('arm.start.onstage').startS);
+		expect(t('arm.c1.fill.withdraw').startS).toBeGreaterThanOrEqual(t('ot2.c1.filled').startS);
+	});
+
+	it('probe rejected twice: the run fails with the .py message, then Safe Stop', () => {
+		const r = simulate(prog(), scen({ baseline: { x: -0.5, y: 0.3 }, probes: [{ xSteps: 40, ySteps: 20 }, { xSteps: 40, ySteps: 20 }] }));
+		expect(r.error).toMatch(/^Tip calibration REJECTED twice \(adjust \(-4\.6, -1\.8\) exceeds max_tip_adjust 4\.0mm\)/);
+		const stop = r.ot2.filter((c) => c.stepId.startsWith('stop.')).map((c) => [c.stepId, c.commandType]);
+		expect(stop).toEqual([
+			['stop.lift1', 'home'],
+			['stop.tube', 'moveToWell'],
+			['stop.lift2', 'home'],
+			['stop.droptip', 'moveToAddressableAreaForDropTip'],
+			['stop.droptip', 'dropTipInPlace'],
+			['stop.home', 'home']
+		]);
+		expect(r.arm).toEqual([]);
+		expect(r.finalVars.tipIndex).toBe(5); // firstTipIndex 3, two tips
+	});
+
+	it('a rack run out wraps to A1 (the Tiprack Empty pause, Resume from A1)', () => {
+		const x = prog();
+		x.setup.firstTipIndex = 95;
+		x.setup.tipIndexExact = true;
+		const r = simulate(x, scen({ baseline: { x: -0.5, y: 0.3 }, probes: [{ xSteps: 40, ySteps: 20 }, { xSteps: 15, ySteps: 20 }] }));
+		expect(r.error).toBeNull();
+		expect(r.ot2.filter((c) => c.commandType === 'pickUpTip').map((c) => c.params.wellName)).toEqual(['H12', 'A1']);
+	});
+
+	it('Safe Travel lift: moveToCoordinates straight up at the current x/y; nothing when already higher', () => {
+		const x = prog();
+		const lift = findStep(x.tracks.ot2, 'ot2.c1.scan.lift');
+		if (lift?.type !== 'lift') throw new Error('no lift');
+		lift.toZ = 140;
+		const first = findStep(x.tracks.ot2, 'ot2.start.lift');
+		if (first?.type !== 'lift') throw new Error('no lift');
+		first.toZ = 140;
+		const r = simulate(x, scen());
+		expect(r.ot2.filter((c) => c.stepId === 'ot2.start.lift')).toEqual([]);
+		expect(r.ot2.filter((c) => c.stepId === 'ot2.c1.scan.lift').map((c) => c.params)).toEqual([
+			{ pipetteId: 'pipette', coordinates: { x: 63, y: 342, z: 140 }, forceDirect: true }
+		]);
+	});
+
+	it('dropTip: the fixed trash then drop in place', () => {
+		const r = simulate(prog(), scen());
+		expect(r.ot2.filter((c) => c.stepId === 'ot2.end.droptip')).toEqual([
+			{ commandType: 'moveToAddressableAreaForDropTip', params: { pipetteId: 'pipette', addressableAreaName: 'fixedTrash', offset: { x: 0, y: 0, z: 0 }, forceDirect: false, alternateDropLocation: true }, stepId: 'ot2.end.droptip' },
+			{ commandType: 'dropTipInPlace', params: { pipetteId: 'pipette' }, stepId: 'ot2.end.droptip' }
+		]);
+	});
+
+	it('errors: no decision in the scenario, a deadlock, a wait timeout', () => {
+		expect(simulate(prog(), scen({ decisions: {} })).error).toBe('Scenario has no decision for cart 1');
+		const dead: StepProgram = prog();
+		dead.tracks.arm.unshift({ id: 'arm.x', label: 'Wait', type: 'waitFor', name: 'never' });
+		expect(simulate(dead, scen()).error).toMatch(/^Deadlock: waiting for .*never/);
+		const timed: StepProgram = prog();
+		timed.tracks.arm.unshift({ id: 'arm.x', label: 'Wait', type: 'waitFor', name: 'never', timeoutS: 5 });
+		const t = simulate(timed, scen());
+		expect(t.error).toBe('Wait For never Timed Out');
+	});
+
+	it('the nominal scenario simulates every vector program cleanly', () => {
+		for (const spec of Object.values(VECTOR_SPECS)) {
+			const x = buildVectorProgram(spec.options);
+			expect(simulate(x, nominalScenario(x)).error).toBeNull();
+		}
+	});
+});
