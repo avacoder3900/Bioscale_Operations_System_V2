@@ -67,7 +67,7 @@ class BimsClient(object):
         r = self._req('POST', '/check-cart', {'deviceId': self.device_id, 'runId': run_id, 'cart': int(cart),
                                                'barcode': barcode}, timeout=timeout_s)
         if not r.ok or not isinstance(r.json, dict):
-            raise BimsError(error_text(r, 'check-cart answered %d' % r.status))
+            raise BimsError(error_text(r, 'check-cart answered %d' % r.status), r.status)
         if r.json.get('decision') not in ('fill', 'skip'):
             raise BimsError('check-cart gave no decision')
         return r.json
