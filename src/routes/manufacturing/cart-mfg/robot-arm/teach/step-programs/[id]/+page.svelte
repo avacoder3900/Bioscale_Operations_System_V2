@@ -21,6 +21,7 @@
 	const program = $derived(detail?.program ?? null);
 	const signals = $derived(program ? signalMap(program) : new Map());
 	const issues = $derived(detail ? issuesByStep([...detail.check.errors, ...detail.check.warnings]) : new Map());
+	const errorIssues = $derived(new Set(detail?.check.errors ?? []));
 	const errorIds = $derived(new Set((detail?.check.errors ?? []).map((e) => e.stepId).filter((s): s is string => !!s)));
 
 	// Value edits: key track|stepId|path → typed text and its number (null = not a number).
@@ -34,11 +35,12 @@
 		const e = edits.get(key(t, id, p));
 		return e ? e.raw : saved;
 	}
-	function onvalue(t: EditTrack, id: string, p: string, saved: number, raw: string) {
+	function onvalue(t: EditTrack, id: string, p: string, saved: number, raw: string, integer: boolean) {
 		const k = key(t, id, p);
 		const n = raw.trim() === '' ? NaN : Number(raw);
-		if (Number.isFinite(n) && n === saved) edits.delete(k);
-		else edits.set(k, { track: t, stepId: id, path: p, raw, value: Number.isFinite(n) ? n : null });
+		const ok = Number.isFinite(n) && (!integer || Number.isInteger(n));
+		if (ok && n === saved) edits.delete(k);
+		else edits.set(k, { track: t, stepId: id, path: p, raw, value: ok ? n : null });
 	}
 	const isEdited = (t: EditTrack, id: string, p: string) => edits.has(key(t, id, p));
 
@@ -141,7 +143,7 @@
 		</div>
 
 		{#if msg}<p class="rounded border p-2 text-[length:var(--sp-detail-message)] {msg.ok ? 'border-green-500/30 bg-green-900/15 text-green-300' : 'border-red-500/40 bg-red-900/20 text-red-300'}">{msg.text}</p>{/if}
-		{#if invalid}<p class="text-[length:var(--sp-detail-message)] text-red-300">Not A Number</p>{/if}
+		{#if invalid}<p class="text-[length:var(--sp-detail-message)] text-red-300">Invalid Value</p>{/if}
 
 		<CheckPanel check={detail.check} />
 
@@ -153,7 +155,7 @@
 						<div class="space-y-1.5">
 							{#if g.group}<div class="pt-1 text-[length:var(--sp-detail-group)] font-semibold uppercase tracking-wider text-[var(--color-tron-cyan)]">{g.group}</div>{/if}
 							{#each g.steps as s (s.id)}
-								<StepCard step={s} track={t.key} {valueOf} {onvalue} {isEdited} {signals} {issues} {errorIds} structural={true} {valuesLocked} {structureLocked} {onstructure} />
+								<StepCard step={s} track={t.key} {valueOf} {onvalue} {isEdited} {signals} {issues} {errorIds} {errorIssues} structural={true} {valuesLocked} {structureLocked} {onstructure} />
 							{/each}
 						</div>
 					{/each}
@@ -165,7 +167,7 @@
 			<h3 class="text-[length:var(--sp-detail-track-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Safe Stop</h3>
 			<div class="grid grid-cols-1 gap-1.5 md:grid-cols-2 xl:grid-cols-3">
 				{#each program.safeStop as s (s.id)}
-					<StepCard step={s} track="safeStop" {valueOf} {onvalue} {isEdited} {signals} {issues} {errorIds} structural={false} {valuesLocked} {structureLocked} {onstructure} />
+					<StepCard step={s} track="safeStop" {valueOf} {onvalue} {isEdited} {signals} {issues} {errorIds} {errorIssues} structural={false} {valuesLocked} {structureLocked} {onstructure} />
 				{/each}
 			</div>
 		</section>

@@ -8,6 +8,7 @@
 	 */
 	import { deserialize } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
+	import { untrack } from 'svelte';
 	import type { StepRunView } from '$lib/server/step-program/service';
 	import { STEP_RUN_STATUS_LABEL, isTerminalStepRun, type StepProgramPanelData } from './step-view';
 
@@ -16,8 +17,13 @@
 	let run = $state<StepRunView | null>(null);
 	$effect(() => {
 		// A reload brings the robot's active run; a finished one stays on screen until the next start.
+		// After a robot switch, a run of another robot is dropped so it never hides this robot's Start Run.
 		const a = panel.activeRun;
-		if (a) run = a;
+		const rid = robotId;
+		untrack(() => {
+			if (a) run = a;
+			else if (run && run.robot._id !== rid) run = null;
+		});
 	});
 
 	let programId = $state('');

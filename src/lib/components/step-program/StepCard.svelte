@@ -14,11 +14,14 @@
 		track: EditTrack;
 		/** Current value of a field (edited or saved). */
 		valueOf: (track: EditTrack, stepId: string, path: string, saved: number) => number | string;
-		onvalue: (track: EditTrack, stepId: string, path: string, saved: number, raw: string) => void;
+		/** integer: the field takes whole numbers only (a fraction counts as not a number). */
+		onvalue: (track: EditTrack, stepId: string, path: string, saved: number, raw: string, integer: boolean) => void;
 		isEdited: (track: EditTrack, stepId: string, path: string) => boolean;
 		signals: Map<string, { signals: SignalRef[]; waits: SignalRef[] }>;
 		issues: Map<string | null, CheckIssue[]>;
 		errorIds: Set<string>;
+		/** The issues that are errors (the rest of a step's issues are warnings). */
+		errorIssues: Set<CheckIssue>;
 		/** Structure buttons shown (OT-2 and Arm tracks, not Safe Stop). */
 		structural: boolean;
 		/** Values and structure locked (archived, a request in flight, or unsaved values for structure). */
@@ -27,7 +30,7 @@
 		onstructure: (op: StructureOp, track: 'ot2' | 'arm', stepId: string, extra?: Record<string, string>) => void;
 	}
 
-	let { step, track, valueOf, onvalue, isEdited, signals, issues, errorIds, structural, valuesLocked, structureLocked, onstructure }: Props = $props();
+	let { step, track, valueOf, onvalue, isEdited, signals, issues, errorIds, errorIssues, structural, valuesLocked, structureLocked, onstructure }: Props = $props();
 
 	const fields = $derived(editableFields(step));
 	const stepIssues = $derived(issues.get(step.id) ?? []);
@@ -88,7 +91,7 @@
 					{f.label}
 					<input type="number" step={f.integer ? '1' : 'any'} disabled={valuesLocked}
 						value={valueOf(track, step.id, f.path, f.value)}
-						oninput={(e) => onvalue(track, step.id, f.path, f.value, (e.currentTarget as HTMLInputElement).value)}
+						oninput={(e) => onvalue(track, step.id, f.path, f.value, (e.currentTarget as HTMLInputElement).value, f.integer)}
 						class="w-28 rounded border bg-black/30 px-1.5 py-0.5 font-mono text-[length:var(--sp-detail-field-value)] disabled:opacity-50
 							{isEdited(track, step.id, f.path) ? 'border-[var(--color-tron-cyan)]' : 'border-[var(--color-tron-border)]'}"
 						style="color: var(--color-tron-text)" />
@@ -98,7 +101,7 @@
 	{/if}
 
 	{#each stepIssues as i, n (n)}
-		<p class="text-[length:var(--sp-detail-step-detail)] {errorIds.has(step.id) ? 'text-red-300' : 'text-amber-300'}"><span class="font-mono">{i.rule}</span> {i.message}</p>
+		<p class="text-[length:var(--sp-detail-step-detail)] {errorIssues.has(i) ? 'text-red-300' : 'text-amber-300'}"><span class="font-mono">{i.rule}</span> {i.message}</p>
 	{/each}
 
 	{#if structural && track !== 'safeStop'}
@@ -137,7 +140,7 @@
 				<div class="space-y-1.5 rounded border border-dashed border-[var(--color-tron-border)] p-1.5">
 					<div class="text-[length:var(--sp-detail-step-detail)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">{branch.name}</div>
 					{#each branch.list as s (s.id)}
-						<StepCard step={s} {track} {valueOf} {onvalue} {isEdited} {signals} {issues} {errorIds} {structural} {valuesLocked} {structureLocked} {onstructure} />
+						<StepCard step={s} {track} {valueOf} {onvalue} {isEdited} {signals} {issues} {errorIds} {errorIssues} {structural} {valuesLocked} {structureLocked} {onstructure} />
 					{/each}
 				</div>
 			{/each}
