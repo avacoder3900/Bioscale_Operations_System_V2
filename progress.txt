@@ -29218,3 +29218,8 @@ Source: branch master @ commit 2e47e3ba (PR #152, feat/arm-home-pose @ ed1ba5ff)
 Retrieve this exact code: git checkout master at commit 2e47e3ba
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: Calibrate → Home tab, one shared Home for Return Home; Camera Check flags a calibration taken away from Home.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/5p3Lp5DnzrqUJepQwi8749XYPq9n
+Source: branch master @ commit ceca646a (PR #153, feat/arm-tab-ui)
+Retrieve this exact code: git checkout master at commit ceca646a
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Robot Arm Teach pose editor buttons + joint caps, per-bubble text sizes, library parity, Arm Status, Setup wording
