@@ -2,15 +2,17 @@
  * The arm Pi's GPIO pin changes in the Movement Log (2026-11-24) — pure: no DB.
  *
  * The Pi keeps every change of its output pins (services/robot-arm
- * gpio_events.py): Trapdoor A = GPIO 17, Trapdoor B = GPIO 27, the Conveyor
+ * gpio_events.py): Bottom Solenoid (A) = GPIO 17, Top Solenoid (B) = GPIO 27, the Conveyor
  * Belt = GPIO 22 (physical Pin 15). BIMS reads them from GET /gpio/events and
- * writes each as a robot_arm_moves row with device 'gpio', so "was A on, when,
+ * writes each as a robot_arm_moves row with device 'gpio', so "was the Bottom Solenoid on, when,
  * and what turned it on" can be answered after the fact, not only by the
  * Pi's state at the instant a page asked.
  *
- * Why: on 2026-11-24 the Teach page showed A high while nothing was pulsing,
+ * Why: on 2026-11-24 the Teach page showed the Bottom Solenoid (GPIO 17) high while nothing was pulsing,
  * and nothing BIMS logged could say why.
  */
+
+import { SOLENOIDS } from './animation';
 
 /** One event as the Pi reports it. */
 export interface PiGpioEvent {
@@ -42,9 +44,9 @@ export interface PiGpioEventsReply {
 	last?: Record<string, PiGpioEvent | null>;
 }
 
+/** The trapdoor solenoids by their Teach-page names (SOLENOIDS), then the belt. */
 export const GPIO_PINS: { pin: number; title: string }[] = [
-	{ pin: 17, title: 'Trapdoor A · GPIO 17' },
-	{ pin: 27, title: 'Trapdoor B · GPIO 27' },
+	...SOLENOIDS.map((s) => ({ pin: s.pin, title: `${s.label} · GPIO ${s.pin}` })),
 	{ pin: 22, title: 'Conveyor Belt · GPIO 22 · Pin 15' }
 ];
 
@@ -77,7 +79,7 @@ export function gpioEventKind(e: PiGpioEvent): 'gpio_on' | 'gpio_off' | 'gpio_bo
 
 const join = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join('  ');
 
-/** "Trapdoor A · GPIO 17 On  Replay Fire  100 ms  Run R42". */
+/** "Bottom Solenoid · GPIO 17 On  Replay Fire  100 ms  Run R42". */
 export function gpioEventLine(e: PiGpioEvent): string {
 	const pin = gpioPinTitle(e.pin);
 	if (e.source === 'boot') {

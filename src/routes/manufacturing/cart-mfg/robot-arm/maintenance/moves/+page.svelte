@@ -11,7 +11,7 @@
 	 * Timing sets the three side by side ($lib/robot-arm/ot2-move-log).
 	 *
 	 * GPIO rows (2026-11-24): every change of the arm Pi's output pins
-	 * (Trapdoor A / B, Conveyor Belt) with what turned it on, read from the Pi
+	 * (Bottom Solenoid, Top Solenoid, Conveyor Belt) with what turned it on, read from the Pi
 	 * on each load, and a ⚠ row for a pin high with nothing to explain it
 	 * ($lib/robot-arm/gpio-events).
 	 *

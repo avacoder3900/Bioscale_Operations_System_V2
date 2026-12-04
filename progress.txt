@@ -28820,3 +28820,20 @@ Retrieve this exact code: git checkout master at commit 97838d1e
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: FramePacer plays the arm H.264 view at a steady fps through the Cloudflare
 tunnel's 64 KB lumps; panel shows Delay and "Camera <size>". No Pi change.
+
+================================================================================
+2026-12-04 — feat/arm-solenoid-names — Solenoid rename, second pass: Last On lines and the GPIO log said A / B
+================================================================================
+Alejandro saw bare "A" and "B" on the Trapdoor Solenoids card of the Teach page after yesterday's rename and asked for
+a sweep of every solo A / B that means a solenoid.
+- SolenoidPanel.svelte: the per-solenoid "Last On ..." lines (the 2026-11-24 live-pins addition) printed the id;
+  they now print Bottom Solenoid / Top Solenoid.
+- gpio-events.ts: the GPIO pin-change log titled pins 17 and 27 "Trapdoor A" / "Trapdoor B" in every event row,
+  the Teach card's warnings ("Trapdoor A · GPIO 17 High  No On Event") and the Movement Log. GPIO_PINS now builds
+  the two solenoid titles from SOLENOIDS ("Bottom Solenoid · GPIO 17", "Top Solenoid · GPIO 27"), so the three
+  places that name a solenoid share one table. gpio-events.test.ts expectations renamed (10 lines).
+- maintenance/moves/+page.svelte: header comment.
+Checked and left alone, because their A / B are not the solenoids: Run page Setup "Channels To Fill" A / B / C
+(wax-fill channels), home-calibration.ts "Servo A" / "Servo B" (base and shoulder servos), the animation tests'
+pose names A / B / C, and the dated comment in the Pi's gpio_events.py.
+Tests: src/lib/robot-arm + src/lib/server 1082 pass. npm run check 15 errors (master baseline), none in these files.

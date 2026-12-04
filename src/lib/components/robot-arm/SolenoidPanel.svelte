@@ -154,7 +154,7 @@
 				{#if status.readAt}<p>Read {clock(status.readAt)}</p>{/if}
 				{#each SOLENOIDS as s (s.id)}
 					{@const line = lastOnLine(s.pin)}
-					{#if line}<p><span style="color: {pinOn(s.pin) ? '#fbbf24' : 'var(--color-tron-text)'}">{s.id}</span>  {line}</p>{/if}
+					{#if line}<p><span style="color: {pinOn(s.pin) ? '#fbbf24' : 'var(--color-tron-text)'}">{s.label}</span>  {line}</p>{/if}
 				{/each}
 			</div>
 			{#each status.warnings ?? [] as w (w)}
