@@ -277,22 +277,22 @@
 	<details bind:open>
 		<summary class="flex cursor-pointer flex-wrap items-center justify-between gap-3">
 			<div>
-				<h2 class="text-sm font-semibold tracking-wide" style="color: var(--color-tron-text)">CAMERA SETTINGS</h2>
-				<p class="text-xs" style="color: var(--color-tron-text-secondary)">
+				<h2 class="text-[length:var(--cal-arm-camera-controls-heading,14px)] font-semibold tracking-wide" style="color: var(--color-tron-text)">CAMERA SETTINGS</h2>
+				<p class="text-[length:var(--cal-arm-camera-controls-text,12px)]" style="color: var(--color-tron-text-secondary)">
 					{#if resp?.available}
 						{resp.device}{changedFromDefault ? ` · ${changedFromDefault} off default` : ' · all at default'}{savedCount ? ` · ${savedCount} remembered on the Pi` : ''}
 					{/if}
 				</p>
 			</div>
-			<span class="text-xs" style="color: var(--color-tron-text-secondary)">{open ? 'Hide' : 'Show'}</span>
+			<span class="text-[length:var(--cal-arm-camera-controls-text,12px)]" style="color: var(--color-tron-text-secondary)">{open ? 'Hide' : 'Show'}</span>
 		</summary>
 
 		{#if !armReachable}
-			<p class="mt-3 text-xs" style="color: var(--color-tron-text-secondary)">Arm Pi Unreachable</p>
+			<p class="mt-3 text-[length:var(--cal-arm-camera-controls-text,12px)]" style="color: var(--color-tron-text-secondary)">Arm Pi Unreachable</p>
 		{:else if resp && !resp.installed}
-			<p class="mt-3 text-xs" style="color: #f59e0b">{resp.reason}</p>
+			<p class="mt-3 text-[length:var(--cal-arm-camera-controls-text,12px)]" style="color: #f59e0b">{resp.reason}</p>
 		{:else}
-			<div class="mt-3 flex flex-wrap items-center gap-3 text-xs">
+			<div class="mt-3 flex flex-wrap items-center gap-3 text-[length:var(--cal-arm-camera-controls-text,12px)]">
 				<label class="flex items-center gap-1" style="color: var(--color-tron-text)" title="Save every applied value on the Pi (calibrations/camera_controls.json). cameras.py re-applies the set each time it opens the camera, so a replug or restart keeps your settings.">
 					<input type="checkbox" bind:checked={persist} class="accent-cyan-400" />
 					Remember On The Pi
@@ -306,7 +306,7 @@
 				{#if error}<span class="text-red-300">{error}</span>{/if}
 			</div>
 
-			<div class="mt-3 rounded border p-2 text-xs" style="border-color: var(--color-tron-border); background: rgba(0,0,0,0.15);">
+			<div class="mt-3 rounded border p-2 text-[length:var(--cal-arm-camera-controls-text,12px)]" style="border-color: var(--color-tron-border); background: rgba(0,0,0,0.15);">
 				<div class="flex flex-wrap items-center gap-2">
 					<span class="font-medium" style="color: var(--color-tron-text)">Presets</span>
 					<select bind:value={presetId} disabled={presetBusy || !presets.length} class="min-w-[16rem] max-w-full rounded border bg-black/40 px-2 py-1 disabled:opacity-40" style="border-color: var(--color-tron-border); color: var(--color-tron-text)" aria-label="Camera preset">
@@ -358,17 +358,17 @@
 				<div class="mt-3 grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
 					{#each grouped as g (g.title)}
 						<div class="rounded border p-3" style="border-color: var(--color-tron-border); background: rgba(0,0,0,0.2);">
-							<h3 class="mb-2 text-xs font-semibold uppercase tracking-wide" style="color: var(--color-tron-text-secondary)">{g.title}</h3>
+							<h3 class="mb-2 text-[length:var(--cal-arm-camera-controls-heading-small,12px)] font-semibold uppercase tracking-wide" style="color: var(--color-tron-text-secondary)">{g.title}</h3>
 							<div class="space-y-3">
 								{#each g.items as c (c.id)}
 									{@const off = inactive(c)}
 									{@const gate = GATE[c.id]}
 									{@const v = valueOf(c)}
-									<div class="text-xs" title={c.hint}>
+									<div class="text-[length:var(--cal-arm-camera-controls-text,12px)]" title={c.hint}>
 										<div class="flex items-center justify-between gap-2">
 											<span class="font-medium" style="color: {off ? 'var(--color-tron-text-secondary)' : 'var(--color-tron-text)'}">
 												{label(c)}
-												{#if resp.saved && c.id in resp.saved}<span class="ml-1 text-[10px]" style="color: var(--color-tron-cyan)" title="Remembered on the Pi (value {resp.saved[c.id]})">Saved</span>{/if}
+												{#if resp.saved && c.id in resp.saved}<span class="ml-1 text-[length:var(--cal-arm-camera-controls-text-smaller,10px)]" style="color: var(--color-tron-cyan)" title="Remembered on the Pi (value {resp.saved[c.id]})">Saved</span>{/if}
 											</span>
 											<span class="flex items-center gap-2 font-mono" style="color: var(--color-tron-text-secondary)">
 												{#if c.type === 'int'}{human(c, v)}{/if}
@@ -410,7 +410,7 @@
 													aria-label="{label(c)} value"
 												/>
 											</div>
-											<div class="mt-0.5 flex justify-between font-mono text-[10px]" style="color: var(--color-tron-text-secondary)">
+											<div class="mt-0.5 flex justify-between font-mono text-[length:var(--cal-arm-camera-controls-value,10px)]" style="color: var(--color-tron-text-secondary)">
 												<span>{c.min}</span>
 												<span>Step {c.step ?? 1}{c.unit ? ` · ${c.unit}` : ''}</span>
 												<span>{c.max}</span>
@@ -455,11 +455,11 @@
 						</div>
 					{/each}
 				</div>
-				<p class="mt-3 text-[11px]" style="color: var(--color-tron-text-secondary)">
+				<p class="mt-3 text-[length:var(--cal-arm-camera-controls-text-small,11px)]" style="color: var(--color-tron-text-secondary)">
 					{#if resp.saved_file}Saved Set: <span class="font-mono">{resp.saved_file}</span>{/if}
 				</p>
 			{:else if loading}
-				<p class="mt-3 text-xs" style="color: var(--color-tron-text-secondary)">Reading…</p>
+				<p class="mt-3 text-[length:var(--cal-arm-camera-controls-text,12px)]" style="color: var(--color-tron-text-secondary)">Reading…</p>
 			{/if}
 		{/if}
 	</details>

@@ -22,7 +22,6 @@
 		flattenSequence,
 		friendlyName,
 		heatCheck,
-		heatLevel,
 		poseGroup,
 		daysLeftLabel,
 		previewPath,
@@ -53,7 +52,10 @@
 	const poses = $derived((data.poses ?? []) as PoseSummary[]);
 	const moveSets = $derived((data.moveSets ?? []) as MoveSetSummary[]);
 	const sequences = $derived((data.sequences ?? []) as SequenceSummary[]);
-	const activePoses = $derived(poses.filter((p) => !p.archived));
+	// Archive is instant on screen (2026-12-04): the pose leaves the list on click while the
+	// server copies it to the R2 trash (about a second). If that fails it comes back with the error.
+	const leaving = new SvelteSet<string>();
+	const activePoses = $derived(poses.filter((p) => !p.archived && !leaving.has(p._id)));
 	const poseById = $derived(new Map(poses.map((p) => [p._id, p])));
 	const moveSetById = $derived(new Map(moveSets.map((m) => [m._id, m])));
 	const sequenceById = $derived(new Map(sequences.map((q) => [q._id, q])));
@@ -204,14 +206,15 @@
 	// Library marks. Link: used by a live move set (poses) or a live sequence (move sets).
 	// Drop: used by the wax-fill run's chosen animations — a chosen sequence, the move
 	// sets it holds (or a move set chosen directly), and every pose in those move sets.
+	// The names of the users, so the link's hover lists them (2026-12-04).
 	const liveSetsUsing = $derived.by(() => {
-		const n = new Map<string, number>();
-		for (const ms of moveSets) if (!ms.archived) for (const id of new Set(ms.keyframes.filter((k) => !k.fire).map((k) => k.poseId))) n.set(id, (n.get(id) ?? 0) + 1);
+		const n = new Map<string, string[]>();
+		for (const ms of moveSets) if (!ms.archived) for (const id of new Set(ms.keyframes.filter((k) => !k.fire).map((k) => k.poseId))) n.set(id, [...(n.get(id) ?? []), friendlyName(ms.name)]);
 		return n;
 	});
 	const seqsUsing = $derived.by(() => {
-		const n = new Map<string, number>();
-		for (const sq of sequences) if (!sq.archived) for (const id of new Set(sq.items.map((it) => it.moveSetId))) n.set(id, (n.get(id) ?? 0) + 1);
+		const n = new Map<string, string[]>();
+		for (const sq of sequences) if (!sq.archived) for (const id of new Set(sq.items.map((it) => it.moveSetId))) n.set(id, [...(n.get(id) ?? []), friendlyName(sq.name)]);
 		return n;
 	});
 	type WaxRole = 'grab' | 'withdraw' | 'fail';
@@ -259,6 +262,17 @@
 			await update();
 			if (result.type === 'success') set.clear();
 		};
+	const archiveNow =
+		(ids: () => string[], after?: SvelteSet<string>): SubmitFunction =>
+		() => {
+			const these = ids();
+			for (const id of these) leaving.add(id);
+			return async ({ result, update }) => {
+				await update();
+				for (const id of these) leaving.delete(id);
+				if (result.type === 'success') after?.clear();
+			};
+		};
 	// Delete (the 30-day R2 trash): confirm; a move set then offers its poses that no other live move set uses.
 	let showDeleted = $state({ moveSets: false, sequences: false });
 	const deletedRows = $derived({ moveSets: moveSets.filter((m) => m.archived), sequences: sequences.filter((s) => s.archived) });
@@ -275,7 +289,7 @@
 	async function archiveMoveSet(ms: MoveSetSummary) {
 		if (!confirm(`Delete move set "${friendlyName(ms.name)}"? You can restore it for 30 days.`)) return;
 		const ids = [...new Set(ms.keyframes.filter((k) => !k.fire).map((k) => k.poseId))].filter((id) => poseById.has(id) && !poseById.get(id)!.archived);
-		const own = ids.filter((id) => (liveSetsUsing.get(id) ?? 0) <= 1);
+		const own = ids.filter((id) => (liveSetsUsing.get(id)?.length ?? 0) <= 1);
 		const shared = ids.length - own.length;
 		const withPoses =
 			own.length > 0 &&
@@ -335,29 +349,30 @@
 		if (confirm(`The arm will MOVE through "${friendlyName(name)}" from where it is. Is the path clear?`)) void playback.play(kind, { id }, friendlyName(name));
 	}
 
-	const input = 'rounded border bg-black/40 px-2 py-1 text-sm';
+	const input = 'rounded border bg-black/40 px-2 py-1';
 	const inputStyle = 'border-color: var(--color-tron-border); color: var(--color-tron-text)';
-	const btn = 'min-h-[38px] rounded px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40';
+	const btn = 'min-h-[38px] rounded px-3 text-[length:var(--teach-header-button)] font-semibold disabled:cursor-not-allowed disabled:opacity-40';
 	const cyan = 'background: rgba(56,189,248,0.15); color: var(--color-tron-cyan); border: 1px solid var(--color-tron-cyan);';
 	const green = 'background: rgba(74,222,128,0.12); color: #4ade80; border: 1px solid #4ade80;';
 	const red = 'background: rgba(239,68,68,0.15); color: #fca5a5; border: 1px solid #ef4444;';
 	const card = 'rounded border p-3 sm:p-4';
 	const cardStyle = 'border-color: var(--color-tron-border); background: var(--color-tron-surface);';
 	const muted = 'color: var(--color-tron-text-secondary)';
+	const gray = 'background: rgba(148,163,184,0.12); color: var(--color-tron-text-secondary); border: 1px solid rgba(148,163,184,0.5);';
 	// "replay" → "Replay", for the "Replay Running" chip.
 	const titleCase = (s: string) => s.replace(/\b\w/g, (c) => c.toUpperCase());
-	const chip = 'rounded border px-2 py-0.5 text-xs';
-	const heatColor = (t: number | null) => ({ stop: '#ef4444', hot: '#f97316', warm: '#fbbf24', ok: '#4ade80' })[heatLevel(t)];
+	const chip = 'rounded border px-2 py-0.5 text-[length:var(--teach-header-arm-chip)]';
 </script>
 
-{#snippet useMarks(used: number, what: string, roles: Set<WaxRole> | undefined)}
+{#snippet useMarks(users: string[], roles: Set<WaxRole> | undefined)}
 	{#if roles}
 		<span class="shrink-0" style="color: #94a3b8" title={waxTitle(roles)} aria-label={waxTitle(roles)}>
 			<svg class="h-3 w-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.7l5.66 5.66a8 8 0 11-11.32 0L12 2.7z" /></svg>
 		</span>
 	{/if}
-	{#if used}
-		<span class="shrink-0" style={muted} title="Used by {used} {what}{used === 1 ? '' : 's'}" aria-label="Used by {used} {what}{used === 1 ? '' : 's'}">
+	{#if users.length}
+		{@const usedBy = ['Used By:', ...[...users].sort((a, b) => a.localeCompare(b))].join('\n')}
+		<span class="shrink-0" style={muted} title={usedBy} aria-label={usedBy}>
 			<svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71" /></svg>
 		</span>
 	{/if}
@@ -367,20 +382,13 @@
 	<!-- header + arm status -->
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<div class="flex flex-wrap items-baseline gap-3">
-			<h1 class="text-base font-semibold" style="color: var(--color-tron-cyan)">Teach</h1>
+			<h1 class="text-[length:var(--teach-header-title)] font-semibold" style="color: var(--color-tron-cyan)">Teach</h1>
 		</div>
 		<div class="flex flex-wrap items-center gap-2">
 			{#if !armReachable}
 				<span class={chip} style="border-color: #ef4444; color: #fca5a5">Arm Unreachable</span>
 			{:else if armNow}
-				{#if armNow.torqueOn === false}
-					<span class={chip} style="border-color: #94a3b8; color: #cbd5e1" title="Turn torque on from the status card before posing">Torque OFF</span>
-				{/if}
-				{#if heat?.maxC != null}
-					<span class="{chip} font-mono" style="border-color: var(--color-tron-border); color: {heatColor(heat.maxC)}" title={armNow.temps.map((t, i) => `servo ${i + 1}: ${t ?? '?'} °C`).join('\n')}>
-						{heat.maxC} °C Max
-					</span>
-				{/if}
+				<!-- Torque OFF and °C Max left the header 2026-12-04: torque is on the Status card, °C Max is in the pose editor. -->
 			{:else if data.active}
 				{#if following}
 					<span class={chip} style="border-color: var(--color-tron-border); {muted}">Following Control Arm</span>
@@ -393,17 +401,17 @@
 	</div>
 
 	{#if heat?.tooHot.length}
-		<div class="rounded border border-red-500/50 bg-red-900/15 p-3 text-sm text-red-300">
+		<div class="rounded border border-red-500/50 bg-red-900/15 p-3 text-[length:var(--teach-header-message)] text-red-300">
 			Servo {heat.tooHot.join(', ')} at or above {SERVO_TEMP_STOP_C} °C. Motion refused until it cools.
 		</div>
 	{/if}
-	{#if data.libraryError}<p class="text-xs text-red-300">{data.libraryError}</p>{/if}
+	{#if data.libraryError}<p class="text-[length:var(--teach-header-message)] text-red-300">{data.libraryError}</p>{/if}
 	{#if flash?.error}
-		<div class="rounded border border-red-500/40 bg-red-900/10 p-3 text-sm text-red-300">{flash.error}</div>
+		<div class="rounded border border-red-500/40 bg-red-900/10 p-3 text-[length:var(--teach-header-message)] text-red-300">{flash.error}</div>
 	{:else if flash?.warning}
-		<div class="rounded border border-amber-500/40 bg-amber-900/10 p-3 text-sm text-amber-300">{flash.warning}</div>
+		<div class="rounded border border-amber-500/40 bg-amber-900/10 p-3 text-[length:var(--teach-header-message)] text-amber-300">{flash.warning}</div>
 	{:else if flash?.success}
-		<div class="rounded border border-green-500/40 bg-green-900/10 p-3 text-sm text-green-300">{flash.success}</div>
+		<div class="rounded border border-green-500/40 bg-green-900/10 p-3 text-[length:var(--teach-header-message)] text-green-300">{flash.success}</div>
 	{/if}
 
 	<VerifiedRunPanel {vr} />
@@ -411,16 +419,17 @@
 	<!-- playback -->
 	<PlayStatus {playback} onstop={() => playback.stop()} />
 
-	<div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
+	<!-- Pose editor full width; Poses, Move Sets and Sequences stacked below it, full width so long names fit (2026-12-04). -->
+	<div>
 		<!-- editor column -->
 		<div class="space-y-3">
 			<!-- control arm: only while following (Follow Leader Arm itself sits next to Live in the pose editor) -->
 			{#if following}
 			<div class="{card} flex flex-wrap items-end gap-3" style="border-color: #4ade80; background: var(--color-tron-surface);">
-				<div class="w-full text-xs text-emerald-300">Following Control Arm</div>
+				<div class="w-full text-[length:var(--teach-header-follow-label)] text-emerald-300">Following Control Arm</div>
 				<form method="POST" action="?/saveLeaderPose" use:enhance class="flex flex-wrap items-end gap-2">
 					<input type="hidden" name="resume" value="1" />
-					<input name="name" required maxlength="80" placeholder="Pose Name" class="{input} w-44" style={inputStyle} aria-label="Pose name" />
+					<input name="name" required maxlength="80" placeholder="Pose Name" class="{input} text-[length:var(--teach-header-name-box)] w-44" style={inputStyle} aria-label="Pose name" />
 					<button type="submit" class={btn} style={green} disabled={!armReachable}>Save</button>
 				</form>
 				<form method="POST" action="?/stopLeaderPosing" use:enhance>
@@ -458,27 +467,37 @@
 			<ConveyorPanel initial={data.conveyor} />
 			<TeleopRecordPanel active={data.active} {armReachable} />
 		</div>
+	</div>
 
+	<form method="POST" action="?/archiveMoveSet" use:enhance bind:this={msArchiveForm} class="hidden">
+		<input type="hidden" name="id" value={msArchive.id} /><input type="hidden" name="poses" value={msArchive.poses} />
+	</form>
+	<form method="POST" action="?/archiveSequence" use:enhance bind:this={seqDeleteForm} class="hidden">
+		<input type="hidden" name="id" value={seqDeleteId} />
+	</form>
+
+	<!-- poses, move sets, sequences: stacked, one above the other -->
+	<div class="space-y-4">
 		<!-- pose library -->
 		<aside class={card} style={cardStyle}>
 			<div class="flex items-center justify-between">
-				<h2 class="text-sm font-semibold tracking-wide" style="color: var(--color-tron-text)">Poses</h2>
+				<h2 class="text-[length:var(--teach-poses-heading)] font-semibold tracking-wide" style="color: var(--color-tron-text)">Poses</h2>
 				<div class="flex items-center gap-3">
 					{#if !posesHidden && (activePoses.length || selecting)}
-						<button type="button" class="text-xs underline" style={selecting ? 'color: var(--color-tron-cyan)' : muted} onclick={() => setSelecting(!selecting)}>{selecting ? 'Done' : 'Select'}</button>
+						<button type="button" class="text-[length:var(--teach-poses-top-button)] underline" style={selecting ? 'color: var(--color-tron-cyan)' : muted} onclick={() => setSelecting(!selecting)}>{selecting ? 'Done' : 'Select'}</button>
 					{/if}
-					<button type="button" class="text-xs underline" style="color: var(--color-tron-cyan)" onclick={() => (editing = 'new')}>+ New</button>
-					<button type="button" onclick={() => setPosesHidden(!posesHidden)} class="rounded border px-2 py-0.5 text-xs" style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)" aria-expanded={!posesHidden}>{posesHidden ? 'Show' : 'Hide'}</button>
+					<button type="button" class="text-[length:var(--teach-poses-top-button)] underline" style="color: var(--color-tron-cyan)" onclick={() => (editing = 'new')}>+ New</button>
+					<button type="button" onclick={() => setPosesHidden(!posesHidden)} class="rounded border px-2 py-0.5 text-[length:var(--teach-poses-top-button)]" style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)" aria-expanded={!posesHidden}>{posesHidden ? 'Show' : 'Hide'}</button>
 				</div>
 			</div>
 			{#if !posesHidden}
-				{#if !activePoses.length}<p class="mt-2 text-xs" style={muted}>No Poses Yet</p>{/if}
+				{#if !activePoses.length}<p class="mt-2 text-[length:var(--teach-poses-note)]" style={muted}>No Poses Yet</p>{/if}
 				{#if selecting && activePoses.length}
-					<div class="mt-2 flex flex-wrap items-center gap-2 rounded border px-2 py-1.5 text-xs" style="border-color: var(--color-tron-border)">
+					<div class="mt-2 flex flex-wrap items-center gap-2 rounded border px-2 py-1.5 text-[length:var(--teach-poses-selection-bar)]" style="border-color: var(--color-tron-border)">
 						<span style="color: var(--color-tron-text)">{pickedLive.length} Selected</span>
 						<button type="button" class="underline" style="color: var(--color-tron-cyan)" onclick={() => toggleAll(picked, activePoses.map((p) => p._id))}>{pickedLive.length === activePoses.length ? 'None' : 'All'}</button>
 						<span class="grow"></span>
-						<form method="POST" action="?/archivePoses" use:enhance={clearAfter(picked)} onsubmit={(e) => { if (!confirm(`Delete ${pickedLive.length} pose${pickedLive.length === 1 ? '' : 's'}? You can restore them for 30 days.`)) e.preventDefault(); }}>
+						<form method="POST" action="?/archivePoses" use:enhance={archiveNow(() => pickedLive, picked)} onsubmit={(e) => { if (!confirm(`Delete ${pickedLive.length} pose${pickedLive.length === 1 ? '' : 's'}? You can restore them for 30 days.`)) e.preventDefault(); }}>
 							{#each pickedLive as id (id)}<input type="hidden" name="id" value={id} />{/each}
 							<button type="submit" class="rounded px-2 py-0.5 font-semibold disabled:cursor-not-allowed disabled:opacity-40" style={red} disabled={!pickedLive.length} title="Restorable for 30 days">Delete{pickedLive.length ? ` ${pickedLive.length}` : ''}</button>
 						</form>
@@ -491,32 +510,32 @@
 							<form method="POST" action="?/renamePose" use:enhance={() => async ({ update }) => { await update({ reset: false }); renaming = null; }} class="flex items-center gap-1 p-1">
 								<input type="hidden" name="id" value={p._id} />
 								<input type="hidden" name="notes" value={p.notes ?? ''} />
-								<input name="name" required maxlength="80" value={p.name} class="{input} min-w-0 flex-1 py-0.5 text-xs" style={inputStyle} aria-label="Name" />
-								<button type="submit" class="text-xs" style="color: #4ade80">Save</button>
-								<button type="button" class="text-xs" style={muted} onclick={() => (renaming = null)}>✕</button>
+								<input name="name" required maxlength="80" value={p.name} class="{input} min-w-0 flex-1 py-0.5 text-[length:var(--teach-poses-rename)]" style={inputStyle} aria-label="Name" />
+								<button type="submit" class="text-[length:var(--teach-poses-rename)]" style="color: #4ade80">Save</button>
+								<button type="button" class="text-[length:var(--teach-poses-rename)]" style={muted} onclick={() => (renaming = null)}>✕</button>
 							</form>
 						{:else if selecting}
 							<label class="flex cursor-pointer items-center gap-2 px-1.5 py-1">
 								<input type="checkbox" checked={picked.has(p._id)} onchange={() => toggle(picked, p._id)} />
-								<span class="min-w-0 flex-1 truncate text-sm" style="color: var(--color-tron-text)" title={p.notes ?? p.name}>{label}</span>
-								{@render useMarks(liveSetsUsing.get(p._id) ?? 0, 'move set', waxRoles.poses.get(p._id))}
+								<span class="min-w-0 flex-1 truncate text-[length:var(--teach-poses-pose-name)]" style="color: var(--color-tron-text)" title={p.notes ?? p.name}>{label}</span>
+								{@render useMarks(liveSetsUsing.get(p._id) ?? [], waxRoles.poses.get(p._id))}
 							</label>
 						{:else}
 							<div class="flex items-center gap-1 px-1.5 py-1">
-								<button type="button" class="min-w-0 flex-1 truncate text-left text-sm" style="color: var(--color-tron-text)" title={p.notes ?? p.name} onclick={() => (editing = p._id)}>{label}</button>
-								{@render useMarks(liveSetsUsing.get(p._id) ?? 0, 'move set', waxRoles.poses.get(p._id))}
-								{#if calFor(p._id)}<span class="text-[10px]" style="color: {calFor(p._id)?.stale ? '#fbbf24' : '#4ade80'}" title={calFor(p._id)?.stale ? 'Camera reference is stale (pose edited since) — retake' : `Camera reference for ${camera}`}>◎</span>{/if}
-								<button type="button" class="px-1 text-xs disabled:opacity-30" style="color: #fbbf24" title="Go to this pose" disabled={blocked || !!heat?.tooHot.length} onclick={() => goTo(p)}>▶</button>
-								<details class="relative">
-									<summary class="cursor-pointer list-none px-1 text-xs" style={muted} title="More">⋯</summary>
-									<div class="absolute right-0 z-10 mt-1 w-28 space-y-1 rounded border p-2 text-xs" style="border-color: var(--color-tron-border); background: var(--color-tron-surface)">
-										<button type="button" class="block underline" style="color: var(--color-tron-cyan)" onclick={() => (renaming = p._id)}>Rename</button>
-										<form method="POST" action="?/archivePose" use:enhance>
-											<input type="hidden" name="id" value={p._id} />
-											<button type="submit" class="underline" style={muted}>Archive</button>
-										</form>
-									</div>
-								</details>
+								<button type="button" class="min-w-0 flex-1 truncate text-left text-[length:var(--teach-poses-pose-name)]" style="color: var(--color-tron-text)" title={p.notes ?? p.name} onclick={() => (editing = p._id)}>{label}</button>
+								{@render useMarks(liveSetsUsing.get(p._id) ?? [], waxRoles.poses.get(p._id))}
+								{#if calFor(p._id)}<span class="text-[length:var(--teach-poses-camera-mark)]" style="color: {calFor(p._id)?.stale ? '#fbbf24' : '#4ade80'}" title={calFor(p._id)?.stale ? 'Camera reference is stale (pose edited since) — retake' : `Camera reference for ${camera}`}>◎</span>{/if}
+								<button type="button" class="px-1 text-[length:var(--teach-poses-play-button)] disabled:opacity-30" style="color: #fbbf24" title="Go to this pose" disabled={blocked || !!heat?.tooHot.length} onclick={() => goTo(p)}>▶</button>
+								<!-- Same buttons as Move Sets / Sequences (2026-12-04); replaced the ⋯ menu. -->
+								<button type="button" class="shrink-0 rounded px-2 py-0.5 text-[length:var(--teach-poses-row-button,12px)] font-semibold" style={gray} onclick={() => (renaming = p._id)}>Rename</button>
+								<form method="POST" action="?/duplicatePose" use:enhance class="shrink-0">
+									<input type="hidden" name="id" value={p._id} />
+									<button type="submit" class="rounded px-2 py-0.5 text-[length:var(--teach-poses-row-button,12px)] font-semibold" style={cyan} title="Copy this pose; move sets keep using the original">Duplicate</button>
+								</form>
+								<form method="POST" action="?/archivePose" use:enhance={archiveNow(() => [p._id])} class="shrink-0" onsubmit={(e) => { if (!confirm(`Delete pose "${friendlyName(p.name)}"? You can restore it for 30 days.`)) e.preventDefault(); }}>
+									<input type="hidden" name="id" value={p._id} />
+									<button type="submit" class="rounded px-2 py-0.5 text-[length:var(--teach-poses-row-button,12px)] font-semibold" style={red} title="Restorable for 30 days">Delete</button>
+								</form>
 							</div>
 						{/if}
 					</li>
@@ -527,7 +546,7 @@
 				</ul>
 				{#each grouped.groups as [g, list] (g)}
 					<details class="mt-2" open={list.some((p) => p._id === editing)}>
-						<summary class="cursor-pointer text-xs font-semibold" style={muted}>
+						<summary class="cursor-pointer text-[length:var(--teach-poses-group-name)] font-semibold" style={muted}>
 							{g} <span class="font-normal">· {list.length}</span>
 							{#if selecting}
 								<button type="button" class="ml-2 font-normal underline" style="color: var(--color-tron-cyan)" onclick={(e) => { e.preventDefault(); toggleAll(picked, list.map((p) => p._id)); }}>{list.every((p) => picked.has(p._id)) ? 'None' : 'All'}</button>
@@ -540,11 +559,11 @@
 				{/each}
 
 				{#if archivedPoses.length}
-					<button type="button" onclick={() => (showArchived = !showArchived)} class="mt-3 text-xs underline" style={muted}>{showArchived ? 'Hide' : 'Show'} Deleted · {archivedPoses.length}</button>
+					<button type="button" onclick={() => (showArchived = !showArchived)} class="mt-3 text-[length:var(--teach-poses-deleted-toggle)] underline" style={muted}>{showArchived ? 'Hide' : 'Show'} Deleted · {archivedPoses.length}</button>
 					{#if showArchived}
-						<div class="mt-1 flex flex-wrap items-center gap-2 text-xs" style={muted}>
+						<div class="mt-1 flex flex-wrap items-center gap-2 text-[length:var(--teach-poses-deleted-list)]" style={muted}>
 							<button type="button" class="underline" style="color: var(--color-tron-cyan)" onclick={() => toggleAll(pickedArchived, deletedMatches.map((p) => p._id))}>{deletedMatches.length && deletedMatches.every((p) => pickedArchived.has(p._id)) ? 'None' : 'All'}</button>
-							<input type="search" bind:value={deletedQuery} placeholder="Search Deleted" class="{input} w-36 py-0.5 text-xs" style={inputStyle} aria-label="Search Deleted" />
+							<input type="search" bind:value={deletedQuery} placeholder="Search Deleted" class="{input} w-36 py-0.5 text-[length:var(--teach-poses-deleted-list)]" style={inputStyle} aria-label="Search Deleted" />
 							<span class="grow"></span>
 							<form method="POST" action="?/archivePoses" use:enhance={clearAfter(pickedArchived)}>
 								<input type="hidden" name="restore" value="1" />
@@ -557,46 +576,35 @@
 									title={pickedOld.length && !pickedDeletable.length ? 'Every selected pose is used by a move set — remove it from the move set first' : 'Delete the selected archived poses for good'}>Delete{pickedDeletable.length ? ` ${pickedDeletable.length}` : ''} For Good</button>
 							</form>
 						</div>
-						<ul class="mt-1 space-y-1 text-xs" style={muted}>
+						<ul class="mt-1 space-y-1 text-[length:var(--teach-poses-deleted-list)]" style={muted}>
 							{#each deletedMatches as p (p._id)}
 								{@const sets = setsUsing.get(p._id) ?? 0}
 								<li class="flex items-center gap-2">
 									<input type="checkbox" checked={pickedArchived.has(p._id)} onchange={() => toggle(pickedArchived, p._id)} aria-label="Select {friendlyName(p.name)}" />
 									<span class="min-w-0 flex-1 truncate">{friendlyName(p.name)}</span>
-									{#if sets}<span class="shrink-0 text-[10px]" title="Used by {sets} move set{sets === 1 ? '' : 's'}: it can be restored, not deleted">In {sets} Set{sets === 1 ? '' : 's'}</span>{/if}
-									{#if p.deletesAt}<span class="shrink-0 text-[10px]">{daysLeftLabel(p.deletesAt)}</span>{/if}
+									{#if sets}<span class="shrink-0 text-[length:var(--teach-poses-deleted-tag)]" title="Used by {sets} move set{sets === 1 ? '' : 's'}: it can be restored, not deleted">In {sets} Set{sets === 1 ? '' : 's'}</span>{/if}
+									{#if p.deletesAt}<span class="shrink-0 text-[length:var(--teach-poses-deleted-tag)]">{daysLeftLabel(p.deletesAt)}</span>{/if}
 									<form method="POST" action="?/archivePose" use:enhance><input type="hidden" name="id" value={p._id} /><input type="hidden" name="restore" value="1" /><button type="submit" class="underline" style="color: var(--color-tron-cyan)">Restore</button></form>
 								</li>
 							{/each}
 						</ul>
 						{#if deletedQuery && !deletedMatches.length}
-							<p class="mt-1 text-xs" style={muted}>No Match</p>
+							<p class="mt-1 text-[length:var(--teach-poses-note)]" style={muted}>No Match</p>
 						{/if}
 					{/if}
 				{/if}
 			{/if}
 		</aside>
-	</div>
-
-	<form method="POST" action="?/archiveMoveSet" use:enhance bind:this={msArchiveForm} class="hidden">
-		<input type="hidden" name="id" value={msArchive.id} /><input type="hidden" name="poses" value={msArchive.poses} />
-	</form>
-	<form method="POST" action="?/archiveSequence" use:enhance bind:this={seqDeleteForm} class="hidden">
-		<input type="hidden" name="id" value={seqDeleteId} />
-	</form>
-
-	<!-- move sets + sequences -->
-	<div class="grid gap-4 md:grid-cols-2">
 		{#each [{ kind: 'moveSets' as const }, { kind: 'sequences' as const }] as col (col.kind)}
 			{@const isSets = col.kind === 'moveSets'}
 			{@const rows = (isSets ? moveSets : sequences).filter((r) => !r.archived)}
 			<section class={card} style={cardStyle}>
 				<div class="flex items-center justify-between gap-2">
-					<h2 class="text-sm font-semibold tracking-wide" style="color: var(--color-tron-text)">{isSets ? 'Move Sets' : 'Sequences'}</h2>
+					<h2 class="text-[length:var(--teach-move-sets-heading)] font-semibold tracking-wide" style="color: var(--color-tron-text)">{isSets ? 'Move Sets' : 'Sequences'}</h2>
 					<form method="POST" action={isSets ? '?/createMoveSet' : '?/createSequence'} use:enhance class="flex items-center gap-1">
-						<input name="name" required maxlength="80" placeholder={isSets ? 'New Move Set' : 'New Sequence'} class="{input} w-36 py-0.5 text-xs" style={inputStyle} aria-label="Name" />
-						<button type="submit" class="rounded px-2 py-0.5 text-xs font-semibold" style={cyan}>+</button>
-						<button type="button" onclick={() => listToggles[col.kind].toggle()} class="rounded border px-2 py-0.5 text-xs" style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)" aria-expanded={!listToggles[col.kind].hidden}>{listToggles[col.kind].hidden ? 'Show' : 'Hide'}</button>
+						<input name="name" required maxlength="80" placeholder={isSets ? 'New Move Set' : 'New Sequence'} class="{input} w-36 py-0.5 text-[length:var(--teach-move-sets-new-box)]" style={inputStyle} aria-label="Name" />
+						<button type="submit" class="rounded px-2 py-0.5 text-[length:var(--teach-move-sets-new-box)] font-semibold" style={cyan}>+</button>
+						<button type="button" onclick={() => listToggles[col.kind].toggle()} class="rounded border px-2 py-0.5 text-[length:var(--teach-move-sets-top-button)]" style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)" aria-expanded={!listToggles[col.kind].hidden}>{listToggles[col.kind].hidden ? 'Show' : 'Hide'}</button>
 					</form>
 				</div>
 				{#if !listToggles[col.kind].hidden}
@@ -606,42 +614,52 @@
 							{@const sq = isSets ? null : (r as SequenceSummary)}
 							{@const cov = coverage(ms, sq)}
 							{@const covColor = isSets ? 'var(--color-tron-cyan)' : cov.total && cov.ok === cov.total ? '#4ade80' : cov.ok + cov.stale > 0 ? '#fbbf24' : 'var(--color-tron-text-secondary)'}
-							<li class="flex items-center gap-2 rounded px-1.5 py-1 text-sm">
+							<li class="flex items-center gap-2 rounded px-1.5 py-1 text-[length:var(--teach-move-sets-row-name)]">
+								{#if renaming === r._id}
+								<form method="POST" action={isSets ? '?/renameMoveSet' : '?/renameSequence'} use:enhance={() => async ({ update }) => { await update({ reset: false }); renaming = null; }} class="flex min-w-0 flex-1 items-center gap-1">
+									<input type="hidden" name="id" value={r._id} />
+									<input name="name" required maxlength="80" value={r.name} class="{input} min-w-0 flex-1 py-0.5 text-[length:var(--teach-move-sets-row-name)]" style={inputStyle} aria-label="Name" />
+									<button type="submit" class="text-[length:var(--teach-move-sets-row-button)]" style="color: #4ade80">Save</button>
+									<button type="button" class="text-[length:var(--teach-move-sets-row-button)]" style={muted} onclick={() => (renaming = null)}>✕</button>
+								</form>
+								{:else}
 								<a href="/manufacturing/cart-mfg/robot-arm/teach/{isSets ? 'moveset' : 'sequence'}/{r._id}" class="min-w-0 flex-1 truncate" style="color: var(--color-tron-cyan)" title={r.name}>{friendlyName(r.name)}</a>
-								{@render useMarks(ms ? (seqsUsing.get(r._id) ?? 0) : 0, 'sequence', ms ? waxRoles.sets.get(r._id) : waxRoles.seqs.get(r._id))}
-								<span class="shrink-0 text-xs" style={muted}>
+								{@render useMarks(ms ? (seqsUsing.get(r._id) ?? []) : [], ms ? waxRoles.sets.get(r._id) : waxRoles.seqs.get(r._id))}
+								<span class="shrink-0 text-[length:var(--teach-move-sets-row-detail)]" style={muted}>
 									{ms ? stepCountLabel(ms.keyframes) : `${sq!.items.length} sets`}{(ms ? moveSetDuration(ms) : sequenceDuration(sq!)) ? ` · ${ms ? moveSetDuration(ms) : sequenceDuration(sq!)}` : ''}
 								</span>
-								<button type="button" class="px-1 text-xs disabled:opacity-30" style="color: #fbbf24" title="Play on the arm"
+								<button type="button" class="px-1 text-[length:var(--teach-move-sets-play-button)] disabled:opacity-30" style="color: #fbbf24" title="Play on the arm"
 									disabled={blocked || !!heat?.tooHot.length || (ms ? !ms.keyframes.length : !sq!.items.length)}
 									onclick={() => play(isSets ? 'playMoveSet' : 'playSequence', r._id, r.name)}>▶</button>
-								<button type="button" class="px-1 font-mono text-xs disabled:opacity-30" style="color: {covColor}"
+								<button type="button" class="px-1 font-mono text-[length:var(--teach-move-sets-verified-button)] disabled:opacity-30" style="color: {covColor}"
 									title={cov.ok + cov.stale === 0
 										? `No pose in this ${isSets ? 'set' : 'sequence'} has a camera reference for ${camera || 'the camera'} — open a pose and capture one (camera card → Capture) before a verified run`
 										: `Verified run with ${camera}: ${cov.ok} of ${cov.total} poses have a reference${cov.stale ? `, ${cov.stale} stale (pose edited since; retake)` : ''}. Steps without one are played unchecked.`}
 									disabled={blocked || !camera || !!heat?.tooHot.length || cov.ok + cov.stale === 0}
 									onclick={() => verified(isSets ? 'move_set' : 'sequence', r._id, r.name)}>◎ {cov.ok}/{cov.total}</button>
+								<button type="button" class="shrink-0 rounded px-2 py-0.5 text-[length:var(--teach-move-sets-row-button)] font-semibold" style={gray} onclick={() => (renaming = r._id)}>Rename</button>
 								<form method="POST" action={isSets ? '?/duplicateMoveSet' : '?/duplicateSequence'} use:enhance class="shrink-0">
 									<input type="hidden" name="id" value={r._id} />
-									<button type="submit" class="rounded px-2 py-0.5 text-xs font-semibold" style={cyan} title={isSets ? 'Copy this move set; the copy uses the same poses' : 'Copy this sequence; the copy uses the same move sets'}>Duplicate</button>
+									<button type="submit" class="rounded px-2 py-0.5 text-[length:var(--teach-move-sets-row-button)] font-semibold" style={cyan} title={isSets ? 'Copy this move set; the copy uses the same poses' : 'Copy this sequence; the copy uses the same move sets'}>Duplicate</button>
 								</form>
-								<button type="button" class="rounded px-2 py-0.5 text-xs font-semibold" style={red} title="Restorable for 30 days"
+								<button type="button" class="rounded px-2 py-0.5 text-[length:var(--teach-move-sets-row-button)] font-semibold" style={red} title="Restorable for 30 days"
 									onclick={() => void (ms ? archiveMoveSet(ms) : deleteSequence(sq!))}>Delete</button>
+								{/if}
 							</li>
 						{/each}
 					</ul>
-					{#if !rows.length}<p class="mt-2 text-xs" style={muted}>None Yet</p>{/if}
+					{#if !rows.length}<p class="mt-2 text-[length:var(--teach-move-sets-note)]" style={muted}>None Yet</p>{/if}
 					{#if deletedRows[col.kind].length}
-						<button type="button" onclick={() => (showDeleted[col.kind] = !showDeleted[col.kind])} class="mt-3 text-xs underline" style={muted}>{showDeleted[col.kind] ? 'Hide' : 'Show'} Deleted · {deletedRows[col.kind].length}</button>
+						<button type="button" onclick={() => (showDeleted[col.kind] = !showDeleted[col.kind])} class="mt-3 text-[length:var(--teach-move-sets-deleted-toggle)] underline" style={muted}>{showDeleted[col.kind] ? 'Hide' : 'Show'} Deleted · {deletedRows[col.kind].length}</button>
 						{#if showDeleted[col.kind]}
 							<ul class="mt-1 space-y-0.5">
 								{#each deletedRows[col.kind] as r (r._id)}
-									<li class="flex items-center gap-2 rounded px-1.5 py-1 text-sm">
+									<li class="flex items-center gap-2 rounded px-1.5 py-1 text-[length:var(--teach-move-sets-row-name)]">
 										<span class="min-w-0 flex-1 truncate" style={muted} title={r.name}>{friendlyName(r.name)}</span>
-										{#if r.deletesAt}<span class="shrink-0 text-xs" style={muted}>{daysLeftLabel(r.deletesAt)}</span>{/if}
+										{#if r.deletesAt}<span class="shrink-0 text-[length:var(--teach-move-sets-row-detail)]" style={muted}>{daysLeftLabel(r.deletesAt)}</span>{/if}
 										<form method="POST" action={isSets ? '?/archiveMoveSet' : '?/archiveSequence'} use:enhance>
 											<input type="hidden" name="id" value={r._id} /><input type="hidden" name="restore" value="1" /><input type="hidden" name="poses" value="1" />
-											<button type="submit" class="text-xs underline" style="color: var(--color-tron-cyan)" title={isSets ? 'Restore this move set and its deleted poses' : 'Restore this sequence'}>Restore</button>
+											<button type="submit" class="text-[length:var(--teach-move-sets-row-button)] underline" style="color: var(--color-tron-cyan)" title={isSets ? 'Restore this move set and its deleted poses' : 'Restore this sequence'}>Restore</button>
 										</form>
 									</li>
 								{/each}

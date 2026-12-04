@@ -1060,76 +1060,92 @@
 	};
 	// ── Text sizes, one set per section of the Run tab (2026-11-24) ──────────────
 	// Each entry is a CSS variable --<section>-<name> used by that text only.
-	// Change a size here. The Status rail and the tab bar use TEXT_SIZES in +layout.svelte.
+	// Change a size here. The comment after each lists every piece of text it sizes;
+	// ‹name› is a value the page fills in. The tab bar uses TEXT_SIZES in +layout.svelte.
 	const RUN_TEXT = {
 		page: {
 			title: '18px', // Wax Fill
-			message: '16px', // saved / error banners at the top
-			'section-toggle': '16px', // SETUP & CALIBRATION
-			badge: '12px' // "2 To Fix"
+			message: '16px', // ‹error›, ‹success›, ‹pageError›
+			'section-toggle': '16px', // Setup & Calibration
+			badge: '12px' // ‹blocking› To Fix
 		},
 		run: {
-			'robot-bar': '16px', // robot name, health, the robot menu
-			'small-button': '16px', // Stage Calibration, Lights, Recover, Fill Profile buttons
-			message: '13px', // robot bar and loop messages
-			heading: '16px', // RUN
-			'main-button': '16px', // Start Run, Resume, Stop, Stop Run
-			'field-label': '16px', // Runs, Start At, Next Tip, Cart On The Stage labels; Set Next Tip
-			'field-value': '16px', // the boxes and dropdowns beside them
-			notice: '16px', // blocking list, return-home box, stop in progress
-			status: '16px', // loop status line
-			badge: '12px', // loop status chip
-			'step-tile': '16px', // Grab / Scan / Fill / Withdraw tiles
-			detail: '13px', // playback lines, step log
-			cycles: '13px' // Cycles table
+			'robot-bar': '16px', // ‹robotId› / No OT-2 Chosen, • ‹name›, No Health Data
+			'small-button': '16px', // Stage Calibration, Lights / Lights On / Lights Off, Restarting… / Recovering… / Recover
+			message: '13px', // ‹text›, ‹error›
+			heading: '16px', // Run
+			'main-button': '16px', // Resume, Stopping After This Cart… / Stop After This Cart, Stopping… / STOP RUN,
+			//   Starting… / Start A ‹Rehearsal›Run Of ‹runs› Loop‹runs›
+			'field-label': '16px', // Runs, Start At, New Tip Rack, Next Tip, Set Next Tip, Barcode
+			'field-value': '16px', // the number box,
+			//   Grab / Scan (Cart On The Stage) / Fill (Cart On The Stage, Barcode Typed) / Withdraw (Filled Cart On The Stage),
+			//   A1 … H12 (Next Tip), Cart On The Stage (box), the text box
+			notice: '16px', // Stop Run In Progress…,
+			//   Stop run: stopping the arm and the OT-2… / Stop run: waiting for the step in progress to let go… / Stop run: homing the OT-2… / Stop run: closing the claw… / Stop run: arm returning home — attempt ‹attempt› · ‹now› s of ‹HOME_LOOP_MS› s‹mouth› / Stop run complete: OT-2 home, arm home (‹done›), ‹closed›. / Stop run failed.,
+			//   Stop Returning, Try Again, FROZEN — return the arm to home by hand. ‹message›, ‹message›, ‹b›,
+			//   Cancelling… / Cancel This Run
+			status: '16px', // Loop ‹index› of ‹requestedRuns› · ‹completedRuns› filled, ‹skippedRuns› skipped, ‹name›,
+			//   cart ‹barcode›
+			badge: '12px', // ‹status›· driving / · paused in this browser
+			'step-tile': '16px', // Grab / Scan / Check / Fill / Withdraw / Done / Fail Animation / Failed / Stopped
+			detail: '13px', // Arm: ‹title› — ‹elapsedS› / ‹durationS› s, ‹warnings›, ‹settled›, ‹at› ‹text›
+			cycles: '13px' // Cycles (‹cycles›), Step, Cart, Robot Run, Note, ‹index›,
+			//   Grab / Scan / Check / Fill / Withdraw / Done / Fail Animation / Failed / Stopped,
+			//   (fail route after Grab / Scan / Check / Fill / Withdraw / Done / Fail Animation / Failed / Stopped, fail animation played),
+			//   ‹barcode›, ‹opentronsRunId›… ‹opentronsRunFinalStatus› / —, ‹error›
 		},
 		profile: {
-			heading: '16px', // FILL PROFILE · LOOP
-			message: '16px',
-			note: '13px',
-			table: '13px'
+			heading: '16px', // Fill Profile · Loop ‹profileLoopId›…
+			message: '16px', // ‹profileError›, Reading The Run…
+			note: '13px', // OT-2 run ‹runId›… ‹status› · ‹commandCount› commands, ‹totalS› s, read ‹generatedAt›.
+			table: '13px' // Phase, Total s,
+			//   Lifts / Tube / Stage / Scan move / Calibrator / Tip rack / Trash / Home / Delays / Parked (arm) / At scan / Other pauses / Gaps / Other,
+			//   Lifts, Trips, Holes, ‹label›, ✓, ‹totalS›, ‹b› / —, ‹lifts›, ‹aspirates›, ‹holes›
 		},
 		setup: {
-			heading: '16px', // SETUP
+			heading: '16px', // Setup
 			'channels-heading': '16px', // Channels To Fill
 			'channel-letter': '20px', // A, B, C
-			option: '14px', // (Row V), Barcode Present Only, (don't check the cart, record nothing), Deck Position
-			warning: '13px', // amber protocol warnings
-			'protocol-line': '13px', // Protocol On Robot 3: …
+			option: '14px', // Deck Position (1–24), the number box, Accept Any Barcode, Record Nothing
+			warning: '13px', // The protocol on the robot fills all three rows; deploy the current stage.py.
+			'protocol-line': '13px', // Protocol On ‹robotName›: ‹protocolName›, No wax-filling protocol on this robot.
 			'save-button': '16px' // Save Setup
 		},
 		protocol: {
-			heading: '16px', // PROTOCOL ON THE ROBOT
-			badge: '12px', // PRODUCTION STAGE FILL / REHEARSAL
-			file: '12px', // Stage Protocol: Wax_Filling_….py
-			choose: '14px', // Choose A Stage Protocol
-			'deploy-button': '14px', // Deploy To Robot
-			library: '12px', // Add Stage .py To Library, Browse…, No File Selected, Add To Library
-			message: '12px', // deploy / library results
-			text: '16px' // anything else in the block
+			heading: '16px', // Protocol On The Robot
+			badge: '12px', // Rehearsal · p300 · Air · No Wax, Production Stage Fill
+			file: '12px', // Rehearsal Protocol, Stage Protocol, Carriage Protocol, ‹protocolName›,
+			//   No wax-filling protocol on this robot yet.
+			choose: '14px', // — Choose A Stage Protocol —,
+			//   ‹protocolName›· REHEARSAL (p300, Air) / · Production Fill · File ‹fileHash8› Added ‹addedAt›· On The Robot Now / · Last Deployed ‹lastDeployedAt› / · Never Deployed Here
+			'deploy-button': '14px', // Deploying… / Deploy To Robot
+			library: '12px', // Add Stage.py To Library, Adding… / Add To Library
+			message: '12px', // No Stage Protocol In The Library, ‹text›
+			text: '16px' // nothing of its own (every line in Protocol On The Robot has its own size)
 		},
 		anim: {
-			heading: '16px', // ANIMATIONS
+			heading: '16px', // Animations
 			'change-button': '16px', // Change Animations
 			'row-label': '16px', // Grab, Withdraw, Fail
-			name: '16px', // the bold white animation names
-			kind: '12px', // (Move Set) / (Sequence)
-			note: '12px', // Last Changed …
-			form: '16px', // the Change Animations pickers
+			name: '16px', // — Not Chosen —
+			kind: '12px', // (Sequence)
+			note: '12px', // Last Changed ‹animationsChangedAt› by ‹animationsChangedBy›.
+			form: '16px', // Grab, — Pick —, ‹move set / sequence names›, Withdraw, Fail
 			'form-button': '16px' // Cancel, Save Animations
 		},
 		stagecal: {
-			heading: '16px', // STAGE CALIBRATION · ROBOT 3 · …
+			heading: '16px', // Stage Calibration, ‹robotName›, ‹protocolName›
 			button: '16px', // Open Stage Calibration
-			'item-name': '14px', // Scan Position, Cart Location
-			value: '14px', // the blue values under Scan Position and Cart Location
-			warning: '13px' // amber "Taught without a probed tip" line
+			'item-name': '12px', // Scan Position, Cart Location
+			value: '12px', // x ‹x› · y ‹y› · z ‹z› / Not Taught
+			warning: '12px' // Taught without a probed tip. Teach again.
 		},
 		history: {
-			heading: '16px', // RECENT RUNS
-			filter: '16px',
-			table: '16px',
-			button: '16px' // the History button
+			heading: '16px', // Recent Runs
+			filter: '16px', // Show / Hide
+			table: '16px', // Started, By, Robot, Filled, Status, Note, ‹startedAt›, ‹startedBy›, ‹name›,
+			//   ‹completedRuns› / ‹requestedRuns›, ‹status›, ‹error›, Reading… / Profile
+			button: '16px' // Open History
 		}
 	};
 	const runTextStyle = Object.entries(RUN_TEXT)
@@ -1469,9 +1485,9 @@
 				<fieldset class="rounded border border-[var(--color-tron-border)] p-2">
 					<legend class="px-1 text-[length:var(--setup-channels-heading)]" style="color: var(--color-tron-text-secondary)">Channels To Fill</legend>
 					<div class="flex flex-wrap gap-4">
-						<label class="flex items-center gap-2" style="color: var(--color-tron-text)"><input type="checkbox" name="channelA" checked={data.settings.channels.a} /> <span class="text-[length:var(--setup-channel-letter)]">A</span> <span class="text-[length:var(--setup-option)]" style="color: var(--color-tron-text-secondary)">(Row V)</span></label>
-						<label class="flex items-center gap-2" style="color: var(--color-tron-text)"><input type="checkbox" name="channelB" checked={data.settings.channels.b} /> <span class="text-[length:var(--setup-channel-letter)]">B</span> <span class="text-[length:var(--setup-option)]" style="color: var(--color-tron-text-secondary)">(Row W)</span></label>
-						<label class="flex items-center gap-2" style="color: var(--color-tron-text)"><input type="checkbox" name="channelC" checked={data.settings.channels.c} /> <span class="text-[length:var(--setup-channel-letter)]">C</span> <span class="text-[length:var(--setup-option)]" style="color: var(--color-tron-text-secondary)">(Row X)</span></label>
+						<label class="flex items-center gap-2" style="color: var(--color-tron-text)"><input type="checkbox" name="channelA" checked={data.settings.channels.a} /> <span class="text-[length:var(--setup-channel-letter)]">A</span></label>
+						<label class="flex items-center gap-2" style="color: var(--color-tron-text)"><input type="checkbox" name="channelB" checked={data.settings.channels.b} /> <span class="text-[length:var(--setup-channel-letter)]">B</span></label>
+						<label class="flex items-center gap-2" style="color: var(--color-tron-text)"><input type="checkbox" name="channelC" checked={data.settings.channels.c} /> <span class="text-[length:var(--setup-channel-letter)]">C</span></label>
 					</div>
 					<p class="mt-1 text-[length:var(--setup-warning)]" style="color: var(--color-tron-text-secondary)">
 						{#if data.protocol && !data.protocol.declaresChannels}<span class="text-amber-300">The protocol on the robot fills all three rows; deploy the current stage .py.</span>{/if}
@@ -1480,7 +1496,7 @@
 				<label class="flex items-start gap-2" style="color: var(--color-tron-text-secondary)"
 					title="The scan only asks whether a barcode is there: any barcode passes (unknown cart, bucket label, any status), nothing is looked up, no cart is put on the wax run or recorded as wax-filled. Only a read of nothing takes the fail route. The rehearsal protocol always works this way; this box applies it to the production protocol too (wax is still dispensed).">
 					<input type="checkbox" name="scanPresenceOnly" checked={data.settings.scanPresenceOnly} class="mt-0.5" />
-					<span>Barcode Present Only <span class="text-[length:var(--setup-option)]">(don't check the cart, record nothing)</span></span>
+					<span class="text-[length:var(--setup-option)]">Accept Any Barcode, Record Nothing</span>
 				</label>
 				<div class="flex items-center justify-between gap-3">
 					<span class="text-[length:var(--setup-protocol-line)]" style="color: var(--color-tron-text-secondary)">
@@ -1594,11 +1610,11 @@
 			{:else}
 				<dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[length:var(--anim-row-label)]">
 					<dt style="color: var(--color-tron-text-secondary)">Grab</dt>
-					<dd class="text-[length:var(--anim-name)] font-semibold" style="color: var(--color-tron-text)">{anim.grabAnimation?.name ?? '— Not Chosen —'}{#if anim.grabAnimation}<span class="ml-1 text-[length:var(--anim-kind)] font-normal opacity-60">({anim.grabAnimation.kind === 'sequence' ? 'Sequence' : 'Move Set'})</span>{/if}</dd>
+					<dd class="text-[length:var(--anim-name)] font-semibold" style="color: var(--color-tron-text)">{anim.grabAnimation?.name ?? '— Not Chosen —'}{#if anim.grabAnimation?.kind === 'sequence'}<span class="ml-1 text-[length:var(--anim-kind)] font-normal opacity-60">(Sequence)</span>{/if}</dd>
 					<dt style="color: var(--color-tron-text-secondary)">Withdraw</dt>
-					<dd class="text-[length:var(--anim-name)] font-semibold" style="color: var(--color-tron-text)">{anim.withdrawAnimation?.name ?? '— Not Chosen —'}{#if anim.withdrawAnimation}<span class="ml-1 text-[length:var(--anim-kind)] font-normal opacity-60">({anim.withdrawAnimation.kind === 'sequence' ? 'Sequence' : 'Move Set'})</span>{/if}</dd>
+					<dd class="text-[length:var(--anim-name)] font-semibold" style="color: var(--color-tron-text)">{anim.withdrawAnimation?.name ?? '— Not Chosen —'}{#if anim.withdrawAnimation?.kind === 'sequence'}<span class="ml-1 text-[length:var(--anim-kind)] font-normal opacity-60">(Sequence)</span>{/if}</dd>
 					<dt style="color: var(--color-tron-text-secondary)">Fail</dt>
-					<dd class="text-[length:var(--anim-name)] font-semibold" style="color: var(--color-tron-text)">{anim.failAnimation?.name ?? '— Not Chosen —'}{#if anim.failAnimation}<span class="ml-1 text-[length:var(--anim-kind)] font-normal opacity-60">({anim.failAnimation.kind === 'sequence' ? 'Sequence' : 'Move Set'}{anim.withdrawAnimation && animValue(anim.failAnimation) === animValue(anim.withdrawAnimation) ? ', Same As Withdraw' : ''})</span>{/if}</dd>
+					<dd class="text-[length:var(--anim-name)] font-semibold" style="color: var(--color-tron-text)">{anim.failAnimation?.name ?? '— Not Chosen —'}{#if anim.failAnimation?.kind === 'sequence'}<span class="ml-1 text-[length:var(--anim-kind)] font-normal opacity-60">(Sequence)</span>{/if}</dd>
 				</dl>
 				{#if anim.animationsChangedAt}
 					<p class="mt-1 text-[length:var(--anim-note)]" style="color: var(--color-tron-text-secondary)">Last Changed {when(anim.animationsChangedAt)}{anim.animationsChangedBy ? ` by ${anim.animationsChangedBy}` : ''}.</p>

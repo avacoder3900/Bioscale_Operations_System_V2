@@ -28474,6 +28474,117 @@ Retrieve this exact code: git checkout master at commit fcaf790e
 What this deployment is for: Robot Arm UI pass — Status toggle, per-section text sizes, Run Setup trimmed
 
 ================================================================================
+2026-11-24 — feat/arm-tab-ui — Teach, Calibrate and Status rail text sizes per bubble (uncommitted)
+=========================================================================New src/lib/robot-arm/text-sizes.ts: ARM_TEXT[page][bubble][name] → --<page>-<bubble>-<name>, set on the
+Robot Arm layout root by armTextStyle(). 457 size classes in Teach (+ move set / sequence pages),
+Calibrate (tab bar, Arm, Stage) and the Status rail's ARM + ARM CAMERA bubbles (and the components inside
+them) now use 213 categories. Bubble = the page section under each h1/h2, or a whole component; name =
+role (heading, button, field, value, message, table, badge, toggle, text) + -small/-large where one role
+has several sizes. Every category seeded at the size on screen; shared components keep the original size
+as the CSS fallback. Tip Rack / Tube Rack render the shared deck-calibration Studio: not converted.
+npm run check: 15 errors = baseline.
+
+================================================================================
+2026-11-24 — feat/arm-tab-ui — Arm Tube Rack / Tip Rack: own copy of the Studio; rack size categories (uncommitted)
+================================================================================
+calibrate/tube-rack and tip-rack no longer render deck-calibration/+page.svelte. New
+calibrate/RackStudio.svelte + calibrate/rack-studio.server.ts are a copy of the Deck Calibration Studio,
+arm line only: load + saveRackOffset/revertRackOffset (rackLine always 'arm' → arm_line_labware_offsets).
+Removed from the copy: Deck/Calibrator kinds, the standard labware picker, Teach Barcode Positions link,
+Sync To Robot (re-uploaded the normal wax/reagent protocols), Align Selection (refused on racks), well
+issues (deck only), calibrator Save / From Live (the arm calibrator is taught on Calibrate → Stage; the
+rack page still reads that robot-keyed row). Titles "Tube Rack" / "Tip Rack", no slot numbers (10/11 are
+the OT-2 deck slots the arm stage protocol loads them in); Stage page tabs drop them too.
+deck-calibration/ untouched. Rack page sizes: 95 uses → 41 'cal-rack' categories appended to
+text-sizes.ts (existing entries unchanged). Solenoid card staleness + Pi GPIO event log handed off to
+another session (not built here).
+npm run check: 13 errors (baseline 15; the two tip-rack/tube-rack PageData errors are gone).
+
+================================================================================
+2026-11-24 — feat/arm-tab-ui — Teach text sizes renamed by what they show (uncommitted)
+================================================================================
+text-sizes.ts 'teach' block rewritten by hand, top to bottom as the page reads (header, verified-run,
+play-status, pose-editor, pose-camera, solenoid, conveyor, teleop-record, poses, move-sets) with names like
+joint-name, readout (angle °, Arm Now, the green ● marker value), nudge-button, value-box, status-chip,
+pose-name, row-detail; each comment lists the words it sizes. Teach page + PoseEditor, PoseCameraCard,
+VerifiedRunPanel, PlayStatus, SolenoidPanel, ConveyorPanel, TeleopRecordPanel re-pointed. The shared input
+styles (teach page, PoseEditor, PoseCameraCard, SolenoidPanel) lost their size: boxes that also carried a
+second size class (Marker dropdown, rename / search / new move set boxes, camera picker) had two competing
+sizes; each box now has one. npm run check: 13 errors (unchanged).
+
+================================================================================
+2026-11-24 — feat/arm-tab-ui — Every text-size comment lists all the text it sizes (uncommitted)
+================================================================================
+The comment beside each size in text-sizes.ts (Status, Teach, Move Set, Sequence, Calibrate,
+Rack), RUN_TEXT in run/+page.svelte and TEXT_SIZES in robot-arm/+layout.svelte now lists every
+piece of text that size controls, pulled from the markup by a scratchpad script plus a few hand
+fixes. Searching the file for a word on the page (Base, Shoulder, Arm Now) finds its size. Values
+the page fills in show as <name>. Only comments changed; every size is the same. arm-text-micro and
+arm-text-title are marked unused. npm run check: 13 errors (unchanged baseline).
+
+================================================================================
+2026-12-04 — feat/arm-tab-ui — Teach pose editor: buttons instead of sliders, joint caps; Pi reads the position sign (Pi live, BIMS uncommitted)
+================================================================================
+Pose editor (src/lib/components/robot-arm/PoseEditor.svelte): the drag slider is gone (it sent big jerky
+moves). Each servo row is now <lower word> -50 -10 -1 [box] +1 +10 +50 <higher word>, with a tiny
+read-only gauge under the buttons (cyan = value, green = Marker value). Caps and words live in
+JOINT_LIMITS / clampToJointLimits in src/lib/robot-arm/animation.ts, measured by hand on the arm:
+Base 800-3250 Left/Right, Shoulder 878 (home calibration) -2750 Down/Up, Elbow 806-3000 In/Out,
+Wrist Flex 876-3154 In/Out, Wrist Roll uncapped Clockwise/Counter-Clockwise, Gripper 2100-2440
+Closed/Open. A value already past a cap (older poses: gripper 2500-2570, elbow up to 3175) stays and may
+only move back. Only the editor obeys the caps; playback is unchanged. The deg C Max chip moved from the
+Teach header to beside Marker; the Torque OFF chip was removed (Status card has torque). text-sizes.ts:
+pose-editor direction + temp-chip added, saved-marker / slider-numbers removed. 3 new unit tests
+(animation.test.ts, 53 pass). npm run check: 13 errors (unchanged baseline).
+
+Servo 5 (wrist roll) "numbers repeat clockwise": ROOT CAUSE on the Pi. src/hardware/_feetech_bus.py masked
+every position read with & 0x0FFF, dropping the STS3215 sign bit (bit 15), so -788 read as 788. Proved by
+sampling GET /servos next to GET /servos/state (which already decodes the sign) while the wrist was turned by
+hand: -1484 read as 1485. Fixed by services/robot-arm/scripts/install_position_sign_fix.py (new, in this
+repo): position reads decode sign-magnitude, negative position goals are encoded the same way. Installed on
+arm-pi 2026-12-04 11:34 (backup _feetech_bus.py.bak-pre-sign), robot-arm restarted with no session active;
+both routes agree on all six servos. Servo 5's own EEPROM angle limits are 126-3966 (sync_zero.json,
+2026-10-15), so with torque on it cannot be driven below 126; "a full rotation per side" needs those
+limits (or multi-turn mode) changed first - not done.
+
+================================================================================
+2026-12-04 — feat/arm-tab-ui (uncommitted) — Teach layout, Pose Editor polish, Arm Status card
+================================================================================
+Follow-ups to the pose editor entry above, all uncommitted in ../Bioscale_V2-wt-arm-ui:
+- Teach: Poses, Move Sets and Sequences sit side by side in one row under a full-width
+  Pose Editor. The Poses ⋯ menu (Rename / Archive) got a solid background
+  (--color-tron-bg-tertiary); it was see-through because --color-tron-surface is not
+  defined in the theme (other cards using it are see-through too, left alone).
+- Pose Editor: title "New Pose" -> "Pose Editor"; °C Max chip removed (temps live on the
+  Status card); servo rows respaced for 16px text with Arm Now / marker value always on
+  a line under the bar; degrees only in the number box hover text. The marker's name
+  (e.g. Home, or the chosen pose) now sits left of its ● value in the same green (grey
+  once the value matches), truncated with … past 18rem, full name on hover.
+- Status rail: the Arm card heading reads ARM STATUS (next to Arm Camera). A missing
+  leader BusLinker no longer counts: the card stays ONLINE/green, no yellow warning, and
+  the Leader port row shows a grey ✗ instead of red. Other failing checks still warn.
+  File: src/lib/components/RobotArmConnectionPanel.svelte; text-sizes.ts comments updated.
+npm run check: 13 errors (baseline).
+- Teach Poses: Archive (⋯ menu) and the Select-mode Delete now take the pose off the list on
+  click; the server's R2 copy-and-verify (~1 s) runs behind it. On failure the pose comes
+  back with the error. (`leaving` SvelteSet + archiveNow in teach/+page.svelte.)
+- Teach: the link mark on a pose / move set now hovers "Used By:" then each move set /
+  sequence name on its own line (sorted), instead of "Used by N move sets". Archive's
+  message is now "Pose Archived." (and "Pose Restored.").
+- Setup & Calibration (Run page): Animations shows no "(Move Set)" or "Same As Withdraw" tag
+  (a sequence still shows "(Sequence)"); Setup's channel boxes are just A / B / C (Row V/W/X
+  removed); the "Barcode Present Only (don't check the cart, record nothing)" box is now
+  "Accept Any Barcode, Record Nothing" (same setting, scanPresenceOnly; hover text kept).
+npm run check: 13 errors (baseline).
+- Teach: Poses, Move Sets and Sequences now stacked full width (side by side cut off long names).
+- Teach library parity: each pose row now has gray Rename, Duplicate and Delete (the ⋯ menu
+  is gone; Delete confirms, then the pose leaves the list at once). Move sets and sequences
+  got a gray Rename that edits the name in place. New server pieces: renameMoveSet /
+  renameSequence (robot-arm-animation.ts, name only, audited) and the duplicatePose,
+  renameMoveSet, renameSequence actions in teach/+page.server.ts. Size key poses.more-menu
+  became poses.row-button.
+npm run check: 13 errors (baseline).
+=======
 2026-11-24 — feat/arm-gpio-events — every arm Pi GPIO pin change in the Movement Log
 ================================================================================
 Why: the Teach page's Trapdoor Solenoids card showed "A · GPIO 17" orange on 2026-11-24

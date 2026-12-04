@@ -653,7 +653,7 @@
 				/>
 			</svg>
 			<span
-				class="truncate text-[length:var(--arm-text-body,0.75rem)] font-bold uppercase tracking-wider"
+				class="truncate text-[length:var(--status-camera-heading,12px)] font-bold uppercase tracking-wider"
 				style="color: var(--color-tron-text-secondary)"
 			>
 				Arm Camera
@@ -677,7 +677,7 @@
 		<button
 			type="button"
 			onclick={() => (collapsed = !collapsed)}
-			class="min-h-[44px] shrink-0 rounded border px-3 text-[length:var(--arm-text-body,0.75rem)]"
+			class="min-h-[44px] shrink-0 rounded border px-3 text-[length:var(--status-camera-button,12px)]"
 			style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
 			aria-expanded={!collapsed}
 		>
@@ -689,21 +689,21 @@
 		<div class="px-3 pb-3">
 			{#if !armReachable}
 				<div
-					class="rounded border border-red-500/40 bg-red-500/10 p-3 text-[length:var(--arm-text-body,0.75rem)]"
+					class="rounded border border-red-500/40 bg-red-500/10 p-3 text-[length:var(--status-camera-text-large,12px)]"
 					style="color: var(--color-tron-text)"
 				>
 					Arm Unreachable
 				</div>
 			{:else if camerasError}
 				<div
-					class="rounded border border-red-500/40 bg-red-500/10 p-3 text-[length:var(--arm-text-body,0.75rem)]"
+					class="rounded border border-red-500/40 bg-red-500/10 p-3 text-[length:var(--status-camera-text-large,12px)]"
 					style="color: var(--color-tron-text)"
 				>
 					Could not list cameras: {camerasError}
 				</div>
 			{:else if cameras.length === 0}
 				<div
-					class="rounded border p-3 text-[length:var(--arm-text-body,0.75rem)]"
+					class="rounded border p-3 text-[length:var(--status-camera-text-large,12px)]"
 					style="border-color: var(--color-tron-border); color: var(--color-tron-text-secondary)"
 				>
 					No Cameras Configured
@@ -725,7 +725,7 @@
 						</RotatedFrame>
 					{:else}
 						<div
-							class="flex aspect-[4/3] w-full flex-col items-center justify-center gap-2 px-3 text-center text-[length:var(--arm-text-body,0.75rem)]"
+							class="flex aspect-[4/3] w-full flex-col items-center justify-center gap-2 px-3 text-center text-[length:var(--status-camera-text-large,12px)]"
 							style="color: var(--color-tron-text-secondary)"
 						>
 							{#if !tabVisible}
@@ -752,7 +752,7 @@
 
 					{#if stale}
 						<div
-							class="absolute inset-x-0 bottom-0 bg-amber-600/80 px-2 py-1 text-center text-[length:var(--arm-text-small,11px)] text-white"
+							class="absolute inset-x-0 bottom-0 bg-amber-600/80 px-2 py-1 text-center text-[length:var(--status-camera-text,11px)] text-white"
 						>
 							No new frame for {Math.round((now - (lastFrameAt ?? now)) / 1000)}s
 						</div>
@@ -760,7 +760,7 @@
 						<!-- A frozen frame with no label is indistinguishable from a
 						     live one. Always say why it stopped. -->
 						<div
-							class="absolute inset-x-0 bottom-0 bg-black/70 px-2 py-1 text-center text-[length:var(--arm-text-small,11px)] text-white"
+							class="absolute inset-x-0 bottom-0 bg-black/70 px-2 py-1 text-center text-[length:var(--status-camera-text,11px)] text-white"
 						>
 							Paused In Background
 						</div>
@@ -769,13 +769,13 @@
 
 				<!-- Pi-reported error, verbatim -->
 				{#if selectedStatus?.error}
-					<div class="mt-2 rounded border border-red-500/40 bg-red-500/10 p-2 text-[length:var(--arm-text-small,11px)] text-red-300">
+					<div class="mt-2 rounded border border-red-500/40 bg-red-500/10 p-2 text-[length:var(--status-camera-message,11px)] text-red-300">
 						{selectedStatus.error}
 					</div>
 				{/if}
 
 				{#if selectedStatus && !selectedStatus.running && frameCount === 0}
-					<p class="mt-2 text-[length:var(--arm-text-small,11px)]" style="color: var(--color-tron-text-secondary)">
+					<p class="mt-2 text-[length:var(--status-camera-text,11px)]" style="color: var(--color-tron-text-secondary)">
 						{#if selectedStatus.state === 'absent'}
 							No Colour Camera Found
 						{:else if selectedStatus.state === 'error' && selectedStatus.error}
@@ -787,7 +787,7 @@
 				{/if}
 
 				<!-- Controls -->
-				<div class="mt-2 flex flex-wrap items-center gap-2 text-[length:var(--arm-text-body,0.75rem)]">
+				<div class="mt-2 flex flex-wrap items-center gap-2 text-[length:var(--status-camera-text-large,12px)]">
 					{#if cameras.length > 1}
 						<select
 							bind:value={selected}
@@ -886,7 +886,7 @@
 				</div>
 
 				<!-- Health strip: real numbers, no reassuring fiction -->
-				<div class="mt-2 text-[length:var(--arm-text-small,11px)]" style="color: var(--color-tron-text-secondary)">
+				<div class="mt-2 text-[length:var(--status-camera-text,11px)]" style="color: var(--color-tron-text-secondary)">
 					{stripText}
 				</div>
 			{/if}
