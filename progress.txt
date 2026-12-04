@@ -28837,3 +28837,33 @@ Checked and left alone, because their A / B are not the solenoids: Run page Setu
 (wax-fill channels), home-calibration.ts "Servo A" / "Servo B" (base and shoulder servos), the animation tests'
 pose names A / B / C, and the dated comment in the Pi's gpio_events.py.
 Tests: src/lib/robot-arm + src/lib/server 1082 pass. npm run check 15 errors (master baseline), none in these files.
+
+================================================================================
+2026-12-04 — feat/arm-video-websocket — arm H.264 over a WebSocket: 30 fps and ~0.1 s delay through the tunnel from the first second
+================================================================================
+Alejandro: the ~2 s delay (FramePacer, PR #142) lasted too long; fix it for viewers who are NOT on
+Tailscale (Tailscale on every computer is not an option; test on the non-Tailscale routes).
+
+Tested first with a throwaway server + second quick tunnel on arm-pi (port 8099, removed after), 0.5 Mbit/s
+each way through Cloudflare: plain HTTP and text/event-stream both arrive in 64 KB lumps with ~2 s gaps
+for the first ~30 s (identical); WebSocket messages arrive 30/s from the first second. So option 2
+(event-stream Content-Type) does nothing and was dropped; option 1 built.
+
+Pi (services/robot-arm/src/server/video.py, installed on arm-pi 2026-12-04 ~15:50 UTC, robot-arm
+restarted with no session/loop running): WS /cameras/{name}/video.ws, same query params and the same
+router guard (require_view_access reads ?token= on a WebSocket too). Checks/registration/start moved into
+_open_stream() shared with video.h264; refusals are one text message {"error","status"} then close 4000+status.
+stream_start/stream_end log rows carry transport http|ws.
+
+BIMS: h264-stream.ts reads chunks from either source (httpChunks / socketChunks); a socket that closes
+before any video throws VideoSocketUnavailable and the panel switches to video.h264 for the rest of the
+visit (older Pi, refused handshake). FramePacer stays (absorbs jitter). Movement Log stream_start line
+shows "WebSocket".
+
+Measured through the production tunnel from the workstation (no Tailscale), live stream through the
+real splitter + pacer, 45 s: WebSocket first frame 0.43 s, 27-30 fps, delay <= 0.13 s throughout; HTTP
+side by side: first frame 2.5 s, delay 2.0-2.4 s for 35 s. WebSocket 720p / 1080p: 30 fps, <= 0.23 s.
+Not yet seen in a real browser on a non-tailnet laptop.
+
+Tests: 20/20 video tests (+socket source refusal/unavailable, +WebSocket line). npm run check: 16 errors,
+all pre-existing files.

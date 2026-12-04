@@ -52,6 +52,8 @@ export interface PiVideoEvent extends PiState {
 	kind: string;
 	boot_id?: string;
 	sid?: string;
+	/** How the bytes travel: "http" (video.h264) or "ws" (video.ws). */
+	transport?: string;
 	view?: string;
 	client?: string;
 	route?: string;
@@ -218,6 +220,7 @@ export function piVideoLine(e: PiVideoEvent): string {
 				settingsText(e),
 				e.out_size ? `${e.out_size[0]}x${e.out_size[1]}` : null,
 				routeTitle(e.route),
+				e.transport === 'ws' ? 'WebSocket' : null,
 				tempText(e.temp_c),
 				exposureText(e.camera_controls)
 			);

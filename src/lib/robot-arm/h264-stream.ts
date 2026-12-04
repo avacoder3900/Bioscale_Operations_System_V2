@@ -232,22 +232,7 @@ export interface VideoStreamOptions {
  * message the panel can show (the URL carries a credential and is never in it).
  */
 export async function playH264Stream(opts: VideoStreamOptions): Promise<void> {
-	const res = await fetch(opts.url, {
-		signal: opts.signal,
-		cache: 'no-store',
-		referrerPolicy: 'no-referrer',
-		credentials: 'omit'
-	});
-	if (!res.ok || !res.body) {
-		let reason = `HTTP ${res.status}`;
-		try {
-			const body = await res.json();
-			if (body?.error) reason = String(body.error);
-		} catch {
-			// not JSON; keep the status
-		}
-		throw new Error(reason);
-	}
+	const chunks = /^wss?:/.test(opts.url) ? socketChunks(opts.url, opts.signal) : await httpChunks(opts.url, opts.signal);
 
 	const splitter = new AnnexBSplitter();
 	const pacer = new FramePacer<AccessUnit>(Math.max(1, opts.fps));
@@ -274,11 +259,8 @@ export async function playH264Stream(opts: VideoStreamOptions): Promise<void> {
 		if (opts.stats) opts.stats.keyframeWaits = pacer.skips;
 	}, 5);
 
-	const reader = res.body.getReader();
 	try {
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) return;
+		for await (const value of chunks) {
 			if (decodeError) throw decodeError;
 			bytes += value.length;
 			if (opts.stats) opts.stats.bytes = bytes;
@@ -316,7 +298,98 @@ export async function playH264Stream(opts: VideoStreamOptions): Promise<void> {
 		}
 	} finally {
 		clearInterval(pump);
-		reader.cancel().catch(() => {});
 		if (decoder && decoder.state !== 'closed') decoder.close();
 	}
+}
+
+/** The WebSocket closed before any video: an older Pi without video.ws, or
+ *  a refused handshake. The caller can try the HTTP route instead. */
+export class VideoSocketUnavailable extends Error {}
+
+async function httpChunks(url: string, signal: AbortSignal): Promise<AsyncGenerator<Uint8Array>> {
+	const res = await fetch(url, { signal, cache: 'no-store', referrerPolicy: 'no-referrer', credentials: 'omit' });
+	if (!res.ok || !res.body) {
+		let reason = `HTTP ${res.status}`;
+		try {
+			const body = await res.json();
+			if (body?.error) reason = String(body.error);
+		} catch {
+			// not JSON; keep the status
+		}
+		throw new Error(reason);
+	}
+	const reader = res.body.getReader();
+	return (async function* () {
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) return;
+				yield value;
+			}
+		} finally {
+			reader.cancel().catch(() => {});
+		}
+	})();
+}
+
+/**
+ * The same bytes over /cameras/{name}/video.ws. The Cloudflare quick tunnel
+ * holds the first ~30 s of an HTTP response back in 64 KB blocks but passes
+ * WebSocket messages on as they are sent (measured 2026-12-04). A refusal
+ * arrives as one text message {"error"} before the close.
+ */
+function socketChunks(url: string, signal: AbortSignal): AsyncGenerator<Uint8Array> {
+	const ws = new WebSocket(url);
+	ws.binaryType = 'arraybuffer';
+	const queue: Uint8Array[] = [];
+	let wake: (() => void) | null = null;
+	let ended = false;
+	let gotVideo = false;
+	let failure: Error | null = null;
+	const poke = () => {
+		const w = wake;
+		wake = null;
+		w?.();
+	};
+	ws.onmessage = (m) => {
+		if (typeof m.data === 'string') {
+			try {
+				const body = JSON.parse(m.data);
+				if (body?.error) failure = new Error(String(body.error));
+			} catch {
+				// not ours; ignore
+			}
+		} else {
+			gotVideo = true;
+			queue.push(new Uint8Array(m.data as ArrayBuffer));
+		}
+		poke();
+	};
+	ws.onclose = (e) => {
+		ended = true;
+		if (!gotVideo && !failure) failure = new VideoSocketUnavailable(`video socket closed (${e.code})`);
+		poke();
+	};
+	const onAbort = () => {
+		ended = true;
+		poke();
+	};
+	signal.addEventListener('abort', onAbort, { once: true });
+	return (async function* () {
+		try {
+			for (;;) {
+				if (signal.aborted) return;
+				if (failure) throw failure;
+				if (queue.length) {
+					yield queue.shift()!;
+					continue;
+				}
+				if (ended) return;
+				await new Promise<void>((r) => (wake = r));
+			}
+		} finally {
+			signal.removeEventListener('abort', onAbort);
+			if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) ws.close();
+		}
+	})();
 }

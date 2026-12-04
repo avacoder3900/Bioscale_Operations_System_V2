@@ -107,3 +107,11 @@ describe('Movement Log wiring', () => {
 		}
 	});
 });
+
+describe('transport', () => {
+	it('stream_start names the WebSocket route', () => {
+		expect(piVideoLine({ id: 'b1-20', at, kind: 'stream_start', res: '480p', fps_cap: 30, kbps_setting: 500, route: 'tunnel', transport: 'ws' })).toBe(
+			'480p 30 fps 0.5 Mbit/s  Cloudflare Tunnel  WebSocket'
+		);
+	});
+});
