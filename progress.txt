@@ -28927,3 +28927,8 @@ The button reads "Hold To / Restart" (then "Restarting"); long-press context men
 suppressed. Both squares now sit together in the middle of the band with the station names on the outside.
 A release before 3 s also shakes the button (400 ms) so a tap shows it wants a hold.
 post-mortem-inspect/+page.svelte: comment only. npm run check: 16 errors (baseline), none in these files.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/7y4wsKT2Vbk5af3Me96mFxRLyBXJ
+Source: branch master @ commit 884c63cc
+Retrieve this exact code: git checkout feat/cv-restart-hold at commit 884c63cc
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Post Mortem fullscreen hold-to-restart (fill + shake), Restart squares centred
