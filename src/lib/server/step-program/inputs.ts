@@ -37,7 +37,19 @@ const refuse = (msg: string): never => {
 
 const numOr = (v: unknown, fallback: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
 
-async function resolveAnimation(ref: AnimationRef | null, what: string): Promise<ArmAnimationInput & { rateHz: number }> {
+/**
+ * The frame rate an animation plays at in Protocol mode (STEP-PROGRAM-1 §14.13):
+ * a move set at its own rateHz (playMoveSet), a sequence at the default
+ * (playSequence renders every sequence at DEFAULT_RATE_HZ).
+ */
+export function animationRateHz(kind: AnimationRef['kind'], summary: unknown): number {
+	if (kind !== 'move_set') return DEFAULT_RATE_HZ;
+	const r = numOr((summary as { rateHz?: unknown } | null)?.rateHz, DEFAULT_RATE_HZ);
+	return r > 0 ? r : DEFAULT_RATE_HZ;
+}
+
+/** One animation of ArmWaxFillSettings, resolved, with its own rateHz filled. */
+export async function resolveAnimation(ref: AnimationRef | null, what: string): Promise<ArmAnimationInput & { rateHz: number }> {
 	if (!ref) return refuse(`${what} Animation Not Chosen`);
 	let r;
 	try {
@@ -47,8 +59,7 @@ async function resolveAnimation(ref: AnimationRef | null, what: string): Promise
 	}
 	if (r.summary.archived) refuse(`${what} Animation Archived`);
 	if (!r.keyframes.some((k) => !k.fire)) refuse(`${what} Animation Has No Poses`);
-	const rateHz = ref.kind === 'move_set' ? numOr((r.summary as { rateHz?: number }).rateHz, DEFAULT_RATE_HZ) : DEFAULT_RATE_HZ;
-	return { kind: ref.kind, id: ref.id, name: r.summary.name, keyframes: r.keyframes, rateHz };
+	return { kind: ref.kind, id: ref.id, name: r.summary.name, keyframes: r.keyframes, rateHz: animationRateHz(ref.kind, r.summary) };
 }
 
 /**
@@ -120,8 +131,7 @@ export async function resolveCompileInputs(robot: { _id: string; name?: string; 
 
 	const [grab, withdraw] = [await resolveAnimation(settings.grabAnimation, 'Grab'), await resolveAnimation(settings.withdrawAnimation, 'Withdraw')];
 	const fail = settings.failAnimation ? await resolveAnimation(settings.failAnimation, 'Fail') : null;
-	const rates = new Set([grab.rateHz, withdraw.rateHz, ...(fail ? [fail.rateHz] : [])]);
-	const strip = ({ rateHz: _r, ...a }: ArmAnimationInput & { rateHz: number }): ArmAnimationInput => a;
+	const rateOf = (a: ArmAnimationInput & { rateHz: number }) => `${a.name} ${a.rateHz} Hz (${a.kind === 'move_set' ? 'move set rateHz' : 'sequence, default rate'})`;
 
 	const holes = [...calibration.holes].sort((a, b) => a.index - b.index);
 	const sources: Record<string, string> = {
@@ -139,7 +149,7 @@ export async function resolveCompileInputs(robot: { _id: string; name?: string; 
 		tuberack: `labware_definitions ${tubeName} + arm_line_labware_offsets slot 10`,
 		tip: 'bimsNextTipIndex (BIMS tip cursor)',
 		arm: 'arm_wax_fill_settings grab / withdraw / fail animations',
-		rateHz: rates.size === 1 ? 'animation rate' : `animations differ in rate (${[...rates].join(', ')} Hz); the grab's is used`
+		rateHz: `per animation: grab ${rateOf(grab)}; withdraw ${rateOf(withdraw)}${fail ? `; fail ${rateOf(fail)}` : ''}; arm.rateHz = the grab's`
 	};
 
 	return {
@@ -161,7 +171,7 @@ export async function resolveCompileInputs(robot: { _id: string; name?: string; 
 		tiprack: { loadName: tipName, definition: tipDef, offset: offsetOf('11') },
 		tuberack: { loadName: tubeName, definition: tubeDef, offset: offsetOf('10') },
 		tip: { firstTipIndex: tip.index >= 0 ? tip.index : 0, exact: tip.exact, refilled: false },
-		arm: { grab: strip(grab), withdraw: strip(withdraw), fail: fail ? strip(fail) : null, rateHz: grab.rateHz },
+		arm: { grab, withdraw, fail, rateHz: grab.rateHz },
 		sources
 	};
 }
