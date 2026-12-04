@@ -49,6 +49,7 @@ import inspect
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import threading
@@ -182,7 +183,9 @@ END_TITLES = {
 
 # Heat-test hold (2026-12-04): POST /cameras/video/hold ends every open stream and
 # refuses new ones with its message until DELETE /cameras/video/hold or it expires,
-# so a crashed test never leaves video off for good.
+# so a crashed test never leaves video off for good. POST returns a one-time pass;
+# a stream opened with ?hold_pass=<pass> is let through (the heat test's own).
+# POST while held extends it and keeps the pass.
 HOLD_MESSAGE = "Paused For A Heat Test"
 HOLD_MAX_MIN = 240.0
 _hold: Optional[dict[str, Any]] = None
@@ -590,12 +593,22 @@ def video_hold(
     global _hold
     text = (message or "").strip() or HOLD_MESSAGE
     with _streams_lock:
-        _hold = {"message": text, "since": _vlog._iso(), "until_mono": time.monotonic() + minutes * 60}
+        held = _active_hold()
+        if held is not None:
+            held["until_mono"] = time.monotonic() + minutes * 60
+            held["message"] = text
+            return JSONResponse({"hold": _hold_public(), "closed": 0, "pass": held["pass"]}, headers=_CORS)
+        _hold = {
+            "message": text,
+            "since": _vlog._iso(),
+            "until_mono": time.monotonic() + minutes * 60,
+            "pass": secrets.token_urlsafe(16),
+        }
         victims = list(_streams.values())
     for stream in victims:
         stream._end("held", text)
         stream.close()  # the route's loop sees EOF, forgets it and logs the end as "held"
-    return JSONResponse({"hold": _hold_public(), "closed": len(victims)}, headers=_CORS)
+    return JSONResponse({"hold": _hold_public(), "closed": len(victims), "pass": _hold["pass"]}, headers=_CORS)
 
 
 @router.delete("/cameras/video/hold")
@@ -623,7 +636,7 @@ class _Refused(Exception):
 
 async def _open_stream(
     name: str, res: str, fps: int, kbps: Optional[int], view: Optional[str], client: Optional[str],
-    route: Optional[str], transport: str,
+    route: Optional[str], transport: str, hold_pass: Optional[str] = None,
 ) -> tuple[_Stream, Callable[[], None]]:
     """Checks, registers and starts one stream; raises _Refused. Shared by the
     HTTP and WebSocket routes, so both refuse and log the same way."""
@@ -631,7 +644,7 @@ async def _open_stream(
     if res not in RESOLUTIONS:
         raise _Refused(400, f"res must be one of {', '.join(RESOLUTIONS)}", "bad_resolution")
     hold = _active_hold()
-    if hold is not None:
+    if hold is not None and not (hold_pass and secrets.compare_digest(hold_pass, hold["pass"])):
         raise _Refused(423, hold["message"], "held")
     info = _ffmpeg()
     # Messages are shown to the operator as "No Video: <message>" (2026-12-04).
@@ -685,12 +698,13 @@ async def video_stream(
     view: Optional[str] = Query(None, max_length=40),
     client: Optional[str] = Query(None, max_length=40),
     route: Optional[str] = Query(None, max_length=40),
+    hold_pass: Optional[str] = Query(None, max_length=64),
 ):
     view, client, route = _clean_id(view), _clean_id(client), _clean_id(route)
     settings = {"camera": name, "res": res, "fps_cap": fps, "kbps_setting": kbps, "view": view, "client": client,
                 "route": route, "transport": "http"}
     try:
-        stream, forget = await _open_stream(name, res, fps, kbps, view, client, route, "http")
+        stream, forget = await _open_stream(name, res, fps, kbps, view, client, route, "http", hold_pass)
     except _Refused as r:
         return _refuse(r.status, r.message, r.reason, **settings)
 
@@ -720,6 +734,7 @@ async def video_ws(
     view: Optional[str] = Query(None, max_length=40),
     client: Optional[str] = Query(None, max_length=40),
     route: Optional[str] = Query(None, max_length=40),
+    hold_pass: Optional[str] = Query(None, max_length=64),
 ):
     """The same H.264 bytes as video.h264, as binary WebSocket messages.
 
@@ -733,7 +748,7 @@ async def video_ws(
                 "route": route, "transport": "ws"}
     await sock.accept()
     try:
-        stream, forget = await _open_stream(name, res, fps, kbps, view, client, route, "ws")
+        stream, forget = await _open_stream(name, res, fps, kbps, view, client, route, "ws", hold_pass)
     except _Refused as r:
         _vlog.refused("stream_refused", r.reason, detail=r.message, status=r.status, **settings)
         try:
