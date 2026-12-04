@@ -122,3 +122,40 @@ Rerun `install.sh` only when the unit file changed.
 - Arm Pi: `ssh -i ~/.ssh/id_ed25519_armpi brevitest3@100.103.204.105`.
 - B07 from the arm Pi: `ssh -i ~/.ssh/id_rsa_ot2 root@169.254.199.218`.
 - Logs: `journalctl -u ot2-step-runner -f`.
+
+## Update To 0.2.0 (2026-12-04)
+
+Updated at 23:37 UTC on 2026-12-04, on B07 only.
+File swap and service restart only.
+No run was started. Nothing moved.
+
+| Item | Value |
+|---|---|
+| Source | `services/ot2-step-runner` on `origin/master` @ `2d6e61a7` (contains `e3ea3385`) |
+| Copied | 18 files: all `*.py`, `install.sh`, `reinstall-after-update.sh`, `ot2-step-runner.service` (no tests, no `__pycache__`) |
+| Changed Files | `bims.py`, `executor.py`; the other 16 were already identical |
+| Backups | `bims.py.bak-0.1.0`, `executor.py.bak-0.1.0` in `/data/ot2-step-runner/` |
+| `.env` | not touched; md5 checked before and after the copy |
+| Unit File | unchanged (md5 `eb036aa4…` in `/data` and `/etc`), so no remount and no `install.sh` |
+| Method | tar piped through the arm Pi into a staging folder, md5 checked, then copied over; staging folder removed |
+| Restart | `systemctl restart ot2-step-runner` at 23:37:07; new process started 23:37:24 |
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Before Restart: `GET /maintenance_runs/current_run` | `NoCurrentRunFound` |
+| Before Restart: `GET /runs` | no current run (5 runs, all `current: false`) |
+| md5 Of Every Copied File | matches `origin/master` (18 of 18) |
+| `ot2-step-runner` | active, running, 0 restarts |
+| Journal | `23:37:26 INFO ot2-step-runner/0.2.0 starting (device ot2-b07-steprunner, …)`; no 404 poll warnings after the start |
+| After: `GET /maintenance_runs/current_run` | `NoCurrentRunFound` |
+| After: `GET /runs` | no current run (5 runs, all `current: false`) |
+| `ot2-bridge` | active, 0 restarts, still running since 2026-11-22 08:35:59 UTC |
+| Arm Pi `GET /sessions/active` | `{"active":null}` |
+| BIMS `step_program_runners` / `ot2-b07-steprunner` | `version: ot2-step-runner/0.2.0`, `state: idle`, `lastSeenAt` 23:38:08 UTC |
+
+The old 0.1.0 process took 17 s to stop after SIGTERM.
+It had no program, so this was not a Safe Stop.
+
+Roll back by copying the two `.bak-0.1.0` files over `bims.py` and `executor.py`, then `systemctl restart ot2-step-runner`.
