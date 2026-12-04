@@ -47,6 +47,7 @@ import {
 	MIN_TAUGHT_MM,
 	PIPETTE,
 	PREJUMP_MM,
+	RTP_RANGES,
 	SCAN_TIMEOUT_MS,
 	SETTLE_BELOW_TOP_MM,
 	SLOT_SIZE,
@@ -72,6 +73,10 @@ function finite(n: unknown, what: string): number {
 	const v = Number(n);
 	if (!Number.isFinite(v)) throw new Error(`${what} Is Not A Number`);
 	return v;
+}
+
+function inRange(v: number, [min, max]: readonly [number, number], what: string): void {
+	if (!(v >= min - 1e-9 && v <= max + 1e-9)) throw new Error(`${what} Must Be ${min} To ${max}`);
 }
 
 /** options.delays over the defaults; an unknown key or a negative value is refused. */
@@ -120,6 +125,32 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	const tipOffset = pt(inputs.tiprack.offset);
 	const tubeOffset = pt(inputs.tuberack.offset);
 
+	// The ranges the robot enforces on the .py's run-time parameters (it refuses
+	// the run otherwise). A Step Program sends raw coordinates, so refuse here.
+	const R = RTP_RANGES;
+	inRange(cart.x, R.cartXY, 'Cart X');
+	inRange(cart.y, R.cartXY, 'Cart Y');
+	inRange(cart.z, R.cartZ, 'Cart Z');
+	inRange(cart.rotationDeg, R.rotationDeg, 'Cart Rotation');
+	inRange(scan.x, R.scanXY, 'Scan X');
+	inRange(scan.y, R.scanXY, 'Scan Y');
+	inRange(scan.z, R.scanZ, 'Scan Z');
+	cart.holeOffsets.forEach((o, i) => {
+		if (!o) return;
+		for (const axis of ['dx', 'dy', 'dz'] as const) inRange(finite(o[axis] ?? 0, `Hole ${i + 1} ${axis}`), R.holeOffset, `Hole ${i + 1} ${axis}`);
+	});
+	inRange(dispenseDepth, R.dispenseDepth, 'Dispense Depth');
+	inRange(remainder, R.aspirateRemainder, 'Aspirate Remainder');
+	inRange(cal.x, R.calXY, 'Calibrator X');
+	inRange(cal.y, R.calXY, 'Calibrator Y');
+	inRange(cal.z, R.calZ, 'Calibrator Z');
+	inRange(cal.maxAdjust, R.maxTipAdjust, 'Max Tip Adjust');
+	inRange(cal.minTipClearance, R.minTipClearance, 'Min Tip Clearance');
+	for (const g of ['g1', 'g2', 'g3', 'g4'] as const) inRange(finite(inputs.gateVolumes?.[g], `Gate ${g.slice(1)} Volume`), R.gateVolume, `Gate ${g.slice(1)} Volume`);
+	for (const [what, o] of [['Tip Rack Offset', tipOffset], ['Tube Rack Offset', tubeOffset]] as const) {
+		for (const axis of ['x', 'y', 'z'] as const) inRange(o[axis], R.rackOffset, `${what} ${axis.toUpperCase()}`);
+	}
+
 	// targets / fill_rows / plan_batches / source_volume
 	const holes = fillHoles(cart, inputs.channels, inputs.gateVolumes);
 	const batches = planBatches(holes, remainder);
@@ -130,6 +161,9 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	const tube = wellDeckPoints(inputs.tuberack.definition, TUBERACK_SLOT, tubeOffset, WAX_WELL);
 	const tipLen = tipLength(inputs.tiprack.definition);
 	const wells = tipWells(inputs.tiprack.definition);
+	// bims_next_tip_index is 0…95 on the .py (-1 = none); a refilled rack starts from A1 whatever it says.
+	const firstTip = Math.max(0, Math.trunc(Number(inputs.tip.firstTipIndex) || 0));
+	if (!inputs.tip.refilled && firstTip >= wells.length) throw new Error('Tip Rack Empty: Refill It');
 	// go_to_scan_position: the scan was taught with NO tip (nozzle height); move_to places the tip end.
 	const scanTarget: Point3 = { x: scan.x, y: scan.y, z: Math.max(MIN_TAUGHT_MM, scan.z - tipLen) };
 
@@ -516,7 +550,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 			],
 			maxPerAspiration: MAX_PER_ASPIRATION_UL,
 			tipCapacity: TIP_CAPACITY_UL,
-			firstTipIndex: Math.max(0, Math.trunc(Number(inputs.tip.firstTipIndex) || 0)),
+			firstTipIndex: firstTip,
 			tipIndexExact: !!inputs.tip.exact,
 			tiprackRefilled: !!inputs.tip.refilled,
 			tipsInRack: wells.length,

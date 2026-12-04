@@ -396,6 +396,19 @@ describe('compileArmWaxLine', () => {
 		expect(() => compile({}, { carts: 25 })).toThrow(/Carts Must Be 1 To 24/);
 	});
 
+	it("refuses values outside the .py's run-time parameter ranges (the robot would refuse the run)", () => {
+		expect(() => compile({ dispenseDepth: 3 })).toThrow(/Dispense Depth Must Be -2 To 2.5/);
+		expect(() => compile({ dispenseDepth: -2.5 })).toThrow(/Dispense Depth/);
+		expect(() => compile({ gateVolumes: { g1: 1.6, g2: NaN, g3: 1.6, g4: 1.6 } })).toThrow(/Gate 2 Volume/);
+		expect(() => compile({ gateVolumes: { g1: 0, g2: 1.6, g3: 1.6, g4: 1.6 } })).toThrow(/Gate 1 Volume Must Be 0.1 To 20/);
+		expect(() => compile({ aspirateRemainder: -1 })).toThrow(/Aspirate Remainder/);
+		expect(() => compile({ cart: { ...inputs().cart, holeOffsets: [{ dx: 0, dy: 6, dz: 0 }] } })).toThrow(/Hole 1 dy/);
+		expect(() => compile({ tuberack: { ...inputs().tuberack, offset: { x: 0, y: 0, z: 12 } } })).toThrow(/Tube Rack Offset Z/);
+		expect(() => compile({ calibrator: { ...inputs().calibrator, maxTipAdjust: 20 } })).toThrow(/Max Tip Adjust/);
+		expect(() => compile({ tip: { firstTipIndex: 96, exact: true, refilled: false } })).toThrow(/Tip Rack Empty/);
+		expect(compile({ tip: { firstTipIndex: 96, exact: false, refilled: true } }).setup.tiprackRefilled).toBe(true);
+	});
+
 	it('tip calibration off: the probe step stays, disabled (adjust 0, 0 at run time)', () => {
 		expect(compile({ useTipCalibration: false }).tracks.ot2.find((s) => s.type === 'probeTip')).toMatchObject({ enabled: false });
 	});

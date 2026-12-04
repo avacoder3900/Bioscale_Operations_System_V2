@@ -74,6 +74,28 @@ export const TRASH_SLOT = '12';
 /** load_instrument('p20_single_gen2', mount='right'). */
 export const PIPETTE = { name: 'p20_single_gen2', mount: 'right' } as const;
 
+/**
+ * The run-time parameter ranges the .py declares (add_parameters). The robot
+ * refuses a protocol run whose values fall outside them; a Step Program sends
+ * raw coordinates instead, so the compiler refuses the same values itself.
+ */
+export const RTP_RANGES = {
+	cartXY: [0, 400],
+	cartZ: [0, 250],
+	rotationDeg: [-360, 360],
+	scanXY: [0, 400],
+	scanZ: [0, 250],
+	holeOffset: [-5, 5],
+	maxTipAdjust: [0.3, 12],
+	minTipClearance: [0.3, 5],
+	gateVolume: [0.1, 20],
+	aspirateRemainder: [0, 18],
+	dispenseDepth: [-2, 2.5],
+	calXY: [0, 400],
+	calZ: [0, 200],
+	rackOffset: [-10, 10]
+} as const satisfies Record<string, readonly [number, number]>;
+
 // ── Defaults the protocol mode uses today ────────────────────────────────────
 
 /** Delay keys (spec §6.5) and their defaults, seconds: protocol.delay(…) in arrive / aspirate_batch / settle_after_aspirate. */
