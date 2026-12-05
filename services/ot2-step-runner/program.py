@@ -162,6 +162,11 @@ def _check_step(step, track, where, ids):
         _need(step, 'timeoutMs', 'num', where)
         if _need(step, 'offline', 'str', where) not in ('pause', 'skip'):
             raise ProgramError('%s: offline must be pause or skip' % where)
+        if 'prefetch' in step:
+            pf = _need(step, 'prefetch', 'dict', where)
+            age = pf.get('maxAgeS')
+            if not _num(age) or age <= 0:
+                raise ProgramError('%s: prefetch.maxAgeS must be a positive number' % where)
     elif t == 'playArm':
         _need(step, 'recording', 'str', where)
         _need(step, 'jsonl', 'str', where)

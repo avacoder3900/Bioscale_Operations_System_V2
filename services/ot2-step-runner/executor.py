@@ -14,6 +14,7 @@ the same sequence) is written out step by step in Executor._ot2_step.
 import threading
 import time
 
+import cart_check
 import deck
 import program as prog
 import tube_model
@@ -23,7 +24,7 @@ from http_util import LinkError
 from probe import ProbeRejected, calibrate_tip
 from robot import CommandFailed, RobotError, duration_ms
 
-RUNNER_VERSION = 'ot2-step-runner/0.2.0'
+RUNNER_VERSION = 'ot2-step-runner/0.3.0'
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's
@@ -207,6 +208,13 @@ class Executor(object):
         self._sync_only = False
         self.tracker = None
         self.robot_run_id = None
+        # Cart Check Pre-fetched (spec §14.22): the snapshot came with the assignment;
+        # it is aged by this clock from receipt, never by comparing wall clocks.
+        snap = assignment.get('cartSnapshot')
+        self.cart_snapshot = snap if cart_check.is_snapshot(snap) else None
+        self._snapshot_eligible = set(self.cart_snapshot['eligible']) if self.cart_snapshot else None
+        self._snapshot_t0 = time.monotonic()
+        self._filled_barcodes = set()
 
     # ── events ───────────────────────────────────────────────────────────
     def emit(self, track, step_id, kind, ok=True, detail=None, error=None, duration_ms=None):
@@ -960,6 +968,36 @@ class Executor(object):
         sid = step['id']
         cart = int(step['cart'])
         barcode = self.vars.get('cart.%d.barcode' % cart, '')
+        prefetch = step.get('prefetch')
+        if not isinstance(prefetch, dict):
+            # Live (the default): exactly the call and the event of before.
+            decision, reason = self._ask_bims_for_cart(step, sid, cart, barcode)
+            self.set_var('ot2', sid, 'cart.%d.decision' % cart, decision)
+            self.emit('ot2', sid, 'cart', True, {'cart': cart, 'barcode': barcode, 'decision': decision, 'reason': reason})
+            return
+        snap = self.cart_snapshot
+        age_s = round(time.monotonic() - self._snapshot_t0, 1)
+        out = cart_check.decide(snap, barcode, age_s, prefetch.get('maxAgeS'), self._filled_barcodes,
+                                self._snapshot_eligible)
+        taken_at = snap.get('takenAt') if snap else None
+        if 'fallback' in out:
+            self.note('ot2', sid, 'Cart Check Live: %s' % {'no-snapshot': 'No Snapshot', 'stale': 'Snapshot Too Old',
+                                                           'unknown-barcode': 'Barcode Not In Snapshot'}[out['fallback']])
+            decision, reason = self._ask_bims_for_cart(step, sid, cart, barcode)
+            basis = {'mode': 'live', 'why': out['fallback'], 'snapshotTakenAt': taken_at,
+                     'snapshotAgeS': age_s if snap else None}
+        else:
+            decision, reason = out['decision'], out['reason']
+            basis = {'mode': 'prefetched', 'rule': out['rule'], 'snapshotTakenAt': taken_at,
+                     'snapshotAgeS': age_s if snap else None}
+        if decision == 'fill' and barcode:
+            self._filled_barcodes.add(barcode.strip())
+        self.set_var('ot2', sid, 'cart.%d.decision' % cart, decision)
+        self.emit('ot2', sid, 'cart', True, {'cart': cart, 'barcode': barcode, 'decision': decision, 'reason': reason,
+                                             'basis': basis})
+
+    def _ask_bims_for_cart(self, step, sid, cart, barcode):
+        """The live check-cart call with the step's offline rule. Returns (decision, reason)."""
         while True:
             try:
                 if self.bims is None:
@@ -979,8 +1017,7 @@ class Executor(object):
                     decision, reason = 'skip', 'BIMS Offline'
                     break
                 self.control.hold('BIMS Offline')
-        self.set_var('ot2', sid, 'cart.%d.decision' % cart, decision)
-        self.emit('ot2', sid, 'cart', True, {'cart': cart, 'barcode': barcode, 'decision': decision, 'reason': reason})
+        return decision, reason
 
     # ── arm steps ────────────────────────────────────────────────────────
     def _arm_step(self, step):

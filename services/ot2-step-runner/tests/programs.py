@@ -54,8 +54,9 @@ CAL = {'x': 125.181, 'y': 173.247, 'z': 34.491}
 class Builder(object):
     def __init__(self, carts=1, fluid='wax', chain=False, lift_mode='home', scan_source='ot2-scanner', extras=False,
                  lookahead=1, offline='pause', probe=True, retry=True, gate=1.6, remainder=11.5, safe_z=125.0,
-                 delays=None):
+                 delays=None, prefetch=None):
         self.n = carts
+        self.prefetch = prefetch
         self.wax = fluid == 'wax'
         self.fluid = fluid
         self.chain = chain
@@ -172,7 +173,8 @@ class Builder(object):
                       {'id': self.sid(c + '.scan'), 'type': 'scanBarcode', 'label': 'Scan', 'cart': i,
                        'source': self.scan_source, 'timeoutMs': 3000},
                       {'id': self.sid(c + '.check'), 'type': 'checkCart', 'label': 'Check Cart', 'cart': i,
-                       'timeoutMs': 300, 'offline': self.offline},
+                       'timeoutMs': 300, 'offline': self.offline,
+                       **({'prefetch': {'maxAgeS': self.prefetch}} if self.prefetch is not None else {})},
                       {'id': self.sid(c + '.decided'), 'type': 'signal', 'label': 'Decided', 'name': 'decided:%d' % i},
                       {'id': self.sid(c + '.if'), 'type': 'ifDecision', 'label': 'Fill Or Skip', 'cart': i,
                        'fill': self.fill(i), 'skip': self.skip(i)}]
@@ -272,10 +274,19 @@ def build(**kw):
     return Builder(**kw).build()
 
 
-def assignment_for(program, run_id='run-1', refilled=False, control_seq=0):
+def assignment_for(program, run_id='run-1', refilled=False, control_seq=0, snapshot=None):
     text = json.dumps(program)
-    return {'runId': run_id, 'programJson': text, 'stamp': hashlib.sha256(text.encode('utf-8')).hexdigest(),
-            'tiprackRefilled': refilled, 'controlSeq': control_seq}
+    out = {'runId': run_id, 'programJson': text, 'stamp': hashlib.sha256(text.encode('utf-8')).hexdigest(),
+           'tiprackRefilled': refilled, 'controlSeq': control_seq}
+    if snapshot is not None:
+        out['cartSnapshot'] = snapshot
+    return out
+
+
+def snapshot(eligible=(), records_carts=True, test_mode=False):
+    """A Cart Check Pre-fetched snapshot as BIMS hands it out (spec §14.22)."""
+    return {'schema': 'bims.cart-snapshot/1', 'takenAt': '2026-12-04T12:00:00.000Z', 'recordsCarts': records_carts,
+            'testMode': test_mode, 'eligible': sorted(eligible), 'complete': True}
 
 
 def end_poses(program):
