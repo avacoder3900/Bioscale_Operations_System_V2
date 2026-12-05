@@ -24,6 +24,16 @@ const controlSchema = new Schema(
 	{ _id: false }
 );
 
+const cartRecheckSchema = new Schema(
+	{
+		decision: { type: String, enum: ['fill', 'skip'], required: true },
+		reason: { type: String, default: null },
+		agrees: { type: Boolean, required: true },
+		at: { type: Date, required: true }
+	},
+	{ _id: false }
+);
+
 const cartOutcomeSchema = new Schema(
 	{
 		cart: { type: Number, required: true },
@@ -36,7 +46,11 @@ const cartOutcomeSchema = new Schema(
 		/** The cart was put on the wax run (attachCart's record changes). */
 		attached: { type: Boolean, default: false },
 		outcome: { type: String, enum: ['filled', 'skipped', null], default: null },
-		outcomeAt: { type: Date, default: null }
+		outcomeAt: { type: Date, default: null },
+		/** Cart Check Pre-fetched (§14.22): how the runner decided — {mode:'prefetched', rule} or {mode:'live', why}, + snapshot time/age. */
+		basis: { type: Schema.Types.Mixed, default: undefined },
+		/** Cart Check Pre-fetched: BIMS's live re-check of a decision made on the Pi. agrees false = flagged. */
+		recheck: { type: cartRecheckSchema, default: undefined }
 	},
 	{ _id: false }
 );
@@ -72,6 +86,17 @@ const stepProgramRunSchema = new Schema(
 		/** The newest control's seq (0 = none); the atomic guard for the next one. */
 		controlSeq: { type: Number, default: 0 },
 		cartOutcomes: { type: [cartOutcomeSchema], default: [] },
+		/**
+		 * Cart Check Pre-fetched (§14.22): the first snapshot handed out with the assignment (summary; the
+		 * barcodes are not kept). A queued run handed out again gets a fresh one: handouts counts them and
+		 * lastTakenAt is the newest. Each cart row's basis.snapshotTakenAt says which one the Pi used.
+		 */
+		cartSnapshot: {
+			type: new Schema({ takenAt: Date, lastTakenAt: Date, handouts: Number, eligible: Number, complete: Boolean, maxAgeS: Number }, { _id: false }),
+			default: undefined
+		},
+		/** Cart Check Pre-fetched: Pi decisions BIMS's live re-check disagreed with. */
+		checkDisagreements: { type: Number, default: undefined },
 		current: {
 			ot2: { type: currentStepSchema, default: null },
 			arm: { type: currentStepSchema, default: null }

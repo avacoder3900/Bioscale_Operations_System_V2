@@ -23,6 +23,10 @@ const h = vi.hoisted(() => ({
 	attach: [] as { barcode: string; waxRunId: string }[],
 	attachFail: null as null | string,
 	problem: null as null | string,
+	/** attachCart's bucket refusal by barcode (an open pass that lists the cart is past backing). */
+	bucketRefusals: new Map<string, string>(),
+	/** The mocked attachCart moves an existing CartridgeRecord to wax_filling, as the real one does. */
+	attachMovesCart: false,
 	finalize: [] as any[]
 }));
 
@@ -34,7 +38,7 @@ vi.mock('$lib/server/db', async () => {
 			let n = 0;
 			return (size?: number) => `id${++n}`.slice(0, size ?? 99);
 		})(),
-		...fakeModels(['StepProgram', 'StepProgramRun', 'StepProgramRunner', 'RobotSoftwareVersion', 'ArmWaxFillRun', 'ArmWaxFillSettings', 'WaxFillingRun', 'RobotArmMove', 'AuditLog', 'OpentronsRobot'])
+		...fakeModels(['StepProgram', 'StepProgramRun', 'StepProgramRunner', 'RobotSoftwareVersion', 'ArmWaxFillRun', 'ArmWaxFillSettings', 'WaxFillingRun', 'RobotArmMove', 'AuditLog', 'OpentronsRobot', 'CartridgeRecord', 'BimsAnomaly'])
 	};
 });
 vi.mock('$lib/server/arm-wax-fill', () => ({ getSettings: async () => ({ ...h.settings }) }));
@@ -80,9 +84,17 @@ vi.mock('./cart-effects', () => {
 	return {
 		AttachError,
 		cartScanProblem: vi.fn(async () => h.problem),
+		bucketRefusal: vi.fn(async (barcode: string) => h.bucketRefusals.get(barcode) ?? null),
+		bucketRefusedBarcodes: vi.fn(async (codes: string[]) => new Set(codes.filter((c) => h.bucketRefusals.has(c)))),
 		attachCart: vi.fn(async (_u: unknown, _run: unknown, waxRunId: string, barcode: string) => {
 			if (h.attachFail) throw new AttachError(h.attachFail);
+			const refusal = h.bucketRefusals.get(barcode);
+			if (refusal) throw new AttachError(refusal);
 			h.attach.push({ barcode, waxRunId });
+			if (h.attachMovesCart) {
+				const { CartridgeRecord } = (await import('$lib/server/db')) as any;
+				await CartridgeRecord.updateOne({ _id: barcode }, { $set: { status: 'wax_filling', 'waxFilling.runId': waxRunId } });
+			}
 		}),
 		finalizeWaxRun: vi.fn(async (_u: unknown, f: unknown) => {
 			h.finalize.push(f);
@@ -113,7 +125,8 @@ import {
 	runnerHeartbeat,
 	saveRunMode,
 	startStepRun,
-	stepRunGuard
+	stepRunGuard,
+	cleanCompileOptions
 } from './service';
 import { stampOf } from './common';
 
@@ -168,6 +181,8 @@ beforeEach(() => {
 	h.attach = [];
 	h.attachFail = null;
 	h.problem = null;
+	h.bucketRefusals = new Map();
+	h.attachMovesCart = false;
 	h.finalize = [];
 	vi.mocked(compileArmWaxLine).mockReset();
 	vi.mocked(checkProgram).mockReset();
@@ -730,5 +745,247 @@ describe('cancelStepRun', () => {
 		seedRun({ status: 'running' });
 		expect(await refusal(cancelStepRun(USER, { robotId: 'robot-b14', waxRunId: 'w-other' }))).toBe('409 Step Program Run Active');
 		expect(M.StepProgramRun.get('r1')!.control).toEqual([]);
+	});
+});
+
+// ── Cart Check Pre-fetched (§14.22) ────────────────────────────────────────
+
+function prefetchedProgramJson(maxAgeS = 900): string {
+	const p = tinyProgram() as any;
+	const walk = (steps: any[]) => {
+		for (const st of steps) {
+			if (st.type === 'checkCart') st.prefetch = { maxAgeS };
+			if (st.type === 'ifDecision') {
+				walk(st.fill);
+				walk(st.skip);
+			}
+		}
+	};
+	walk(p.tracks.ot2);
+	return JSON.stringify(p);
+}
+
+const piBasis = (rule = 'eligible') => ({ mode: 'prefetched', rule, snapshotTakenAt: '2026-12-04T12:00:00.000Z', snapshotAgeS: 12.3 });
+
+describe('Cart Check option', () => {
+	const base = { carts: 2, fluid: 'wax' };
+	it('Live (absent, empty or explicit) adds nothing to the options; Pre-fetched adds the option and its max age', () => {
+		const live = cleanCompileOptions(base);
+		expect(Object.keys(live)).not.toContain('cartCheck');
+		expect(cleanCompileOptions({ ...base, cartCheck: 'live', cartCheckMaxAgeS: 900 })).toEqual(live);
+		expect(cleanCompileOptions({ ...base, cartCheck: '' })).toEqual(live);
+		expect(cleanCompileOptions({ ...base, cartCheck: 'prefetched' })).toEqual({ ...live, cartCheck: 'prefetched', cartCheckMaxAgeS: 1800 });
+		expect(cleanCompileOptions({ ...base, cartCheck: 'prefetched', cartCheckMaxAgeS: '600' })).toMatchObject({ cartCheckMaxAgeS: 600 });
+		expect(() => cleanCompileOptions({ ...base, cartCheck: 'prefetched', cartCheckMaxAgeS: 10 })).toThrow('Snapshot Max Age Must Be 60 To 14400 s');
+		expect(() => cleanCompileOptions({ ...base, cartCheck: 'maybe' })).toThrow('Cart Check Must Be Live Or Pre-fetched');
+	});
+});
+
+describe('Cart Check Pre-fetched: the snapshot', () => {
+	it('a Pre-fetched run is handed every backed cart with the assignment; the run keeps a summary', async () => {
+		seedRun({ programJson: prefetchedProgramJson(900) });
+		M.CartridgeRecord.reset([
+			{ _id: 'CART-B', status: 'backing' },
+			{ _id: 'CART-A', status: 'backing' },
+			{ _id: 'DONE', status: 'wax_filled' }
+		]);
+		const a = await runnerAssignment(DEVICE, 0);
+		expect(a!.cartSnapshot).toMatchObject({ schema: 'bims.cart-snapshot/1', recordsCarts: true, testMode: false, eligible: ['CART-A', 'CART-B'], complete: true });
+		expect(M.StepProgramRun.get('r1')!.cartSnapshot).toMatchObject({ eligible: 2, complete: true, maxAgeS: 900 });
+		expect(M.AuditLog.all().some((r) => r.action === 'step_program.cart_snapshot')).toBe(true);
+	});
+	it('a backed cart whose open bucket pass attachCart would refuse is left out, so the Pi asks live', async () => {
+		seedRun({ programJson: prefetchedProgramJson(900) });
+		M.CartridgeRecord.reset([
+			{ _id: 'CART-A', status: 'backing' },
+			{ _id: 'CART-B', status: 'backing' }
+		]);
+		h.bucketRefusals.set('CART-B', 'Bucket B1 #2: B1 #2 is at Unpressed');
+		const a = await runnerAssignment(DEVICE, 0);
+		expect(a!.cartSnapshot).toMatchObject({ eligible: ['CART-A'], complete: true });
+		expect(M.StepProgramRun.get('r1')!.cartSnapshot).toMatchObject({ eligible: 1 });
+	});
+	it('handing the same queued run out again gives a fresh snapshot but keeps the first summary and one audit row', async () => {
+		seedRun({ programJson: prefetchedProgramJson(900) });
+		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'backing' }]);
+		const first = await runnerAssignment(DEVICE, 0);
+		const firstTakenAt = M.StepProgramRun.get('r1')!.cartSnapshot.takenAt;
+		await new Promise((r) => setTimeout(r, 5));
+		M.CartridgeRecord.reset([
+			{ _id: 'CART-A', status: 'backing' },
+			{ _id: 'CART-B', status: 'backing' }
+		]);
+		const again = await runnerAssignment(DEVICE, 0);
+		expect(again!.cartSnapshot!.eligible).toEqual(['CART-A', 'CART-B']);
+		expect(again!.cartSnapshot!.takenAt > first!.cartSnapshot!.takenAt).toBe(true);
+		const summary = M.StepProgramRun.get('r1')!.cartSnapshot;
+		expect(new Date(summary.takenAt).getTime()).toBe(new Date(firstTakenAt).getTime());
+		expect(summary).toMatchObject({ eligible: 1, handouts: 2 });
+		expect(new Date(summary.lastTakenAt).toISOString()).toBe(again!.cartSnapshot!.takenAt);
+		expect(M.AuditLog.all().filter((r) => r.action === 'step_program.cart_snapshot')).toHaveLength(1);
+	});
+	it('a dry run gets a snapshot with no carts and no lookup', async () => {
+		seedRun({ programJson: prefetchedProgramJson(), fluid: 'dry' });
+		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'backing' }]);
+		const a = await runnerAssignment(DEVICE, 0);
+		expect(a!.cartSnapshot).toMatchObject({ recordsCarts: false, eligible: [] });
+	});
+	it('a Live run gets no snapshot and the run is untouched by it', async () => {
+		seedRun();
+		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'backing' }]);
+		const a = await runnerAssignment(DEVICE, 0);
+		expect(a).not.toHaveProperty('cartSnapshot');
+		expect(M.StepProgramRun.get('r1')!).not.toHaveProperty('cartSnapshot');
+		expect(M.CartridgeRecord.calls.filter((c) => c.op === 'find')).toEqual([]);
+	});
+});
+
+describe('Cart Check Pre-fetched: BIMS re-checks every Pi decision', () => {
+	it('a Pi fill BIMS agrees with is recorded as before; no flag', async () => {
+		seedRun({ status: 'running', programJson: prefetchedProgramJson() });
+		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'backing' }]);
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill', reason: null, basis: piBasis() })] as any);
+		expect(h.attach).toEqual([{ barcode: 'CART-A', waxRunId: 'w1' }]);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.cartOutcomes[0]).toMatchObject({ decision: 'fill', attached: true, basis: { mode: 'prefetched', rule: 'eligible' }, recheck: { decision: 'fill', agrees: true } });
+		expect(run.checkDisagreements).toBeUndefined();
+		expect(M.BimsAnomaly.all()).toEqual([]);
+		expect((await getStepRun('r1'))!.cartOutcomes[0]).toMatchObject({ decidedOnPi: true });
+	});
+
+	it('a Pi fill BIMS would have skipped is flagged and not recorded; the cart is left as it is', async () => {
+		seedRun({ status: 'running', programJson: prefetchedProgramJson() });
+		h.problem = 'Cartridge CART-A is at "wax_filled" — only backed carts (status backing) can be wax filled.';
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill', reason: null, basis: piBasis() })] as any);
+		expect(h.attach).toEqual([]);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.cartOutcomes[0]).toMatchObject({ decision: 'fill', recheck: { decision: 'skip', agrees: false } });
+		expect(run.cartOutcomes[0].attached).toBeFalsy();
+		expect(run.cartOutcomes[0].reason).toContain('Not Recorded: Cartridge CART-A');
+		expect(run.checkDisagreements).toBe(1);
+		expect(M.AuditLog.all().filter((r) => r.action === 'step_program.cart_check_disagrees')).toHaveLength(1);
+		expect(M.BimsAnomaly.all()).toEqual([expect.objectContaining({ kind: 'other', targetType: 'StepProgramRunCart', targetId: 'r1:1', severity: 'warning' })]);
+		const view = (await getStepRun('r1'))!;
+		expect(view.checkDisagreements).toBe(1);
+		expect(view.cartOutcomes[0].checkDisagrees).toMatchObject({ decision: 'skip' });
+		// The same batch again (a retry): checked once, flagged once.
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill', reason: null, basis: piBasis() })] as any);
+		expect(M.AuditLog.all().filter((r) => r.action === 'step_program.cart_check_disagrees')).toHaveLength(1);
+	});
+
+	it('a Pi fill whose attach the bucket side refuses is flagged (Live would have skipped)', async () => {
+		seedRun({ status: 'running', programJson: prefetchedProgramJson() });
+		h.attachFail = 'Bucket B1 #2: pass closed';
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill', reason: null, basis: piBasis() })] as any);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.cartOutcomes[0].recheck).toMatchObject({ decision: 'skip', reason: 'Bucket B1 #2: pass closed', agrees: false });
+		expect(run.checkDisagreements).toBe(1);
+	});
+
+	it('a Pi skip BIMS would have filled is flagged; nothing is attached', async () => {
+		seedRun({ status: 'running', programJson: prefetchedProgramJson() });
+		await runnerEvents(DEVICE, 'r1', [
+			ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill', reason: null, basis: piBasis() }),
+			ev(2, 'cart', { cart: 2, barcode: 'CART-B', decision: 'skip', reason: 'x', basis: piBasis('repeat') })
+		] as any);
+		expect(h.attach).toEqual([{ barcode: 'CART-A', waxRunId: 'w1' }]);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.cartOutcomes[1].recheck).toMatchObject({ decision: 'fill', agrees: false });
+		expect(run.checkDisagreements).toBe(1);
+	});
+
+	it('a repeat skip agrees: the barcode is already on this run from an earlier cart', async () => {
+		seedRun({ status: 'running', programJson: prefetchedProgramJson() });
+		h.attachMovesCart = true;
+		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'backing' }]);
+		await runnerEvents(DEVICE, 'r1', [
+			ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill', reason: null, basis: piBasis() }),
+			ev(2, 'cart', { cart: 2, barcode: 'CART-A', decision: 'skip', reason: 'r', basis: piBasis('repeat') })
+		] as any);
+		expect(h.attach).toEqual([{ barcode: 'CART-A', waxRunId: 'w1' }]);
+		expect(M.CartridgeRecord.get('CART-A')).toMatchObject({ status: 'wax_filling', waxFilling: { runId: 'w1' } });
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.cartOutcomes[0]).toMatchObject({ attached: true, recheck: { decision: 'fill', agrees: true } });
+		expect(run.cartOutcomes[1].recheck).toMatchObject({ decision: 'skip', agrees: true });
+		expect(run.cartOutcomes[1].recheck.reason).toBe('Cartridge CART-A is at "wax_filling" — only backed carts (status backing) can be wax filled.');
+		expect(run.checkDisagreements).toBeUndefined();
+	});
+
+	it('a retried batch: cart 1 already on this run is still a fill, cart 2 still the repeat skip', async () => {
+		seedRun({ status: 'running', programJson: prefetchedProgramJson() });
+		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'wax_filling', waxFilling: { runId: 'w1' } }]);
+		await runnerEvents(DEVICE, 'r1', [
+			ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill', reason: null, basis: piBasis() }),
+			ev(2, 'cart', { cart: 2, barcode: 'CART-A', decision: 'skip', reason: 'r', basis: piBasis('repeat') })
+		] as any);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.cartOutcomes[0].recheck).toMatchObject({ decision: 'fill', agrees: true });
+		expect(run.cartOutcomes[1].recheck).toMatchObject({ decision: 'skip', agrees: true });
+		expect(run.checkDisagreements).toBeUndefined();
+	});
+
+	it('a repeat skip after a fill the bucket side refused agrees: Live would have skipped both', async () => {
+		seedRun({ status: 'running', programJson: prefetchedProgramJson() });
+		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'backing' }]);
+		h.bucketRefusals.set('CART-A', 'Bucket B1 #2: B1 #2 is at Unpressed');
+		await runnerEvents(DEVICE, 'r1', [
+			ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill', reason: null, basis: piBasis() }),
+			ev(2, 'cart', { cart: 2, barcode: 'CART-A', decision: 'skip', reason: 'r', basis: piBasis('repeat') })
+		] as any);
+		expect(h.attach).toEqual([]);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.cartOutcomes[0].recheck).toMatchObject({ decision: 'skip', reason: 'Bucket B1 #2: B1 #2 is at Unpressed', agrees: false });
+		expect(run.cartOutcomes[0].reason).toBe('Not Recorded: Bucket B1 #2: B1 #2 is at Unpressed');
+		expect(run.cartOutcomes[1].recheck).toMatchObject({ decision: 'skip', agrees: true });
+		expect(run.checkDisagreements).toBe(1);
+		expect(M.BimsAnomaly.all()).toHaveLength(1);
+	});
+
+	it('a Pi fill that uploads after BIMS ended the run is flagged Not Recorded; a Pi skip then is not flagged', async () => {
+		seedRun({ status: 'stopped', endedAt: new Date(), error: 'Stopped In BIMS: Runner Silent', programJson: prefetchedProgramJson() });
+		M.CartridgeRecord.reset([
+			{ _id: 'CART-A', status: 'backing' },
+			{ _id: 'CART-B', status: 'backing' }
+		]);
+		await runnerEvents(DEVICE, 'r1', [
+			ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill', reason: null, basis: piBasis() }),
+			ev(2, 'cart', { cart: 2, barcode: 'CART-B', decision: 'skip', reason: 'No Barcode Read', basis: piBasis('no-barcode') })
+		] as any);
+		expect(h.attach).toEqual([]);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.cartOutcomes[0].recheck).toMatchObject({ decision: 'skip', reason: 'Run Ended In BIMS', agrees: false });
+		expect(run.cartOutcomes[0].reason).toBe('Not Recorded: Run Ended In BIMS');
+		expect(run.cartOutcomes[0].attached).toBeFalsy();
+		expect(run.cartOutcomes[1].recheck).toMatchObject({ decision: 'skip', agrees: true });
+		expect(run.checkDisagreements).toBe(1);
+		expect(M.AuditLog.all().filter((r) => r.action === 'step_program.cart_check_disagrees')).toHaveLength(1);
+		expect(M.BimsAnomaly.all()).toEqual([expect.objectContaining({ targetId: 'r1:1', severity: 'warning' })]);
+	});
+
+	it('a Live fill event after the run ended is still neither attached nor flagged', async () => {
+		seedRun({ status: 'stopped', endedAt: new Date(), programJson: prefetchedProgramJson() });
+		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'backing' }]);
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill', reason: null })] as any);
+		expect(h.attach).toEqual([]);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.cartOutcomes[0]).not.toHaveProperty('recheck');
+		expect(run.cartOutcomes[0].reason).toBeUndefined();
+		expect(run.checkDisagreements).toBeUndefined();
+		expect(M.BimsAnomaly.all()).toEqual([]);
+	});
+
+	it('a live-asked decision (basis live) and a Live event (no basis) are not re-checked', async () => {
+		seedRun({ status: 'running', programJson: prefetchedProgramJson() });
+		h.problem = 'would refuse';
+		await runnerEvents(DEVICE, 'r1', [
+			ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'skip', reason: 'BIMS Offline', basis: { mode: 'live', why: 'unknown-barcode', snapshotTakenAt: null, snapshotAgeS: null } }),
+			ev(2, 'cart', { cart: 2, barcode: 'CART-B', decision: 'skip', reason: 'BIMS Offline' })
+		] as any);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.cartOutcomes[0].basis).toMatchObject({ mode: 'live', why: 'unknown-barcode' });
+		expect(run.cartOutcomes[0].recheck).toBeUndefined();
+		expect(run.cartOutcomes[1]).not.toHaveProperty('basis');
+		expect(run.cartOutcomes[1]).not.toHaveProperty('recheck');
+		expect(M.AuditLog.all().filter((r) => r.action === 'step_program.cart_check_disagrees')).toEqual([]);
 	});
 });

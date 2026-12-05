@@ -63,8 +63,13 @@ export function runView(d: RunDoc): StepRunView {
 			cart: Number(o.cart),
 			barcode: o.barcode ?? null,
 			decision: o.decision === 'fill' || o.decision === 'skip' ? o.decision : null,
-			outcome: o.outcome === 'filled' || o.outcome === 'skipped' ? o.outcome : null
+			outcome: o.outcome === 'filled' || o.outcome === 'skipped' ? o.outcome : null,
+			...(o.basis?.mode === 'prefetched' ? { decidedOnPi: true } : {}),
+			...(o.recheck && o.recheck.agrees === false
+				? { checkDisagrees: { decision: o.recheck.decision === 'fill' ? ('fill' as const) : ('skip' as const), reason: o.recheck.reason ?? null } }
+				: {})
 		})),
+		...(Number(d.checkDisagreements) > 0 ? { checkDisagreements: Number(d.checkDisagreements) } : {}),
 		current: { ot2: cur(d.current?.ot2), arm: cur(d.current?.arm) },
 		control: last ? { seq: Number(last.seq), action: last.action as RunnerControlAction, acked: !!last.ackedAt } : null,
 		lastEventAt: iso(d.lastEventAt),

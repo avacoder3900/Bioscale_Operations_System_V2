@@ -29,6 +29,9 @@ vi.mock('$lib/server/services/bucket-service', () => {
 	}
 	return {
 		BucketError,
+		BACKED_STAGE: 'backing',
+		STAGE_LABELS: { barcoded: 'Barcoded', unpressed: 'Unpressed', backing: 'Backed' },
+		cycleLabel: (bucketId: string, cycleNumber: number) => `${bucketId} #${cycleNumber}`,
 		findBucketLabels: async (codes: string[]) => new Map(codes.filter((c) => h.labels.has(c)).map((c) => [c, h.labels.get(c)!])),
 		consumeCarts: async (i: { cycleId: string; barcodes: string[]; waxRunId: string }) => {
 			if (h.consumeFail) throw h.consumeFail;
@@ -51,7 +54,7 @@ vi.mock('$lib/server/opentrons/run-lifecycle-records', () => ({
 
 import * as db from '$lib/server/db';
 import type { FakeModel } from './__tests__/fake-db';
-import { AttachError, attachCart, cartScanProblem, finalizeWaxRun } from './cart-effects';
+import { AttachError, attachCart, bucketRefusal, bucketRefusedBarcodes, cartScanProblem, finalizeWaxRun } from './cart-effects';
 
 const M = db as unknown as Record<string, FakeModel>;
 const RUNNER = { _id: 'step-runner', username: 'Step Runner' };
@@ -109,6 +112,22 @@ describe('attachCart', () => {
 		h.consumeFail = new BucketError('Pass is not open.', 404);
 		await expect(attachCart(RUNNER, RUN, 'w1', 'CART-B', false)).rejects.toThrow('Bucket B2 #1: Pass is not open.');
 		expect(M.CartridgeRecord.get('CART-B')!.status).toBe('backing');
+	});
+});
+
+describe('bucketRefusal (Cart Check Pre-fetched)', () => {
+	it('an open pass past backing that lists the cart is refused with the attach text; a backed pass, a closed pass or no pass is not', async () => {
+		M.BucketCycle.reset([
+			{ _id: 'c1', status: 'open', stage: 'unpressed', cartridgeIds: ['EARLY'], bucketId: 'B1', cycleNumber: 2 },
+			{ _id: 'c2', status: 'open', stage: 'backing', cartridgeIds: ['OK'], bucketId: 'B2', cycleNumber: 1 },
+			{ _id: 'c3', status: 'closed', stage: 'unpressed', cartridgeIds: ['GONE'], bucketId: 'B3', cycleNumber: 4 }
+		]);
+		expect(await bucketRefusal('EARLY')).toBe('Bucket B1 #2: B1 #2 is at Unpressed — only Backed buckets feed wax filling. Advance it on the board first.');
+		expect(await bucketRefusal('OK')).toBeNull();
+		expect(await bucketRefusal('GONE')).toBeNull();
+		expect(await bucketRefusal('LOOSE')).toBeNull();
+		expect([...(await bucketRefusedBarcodes(['EARLY', 'OK', 'GONE', 'LOOSE']))]).toEqual(['EARLY']);
+		expect([...(await bucketRefusedBarcodes([]))]).toEqual([]);
 	});
 });
 

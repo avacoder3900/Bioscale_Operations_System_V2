@@ -39,7 +39,7 @@ class RecordingArm(ArmClient):
 
 class Harness(object):
     def __init__(self, program, decisions=None, barcodes=None, baseline=(0.0, 0.0), probes=None, tracker=None,
-                 refilled=False, config=None, baseline_ok=True, with_bims=True, uploader=False):
+                 refilled=False, config=None, baseline_ok=True, with_bims=True, uploader=False, snapshot=None):
         self.tmp = tempfile.mkdtemp(prefix='steprunner-')
         self.program = program
         self.robot_fake = fakes.FakeRobot()
@@ -70,7 +70,7 @@ class Harness(object):
                                      list_ports=lambda: ['/dev/ttyACM0'], scanner_link=None, sleep=lambda s: None)
         cfg = {'delay_scale': 0.0, 'control_poll': False, 'wait_poll_s': 0.01}
         cfg.update(config or {})
-        self.assignment = programs.assignment_for(program, refilled=refilled)
+        self.assignment = programs.assignment_for(program, refilled=refilled, snapshot=snapshot)
         self.watchdog_factory = None
         self.uploader = None
         if uploader:

@@ -34,6 +34,7 @@ import type {
 	ZoneBox
 } from '../types';
 import { STEP_PROGRAM_SCHEMA } from '../types';
+import { CART_CHECK_MAX_AGE_DEFAULT_S, CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S } from '../cart-check';
 import { DEFAULT_RATE_HZ } from '$lib/robot-arm/animation';
 import { composePlay, stampJsonl, type ComposedPlay } from './arm';
 import {
@@ -101,6 +102,28 @@ export function resolveDelays(over: Record<string, number> | undefined): Record<
 	return out;
 }
 
+/** cartCheckMaxAgeS, defaulted and range-checked (s). */
+function prefetchMaxAge(raw: unknown): number {
+	if (raw == null) return CART_CHECK_MAX_AGE_DEFAULT_S;
+	const n = Number(raw);
+	if (!Number.isInteger(n) || n < CART_CHECK_MAX_AGE_MIN_S || n > CART_CHECK_MAX_AGE_MAX_S) {
+		throw new Error(`Snapshot Max Age Must Be ${CART_CHECK_MAX_AGE_MIN_S} To ${CART_CHECK_MAX_AGE_MAX_S} s`);
+	}
+	return n;
+}
+
+/**
+ * The options recorded in meta.inputs: a Live program records exactly what it
+ * did before Cart Check existed (no cartCheck keys), so its text and stamp are
+ * byte-identical to today's.
+ */
+function liveOptionsAsBefore(options: CompileOptions): CompileOptions {
+	if (options.cartCheck === 'prefetched') return options;
+	if (!('cartCheck' in options) && !('cartCheckMaxAgeS' in options)) return options;
+	const { cartCheck: _c, cartCheckMaxAgeS: _m, ...rest } = options;
+	return rest;
+}
+
 export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx: CompileContext, compilerVersion: string): StepProgram {
 	// ── Inputs, checked the way the .py refuses them ─────────────────────────
 	const carts = Number(options.carts);
@@ -111,6 +134,10 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	const safeTravelZ = options.liftMode === 'safeHeight' ? finite(options.safeTravelZ, 'Safe Travel Z') : null;
 	const wax = options.fluid === 'wax';
 	const delays = resolveDelays(options.delays);
+	// §14.22 Cart Check: only 'prefetched' changes the program; Live (or absent) compiles exactly as before.
+	if (options.cartCheck != null && options.cartCheck !== 'live' && options.cartCheck !== 'prefetched') throw new Error('Cart Check Must Be Live Or Pre-fetched');
+	const prefetch = options.cartCheck === 'prefetched' ? { maxAgeS: prefetchMaxAge(options.cartCheckMaxAgeS) } : null;
+	const metaOptions = liveOptionsAsBefore(options);
 	// §14.7: the protocol mode refuses to start a loop without a fail route, so does the compiler.
 	const fail = inputs.arm?.fail;
 	if (!fail) throw new Error('Fail Animation Required');
@@ -367,7 +394,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 		ot2.push(lift(`ot2.c${i}.scan.lift`, G, true));
 		ot2.push({ id: id(`ot2.c${i}.scan.move`), type: 'move', label: 'Move To Scan', group: G, to: { ...scanTarget }, direct: false, zone: 'scan' });
 		ot2.push({ id: id(`ot2.c${i}.scan.read`), type: 'scanBarcode', label: 'Scan Barcode', group: G, cart: i, source: options.scanSource, timeoutMs: SCAN_TIMEOUT_MS });
-		ot2.push({ id: id(`ot2.c${i}.check`), type: 'checkCart', label: 'Check Cart', group: G, cart: i, timeoutMs: CHECK_CART_TIMEOUT_MS, offline: 'pause' });
+		ot2.push({ id: id(`ot2.c${i}.check`), type: 'checkCart', label: 'Check Cart', group: G, cart: i, timeoutMs: CHECK_CART_TIMEOUT_MS, offline: 'pause', ...(prefetch ? { prefetch: { ...prefetch } } : {}) });
 		ot2.push(signal(`ot2.c${i}.decided`, `decided:${i}`, G, `Signal Decided ${i}`));
 		const fill: Step[] = [
 			...fillCart(i, G),
@@ -552,7 +579,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 					rateHz: inputs.arm.rateHz ?? null,
 					rates: { grab: grab.rateHz ?? null, withdraw: withdraw.rateHz ?? null, fail: fail.rateHz ?? null }
 				},
-				options,
+				options: metaOptions,
 				delays,
 				sources: inputs.sources ?? {}
 			}

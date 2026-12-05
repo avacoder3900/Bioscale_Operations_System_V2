@@ -596,3 +596,34 @@ Each was decided on the safer side. Ones that need Alejandro are marked (ASK).
     - A Stop already sent is not an error. An active step run that owns a different wax run is still refused.
     - With no step run, `cancelBlockingRun` and Recover take exactly the Protocol path they took before.
 21. **Deploy To Robot** is unchanged during a step run.
+22. **Cart Check: Live or Pre-fetched (LOCAL-FIRST-1 Workstream A, 2026-12-04).** A per-program option, set on the New Step Program form. **Live** is the default and is today's behaviour, byte for byte.
+    - **Live:** every `checkCart` makes the blocking `POST check-cart`. The program text, its stamp, the assignment and the runner's events are exactly as before. A Live program has no `cartCheck` key in its options and no `prefetch` on any step.
+    - **Pre-fetched:** each `checkCart` carries `prefetch: {maxAgeS}` (default 1800 s, 60 to 14400). Only this option changes the program.
+    - **The snapshot.** It is taken when the runner picks up the run (`GET assignment`), not at compile, so it is as fresh as the run.
+        - It travels as `RunnerAssignment.cartSnapshot` and is never part of the program, so the stamp still covers only the program.
+        - It holds every cartridge at `backing` by barcode, capped at 5000 and marked incomplete past that, plus the run's `recordsCarts` and `testMode`.
+        - A backed cart whose open bucket pass is past the backing stage is left out, because `attachCart` refuses it. The Pi then asks live and gets the skip.
+        - It is taken fresh on every hand-out, because the runner ages it from receipt.
+        - The run keeps a summary of the first hand-out (`cartSnapshot`: time, count, complete, max age), and one AuditLog row records it. A queued run handed out again only adds to `handouts` and `lastTakenAt`. Each cart row's `basis.snapshotTakenAt` says which snapshot the Pi used.
+        - A snapshot that cannot be taken is left out, and the runner then asks live.
+    - **The Pi's rules** (`src/lib/step-program/cart-check.ts`, mirrored in `cart_check.py`, both held to `__vectors__/cart-check/prefetch.json`):
+        - An empty read is a skip with "No Barcode Read".
+        - Dry or barcode-present-only fills any barcode.
+        - A barcode this run already filled is a skip, with the exact text Live gives for a cart at `wax_filling`.
+        - A barcode in the snapshot is a fill.
+    - **When the runner asks BIMS live instead,** with the step's own `timeoutMs` and `offline` rule:
+        - the snapshot is missing;
+        - it is older than `maxAgeS`, measured by the runner's monotonic clock from receipt, never by comparing clocks;
+        - it does not know the barcode.
+    - **Why an unknown barcode asks live, not the offline rule.** It can be a cart backed after the snapshot, a cart at another status, a bucket label or a test-mode cart that has to be synthesised. Only BIMS can tell those apart and record a fill. So Pre-fetched is never worse than Live: when BIMS is unreachable, it falls to the same offline rule Live uses.
+    - **The basis is journalled.** Each Pre-fetched decision's `cart` event carries `basis`: either `{mode:'prefetched', rule, snapshotTakenAt, snapshotAgeS}` or `{mode:'live', why, …}`.
+    - **BIMS re-checks every Pi decision when its event arrives.** It works out what `runnerCheckCart` would answer from live data at that moment, without changing anything.
+        - If BIMS agrees with a fill, the cart is put on the wax run as before (`attachCart`).
+        - If it disagrees, or the attach is refused, the decision is flagged on four places: the cart row's `recheck.agrees:false`, the run's `checkDisagreements`, an AuditLog `step_program.cart_check_disagrees` row and a `bims_anomalies` row (`kind:'other'`, `targetType:'StepProgramRunCart'`).
+        - A fill that disagrees is not recorded. No cart is changed because of a disagreement.
+        - A Pi fill whose event arrives after the run ended in BIMS disagrees with reason "Run Ended In BIMS", since Live would have got a 409 and held. Its cart holds wax but stays at `backing`, so the flag is how the operator finds it. A Pi skip then is not flagged.
+        - The re-check also gives the bucket refusal `attachCart` would give, so a repeat skip after a refused fill agrees.
+        - The Run tab shows a warning line and a Cart Check column (On Pi / Live / ⚠ BIMS Says Fill|Skip).
+    - **Trade-off:** a cart changed in BIMS after the snapshot is only seen when the run's events upload. That is caught as a disagreement, not prevented.
+    - **Trade-off, offline:** while BIMS is unreachable, a Pre-fetched run keeps deciding carts in the snapshot, by design (LOCAL-FIRST-1: a run never stops because the internet is down). It cannot hear a Stop or an end made in BIMS until the link returns. Every fill made after such an end is flagged when it uploads.
+    - **The runner changed** (0.3.0). An older runner ignores `prefetch` and asks live, so a Pre-fetched program is safe on a runner that has not been updated. Updating B07 or B14 needs Alejandro's go (§13).

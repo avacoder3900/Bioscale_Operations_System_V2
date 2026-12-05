@@ -56,6 +56,16 @@ describe('parseCompileForm', () => {
 		expect(parseCompileForm(reader({ ...BASE_FORM, name: '  ' })).ok).toBe(false);
 		expect(parseCompileForm(reader({ ...BASE_FORM, scanSource: 'x' })).ok).toBe(false);
 	});
+	it('Cart Check Live adds nothing to the options; Pre-fetched adds the option and its max age', () => {
+		const plain = parseCompileForm(reader(BASE_FORM));
+		expect(parseCompileForm(reader({ ...BASE_FORM, cartCheck: 'live', cartCheckMaxAgeS: '900' }))).toEqual(plain);
+		const r = parseCompileForm(reader({ ...BASE_FORM, cartCheck: 'prefetched', cartCheckMaxAgeS: '900' }));
+		expect(r.ok && r.value.options).toMatchObject({ cartCheck: 'prefetched', cartCheckMaxAgeS: 900 });
+		const d = parseCompileForm(reader({ ...BASE_FORM, cartCheck: 'prefetched' }));
+		expect(d.ok && d.value.options.cartCheckMaxAgeS).toBe(1800);
+		expect(parseCompileForm(reader({ ...BASE_FORM, cartCheck: 'prefetched', cartCheckMaxAgeS: '30' }))).toEqual({ ok: false, error: 'Snapshot Max Age Must Be 60 To 14400 s' });
+		expect(parseCompileForm(reader({ ...BASE_FORM, cartCheck: 'x' })).ok).toBe(false);
+	});
 });
 
 describe('parseStepEdits', () => {

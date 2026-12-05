@@ -1,0 +1,358 @@
+{
+ "about": "Cart Check Pre-fetched rules (STEP-PROGRAM-1 §14.22): src/lib/step-program/cart-check.ts decidePrefetched and services/ot2-step-runner/cart_check.py decide must both give `expected` for every case.",
+ "cases": [
+  {
+   "name": "eligible barcode fills",
+   "snapshot": {
+    "schema": "bims.cart-snapshot/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": true,
+    "testMode": false,
+    "eligible": [
+     "CART-A",
+     "CART-B"
+    ],
+    "complete": true
+   },
+   "barcode": "CART-A",
+   "ageS": 10,
+   "maxAgeS": 1800,
+   "filledThisRun": [],
+   "expected": {
+    "decision": "fill",
+    "reason": null,
+    "rule": "eligible"
+   }
+  },
+  {
+   "name": "barcode trimmed like runnerCheckCart",
+   "snapshot": {
+    "schema": "bims.cart-snapshot/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": true,
+    "testMode": false,
+    "eligible": [
+     "CART-A",
+     "CART-B"
+    ],
+    "complete": true
+   },
+   "barcode": "  CART-B \n",
+   "ageS": 10,
+   "maxAgeS": 1800,
+   "filledThisRun": [],
+   "expected": {
+    "decision": "fill",
+    "reason": null,
+    "rule": "eligible"
+   }
+  },
+  {
+   "name": "empty read skips without a snapshot",
+   "snapshot": null,
+   "barcode": "",
+   "ageS": 10,
+   "maxAgeS": 1800,
+   "filledThisRun": [],
+   "expected": {
+    "decision": "skip",
+    "reason": "No Barcode Read",
+    "rule": "no-barcode"
+   }
+  },
+  {
+   "name": "whitespace read skips",
+   "snapshot": {
+    "schema": "bims.cart-snapshot/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": true,
+    "testMode": false,
+    "eligible": [
+     "CART-A",
+     "CART-B"
+    ],
+    "complete": true
+   },
+   "barcode": "   ",
+   "ageS": 10,
+   "maxAgeS": 1800,
+   "filledThisRun": [],
+   "expected": {
+    "decision": "skip",
+    "reason": "No Barcode Read",
+    "rule": "no-barcode"
+   }
+  },
+  {
+   "name": "no snapshot asks live",
+   "snapshot": null,
+   "barcode": "CART-A",
+   "ageS": 10,
+   "maxAgeS": 1800,
+   "filledThisRun": [],
+   "expected": {
+    "fallback": "no-snapshot"
+   }
+  },
+  {
+   "name": "wrong schema asks live",
+   "snapshot": {
+    "schema": "other/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": true,
+    "testMode": false,
+    "eligible": [
+     "CART-A",
+     "CART-B"
+    ],
+    "complete": true
+   },
+   "barcode": "CART-A",
+   "ageS": 10,
+   "maxAgeS": 1800,
+   "filledThisRun": [],
+   "expected": {
+    "fallback": "no-snapshot"
+   }
+  },
+  {
+   "name": "unknown barcode asks live",
+   "snapshot": {
+    "schema": "bims.cart-snapshot/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": true,
+    "testMode": false,
+    "eligible": [
+     "CART-A",
+     "CART-B"
+    ],
+    "complete": true
+   },
+   "barcode": "CART-Z",
+   "ageS": 10,
+   "maxAgeS": 1800,
+   "filledThisRun": [],
+   "expected": {
+    "fallback": "unknown-barcode"
+   }
+  },
+  {
+   "name": "stale snapshot asks live",
+   "snapshot": {
+    "schema": "bims.cart-snapshot/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": true,
+    "testMode": false,
+    "eligible": [
+     "CART-A",
+     "CART-B"
+    ],
+    "complete": true
+   },
+   "barcode": "CART-A",
+   "ageS": 1801,
+   "maxAgeS": 1800,
+   "filledThisRun": [],
+   "expected": {
+    "fallback": "stale"
+   }
+  },
+  {
+   "name": "age equal to max is fresh",
+   "snapshot": {
+    "schema": "bims.cart-snapshot/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": true,
+    "testMode": false,
+    "eligible": [
+     "CART-A",
+     "CART-B"
+    ],
+    "complete": true
+   },
+   "barcode": "CART-A",
+   "ageS": 1800,
+   "maxAgeS": 1800,
+   "filledThisRun": [],
+   "expected": {
+    "decision": "fill",
+    "reason": null,
+    "rule": "eligible"
+   }
+  },
+  {
+   "name": "repeat barcode skips with the live reason",
+   "snapshot": {
+    "schema": "bims.cart-snapshot/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": true,
+    "testMode": false,
+    "eligible": [
+     "CART-A",
+     "CART-B"
+    ],
+    "complete": true
+   },
+   "barcode": "CART-A",
+   "ageS": 10,
+   "maxAgeS": 1800,
+   "filledThisRun": [
+    "CART-A"
+   ],
+   "expected": {
+    "decision": "skip",
+    "reason": "Cartridge CART-A is at \"wax_filling\" — only backed carts (status backing) can be wax filled.",
+    "rule": "repeat"
+   }
+  },
+  {
+   "name": "repeat barcode skips even when stale",
+   "snapshot": {
+    "schema": "bims.cart-snapshot/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": true,
+    "testMode": false,
+    "eligible": [
+     "CART-A",
+     "CART-B"
+    ],
+    "complete": true
+   },
+   "barcode": "CART-A",
+   "ageS": 99999,
+   "maxAgeS": 1800,
+   "filledThisRun": [
+    "CART-A"
+   ],
+   "expected": {
+    "decision": "skip",
+    "reason": "Cartridge CART-A is at \"wax_filling\" — only backed carts (status backing) can be wax filled.",
+    "rule": "repeat"
+   }
+  },
+  {
+   "name": "presence only fills any barcode",
+   "snapshot": {
+    "schema": "bims.cart-snapshot/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": false,
+    "testMode": false,
+    "eligible": [],
+    "complete": true
+   },
+   "barcode": "ANYTHING",
+   "ageS": 10,
+   "maxAgeS": 1800,
+   "filledThisRun": [],
+   "expected": {
+    "decision": "fill",
+    "reason": null,
+    "rule": "presence-only"
+   }
+  },
+  {
+   "name": "presence only fills a repeat, like live",
+   "snapshot": {
+    "schema": "bims.cart-snapshot/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": false,
+    "testMode": false,
+    "eligible": [],
+    "complete": true
+   },
+   "barcode": "ANYTHING",
+   "ageS": 10,
+   "maxAgeS": 1800,
+   "filledThisRun": [
+    "ANYTHING"
+   ],
+   "expected": {
+    "decision": "fill",
+    "reason": null,
+    "rule": "presence-only"
+   }
+  },
+  {
+   "name": "presence only fills even when stale",
+   "snapshot": {
+    "schema": "bims.cart-snapshot/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": false,
+    "testMode": false,
+    "eligible": [],
+    "complete": true
+   },
+   "barcode": "ANYTHING",
+   "ageS": 99999,
+   "maxAgeS": 1800,
+   "filledThisRun": [],
+   "expected": {
+    "decision": "fill",
+    "reason": null,
+    "rule": "presence-only"
+   }
+  },
+  {
+   "name": "presence only still skips an empty read",
+   "snapshot": {
+    "schema": "bims.cart-snapshot/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": false,
+    "testMode": false,
+    "eligible": [],
+    "complete": true
+   },
+   "barcode": "",
+   "ageS": 10,
+   "maxAgeS": 1800,
+   "filledThisRun": [],
+   "expected": {
+    "decision": "skip",
+    "reason": "No Barcode Read",
+    "rule": "no-barcode"
+   }
+  },
+  {
+   "name": "test mode unknown barcode asks live",
+   "snapshot": {
+    "schema": "bims.cart-snapshot/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": true,
+    "testMode": true,
+    "eligible": [
+     "CART-A",
+     "CART-B"
+    ],
+    "complete": true
+   },
+   "barcode": "NEW-1",
+   "ageS": 10,
+   "maxAgeS": 1800,
+   "filledThisRun": [],
+   "expected": {
+    "fallback": "unknown-barcode"
+   }
+  },
+  {
+   "name": "incomplete snapshot: unknown asks live",
+   "snapshot": {
+    "schema": "bims.cart-snapshot/1",
+    "takenAt": "2026-12-04T12:00:00.000Z",
+    "recordsCarts": true,
+    "testMode": false,
+    "eligible": [
+     "CART-A",
+     "CART-B"
+    ],
+    "complete": false
+   },
+   "barcode": "CART-Q",
+   "ageS": 10,
+   "maxAgeS": 1800,
+   "filledThisRun": [],
+   "expected": {
+    "fallback": "unknown-barcode"
+   }
+  }
+ ]
+}
