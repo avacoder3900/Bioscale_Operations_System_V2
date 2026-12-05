@@ -23,6 +23,7 @@ import {
 	zoneAtXY
 } from '../simulate/geometry';
 import { probeExtremes } from '../simulate/probe';
+import { CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S } from '../cart-check';
 
 export interface WalkState {
 	pos: Point3 | null;
@@ -521,6 +522,12 @@ export class Ot2Walker {
 			case 'scanBarcode':
 			case 'checkCart':
 				if (!(s.timeoutMs > 0)) this.report('structure.values', id, 'Timeout must be above 0');
+				if (s.type === 'checkCart' && s.prefetch !== undefined) {
+					const age = Number(s.prefetch?.maxAgeS);
+					if (!(Number.isInteger(age) && age >= CART_CHECK_MAX_AGE_MIN_S && age <= CART_CHECK_MAX_AGE_MAX_S)) {
+						this.report('structure.values', id, `Snapshot max age must be ${CART_CHECK_MAX_AGE_MIN_S} to ${CART_CHECK_MAX_AGE_MAX_S} s`);
+					}
+				}
 				this.markZone(id, st.pos);
 				break;
 			case 'cartOutcome':

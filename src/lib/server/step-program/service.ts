@@ -13,6 +13,7 @@
  * with a short plain message; routes turn them into fail(status, {error}).
  */
 import { type CheckResult, type CompileOptions, type RunnerControlAction, type RunnerEvent, type StepProgram } from '$lib/step-program/types';
+import { CART_CHECK_MAX_AGE_DEFAULT_S, CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S, type CartSnapshot } from '$lib/step-program/cart-check';
 import {
 	connectDB,
 	generateId,
@@ -100,7 +101,18 @@ export interface StepRunView {
 	fluid: 'wax' | 'dry';
 	carts: number;
 	/** Per cart: barcode, decision, outcome. */
-	cartOutcomes: { cart: number; barcode: string | null; decision: 'fill' | 'skip' | null; outcome: 'filled' | 'skipped' | null }[];
+	cartOutcomes: {
+		cart: number;
+		barcode: string | null;
+		decision: 'fill' | 'skip' | null;
+		outcome: 'filled' | 'skipped' | null;
+		/** Cart Check Pre-fetched (§14.22): decided on the Pi; present only then. */
+		decidedOnPi?: boolean;
+		/** Cart Check Pre-fetched: BIMS's live re-check disagreed with the Pi (what BIMS would have answered). */
+		checkDisagrees?: { decision: 'fill' | 'skip'; reason: string | null };
+	}[];
+	/** Cart Check Pre-fetched: how many Pi decisions the live re-check disagreed with (absent on Live runs). */
+	checkDisagreements?: number;
 	/** The step each track is on now (from the newest step_start). */
 	current: { ot2: { stepId: string; label: string } | null; arm: { stepId: string; label: string } | null };
 	/** Last control the operator sent, and whether the runner has acknowledged it. */
@@ -198,6 +210,16 @@ export function cleanCompileOptions(raw: unknown): CompileOptions {
 		}
 		if (!Object.keys(delays).length) delays = undefined;
 	}
+	// §14.22 Cart Check: Live (the default) adds nothing, so a Live program's options are exactly as before.
+	const cartCheck: 'live' | 'prefetched' =
+		o.cartCheck === 'prefetched' ? 'prefetched' : o.cartCheck === 'live' || o.cartCheck == null || o.cartCheck === '' ? 'live' : bad('Cart Check Must Be Live Or Pre-fetched');
+	let cartCheckMaxAgeS: number | undefined;
+	if (cartCheck === 'prefetched') {
+		cartCheckMaxAgeS = o.cartCheckMaxAgeS == null || o.cartCheckMaxAgeS === '' ? CART_CHECK_MAX_AGE_DEFAULT_S : Number(o.cartCheckMaxAgeS);
+		if (!Number.isInteger(cartCheckMaxAgeS) || cartCheckMaxAgeS < CART_CHECK_MAX_AGE_MIN_S || cartCheckMaxAgeS > CART_CHECK_MAX_AGE_MAX_S) {
+			bad(`Snapshot Max Age Must Be ${CART_CHECK_MAX_AGE_MIN_S} To ${CART_CHECK_MAX_AGE_MAX_S} s`);
+		}
+	}
 	return {
 		carts,
 		fluid,
@@ -207,7 +229,8 @@ export function cleanCompileOptions(raw: unknown): CompileOptions {
 		chainGrab: bool(o.chainGrab, true, 'Chain Grab'),
 		scanSource,
 		lookahead,
-		...(delays ? { delays } : {})
+		...(delays ? { delays } : {}),
+		...(cartCheck === 'prefetched' ? { cartCheck, cartCheckMaxAgeS } : {})
 	};
 }
 
@@ -745,6 +768,12 @@ export interface RunnerAssignment {
 	/** Credentials-free settings the runner needs for this run. */
 	tiprackRefilled: boolean;
 	controlSeq: number;
+	/**
+	 * Cart Check Pre-fetched only (spec §14.22): what the runner decides carts
+	 * from, taken when the assignment is handed out. Absent for a Live program,
+	 * and when it could not be taken (the runner then asks live).
+	 */
+	cartSnapshot?: CartSnapshot;
 }
 
 export async function runnerAssignment(deviceId: string, waitMs: number): Promise<RunnerAssignment | null> {

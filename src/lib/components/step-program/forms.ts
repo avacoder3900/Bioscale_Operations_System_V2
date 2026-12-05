@@ -4,6 +4,7 @@
  * these and pass the result to $lib/server/step-program/service.
  */
 import type { CompileOptions } from '$lib/step-program/types';
+import { CART_CHECK_MAX_AGE_DEFAULT_S, CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S } from '$lib/step-program/cart-check';
 import type { StepEdit, StepStructureEdit } from '$lib/server/step-program/service';
 
 /** Reads one form field as a string, or null when absent. */
@@ -45,6 +46,16 @@ export function parseCompileForm(field: FieldReader): Parsed<{ robotId: string; 
 	if (scanSource !== 'ot2-scanner' && scanSource !== 'arm-chute') return bad('Scan Source Must Be OT-2 Scanner Or Arm Chute');
 	const lookahead = intIn(field('lookahead'), 1, 8);
 	if (lookahead == null) return bad('Lookahead Must Be 1 To 8');
+	// §14.22 Cart Check: Live (or no field, as before) adds nothing to the options.
+	const cartCheck = field('cartCheck') ?? 'live';
+	if (cartCheck !== 'live' && cartCheck !== 'prefetched') return bad('Cart Check Must Be Live Or Pre-fetched');
+	let cartCheckMaxAgeS: number | undefined;
+	if (cartCheck === 'prefetched') {
+		const raw = field('cartCheckMaxAgeS');
+		const age = raw == null || raw.trim() === '' ? CART_CHECK_MAX_AGE_DEFAULT_S : intIn(raw, CART_CHECK_MAX_AGE_MIN_S, CART_CHECK_MAX_AGE_MAX_S);
+		if (age == null) return bad(`Snapshot Max Age Must Be ${CART_CHECK_MAX_AGE_MIN_S} To ${CART_CHECK_MAX_AGE_MAX_S} s`);
+		cartCheckMaxAgeS = age;
+	}
 	const options: CompileOptions = {
 		carts,
 		fluid,
@@ -55,6 +66,10 @@ export function parseCompileForm(field: FieldReader): Parsed<{ robotId: string; 
 		lookahead
 	};
 	if (safeTravelZ !== undefined) options.safeTravelZ = safeTravelZ;
+	if (cartCheck === 'prefetched') {
+		options.cartCheck = 'prefetched';
+		options.cartCheckMaxAgeS = cartCheckMaxAgeS;
+	}
 	return { ok: true, value: { robotId, name, options } };
 }
 

@@ -15,6 +15,8 @@ import { RUNNER_FRESH_MS, ensureFinalized, endRunInBims, reapStaleQueued, renewR
 import { isRunnerDeviceId, robotIdForRunnerDevice } from './devices';
 import { recordRobotSoftwareVersion, versionFromHealth } from './software-version';
 import { StepProgramError, type RunnerAssignment } from './service';
+import { prefetchMaxAgeOf } from '$lib/step-program/cart-check';
+import { buildCartSnapshot, cleanBasis, flagDisagreement, liveCartVerdict, recheckOf, type CartRecheck } from './prefetch';
 
 const ASSIGN_POLL_MS = 500;
 const CONTROL_POLL_MS = 300;
@@ -48,23 +50,62 @@ export async function runnerAssignment(deviceId: string, waitMs: number): Promis
 	for (;;) {
 		const run = (await StepProgramRun.findOne({ deviceId, status: 'queued' })
 			.sort({ createdAt: 1 })
-			.select('_id programJson stamp tiprackRefilled controlSeq assignedAt')
+			.select('_id programJson stamp tiprackRefilled controlSeq assignedAt fluid scanPresenceOnly testMode')
 			.lean()) as RunDoc | null;
 		if (run) {
 			if (!run.assignedAt) {
 				await StepProgramRun.updateOne({ _id: run._id, assignedAt: null }, { $set: { assignedAt: new Date() } });
 				await auditQuiet(STEP_RUNNER_USER, 'step_program.run_assigned', 'step_program_runs', String(run._id), { deviceId });
 			}
-			return {
+			const assignment: RunnerAssignment = {
 				runId: String(run._id),
 				programJson: String(run.programJson),
 				stamp: String(run.stamp),
 				tiprackRefilled: !!run.tiprackRefilled,
 				controlSeq: Number(run.controlSeq) || 0
 			};
+			const snapshot = await snapshotFor(run);
+			if (snapshot) assignment.cartSnapshot = snapshot;
+			return assignment;
 		}
 		if (Date.now() + ASSIGN_POLL_MS > deadline) return null;
 		await sleep(ASSIGN_POLL_MS);
+	}
+}
+
+/**
+ * Cart Check Pre-fetched (§14.22): the cart snapshot for a run whose program
+ * has a Pre-fetched checkCart; undefined for a Live program. A snapshot that
+ * cannot be taken is left out (the runner then asks live), never a refusal.
+ */
+async function snapshotFor(run: RunDoc) {
+	const text = String(run.programJson ?? '');
+	if (!text.includes('"prefetch"')) return undefined;
+	let maxAgeS: number | null = null;
+	try {
+		maxAgeS = prefetchMaxAgeOf(JSON.parse(text) as StepProgram);
+	} catch {
+		return undefined;
+	}
+	if (maxAgeS == null) return undefined;
+	try {
+		const snapshot = await buildCartSnapshot(run);
+		await StepProgramRun.updateOne(
+			{ _id: run._id },
+			{ $set: { cartSnapshot: { takenAt: new Date(snapshot.takenAt), eligible: snapshot.eligible.length, complete: snapshot.complete, maxAgeS } } }
+		);
+		await auditQuiet(STEP_RUNNER_USER, 'step_program.cart_snapshot', 'step_program_runs', String(run._id), {
+			takenAt: snapshot.takenAt,
+			eligible: snapshot.eligible.length,
+			complete: snapshot.complete,
+			recordsCarts: snapshot.recordsCarts,
+			testMode: snapshot.testMode,
+			maxAgeS
+		});
+		return snapshot;
+	} catch (e) {
+		console.error('[step-program] cart snapshot failed:', String(run._id), e instanceof Error ? e.message : e);
+		return undefined;
 	}
 }
 
@@ -201,23 +242,43 @@ async function applyCart(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 	const recordsCarts = run.fluid === 'wax' && !run.scanPresenceOnly;
 	const known = run.cartOutcomes?.[i] ?? {};
 	const fillBarcode = barcode || known.barcode || null;
+	// §14.22 Cart Check Pre-fetched: a decision the Pi made from the snapshot is re-checked
+	// against live data once. A Live step's event has no basis and skips all of this.
+	const basis = cleanBasis(d.basis);
+	if (basis) set[`cartOutcomes.${i}.basis`] = basis;
+	let recheck: CartRecheck | null = null;
+	if (basis?.mode === 'prefetched' && (d.decision === 'fill' || d.decision === 'skip') && !known.recheck) {
+		recheck = recheckOf(d.decision, await liveCartVerdict(run, i, String(barcode ?? known.barcode ?? '')), now);
+	}
 	// Only while the run is active: after its end effects (a run ended in BIMS whose runner
 	// uploads its journal later) the wax run is closed, and a cart put on it would be stranded at wax_filling.
 	if (d.decision === 'fill' && recordsCarts && fillBarcode && run.waxRunId && !known.attached && isActive(run.status)) {
-		try {
-			await attachCart(STEP_RUNNER_USER, run as any, String(run.waxRunId), String(fillBarcode), !!run.testMode);
-			set[`cartOutcomes.${i}.attached`] = true;
-		} catch (err) {
-			const msg = err instanceof Error ? err.message : String(err);
-			set[`cartOutcomes.${i}.reason`] = `Not Recorded: ${msg}`.slice(0, 500);
-			await auditQuiet(STEP_RUNNER_USER, 'step_program.cart_not_recorded', 'step_program_runs', String(run._id), { cart, barcode: fillBarcode, error: msg, attachError: err instanceof AttachError });
+		if (recheck && !recheck.agrees) {
+			// BIMS would have skipped it: flagged, not recorded. The operator decides.
+			set[`cartOutcomes.${i}.reason`] = `Not Recorded: ${recheck.reason ?? 'Live Check Disagrees'}`.slice(0, 500);
+		} else {
+			try {
+				await attachCart(STEP_RUNNER_USER, run as any, String(run.waxRunId), String(fillBarcode), !!run.testMode);
+				set[`cartOutcomes.${i}.attached`] = true;
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				set[`cartOutcomes.${i}.reason`] = `Not Recorded: ${msg}`.slice(0, 500);
+				// Live would have skipped it with this reason (runnerCheckCart attaches before it answers fill).
+				if (recheck) recheck = { ...recheck, decision: 'skip', reason: msg.slice(0, 500), agrees: false };
+				await auditQuiet(STEP_RUNNER_USER, 'step_program.cart_not_recorded', 'step_program_runs', String(run._id), { cart, barcode: fillBarcode, error: msg, attachError: err instanceof AttachError });
+			}
 		}
 	}
+	if (recheck) set[`cartOutcomes.${i}.recheck`] = recheck;
 	if (!Object.keys(set).length) return;
 	await StepProgramRun.updateOne({ _id: run._id }, { $set: set });
 	// Keep the in-memory copy current for later events of the same batch.
 	run.cartOutcomes = run.cartOutcomes ?? [];
 	run.cartOutcomes[i] = { ...known, ...Object.fromEntries(Object.entries(set).map(([k, v]) => [k.split('.').pop()!, v])) };
+	if (recheck && !recheck.agrees) {
+		const count = run.cartOutcomes.filter((c: RunDoc) => c?.recheck && c.recheck.agrees === false).length;
+		await flagDisagreement(run, cart, fillBarcode, d.decision as 'fill' | 'skip', recheck, basis, count);
+	}
 	if (d.outcome || d.decision) {
 		await auditQuiet(STEP_RUNNER_USER, 'step_program.cart', 'step_program_runs', String(run._id), { cart, barcode: fillBarcode, decision: d.decision ?? null, outcome: d.outcome ?? null, seq: e.seq });
 	}

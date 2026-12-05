@@ -99,6 +99,8 @@ export const SIM_SPEED = {
 	touchTipS: 2,
 	scanS: 1,
 	checkCartS: 0.5,
+	/** Cart Check Pre-fetched: decided on the Pi, no BIMS round trip (spec §14.22). */
+	prefetchedCheckCartS: 0,
 	armOverheadS: 1,
 	conveyorOverheadS: 0.2,
 	fireOverheadS: 0.1
@@ -510,7 +512,7 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 				const d = scenario.decisions[step.cart];
 				if (d !== 'fill' && d !== 'skip') throw new SimFailure(`Scenario has no decision for cart ${step.cart}`, false);
 				vars[`cart.${step.cart}.decision`] = d;
-				return SIM_SPEED.checkCartS;
+				return step.prefetch ? SIM_SPEED.prefetchedCheckCartS : SIM_SPEED.checkCartS;
 			}
 			case 'cartOutcome':
 				st.ledger = ledgerAfter(step, st.ledger);

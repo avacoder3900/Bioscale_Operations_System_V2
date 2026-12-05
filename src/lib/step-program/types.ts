@@ -256,6 +256,15 @@ export interface CheckCartStep extends StepBase {
 	cart: number;
 	timeoutMs: number;
 	offline: 'pause' | 'skip';
+	/**
+	 * Cart Check 'Pre-fetched' only (spec §14.22). Omitted = Live, today's
+	 * blocking call. Present = the runner decides on the Pi from the cart
+	 * snapshot BIMS hands out with the assignment (RunnerAssignment.cartSnapshot,
+	 * rules in src/lib/step-program/cart-check.ts), and asks BIMS live (timeoutMs,
+	 * offline) only when the snapshot is missing, older than maxAgeS, or does not
+	 * know the barcode. BIMS re-checks every Pi decision when its event arrives.
+	 */
+	prefetch?: { maxAgeS: number };
 }
 
 // Arm track ───────────────────────────────────────────────────────────────
@@ -396,6 +405,14 @@ export interface CompileOptions {
 	lookahead: number;
 	/** Override any fixed delay by its delay key (spec §6.5), seconds. */
 	delays?: Record<string, number>;
+	/**
+	 * Cart Check (spec §14.22): omitted or 'live' = ask BIMS for every cart
+	 * (today's behaviour, the default); 'prefetched' = decide on the Pi from a
+	 * snapshot. Only 'prefetched' is ever written into a program.
+	 */
+	cartCheck?: 'live' | 'prefetched';
+	/** Pre-fetched only: snapshot age (s) after which the runner asks BIMS live again. */
+	cartCheckMaxAgeS?: number;
 }
 
 // ── The program ─────────────────────────────────────────────────────────────
@@ -533,7 +550,7 @@ export type RunnerEventKind =
 	| 'arm_call' // one arm Pi call, detail {method, path, status, ms}
 	| 'signal'
 	| 'var' // detail {name, value}
-	| 'cart' // detail {cart, barcode?, decision?, outcome?, reason?}
+	| 'cart' // detail {cart, barcode?, decision?, outcome?, reason?, basis?: CartDecisionBasis (Pre-fetched steps only)}
 	| 'tips' // detail {used:[wellNames], nextTipIndex}
 	| 'link' // detail {peer:'arm'|'bims', up:boolean, rttMs?}
 	| 'note';

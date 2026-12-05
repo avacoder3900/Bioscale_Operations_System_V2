@@ -122,6 +122,7 @@
 					{detail.robot.name} · {detail.fluid === 'wax' ? 'Wax' : 'Dry'} · {detail.carts} Cart{detail.carts === 1 ? '' : 's'}
 					· {detail.options.liftMode === 'safeHeight' ? `Safe Height ${detail.options.safeTravelZ ?? ''}` : 'Home Lifts'}
 					· Lookahead {detail.options.lookahead}
+					· Cart Check {detail.options.cartCheck === 'prefetched' ? `Pre-fetched ${detail.options.cartCheckMaxAgeS ?? ''} s` : 'Live'}
 					· Compiled {new Date(program.meta.compiledAt).toLocaleString()} By {program.meta.compiledBy}
 					· <span class="font-mono" title={detail.stamp}>{detail.stamp.slice(0, 12)}</span>
 				</p>

@@ -6,6 +6,7 @@
 	 */
 	import { enhance } from '$app/forms';
 	import { checkLabel } from '$lib/components/step-program/step-view';
+	import { CART_CHECK_MAX_AGE_DEFAULT_S, CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S } from '$lib/step-program/cart-check';
 
 	let { data, form } = $props();
 
@@ -13,6 +14,7 @@
 	const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '');
 
 	let liftMode = $state<'home' | 'safeHeight'>('home');
+	let cartCheck = $state<'live' | 'prefetched'>('live');
 	let compiling = $state(false);
 
 	const input = 'rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 text-[length:var(--sp-list-field-value)]';
@@ -107,6 +109,19 @@
 					<option value="ot2-scanner">OT-2 Scanner</option>
 					<option value="arm-chute">Arm Chute</option>
 				</select>
+			</label>
+			<label class={labelCls}>
+				Cart Check
+				<select name="cartCheck" bind:value={cartCheck} class={input} style="color: var(--color-tron-text)">
+					<option value="live">Live</option>
+					<option value="prefetched">Pre-fetched</option>
+				</select>
+			</label>
+			<label class={labelCls}>
+				Snapshot Max Age (s)
+				<input name="cartCheckMaxAgeS" type="number" min={CART_CHECK_MAX_AGE_MIN_S} max={CART_CHECK_MAX_AGE_MAX_S} step="1" value={CART_CHECK_MAX_AGE_DEFAULT_S}
+					disabled={cartCheck !== 'prefetched'} required={cartCheck === 'prefetched'}
+					class="{input} font-mono disabled:opacity-40" style="color: var(--color-tron-text)" />
 			</label>
 			<label class={labelCls}>
 				Lookahead
