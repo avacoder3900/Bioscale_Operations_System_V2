@@ -86,9 +86,13 @@ const stepProgramRunSchema = new Schema(
 		/** The newest control's seq (0 = none); the atomic guard for the next one. */
 		controlSeq: { type: Number, default: 0 },
 		cartOutcomes: { type: [cartOutcomeSchema], default: [] },
-		/** Cart Check Pre-fetched (§14.22): the snapshot handed out with the assignment (summary; the barcodes are not kept). */
+		/**
+		 * Cart Check Pre-fetched (§14.22): the first snapshot handed out with the assignment (summary; the
+		 * barcodes are not kept). A queued run handed out again gets a fresh one: handouts counts them and
+		 * lastTakenAt is the newest. Each cart row's basis.snapshotTakenAt says which one the Pi used.
+		 */
 		cartSnapshot: {
-			type: new Schema({ takenAt: Date, eligible: Number, complete: Boolean, maxAgeS: Number }, { _id: false }),
+			type: new Schema({ takenAt: Date, lastTakenAt: Date, handouts: Number, eligible: Number, complete: Boolean, maxAgeS: Number }, { _id: false }),
 			default: undefined
 		},
 		/** Cart Check Pre-fetched: Pi decisions BIMS's live re-check disagreed with. */

@@ -21,14 +21,22 @@ import {
 	type CartDecisionBasis,
 	type CartSnapshot
 } from '$lib/step-program/cart-check';
-import { STEP_RUNNER_USER, auditQuiet } from './common';
-import { cartScanProblem } from './cart-effects';
+import { STEP_RUNNER_USER, auditQuiet, isActive } from './common';
+import { bucketRefusal, bucketRefusedBarcodes, cartScanProblem } from './cart-effects';
+
+/** What a Pi decision is re-checked as when its event arrives after the run ended in BIMS (Live gets a 409 and holds). */
+export const RUN_ENDED_REASON = 'Run Ended In BIMS';
 
 type RunDoc = Record<string, any>;
 
 const recordsCartsOf = (run: RunDoc): boolean => run.fluid === 'wax' && !run.scanPresenceOnly;
 
-/** Every cartridge at 'backing' now, by barcode (sorted, capped). Dry / presence-only runs need none. */
+/**
+ * Every cartridge at 'backing' now that attachCart would take, by barcode
+ * (sorted, capped). A backed cart whose open bucket pass is past backing is left
+ * out: attachCart refuses it, so the Pi must ask live (and gets the skip).
+ * Dry / presence-only runs need none.
+ */
 export async function buildCartSnapshot(run: RunDoc, now = new Date()): Promise<CartSnapshot> {
 	const recordsCarts = recordsCartsOf(run);
 	let eligible: string[] = [];
@@ -40,11 +48,10 @@ export async function buildCartSnapshot(run: RunDoc, now = new Date()): Promise<
 			.sort({ _id: 1 })
 			.limit(CART_SNAPSHOT_CAP + 1)
 			.lean()) as { _id: unknown }[];
-		eligible = rows.map((r) => String(r._id)).filter((b) => b && b.length <= 200);
-		if (eligible.length > CART_SNAPSHOT_CAP) {
-			eligible = eligible.slice(0, CART_SNAPSHOT_CAP);
-			complete = false;
-		}
+		complete = rows.length <= CART_SNAPSHOT_CAP;
+		const backed = rows.map((r) => String(r._id)).filter((b) => b && b.length <= 200);
+		const refused = await bucketRefusedBarcodes(backed);
+		eligible = backed.filter((b) => !refused.has(b)).slice(0, CART_SNAPSHOT_CAP);
 		eligible.sort();
 	}
 	return { schema: CART_SNAPSHOT_SCHEMA, takenAt: now.toISOString(), recordsCarts, testMode: !!run.testMode, eligible, complete };
@@ -54,9 +61,12 @@ export async function buildCartSnapshot(run: RunDoc, now = new Date()): Promise<
  * What runnerCheckCart would answer for cart index i (0-based) with this barcode
  * right now, without changing anything. A cart already on this run's wax run is
  * a fill for the cart that put it there (a retried batch) and the repeat skip
- * for any later cart with the same barcode.
+ * for any later cart with the same barcode. A run that has ended in BIMS answers
+ * no cart (Live gets a 409 and holds): any Pi fill then disagrees. A backed cart
+ * attachCart would refuse is the skip runnerCheckCart turns that refusal into.
  */
 export async function liveCartVerdict(run: RunDoc, i: number, barcodeRaw: string): Promise<{ decision: 'fill' | 'skip'; reason: string | null }> {
+	if (!isActive(run.status)) return { decision: 'skip', reason: RUN_ENDED_REASON };
 	const barcode = typeof barcodeRaw === 'string' ? barcodeRaw.trim().slice(0, 200) : '';
 	if (!barcode) return { decision: 'skip', reason: NO_BARCODE_REASON };
 	if (!recordsCartsOf(run)) return { decision: 'fill', reason: null };
@@ -66,7 +76,9 @@ export async function liveCartVerdict(run: RunDoc, i: number, barcodeRaw: string
 		return earlier ? { decision: 'skip', reason: repeatReason(barcode) } : { decision: 'fill', reason: null };
 	}
 	const problem = await cartScanProblem(barcode, !!run.testMode);
-	return problem ? { decision: 'skip', reason: problem } : { decision: 'fill', reason: null };
+	if (problem) return { decision: 'skip', reason: problem };
+	const refusal = rec ? await bucketRefusal(barcode) : null;
+	return refusal ? { decision: 'skip', reason: refusal } : { decision: 'fill', reason: null };
 }
 
 const RULES = new Set(['no-barcode', 'presence-only', 'repeat', 'eligible']);

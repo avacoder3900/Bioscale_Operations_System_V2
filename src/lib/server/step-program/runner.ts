@@ -89,11 +89,20 @@ async function snapshotFor(run: RunDoc) {
 	}
 	if (maxAgeS == null) return undefined;
 	try {
+		// Fresh on every hand-out: the runner ages the snapshot from receipt, so an old one must never travel again.
 		const snapshot = await buildCartSnapshot(run);
-		await StepProgramRun.updateOne(
-			{ _id: run._id },
-			{ $set: { cartSnapshot: { takenAt: new Date(snapshot.takenAt), eligible: snapshot.eligible.length, complete: snapshot.complete, maxAgeS } } }
+		const takenAt = new Date(snapshot.takenAt);
+		// The run's summary and its audit row are the first hand-out's. A queued run handed out
+		// again (a lost reply, or a runner that refuses it while it uploads that run's journal)
+		// only counts the hand-out; each cart row's basis.snapshotTakenAt says which one it used.
+		const first = await StepProgramRun.updateOne(
+			{ _id: run._id, cartSnapshot: null },
+			{ $set: { cartSnapshot: { takenAt, lastTakenAt: takenAt, handouts: 1, eligible: snapshot.eligible.length, complete: snapshot.complete, maxAgeS } } }
 		);
+		if (!(first as { modifiedCount?: number }).modifiedCount) {
+			await StepProgramRun.updateOne({ _id: run._id }, { $set: { 'cartSnapshot.lastTakenAt': takenAt }, $inc: { 'cartSnapshot.handouts': 1 } });
+			return snapshot;
+		}
 		await auditQuiet(STEP_RUNNER_USER, 'step_program.cart_snapshot', 'step_program_runs', String(run._id), {
 			takenAt: snapshot.takenAt,
 			eligible: snapshot.eligible.length,
@@ -250,13 +259,13 @@ async function applyCart(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 	if (basis?.mode === 'prefetched' && (d.decision === 'fill' || d.decision === 'skip') && !known.recheck) {
 		recheck = recheckOf(d.decision, await liveCartVerdict(run, i, String(barcode ?? known.barcode ?? '')), now);
 	}
-	// Only while the run is active: after its end effects (a run ended in BIMS whose runner
-	// uploads its journal later) the wax run is closed, and a cart put on it would be stranded at wax_filling.
-	if (d.decision === 'fill' && recordsCarts && fillBarcode && run.waxRunId && !known.attached && isActive(run.status)) {
+	if (d.decision === 'fill' && recordsCarts && fillBarcode && run.waxRunId && !known.attached) {
 		if (recheck && !recheck.agrees) {
-			// BIMS would have skipped it: flagged, not recorded. The operator decides.
+			// BIMS would have skipped it (or the run had ended in BIMS): flagged, not recorded. The operator decides.
 			set[`cartOutcomes.${i}.reason`] = `Not Recorded: ${recheck.reason ?? 'Live Check Disagrees'}`.slice(0, 500);
-		} else {
+		} else if (isActive(run.status)) {
+			// Only while the run is active: after its end effects (a run ended in BIMS whose runner
+			// uploads its journal later) the wax run is closed, and a cart put on it would be stranded at wax_filling.
 			try {
 				await attachCart(STEP_RUNNER_USER, run as any, String(run.waxRunId), String(fillBarcode), !!run.testMode);
 				set[`cartOutcomes.${i}.attached`] = true;

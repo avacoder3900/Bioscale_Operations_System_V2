@@ -12,6 +12,9 @@
  *   empty read → skip "No Barcode Read"         same, no snapshot needed      (no-barcode)
  *   dry / presence-only → fill any barcode      same, from the snapshot      (presence-only)
  *   cart at backing → fill (attachCart)         barcode in snapshot.eligible  (eligible)
+ *     (a backed cart whose open bucket pass       left out of eligible by BIMS,
+ *     is past backing: attachCart refuses →       so it asks live
+ *     skip)
  *   cart already put on this run by an          barcode filled earlier in     (repeat)
  *     earlier cart → at "wax_filling" → skip      this run → same reason text
  *   anything else (other status, unknown        not in the snapshot → ask BIMS live
@@ -41,7 +44,7 @@ export interface CartSnapshot {
 	/** Wax and not barcode-present-only: carts are looked up and recorded (runnerCheckCart's recordsCarts). */
 	recordsCarts: boolean;
 	testMode: boolean;
-	/** Barcodes of every cartridge at status 'backing' when it was taken, sorted. Empty when !recordsCarts. */
+	/** Barcodes of every cartridge at status 'backing' that attachCart would take when it was taken, sorted. Empty when !recordsCarts. */
 	eligible: string[];
 	/** false = eligible was cut at CART_SNAPSHOT_CAP. */
 	complete: boolean;

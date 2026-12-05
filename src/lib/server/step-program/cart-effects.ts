@@ -6,6 +6,8 @@
  *   attachCart        = arm-wax-fill.ts attachCart (private there; copied, the loop
  *                       argument replaced by the run's robot) + the cycleDecide
  *                       $addToSet onto the WaxFillingRun
+ *   bucketRefusal     = the refusal attachCart would throw for a backed cart, read only
+ *                       (Cart Check Pre-fetched, §14.22: the snapshot and the re-check)
  *   revertToBacked    = run-lifecycle-records.ts revertToBacked (private there; copied)
  *   advanceCartsToWaxFilled — exported, reused as is
  *
@@ -13,7 +15,7 @@
  * never come here (the callers check): nothing is looked up or recorded.
  */
 import { connectDB, generateId, AuditLog, BucketCycle, CartridgeRecord, WaxFillingRun } from '$lib/server/db';
-import { consumeCarts, findBucketLabels, returnCarts, BucketError } from '$lib/server/services/bucket-service';
+import { BACKED_STAGE, STAGE_LABELS, consumeCarts, cycleLabel, findBucketLabels, returnCarts, BucketError } from '$lib/server/services/bucket-service';
 import { hardDeleteUnfinalizedCartridges } from '$lib/server/services/cartridge-hard-delete';
 import { advanceCartsToWaxFilled } from '$lib/server/opentrons/run-lifecycle-records';
 import { audit, opRef, type User } from './common';
@@ -29,6 +31,35 @@ export async function cartScanProblem(barcode: string, testMode: boolean): Promi
 	}
 	if (cart.status !== 'backing') return `Cartridge ${barcode} is at "${cart.status ?? '(none)'}" — only backed carts (status backing) can be wax filled.`;
 	return null;
+}
+
+/** consumeCarts' refusal for a pass past backing, as attachCart words it (Bucket <id> #<n>: …). */
+function stageRefusal(cyc: { bucketId: string; cycleNumber: number; stage?: string }): string {
+	const label = cycleLabel(cyc.bucketId, cyc.cycleNumber);
+	const msg = `${label} is at ${STAGE_LABELS[cyc.stage as keyof typeof STAGE_LABELS]} — only ${STAGE_LABELS.backing} buckets feed wax filling. Advance it on the board first.`;
+	return `Bucket ${cyc.bucketId} #${cyc.cycleNumber}: ${msg}`;
+}
+
+/**
+ * The refusal attachCart would throw for this backed cart, or null, without
+ * changing anything: an open bucket pass that lists the cart is not at the
+ * backing stage (consumeCarts refuses it). Only open passes that list the cart
+ * are drawn from, so that is the one refusal the bucket side can give.
+ */
+export async function bucketRefusal(barcode: string): Promise<string | null> {
+	const cycles = (await BucketCycle.find({ status: 'open', cartridgeIds: barcode }).select('_id bucketId cycleNumber stage').lean()) as any[];
+	const bad = cycles.find((c) => c.stage !== BACKED_STAGE);
+	return bad ? stageRefusal(bad) : null;
+}
+
+/** Of these barcodes, the ones bucketRefusal would refuse (one query over the open passes past backing). */
+export async function bucketRefusedBarcodes(barcodes: string[]): Promise<Set<string>> {
+	const out = new Set<string>();
+	if (!barcodes.length) return out;
+	const want = new Set(barcodes);
+	const cycles = (await BucketCycle.find({ status: 'open', stage: { $ne: BACKED_STAGE } }).select('_id cartridgeIds').lean()) as any[];
+	for (const c of cycles) for (const id of c.cartridgeIds ?? []) if (want.has(String(id))) out.add(String(id));
+	return out;
 }
 
 export class AttachError extends Error {
