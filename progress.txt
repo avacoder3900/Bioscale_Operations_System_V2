@@ -29307,3 +29307,17 @@ Source: branch master @ commit e3ea3385 (merge of feat/step-program-recover-canc
 Retrieve this exact code: git checkout e3ea3385
 What this deployment is for: Recover and Cancel during a Step Program run (experimental mode only). B07's runner is
 still 0.1.0 until reinstalled (0.2.0 adds the no-motion 'abort').
+
+================================================================================
+2026-12-04 — feat/step-program-prefetch + feat/local-first-floor — Cart Check Pre-fetched; LOCAL-FIRST-1 scope/audit/design
+================================================================================
+Experimental Step Program mode only: per-program Cart Check (Live default, unchanged; Pre-fetched = the runner decides
+fill/skip on the OT-2 Pi from a cart snapshot sent with the assignment, BIMS re-checks each decision and flags
+disagreements without changing carts). Runner 0.3.0 (B07 still 0.2.0, safe: it asks live). Review: 5 findings, all fixed.
+Docs: docs/prds/LOCAL-FIRST-1-SCOPE.md, -B-TRAFFIC.md (idle floor ~14-24k Vercel req/h, ~85% the bridges'
+scanner/triggers 0.5 s poll with 0 triggers in 7 days), -C-FLOOR-SERVER.md (design only, nothing bought/installed).
+Gate: npm run check 13 errors (baseline 13); vitest 1988 passed; runner unittest OK.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/E3KPWJZfpNC9f1XJGmn5LsYtXQcc
+Source: branch master @ commit 7a007a43
+Retrieve this exact code: git checkout 7a007a43
+What this deployment is for: Cart Check Live / Pre-fetched in the experimental step mode; LOCAL-FIRST-1 docs.
