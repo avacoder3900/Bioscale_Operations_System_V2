@@ -11,6 +11,7 @@ The robot command each step becomes (the §7.2 mapping; src/lib/step-program/
 simulate is the TypeScript twin and the vectors in __vectors__ hold both to
 the same sequence) is written out step by step in Executor._ot2_step.
 """
+import json
 import threading
 import time
 
@@ -24,7 +25,7 @@ from http_util import LinkError
 from probe import ProbeRejected, calibrate_tip
 from robot import CommandFailed, RobotError, duration_ms
 
-RUNNER_VERSION = 'ot2-step-runner/0.3.4'
+RUNNER_VERSION = 'ot2-step-runner/0.3.5'
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's
@@ -37,6 +38,25 @@ TIP_NEEDED = ('aspirate', 'dispense', 'dispenseToWell', 'blowOut', 'touchTip')
 SAFE_STOP_TYPES = ('lift', 'moveToWell', 'blowOut', 'dropTip', 'home', 'note')
 EPS = 1e-6
 UNKNOWN = 'unknown'   # gantry position never read yet: treated as possibly in the stage
+
+GO_TO_RATE_HZ = 30
+GO_TO_STEPS_PER_S = 300.0
+GO_TO_MIN_S, GO_TO_MAX_S, GO_TO_HOLD_S = 1.5, 8.0, 0.5
+
+
+def go_to_pose_frames(start, target):
+    """Absolute goals from start to target, smoothstep eased, then held (0.3.5)."""
+    far = max([abs(t - a) for a, t in zip(start, target)] or [0.0])
+    secs = min(GO_TO_MAX_S, max(GO_TO_MIN_S, far / GO_TO_STEPS_PER_S))
+    n = int(round(secs * GO_TO_RATE_HZ))
+    out = []
+    for k in range(n + 1):
+        u = k / float(n)
+        e = u * u * (3 - 2 * u)
+        out.append([int(round(a + (t - a) * e)) for a, t in zip(start, target)])
+    end = [int(round(t)) for t in target]
+    out.extend([end] * int(round(GO_TO_HOLD_S * GO_TO_RATE_HZ)))
+    return out
 TRASH = 'trash'       # at the fixed trash: never the stage
 
 
@@ -187,6 +207,7 @@ class Executor(object):
         self.arm_link_up = None
         self.track_of = {}
         self.recording_paths = {}
+        self.arm_to_start = None   # 0.3.5: the start pose setup must bring the arm to
         self.baseline = None
         self._done = threading.Event()
         # live robot state (spec §7.6)
@@ -489,7 +510,9 @@ class Executor(object):
                     raise Refused('Arm Torque Off')
                 self.note('runner', None, 'Arm Torque Turned On')
             if misses:
-                raise Refused('Arm Not At Start Pose')
+                # 0.3.5: no refusal; setup moves the arm there once the OT-2 is clear (after the tip clear).
+                self.arm_to_start = list(first['startPose'])
+                self.note('runner', None, 'Arm Not At Start Pose: Will Move There')
         if prog.any_fires(p):
             try:
                 if not self.arm.gpio_status().get('replay_fire'):
@@ -547,6 +570,9 @@ class Executor(object):
 
         # 0.3.3: before any step, clear a tip an earlier run or a hand may have left on.
         self._clear_leftover_tip()
+        # 0.3.5: then, with the OT-2 high over the trash, bring the arm to the first play's start pose.
+        if self.arm_to_start:
+            self._arm_to_start(self.arm_to_start)
 
         setup = p['setup']
         tiprack = prog.labware(p, 'tiprack')
@@ -579,6 +605,53 @@ class Executor(object):
         self.has_tip = False
         self.holding = 0.0
         self.loaded = 0.0
+
+    def _arm_to_start(self, target):
+        """0.3.5: one smooth play from where the arm is to `target`, like BIMS's Go To Pose: a
+        recording of absolute goals (ease in/out at about 300 steps/s, 1.5 to 8 s, held 0.5 s at
+        the end), uploaded and played with the Pi's own preflight. Only after the tip clear, so
+        the OT-2 is out of the stage and calibrator zone (the collision guard checks it). The arm
+        is read again afterwards; still off the pose (or a failed play) refuses the run."""
+        try:
+            servos = self.arm.servos()
+        except Exception:
+            raise Refused('Arm Not Answering')
+        by = {int(x.get('id')): x for x in servos if x.get('id') is not None}
+        start = [float((by.get(i + 1) or {}).get('position', t)) for i, t in enumerate(target)]
+        frames = go_to_pose_frames(start, [float(t) for t in target])
+        rate = GO_TO_RATE_HZ
+        head = {'event': 'header', 'version': '1', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'rate_hz': rate,
+                'joint_names': ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll', 'gripper'][:len(target)],
+                'follower_neutral': [int(round(v)) for v in start], 'animated': 'Go To Start Pose', 'hold_at_end': True,
+                'fires': 0, 'step_program': True, 'step_runner': 'go_to_start'}
+        lines = [json.dumps(head, separators=(',', ':'))]
+        for i, g in enumerate(frames):
+            lines.append(json.dumps({'event': 'frame', 't': round(i / float(rate), 4), 'goal': g}, separators=(',', ':')))
+        duration = round((len(frames) - 1) / float(rate), 3)
+        lines.append(json.dumps({'event': 'footer', 'duration_s': duration, 'frames': len(frames)}, separators=(',', ':')))
+        name = 'step-runner-go-to-start'
+        deltas = ['S%d %+d' % (i + 1, round(t - a)) for i, (a, t) in enumerate(zip(start, target))]
+        self.note('runner', None, 'Arm To Start Pose  %s  %.1f s' % ('  '.join(deltas), duration))
+        try:
+            path = self.arm.restore_recording(name, chr(10).join(lines) + chr(10),
+                                              {'source': 'step-runner', 'runId': self.run_id, 'purpose': 'go_to_start'})
+            self.arm.precheck({'hasFires': False})
+        except (ArmError, ArmNotReady) as e:
+            raise Refused(str(e))
+        except LinkError:
+            raise Refused('Arm Not Answering')
+        self._claim_arm()
+        try:
+            self.arm.replay_start(path)
+            self.arm.wait_session_end(duration)
+        except (ArmError, LinkError) as e:
+            raise Refused('Arm Move To Start Failed: %s' % e)
+        finally:
+            self._release_arm()
+        torque_ok, misses = self.arm.at_pose(target, 50)
+        if misses or not torque_ok:
+            raise Refused('Arm Not At Start Pose')
+        self.note('runner', None, 'Arm At Start Pose')
 
     def _setup_command(self, command_type, params):
         cmd = self.robot.command(command_type, params)

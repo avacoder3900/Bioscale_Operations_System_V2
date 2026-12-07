@@ -249,6 +249,16 @@ class FakeArm(object):
                 name = name[:-len('.jsonl')] if name.endswith('.jsonl') else name
                 self.plays.append(name)
                 end = self.end_pose_of.get(name)
+                if end is None and name in self.recordings:
+                    # 0.3.5 go-to-start: the restored recording's last frame
+                    for line in reversed(self.recordings[name].get('jsonl', '').splitlines()):
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue
+                        if row.get('event') == 'frame':
+                            end = row['goal']
+                            break
                 if end is not None:
                     pose = list(end)
                     if name in self.arrival_miss:

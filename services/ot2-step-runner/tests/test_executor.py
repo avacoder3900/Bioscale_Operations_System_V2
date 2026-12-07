@@ -532,10 +532,32 @@ class TestRefusalsAndFailures(unittest.TestCase):
         h.arm_fake.down = True
         self.refused(h, 'Arm Not Answering')
 
-    def test_arm_not_at_start_pose(self):
+    def test_arm_off_start_pose_is_moved_there_after_tip_clear(self):
+        """0.3.5: off the start pose at preflight: one smooth play to it, after the tip clear, then the run goes on."""
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        start = list(h.arm_fake.positions)
+        h.arm_fake.positions[0] += 999
+        h.arm_fake.positions[2] += 60
+        self.assertEqual(h.run(), 'completed', h.states())
+        self.assertEqual(h.arm_fake.plays[0], 'step-runner-go-to-start')
+        rec = h.arm_fake.recordings['step-runner-go-to-start']['jsonl'].splitlines()
+        frames = [json.loads(l) for l in rec if '"frame"' in l]
+        self.assertEqual(frames[0]['goal'][0], start[0] + 999)
+        self.assertEqual(frames[-1]['goal'], [int(v) for v in start])
+        steps = [max(abs(b - a) for a, b in zip(f0['goal'], f1['goal'])) for f0, f1 in zip(frames, frames[1:])]
+        self.assertLessEqual(max(steps), 20)  # smooth: no jump between frames at 30 Hz
+        notes = [e['detail']['text'] for e in h.events('note')]
+        self.assertIn('Arm At Start Pose', notes)
+        # The tip clear's eject came before the arm moved.
+        kinds = [(e['kind'], (e.get('detail') or {}).get('commandType') or (e.get('detail') or {}).get('text')) for e in h.events()]
+        self.assertLess(kinds.index(('robot_command', 'dropTipInPlace')), kinds.index(('note', 'Arm At Start Pose')))
+
+    def test_arm_still_off_start_pose_after_move_refuses(self):
         self.h = h = Harness(programs.build())
         h.arm_fake.positions[2] += 60
-        self.refused(h, 'Arm Not At Start Pose')
+        h.arm_fake.end_pose_of['step-runner-go-to-start'] = [p + 200 for p in h.arm_fake.positions]
+        self.assertEqual(h.run(), 'failed')
+        self.assertEqual(h.states()[-1], ('failed', 'Arm Not At Start Pose'))
 
     def test_arm_torque_off_is_turned_on_in_place(self):
         """0.3.3: torque off at the start is turned on with the Pi's hold route (no jump), then the run goes on."""
