@@ -194,3 +194,37 @@ What 0.3.1 adds:
 - Production BIMS sends no refresh until this branch is merged; until then the Pi keeps the list it got at the start.
 
 Roll back by copying the three `.bak-0.2.0` files back, deleting `cart_check.py`, then `systemctl restart ot2-step-runner`.
+
+## Update To 0.3.2 (2026-12-07)
+
+Updated at 22:42 UTC on 2026-12-07, on B07 only.
+File swap and service restart only.
+No run was started. Nothing moved.
+
+| Item | Value |
+|---|---|
+| Source | `services/ot2-step-runner` on branch `feat/step-runner-arrival-log` @ `e0a31347` (not on master) |
+| Changed Files | `arm.py` (md5 `149d5d01…`), `executor.py` (md5 `bbf58825…`) |
+| Backups | `arm.py.bak-0.3.1`, `executor.py.bak-0.3.1` |
+| `.env` | not touched; md5 `24f401a9…` |
+| Unit File | unchanged, so no `install.sh` |
+| Method | tar piped through the arm Pi into `/data/sr-stage`, md5 checked, copied over, staging removed |
+| Restart | `systemctl restart ot2-step-runner` at 22:42:00; 0.3.2 started 22:42:12 |
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Before: `GET /runs` | no current run; `NoCurrentRunFound` on maintenance runs |
+| md5 Of Both Files | matches the branch (2 of 2) |
+| `ot2-step-runner` | active |
+| BIMS `step_program_runners` / `ot2-b07-steprunner` | `version: ot2-step-runner/0.3.2`, `state: idle`, `lastSeenAt` 22:42:34 UTC |
+| BIMS active step runs | 0 |
+
+What 0.3.2 adds:
+- Every arm arrival check is a `note` event (track `arm`): "Arm Arrived  S1 +3  S2 -7 …  Tolerance 150" or "Arm Missed …".
+- Its detail holds each servo's target, position, delta and miss, the tolerance, the worst delta and the end pose.
+- A miss is the same note with `ok: false`, logged before the run fails "Arm Did Not Arrive".
+- Uses the existing `note` kind, so production BIMS stores it with no BIMS change.
+
+Roll back by copying the two `.bak-0.3.1` files back, then `systemctl restart ot2-step-runner`.

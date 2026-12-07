@@ -29411,3 +29411,16 @@ each read (x-ot2-ms, the Pi → robot time; the mean of recent robot calls read 
 while down, 15 s while up; the cable was back at 22:2x UTC. ot2-arm-link.ts:
 judgeLink() split out of armLinkFor(), ArmLinkView carries robotName. npm run check 14 errors (= baseline),
 ot2-arm-link tests 4/4. Not merged.
+
+================================================================================
+2026-12-07 — feat/step-runner-arrival-log — Step runner 0.3.2 logs every arm arrival
+================================================================================
+Before the first Step Program test Alejandro asked for the one log gap to be filled: the runner checked the
+arm's end pose after every play but logged only pass/"Arm Did Not Arrive", with no servo positions.
+services/ot2-step-runner/arm.py keeps the whole read on last_arrival; executor.py _log_arrival() emits one
+note per check (track arm, text "Arm Arrived  S1 +3 ... Tolerance 150" / "Arm Missed ...", detail: servos
+[{servo,target,position,delta,miss}], tolerance, worstDelta, endPose; ok false on a miss). The note kind is
+already accepted by production BIMS (unknown kinds are dropped), so no BIMS change. Runner tests 125 OK
+(new: test_arrival_logged_on_every_pass, miss assertions). Installed on B07 22:42 UTC (2 files, backups
+.bak-0.3.1, robot idle before, BIMS sees 0.3.2 idle); details in docs/hardware/B07-STEP-RUNNER-INSTALL-2026-12-04.md.
+Branch stacked on feat/arm-link-chip-live, put on 5180; not merged.
