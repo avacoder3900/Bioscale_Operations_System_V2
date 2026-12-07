@@ -314,7 +314,8 @@ class TestControl(unittest.TestCase):
 
     def test_stop_with_no_tip_skips_blowout_and_drop(self):
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
-        reached, release = h.robot_fake.gate('home', 2)
+        # 0.3.3: the tip clear at setup sends two homes first, so the program's 2nd home is the 4th.
+        reached, release = h.robot_fake.gate('home', 4)
         h.start()
         self.assertTrue(reached.wait(10))
         h.executor.handle_control({'seq': 1, 'action': 'stop'})
@@ -536,10 +537,39 @@ class TestRefusalsAndFailures(unittest.TestCase):
         h.arm_fake.positions[2] += 60
         self.refused(h, 'Arm Not At Start Pose')
 
-    def test_arm_torque_off(self):
+    def test_arm_torque_off_is_turned_on_in_place(self):
+        """0.3.3: torque off at the start is turned on with the Pi's hold route (no jump), then the run goes on."""
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        h.arm_fake.torque = False
+        self.assertEqual(h.run(), 'completed', h.states())
+        self.assertEqual(h.arm_fake.holds, 1)
+        self.assertIn('Arm Torque Turned On', [e['detail']['text'] for e in h.events('note')])
+        self.assertFalse(any(m == 'POST' and pth == '/torque' for m, pth, b in h.arm_fake.calls))
+
+    def test_arm_torque_off_without_hold_route_refuses(self):
+        """A Pi without /servos/hold: never a plain torque-on (it would jump), refuse as before."""
         self.h = h = Harness(programs.build())
         h.arm_fake.torque = False
+        h.arm_fake.no_hold_route = True
         self.refused(h, 'Arm Torque Off')
+
+    def test_leftover_tip_cleared_before_any_step(self):
+        """0.3.3: home, trash 40 mm above the rim, eject with the plunger homed, home: before the first pick-up."""
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        self.assertEqual(h.run(), 'completed', h.states())
+        types = [c[0] for c in h.commands(step_ids=False)]
+        first_pick = types.index('pickUpTip')
+        i = types.index('moveToAddressableAreaForDropTip')
+        self.assertLess(i, first_pick)
+        self.assertEqual(types[i - 1:i + 3], ['home', 'moveToAddressableAreaForDropTip', 'dropTipInPlace', 'home'])
+        clear = [e['detail'] for e in h.events('robot_command')
+                 if e['detail']['commandType'] in ('moveToAddressableAreaForDropTip', 'dropTipInPlace')][:2]
+        self.assertEqual(clear[0]['params']['offset'], {'x': 0.0, 'y': 0.0, 'z': 40.0})
+        self.assertIs(clear[0]['params']['alternateDropLocation'], False)
+        self.assertIs(clear[1]['params']['homeAfter'], True)
+        self.assertIn('Clearing Any Tip Left On', [e['detail']['text'] for e in h.events('note')])
+        # Nothing on the arm moved before the tip was cleared.
+        self.assertEqual(h.arm_fake.plays[0], 'sp-abcd1234-arm.grab1')
 
     def test_replay_fire_off(self):
         self.h = h = Harness(programs.build())

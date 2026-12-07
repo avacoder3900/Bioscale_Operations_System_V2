@@ -24,7 +24,7 @@ from http_util import LinkError
 from probe import ProbeRejected, calibrate_tip
 from robot import CommandFailed, RobotError, duration_ms
 
-RUNNER_VERSION = 'ot2-step-runner/0.3.2'
+RUNNER_VERSION = 'ot2-step-runner/0.3.3'
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's
@@ -479,7 +479,15 @@ class Executor(object):
             except Exception:
                 raise Refused('Arm Not Answering')
             if not torque_ok:
-                raise Refused('Arm Torque Off')
+                # 0.3.3: turn the torque on where the arm stands (no jump), then check again.
+                try:
+                    self.arm.hold()
+                    torque_ok, misses = self.arm.at_pose(first['startPose'], 50)
+                except Exception:
+                    raise Refused('Arm Torque Off')
+                if not torque_ok:
+                    raise Refused('Arm Torque Off')
+                self.note('runner', None, 'Arm Torque Turned On')
             if misses:
                 raise Refused('Arm Not At Start Pose')
         if prog.any_fires(p):
@@ -537,6 +545,9 @@ class Executor(object):
             if not self.ids[role]:
                 raise Refused('Labware Not Loaded')
 
+        # 0.3.3: before any step, clear a tip an earlier run or a hand may have left on.
+        self._clear_leftover_tip()
+
         setup = p['setup']
         tiprack = prog.labware(p, 'tiprack')
         self.tip_wells = deck.well_names(tiprack['definition'])
@@ -550,6 +561,24 @@ class Executor(object):
         self.source_volume = float(setup['sourceVolume'])
         self.set_var('runner', None, 'sourceVolume', self.source_volume)
         self.set_var('runner', None, 'holding', 0.0)
+
+    def _clear_leftover_tip(self):
+        """The OT-2 has no tip sensor, so this always runs, tip or not (an eject with no tip
+        does nothing). Same moves as BIMS's dropTipInTrash(unknownTip): home first so the
+        travel starts high, stop 40 mm above the trash rim so an unmodelled tip clears the
+        bin, eject with the plunger homed after, home again. A failure ends the run as
+        Setup Failed before the arm or the program moves."""
+        up = {'x': 0.0, 'y': 0.0, 'z': float('inf')}
+        self.note('runner', None, 'Clearing Any Tip Left On')
+        self.send(None, 'home', {}, up, track='runner')
+        self.send(None, 'moveToAddressableAreaForDropTip',
+                  {'pipetteId': self._pid(), 'addressableAreaName': 'fixedTrash', 'offset': {'x': 0.0, 'y': 0.0, 'z': 40.0},
+                   'forceDirect': False, 'alternateDropLocation': False, 'ignoreTipConfiguration': True}, TRASH, track='runner')
+        self.send(None, 'dropTipInPlace', {'pipetteId': self._pid(), 'homeAfter': True}, None, track='runner')
+        self.send(None, 'home', {}, up, track='runner')
+        self.has_tip = False
+        self.holding = 0.0
+        self.loaded = 0.0
 
     def _setup_command(self, command_type, params):
         cmd = self.robot.command(command_type, params)

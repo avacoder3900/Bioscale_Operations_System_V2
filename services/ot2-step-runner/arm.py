@@ -51,6 +51,15 @@ class ArmClient(object):
             raise LinkError('sessions/active answered %d' % r.status)
         return (r.json or {}).get('active')
 
+    def hold(self, step_id=None):
+        """Torque on WITHOUT a jump (0.3.3): the Pi's /servos/hold writes goal = present on every
+        servo, then enables torque, so the arm stays where it is. A Pi without the route (404)
+        raises ArmError: a plain torque-on would drive every servo to its last goal."""
+        r = self.call('POST', '/servos/hold', timeout=8.0, step_id=step_id)
+        if not r.ok:
+            raise ArmError('Arm Torque Hold Failed (HTTP %s)' % r.status)
+        return r.json
+
     def servos(self, step_id=None):
         r = self.call('GET', '/servos', timeout=5.0, step_id=step_id)
         if not r.ok or not isinstance(r.json, list):
@@ -88,7 +97,14 @@ class ArmClient(object):
         servos = self.servos(step_id)
         off = [s.get('id') for s in servos if not s.get('torque')]
         if off:
-            raise ArmNotReady('Arm Torque Off')
+            # 0.3.3: torque on in place, then read again.
+            try:
+                self.hold(step_id)
+                servos = self.servos(step_id)
+            except ArmError:
+                raise ArmNotReady('Arm Torque Off')
+            if [s.get('id') for s in servos if not s.get('torque')]:
+                raise ArmNotReady('Arm Torque Off')
         hot = [s.get('id') for s in servos if float(s.get('temperature') or 0) >= MAX_SERVO_TEMP_C]
         if hot:
             raise ArmNotReady('Arm Too Hot')

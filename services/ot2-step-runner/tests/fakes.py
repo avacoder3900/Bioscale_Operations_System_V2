@@ -230,6 +230,12 @@ class FakeArm(object):
                         self._pending_pose = None
                     return _resp(200, {'active': {'run_id': 'r', 'kind': 'replay'}}, {'Date': self.date})
                 return _resp(200, {'active': None}, {'Date': self.date})
+            if path == '/servos/hold' and method == 'POST':
+                self.holds = getattr(self, 'holds', 0) + 1
+                if getattr(self, 'no_hold_route', False):
+                    return _resp(404, {'detail': 'Not Found'})
+                self.torque = True
+                return _resp(200, {'held': True, 'positions': {str(i + 1): p for i, p in enumerate(self.positions)}})
             if path == '/servos':
                 return _resp(200, self._servos())
             if path == '/gpio/status':
