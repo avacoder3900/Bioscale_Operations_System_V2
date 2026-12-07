@@ -21,6 +21,7 @@
  */
 import { connectDB, RobotLinkSample, generateId } from '$lib/server/db';
 import { robotIdForDevice } from './resolve-robot';
+import { recordSoftwareFromBridgeHeartbeat } from '$lib/server/step-program/software-version';
 
 export const SAMPLE_MIN_GAP_MS = 55_000;
 
@@ -96,6 +97,8 @@ export async function sampleHeartbeatLink(args: {
 }): Promise<{ sampled: boolean; ageMs: number | null }> {
 	const { deviceId, metadata, now, prevReceivedAt } = args;
 	const ageMs = prevReceivedAt ? Math.max(0, now.getTime() - prevReceivedAt.getTime()) : null;
+	// STEP-PROGRAM-1 §9.5: the robot's software version from metadata.health (robot_software_versions). Never throws.
+	await recordSoftwareFromBridgeHeartbeat(deviceId, metadata, now).catch(() => undefined);
 	if (!metadata || !obj(metadata.link)) return { sampled: false, ageMs };
 	try {
 		await connectDB();

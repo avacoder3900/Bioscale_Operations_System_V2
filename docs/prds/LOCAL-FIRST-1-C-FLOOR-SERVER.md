@@ -1,0 +1,528 @@
+# LOCAL-FIRST-1 C — The Local Floor Server
+
+Design written 2026-12-04. Part of [LOCAL-FIRST-1](LOCAL-FIRST-1-SCOPE.md). Uses the numbers in [B — The Floor's Traffic](LOCAL-FIRST-1-B-TRAFFIC.md).
+
+This is a design only. Nothing was built, bought or installed.
+
+Protocol mode and production stay exactly as they are until Alejandro approves a phase.
+
+## Short Answer
+
+The floor server is one small x86-64 mini PC on the floor's network.
+
+It runs a Linux build of BIMS from this same repo, with only the floor endpoints switched on.
+
+It runs its own MongoDB, as a one-node replica set.
+
+It is not the OT-2 Pi. The OT-2 Pi is a 32-bit Pi 3 with 903 MB shared with the robot server.
+
+Each record has exactly one owner at a time: the floor or the cloud.
+
+The floor sends its changes up through a numbered outbox, the same pattern as the step runner's journal.
+
+The cloud sends reference data down through a change stream.
+
+The first phase serves only the step runner on B07. Protocol mode is not touched until a later, separate approval.
+
+## Can It Run On The OT-2 Pi?
+
+No. B measured B07 on 2026-12-04.
+
+| Need | B07 Has | Verdict |
+| --- | --- | --- |
+| 64-bit CPU for current MongoDB | 32-bit ARMv7 (`armv7l`) | Fails |
+| Its own memory | 903 MB, no swap, shared with the robot server | Fails |
+| A writable, lasting system disk | Root is 282 MB, full, read-only, replaced by a robot update | Fails |
+| Disk for data | 10.6 GB free on `/data` | Enough |
+| Independence | Every floor machine would depend on one robot | Fails |
+
+The OT-2 Pi keeps doing what it does well: running its own step program and journaling it.
+
+## Hardware
+
+### Options
+
+| Option | CPU | Memory | Verdict |
+| --- | --- | --- | --- |
+| New mini PC (Intel N100/N150 class) | x86-64 | 16 GB | Recommended |
+| Raspberry Pi 5, 8 GB, with an NVMe hat | 64-bit ARM | 8 GB | Possible; ARM builds and SD/NVMe wear add risk |
+| Arm Pi (`alejandrospi3`) | Pi 5, 64-bit | 2 GB, 1.2 GB free | No: runs hot, no fan, already runs video and the arm |
+| The workstation that runs `localhost:5176` | Windows | Shared | Prototype only |
+| An OT-2 Pi | 32-bit Pi 3 | 903 MB shared | No |
+
+### Recommended Machine
+
+| Item | Spec | Why |
+| --- | --- | --- |
+| Box | Fanless or quiet mini PC, Intel N100/N150 | x86-64 runs the same Node and MongoDB builds as everywhere else |
+| Memory | 16 GB | MongoDB's cache plus Node with room to spare |
+| Disk | 512 GB NVMe | The working set is under 10 GB; space for backups and logs |
+| Network | Wired gigabit Ethernet to the floor switch | No Wi-Fi drops; the Pis are on the floor's network |
+| Power | A small UPS, with USB shutdown signal | A power cut must not tear the database or the outbox |
+| Backup Disk | A USB drive, always plugged in | Nightly local copy, works without the internet |
+
+Buying it needs Alejandro's approval.
+
+### Why Not The Workstation's Live Dev Server
+
+The live server at `localhost:5176` runs `vite dev`, not a production build.
+
+It restarts on every master push and reloads open pages.
+
+It runs on a Windows workstation that people also use for development.
+
+It talks to the production Atlas database directly, so it saves no database trips.
+
+It is still a good place to try Phase 1's mirror code before any hardware arrives.
+
+## Software On The Floor Server
+
+| Layer | Choice | Notes |
+| --- | --- | --- |
+| OS | Ubuntu Server 24.04 LTS | Security updates on, kernel updates on a set day |
+| Database | MongoDB Community, the same major version as the Atlas cluster | Check Atlas's version before buying; one-node replica set, so change streams and transactions work |
+| Runtime | Node 22 LTS | The same major version Vercel builds with |
+| App | BIMS from this repo, built with `@sveltejs/adapter-node` | Same service code as the cloud, so Check Cart and event effects behave the same |
+| Mode Switch | `BIMS_ROLE=floor` | Turns on only the floor routes; every other route answers 404 |
+| Process | systemd units: `bims-floor`, `bims-floor-sync`, `bims-floor-updater` | Restart on failure |
+| TLS | Tailscale certificate for `bims-floor.<tailnet>.ts.net` | Floor machines already use the tailnet |
+
+### How One Repo Builds Both
+
+`svelte.config.js` picks `adapter-node` only when the build sets `BIMS_TARGET=floor`.
+
+Vercel never sets it, so the Vercel build is unchanged.
+
+`hooks.server.ts` refuses every route not on the floor allowlist when `BIMS_ROLE=floor`.
+
+The allowlist grows one phase at a time.
+
+### Two Databases In One Process
+
+The floor build opens its local MongoDB as its only database.
+
+It never writes to Atlas directly. Every change to the cloud goes up through the outbox and the cloud's own API.
+
+So the cloud's sacred middleware, permission checks and audit rules still run on every cloud write.
+
+## Who Owns What
+
+### The Rule
+
+A record is either cloud-owned or floor-owned. Never both.
+
+Only the owner may change it.
+
+The other side holds a read-only copy.
+
+Ownership moves only by a handover that both sides record.
+
+### Collections
+
+Phase is when the collection first appears on the floor server.
+
+| Collection | Owner | On The Floor | Direction | Phase |
+| --- | --- | --- | --- | --- |
+| `step_programs` | Cloud | Read-only copy | Down | 1 |
+| `arm_wax_fill_settings` | Cloud | Read-only copy | Down | 1 |
+| `arm_wax_fill_calibrations` | Cloud | Read-only copy | Down | 1 |
+| `tip_calibrator_fixtures` | Cloud | Read-only copy | Down | 1 |
+| `labware_definitions` | Cloud | Read-only copy | Down | 1 |
+| `arm_line_labware_offsets`, `robot_labware_offsets` | Cloud | Read-only copy | Down | 1 |
+| `robot_arm_move_sets` | Cloud | Read-only copy | Down | 1 |
+| `cartridge_records` (status `backing` only) | Cloud | Read-only copy | Down | 1 |
+| `bucket_cycles`, `production_buckets` (open only) | Cloud | Read-only copy | Down | 1 |
+| `step_program_runs` | Cloud in Phase 2; floor while active from Phase 3 | Copy, then owned | Down, then up | 2 / 3 |
+| `step_program_runners` (heartbeats) | Floor | Owned | Up, summarised | 2 |
+| `robot_arm_moves` (step runner rows) | Floor | Owned, append-only | Up | 2 |
+| `audit_log` (rows made on the floor) | Floor | Owned, append-only | Up | 2 |
+| `wax_filling_runs` (step mode) | Floor while its run is active | Leased | Up | 3 |
+| `cartridge_records` (carts on a leased bucket pass) | Floor while leased | Leased | Up | 4 |
+| `ot2_bridge_commands`, `scanner_triggers`, `scanner_events` | Floor | Owned | Up, summarised | 5 |
+| `robot_link_samples` | Floor | Owned, append-only | Up, as hourly rollups | 5 |
+| `users` | Cloud | Read-only copy, or not at all | Down | Decision |
+| `sessions` | Floor's own | Never synced | None | 3 |
+
+Collections not listed stay cloud-only. The floor server never sees them.
+
+### Append-Only Records Are Easy
+
+Movement Log rows and audit rows are only ever created.
+
+Each has a nanoid or a fixed `_id` such as `sp-<runId>-<seq>`.
+
+The cloud inserts them by `_id`. A duplicate key means it was already applied.
+
+No conflict is possible.
+
+### Changing Records Need A Lease
+
+A lease is one row in a new cloud collection, `floor_leases`.
+
+| Field | Meaning |
+| --- | --- |
+| `_id` | The scope, for example `run:<stepRunId>` or `bucketPass:<bucketCycleId>` |
+| `owner` | `cloud` or `floor:<floorId>` |
+| `epoch` | A number that goes up by one at every handover |
+| `grantedAt`, `releasedAt` | When it moved |
+| `releaseSeq` | The floor outbox seq that the release waits for |
+
+Every floor change carries the scope's epoch.
+
+The cloud refuses a change whose epoch is not the current one. It parks it for review, like the runner's `.rejected` journals.
+
+### Handing A Record To The Floor
+
+1. The floor asks the cloud for the lease, for example at Start Run.
+2. The cloud checks that no one else holds it, raises the epoch, sets `owner: floor:<id>` and writes an audit row.
+3. The cloud's pages then refuse edits to those records with "Held By The Floor".
+4. The floor receives the current copy and the epoch, and starts changing it.
+
+If the internet is down, the floor cannot take a new lease. Leases held already keep working.
+
+### Handing It Back
+
+1. The floor finishes, for example the run reaches a terminal state.
+2. The floor writes a `release` entry into its outbox with the scope and epoch.
+3. The cloud applies every earlier outbox entry first, because it applies in seq order.
+4. When it reaches the `release` entry, it sets `owner: cloud` and raises the epoch.
+
+So the cloud never takes a record back while floor changes to it are still in flight.
+
+### Taking It Back By Force
+
+An admin can press **Reclaim From Floor** in the cloud, for example when the floor server is dead.
+
+It raises the epoch and writes an audit row with a reason.
+
+Any floor change with the old epoch that arrives later is parked, not applied.
+
+There is no time-based expiry. A slow link must never hand a running run to the cloud on its own.
+
+### Sacred And Finalized Records
+
+The floor never holds a lease on a finalized record.
+
+A lease request for one is refused.
+
+Finalizing is done by the owner. If the floor finalizes, it is the last change before its `release`.
+
+Corrections to a finalized record are made in the cloud only, as today.
+
+### Audit Rows
+
+Every floor mutation writes an `audit_log` row in the same local transaction as the change.
+
+Each row keeps its floor time and gains `origin: floor:<floorId>`.
+
+The rows go up through the outbox like any other change.
+
+## The Sync
+
+### Up: The Outbox
+
+The floor's outbox is the step runner's journal, moved into MongoDB.
+
+| Runner Journal (Today) | Floor Outbox |
+| --- | --- |
+| `journal-<runId>.jsonl`, one line per event | `floor_outbox` collection, one document per change |
+| `seq` from a counter in the journal | `seq` from a counter document, taken in the same transaction as the change |
+| `uploadedThrough` in a state file | `uploadedThrough` in `floor_sync_state` |
+| Batches of up to 200 | Batches of up to 200 |
+| BIMS keeps `appliedThroughSeq` per run | The cloud keeps `appliedThroughSeq` per floor in a new `floor_sync_state` |
+| Effects idempotent, applied in seq order | The same |
+| A permanent refusal parks the journal | A permanent refusal parks that entry and stops the queue for its scope only |
+
+Each outbox entry is `{seq, at, scope, epoch, kind, payload, schemaVersion}`.
+
+`kind` is a domain action, not a raw database write. Examples: `runner_events`, `cart_attached`, `run_ended`, `audit`, `release`.
+
+The cloud applies each kind with the same service functions it uses today. For example, `runner_events` calls `runnerEvents`.
+
+The route is `POST /api/agent/floor/sync`, with a key that only the floor holds.
+
+### Ordering
+
+The floor uploads in seq order, one batch at a time.
+
+The cloud applies in seq order and records the highest seq whose effects landed.
+
+A failed effect stops the batch there. The retry starts after the last applied seq.
+
+### Idempotency
+
+Every entry is safe to apply twice, the same way `runnerEvents` is today.
+
+Inserts use fixed `_id`s. Updates are conditional or use `$max` and `$addToSet`.
+
+### Version Skew
+
+Each entry carries `schemaVersion`.
+
+The cloud parks an entry whose version it does not know.
+
+Deploys go to the cloud first, then the floor. So the cloud always knows the floor's entries.
+
+### Down: The Mirror
+
+The floor keeps read-only copies of the cloud-owned collections it needs.
+
+`bims-floor-sync` follows an Atlas change stream on those collections and saves its resume token.
+
+A full compare by `updatedAt` runs every hour, and at start-up, to catch anything missed.
+
+The floor build refuses any write to a mirrored collection.
+
+The mirror reads Atlas with a database user that has a custom read-only role on those collections only.
+
+### Why Not Two-Way Replication
+
+MongoDB has no two-way sync between Atlas and a local server.
+
+Atlas Device Sync is deprecated.
+
+A raw copy of database writes would skip the cloud's sacred checks and audit rules.
+
+The single-owner outbox keeps every cloud write going through cloud code.
+
+## How Floor Machines Find It
+
+| Machine | Today | With The Floor Server |
+| --- | --- | --- |
+| Step runner (B07) | `BIMS_BASE_URL` = Vercel | `BIMS_BASE_URL` = `https://bims-floor.<tailnet>.ts.net` |
+| OT-2 bridges | `BIMS_BASE_URL` = Vercel | Unchanged until Phase 5 |
+| Arm Pi | Vercel | Unchanged until Phase 5 |
+| Floor browsers | Vercel | The floor address, from Phase 3 |
+
+The name is a Tailscale MagicDNS name, so it works on the LAN and through the tailnet.
+
+The box also gets a fixed LAN address from the router, as a second way in.
+
+### When The Floor Server Is Down
+
+Phase 2: the runner keeps journaling, the same as when Vercel is down today.
+
+Check Cart takes its offline rule, skip or hold, as it does today.
+
+Switching the runner back to Vercel is one line in its `.env` and a restart. No data is lost: the journal is still on the Pi and the cloud dedupes by `runId` and `seq`.
+
+From Phase 3, a client never falls back to Vercel on its own. That would make two writers.
+
+Falling back needs **Reclaim From Floor** first.
+
+## When The Internet Is Down
+
+### For One Hour
+
+Runs already started keep going. They need only the LAN.
+
+The outbox holds the changes. A step run writes about 45 KB of events per cart, so an hour is a few MB.
+
+The office does not see the floor until the link returns, then catches up in seq order.
+
+New step programs and calibration changes made in the cloud do not reach the floor until the link returns.
+
+Phase 2: a new step run cannot start, because runs are still created in the cloud.
+
+Phase 3 and later: a new step run can start on the floor, using the mirror as it was when the link dropped.
+
+### For One Day
+
+Everything above, for longer. The outbox stays well under 1 GB.
+
+New leases cannot be granted. Only buckets the floor already holds can be filled.
+
+Carts scanned in during the outage stay as floor-made records until the link returns (Phase 6 only).
+
+The floor status card in the cloud shows the floor as offline, with its last sync time.
+
+If the floor server dies during the outage, the step runner's own journal still holds every run event for 14 days.
+
+## How The Office Sees The Floor
+
+The cloud keeps a copy of every floor change, a second or two behind while the link is up.
+
+The cloud pages read that copy, so reports and history work as today.
+
+For live views, the floor also sends a small live snapshot every 2 s: each active run's status, current steps and link states.
+
+The snapshot overwrites one row per run. It is not journaled.
+
+An office action on a floor-owned record becomes a request sent down to the floor, for example Stop on a step run.
+
+The floor applies it and the result comes back up through the outbox.
+
+A new **Floor Server** card on the Robots board shows: online, last sync, outbox depth, oldest unsent change, mirror lag, disk and the deployed commit.
+
+## Security
+
+| Item | Design |
+| --- | --- |
+| Network | Listens on the tailnet and the floor LAN only; no Cloudflare tunnel, no public port |
+| Firewall | `ufw`: 443 from the tailnet and the floor subnet; SSH from the tailnet only |
+| Floor Keys | Its own agent key for floor machines, separate from Vercel's `AGENT_API_KEY` |
+| Floor To Cloud | A `FLOOR_SYNC_KEY` that works only on `/api/agent/floor/*` |
+| Atlas | A read-only user limited to the mirrored collections; no write credential on the box |
+| Secrets | In a root-only `.env`; never in the repo, never in logs |
+| Disk | Full-disk encryption (LUKS), unlocked by TPM, since it holds cart records |
+| Users | Decision: mirror password hashes for local login, or log in through the cloud and keep floor sessions |
+| Updates | Signed build artifacts from GitHub only (see Deploys) |
+
+Rotating a floor key never touches the Vercel keys, and the reverse.
+
+## Backups
+
+The cloud is still the system of record. Almost all of the floor's data is a copy of it.
+
+Only two things exist nowhere else: the outbox entries not yet applied, and live state.
+
+| Copy | When | Where | Restores |
+| --- | --- | --- | --- |
+| Outbox and floor-owned collections | Every 15 min | USB backup disk | A dead NVMe |
+| Full `mongodump` | Nightly | USB backup disk and the R2 bucket | A dead box |
+| Step runner journals | Always, 14 days | The OT-2 Pi's `/data` | Every step run event, independently |
+| Mirror | Not backed up | Rebuilt from Atlas | Everything cloud-owned |
+
+A full restore is: new box, install, restore the last dump, then the cloud's `appliedThroughSeq` tells the floor where to resume.
+
+## Monitoring
+
+The floor posts a heartbeat to the cloud every 60 s.
+
+It carries: build commit, uptime, outbox depth and oldest entry, mirror lag, disk free, memory, MongoDB state and UPS state.
+
+| Alert | When |
+| --- | --- |
+| Floor Offline | No heartbeat for 5 min |
+| Sync Behind | Oldest unsent entry older than 10 min while the floor is online |
+| Entries Parked | Any parked outbox entry |
+| Mirror Behind | Mirror lag over 5 min |
+| Disk Low | Under 20% free |
+| On Battery | The UPS reports mains lost |
+
+The floor also serves its own status page on the LAN, so the floor can see it while the internet is down.
+
+## How Deploys Reach It
+
+The rule stays: every deployment comes from a GitHub commit. Nobody builds by hand, and nobody runs `npm run build` on a workstation.
+
+1. A push to master starts a GitHub Actions job on Linux.
+2. The job builds the floor bundle with `BIMS_TARGET=floor` and attaches it to the commit as an artifact with its sha256.
+3. `bims-floor-updater` checks for a newer master build every 60 s.
+4. It waits while any run is active on the floor, as the live dev server's updater does today.
+5. It downloads the bundle, checks the sha256, unpacks it next to the old one and switches over.
+6. It checks `/api/floor/health`. On failure it switches back to the old bundle.
+7. It reports the deployed commit in its heartbeat, and the cloud keeps a deploy row per commit.
+
+Vercel's build and deploy are unchanged.
+
+Each floor deploy also gets a `progress.txt` entry, the same as a Vercel deploy.
+
+### Indexes
+
+Indexes are not created on boot, on the floor either.
+
+`scripts/ensure-indexes.ts` gains a target flag for the floor database. It runs as a deploy step on the floor, report first, then apply.
+
+The new cloud collections, `floor_leases` and `floor_sync_state`, follow the usual rule: report, then `--apply` by hand.
+
+## Phases
+
+Each phase is useful on its own and can be undone.
+
+Protocol mode does not change in Phases 0 to 4.
+
+| Phase | What Changes | Useful Because | To Undo |
+| --- | --- | --- | --- |
+| 0 | No new machine: Workstream A (Pre-fetched Check Cart), long-polls that wait on a change stream | Removes the last blocking trip of a step run; cuts about 50,000 Atlas operations an hour | Turn the option off; revert the commit |
+| 1 | Buy and set up the box. Mirror only. Nothing points at it | Proves the mirror, the deploy path and the monitoring with zero risk | Unplug it |
+| 2 | B07's step runner points at the floor. The floor answers assignment, control and Check Cart, and relays events up | A step run never leaves the LAN; Check Cart answers in milliseconds | Point the runner's `.env` back at Vercel |
+| 3 | Step runs are created and owned on the floor. The Run tab's step panel is served from the floor | Start, Pause, Stop and the live view work with the internet down | Reclaim; floor browsers use Vercel again |
+| 4 | Bucket passes on the arm line are leased to the floor. Cart changes are made locally | Fill decisions use the real cart state, not a pre-fetched copy | Release the leases; Check Cart goes back to the cloud |
+| 5 | Separate approval. The OT-2 bridges and the arm Pi point at the floor: command queue, trigger poll, heartbeats, link samples, Movement Log | Removes the largest polls from Vercel and Atlas | Point their `.env` back at Vercel |
+| 6 | Separate approval. Protocol-mode Run tab, scan-in and CV ingest on the floor | The whole floor runs local | Per piece, as above |
+
+### Phase 2 In Detail
+
+The step runner does not change. Only its `BIMS_BASE_URL` does.
+
+| Runner Call | The Floor Server |
+| --- | --- |
+| `GET assignment` | Answers from its mirror of `step_program_runs`, which the change stream updates within a second |
+| `GET control` | Same; a new control in the cloud reaches the floor within a second |
+| `POST heartbeat` | Stores it locally; forwards one summary a minute |
+| `POST events` | Stores the batch in the outbox and answers at once; the outbox forwards it to the cloud's existing `/events` route unchanged |
+| `POST check-cart` | Answers from its mirror with the same `cartScanProblem` rules; the cloud re-checks each decision when the events arrive |
+
+In Phase 2 the cloud still applies every run effect. The floor only stores, forwards and answers reads.
+
+So there is still one writer for every changing record.
+
+## What It Saves
+
+Using B's numbers.
+
+| Traffic | Today | After | Phase |
+| --- | --- | --- | --- |
+| Step runner idle polls | About 540 requests/h to Vercel, about 7,400 Atlas operations/h | 0 to Vercel; the floor forwards a summary each minute | 2 |
+| Step runner during a run | About 4,000 to 9,000 requests/h; about 12,000 Atlas operations/h for control | LAN only; the outbox sends a batch every few seconds | 2 |
+| Check Cart | 1 blocking trip per cart, 0.4 s median, up to 30 to 50 s spikes | LAN, a few ms; or no trip with Phase 0 | 0 / 2 |
+| Step panel live view | 3,600 requests/h per open tab | LAN only | 3 |
+| Bridge trigger poll | 12,000 to 21,600 requests/h for three bridges | LAN only, or 5 s with no new machine | 0 / 5 |
+| Bridge command long-poll | About 43,000 Atlas operations/h for three | LAN only | 5 |
+| Heartbeats and link samples | About 1,500 requests/h; 323 rows/h written | LAN; hourly rollups go up | 5 |
+| Protocol-mode loop | 6,000 to 13,000 requests/h; about 10 blocking per cart | LAN only | 6 |
+| Vercel functions held by long-polls | About 4, all day | 0 after Phase 5 | 5 |
+
+After Phase 5 the floor's idle load on Vercel drops from about 14,000 to 24,000 requests an hour to about 60 heartbeats and a few outbox batches.
+
+Atlas loses about 65,000 to 75,000 operations an hour, roughly half of its idle load.
+
+What goes up to Atlas is small: about 1,000 to 2,000 rows a day from B's tables, plus step run events.
+
+## Risks
+
+| Risk | What Happens | Answer |
+| --- | --- | --- |
+| Two copies disagree | A cart edited in the office and on the floor at once | One owner per record; the cloud refuses edits to leased records |
+| Floor server dies mid-run | The runner cannot upload or check carts | The runner journals and takes its offline rule; Reclaim, then point back at Vercel |
+| Outbox entry parked | A change never reaches the cloud | Alert; the parked entry is kept with its reason for review |
+| A slow link takes ownership away | Two writers | No time-based expiry; only an explicit release or Reclaim |
+| Version skew | The cloud cannot read a new entry | `schemaVersion`; deploy the cloud first; parked, never dropped |
+| Office cannot see the floor while offline | Reports lag | Status card shows the last sync time; catch-up is in order |
+| Another machine to look after | Updates, disk, power | Auto-deploy from GitHub, monitoring, UPS, nightly backup |
+| Floor login | Users cannot log in while offline | Decision below: mirror users, or cached sessions |
+| Scope creep into Protocol mode | Protocol mode changes before it is approved | Phases 0 to 4 touch only step mode; 5 and 6 each need their own approval |
+| Mirror misses a change | The floor decides on old data | Hourly full compare; the cloud re-checks every Check Cart decision |
+| Change streams need a live Atlas connection | Mirror stops when the internet drops | Resume token; it catches up on reconnect, or a full compare if the token expired |
+
+## New Code, When Approved
+
+| Piece | Where | Touches Protocol Mode |
+| --- | --- | --- |
+| `BIMS_TARGET=floor` adapter switch | `svelte.config.js`, `package.json` (`@sveltejs/adapter-node`) | No; Vercel builds are unchanged |
+| Floor route allowlist | `src/hooks.server.ts` | No; only active with `BIMS_ROLE=floor` |
+| Outbox, mirror, leases | `src/lib/server/floor/` | No |
+| Cloud sync and lease routes | `src/routes/api/agent/floor/` | No |
+| Models | `floor_leases`, `floor_sync_state` in the cloud; `floor_outbox` on the floor | No |
+| "Held By The Floor" guards | Cart and step run actions, from Phase 4 | Only in step-mode paths until Phase 6 |
+| Floor build job | `.github/workflows/floor-build.yml` | No |
+| Floor Server card | Robots board | No |
+
+## Decisions Needed
+
+For Alejandro and Jacob.
+
+1. Did Jacob already spec a local server? His notes may change this design.
+2. Hardware: a new x86-64 mini PC (recommended), or a Pi 5 with 8 GB and NVMe?
+3. Approve buying the mini PC, a small UPS and a USB backup disk.
+4. Where it sits on the floor, and who has physical access.
+5. The mirror reads Atlas with a read-only user on the box, or pulls through a cloud API so no Atlas credential is on the floor.
+6. Floor login while offline: mirror user password hashes to the floor, or require the cloud and accept no new logins while offline.
+7. Approve Phase 0: Workstream A (Pre-fetched Check Cart) and long-polls on change streams.
+8. Approve Phase 0's trigger-poll change. It changes the protocol-mode bridges, so it needs its own approval.
+9. Approve Phase 1: set up the box with the mirror only, nothing pointing at it.
+10. Approve the GitHub Actions floor build, the only new build path.
+11. Is a new step run starting while the internet is down needed (Phase 3), or is finishing the runs already started enough (Phase 2)?
+12. How long the floor may own a bucket pass (Phase 4), and whether the office may Reclaim it during a run.
+13. Whether Phases 5 and 6 (Protocol mode and the bridges) are wanted at all, or the floor server stays step-mode only.

@@ -1,0 +1,6629 @@
+{
+	"about": "2 carts, dry (the rehearsal: same moves, nothing drawn), arm-chute scanner, no chainGrab (the grab waits for clear).",
+	"program": {
+		"schema": "bims.step-program/1",
+		"meta": {
+			"name": "Dry 2 Carts",
+			"kind": "arm-wax-line",
+			"fluid": "dry",
+			"carts": 2,
+			"compiledAt": "2026-12-04T00:00:00.000Z",
+			"compiledBy": "vector-builder",
+			"compilerVersion": "step-compiler/0.1.0",
+			"inputs": {
+				"robot": {
+					"id": "2vIu0fzsbqzkZ7_Zjj3h2",
+					"name": "Robot 3 B07",
+					"slot": "B07"
+				},
+				"cart": {
+					"x": 199.181,
+					"y": 226.647,
+					"z": 84.8,
+					"rotationDeg": 90,
+					"holeOffsets": [
+						{
+							"dx": 0,
+							"dy": 0,
+							"dz": 0
+						},
+						{
+							"dx": 0,
+							"dy": 0,
+							"dz": 0
+						},
+						{
+							"dx": 0,
+							"dy": 0,
+							"dz": 0
+						},
+						{
+							"dx": 0,
+							"dy": 0,
+							"dz": 0
+						},
+						{
+							"dx": 0,
+							"dy": 0,
+							"dz": 0
+						},
+						{
+							"dx": 0,
+							"dy": 0,
+							"dz": 0
+						},
+						{
+							"dx": 0,
+							"dy": 0,
+							"dz": 0
+						},
+						{
+							"dx": 0,
+							"dy": 0,
+							"dz": 0
+						},
+						{
+							"dx": 0,
+							"dy": 0,
+							"dz": 0.1
+						},
+						{
+							"dx": 0,
+							"dy": 0,
+							"dz": 0
+						},
+						{
+							"dx": 0,
+							"dy": 0,
+							"dz": 0
+						},
+						{
+							"dx": 0,
+							"dy": 0,
+							"dz": 0
+						}
+					]
+				},
+				"scan": {
+					"x": 220.18099999999998,
+					"y": 248.047,
+					"z": 167.75
+				},
+				"scanTipEnd": {
+					"x": 220.18099999999998,
+					"y": 248.047,
+					"z": 129.75
+				},
+				"tipLength": 38,
+				"dispenseDepth": 2,
+				"channels": {
+					"c": true,
+					"b": true,
+					"a": true
+				},
+				"gateVolumes": {
+					"g1": 1.8,
+					"g2": 2.2,
+					"g3": 2.2,
+					"g4": 2.2
+				},
+				"fillHoles": [
+					"X2",
+					"X4",
+					"X6",
+					"X8",
+					"W2",
+					"W4",
+					"W6",
+					"W8",
+					"V2",
+					"V4",
+					"V6",
+					"V8"
+				],
+				"batches": [
+					{
+						"holes": [
+							"X2",
+							"X4",
+							"X6",
+							"X8"
+						],
+						"volume": 8.4
+					},
+					{
+						"holes": [
+							"W2",
+							"W4",
+							"W6",
+							"W8"
+						],
+						"volume": 8.4
+					},
+					{
+						"holes": [
+							"V2",
+							"V4",
+							"V6",
+							"V8"
+						],
+						"volume": 8.4
+					}
+				],
+				"calibrator": {
+					"x": 59,
+					"y": 204,
+					"zCal": 26,
+					"maxTipAdjust": 10,
+					"minTipClearance": 1.5
+				},
+				"useTipCalibration": true,
+				"aspirateRemainder": 11.5,
+				"tiprack": {
+					"loadName": "cosmasanddamian_96_tiprack_20ul",
+					"offset": {
+						"x": 0,
+						"y": 5,
+						"z": 0
+					}
+				},
+				"tuberack": {
+					"loadName": "cosmas_and_damian_drybath_tuberack",
+					"offset": {
+						"x": -2.5,
+						"y": 0,
+						"z": 7.75
+					}
+				},
+				"tip": {
+					"firstTipIndex": 16,
+					"exact": true,
+					"refilled": false
+				},
+				"arm": {
+					"grab": {
+						"kind": "move_set",
+						"id": "ms-grab",
+						"name": "Grab Cart"
+					},
+					"withdraw": {
+						"kind": "move_set",
+						"id": "ms-withdraw",
+						"name": "Withdraw Cart"
+					},
+					"fail": {
+						"kind": "move_set",
+						"id": "ms-fail",
+						"name": "Fail Cart"
+					},
+					"rateHz": 20,
+					"rates": {
+						"grab": 20,
+						"withdraw": 30,
+						"fail": 30
+					}
+				},
+				"options": {
+					"carts": 2,
+					"fluid": "dry",
+					"liftMode": "home",
+					"finalHome": true,
+					"chainGrab": false,
+					"scanSource": "arm-chute",
+					"lookahead": 1
+				},
+				"delays": {
+					"arriveSettle": 0.3,
+					"afterAspirate": 2,
+					"settle": 3
+				},
+				"sources": {
+					"fixture": "2ed9b6e5-7500-4656-9559-baddd8f42c6a",
+					"arm": "synthetic (src/lib/step-program/__vectors__/build.ts)"
+				}
+			}
+		},
+		"robot": {
+			"id": "2vIu0fzsbqzkZ7_Zjj3h2",
+			"name": "Robot 3 B07",
+			"slot": "B07"
+		},
+		"setup": {
+			"pipette": {
+				"name": "p20_single_gen2",
+				"mount": "right"
+			},
+			"labware": [
+				{
+					"role": "tiprack",
+					"slot": "11",
+					"loadName": "cosmasanddamian_96_tiprack_20ul",
+					"definition": {
+						"ordering": [
+							[
+								"A1",
+								"B1",
+								"C1",
+								"D1",
+								"E1",
+								"F1",
+								"G1",
+								"H1"
+							],
+							[
+								"A2",
+								"B2",
+								"C2",
+								"D2",
+								"E2",
+								"F2",
+								"G2",
+								"H2"
+							],
+							[
+								"A3",
+								"B3",
+								"C3",
+								"D3",
+								"E3",
+								"F3",
+								"G3",
+								"H3"
+							],
+							[
+								"A4",
+								"B4",
+								"C4",
+								"D4",
+								"E4",
+								"F4",
+								"G4",
+								"H4"
+							],
+							[
+								"A5",
+								"B5",
+								"C5",
+								"D5",
+								"E5",
+								"F5",
+								"G5",
+								"H5"
+							],
+							[
+								"A6",
+								"B6",
+								"C6",
+								"D6",
+								"E6",
+								"F6",
+								"G6",
+								"H6"
+							],
+							[
+								"A7",
+								"B7",
+								"C7",
+								"D7",
+								"E7",
+								"F7",
+								"G7",
+								"H7"
+							],
+							[
+								"A8",
+								"B8",
+								"C8",
+								"D8",
+								"E8",
+								"F8",
+								"G8",
+								"H8"
+							],
+							[
+								"A9",
+								"B9",
+								"C9",
+								"D9",
+								"E9",
+								"F9",
+								"G9",
+								"H9"
+							],
+							[
+								"A10",
+								"B10",
+								"C10",
+								"D10",
+								"E10",
+								"F10",
+								"G10",
+								"H10"
+							],
+							[
+								"A11",
+								"B11",
+								"C11",
+								"D11",
+								"E11",
+								"F11",
+								"G11",
+								"H11"
+							],
+							[
+								"A12",
+								"B12",
+								"C12",
+								"D12",
+								"E12",
+								"F12",
+								"G12",
+								"H12"
+							]
+						],
+						"brand": {
+							"brand": "Cosmas and Damian",
+							"brandId": [
+								"cd-tiprack-96-200-02"
+							]
+						},
+						"metadata": {
+							"displayName": "Cosmas And Damian 96 Tip Rack 20 µL",
+							"displayCategory": "tipRack",
+							"displayVolumeUnits": "µL",
+							"tags": []
+						},
+						"dimensions": {
+							"xDimension": 127.76,
+							"yDimension": 85.48,
+							"zDimension": 67.28
+						},
+						"wells": {
+							"A1": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 14.380000000000003,
+								"y": 75.74,
+								"z": 21.62
+							},
+							"B1": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 14.380000000000003,
+								"y": 66.74,
+								"z": 21.62
+							},
+							"C1": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 14.380000000000003,
+								"y": 57.74,
+								"z": 21.62
+							},
+							"D1": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 14.380000000000003,
+								"y": 48.74,
+								"z": 21.62
+							},
+							"E1": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 14.380000000000003,
+								"y": 39.74,
+								"z": 21.62
+							},
+							"F1": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 14.380000000000003,
+								"y": 30.739999999999995,
+								"z": 21.62
+							},
+							"G1": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 14.380000000000003,
+								"y": 21.74,
+								"z": 21.62
+							},
+							"H1": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 14.380000000000003,
+								"y": 12.740000000000002,
+								"z": 21.62
+							},
+							"A2": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 23.38,
+								"y": 75.74,
+								"z": 21.62
+							},
+							"B2": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 23.38,
+								"y": 66.74,
+								"z": 21.62
+							},
+							"C2": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 23.38,
+								"y": 57.74,
+								"z": 21.62
+							},
+							"D2": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 23.38,
+								"y": 48.74,
+								"z": 21.62
+							},
+							"E2": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 23.38,
+								"y": 39.74,
+								"z": 21.62
+							},
+							"F2": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 23.38,
+								"y": 30.739999999999995,
+								"z": 21.62
+							},
+							"G2": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 23.38,
+								"y": 21.74,
+								"z": 21.62
+							},
+							"H2": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 23.38,
+								"y": 12.740000000000002,
+								"z": 21.62
+							},
+							"A3": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 32.38,
+								"y": 75.74,
+								"z": 21.62
+							},
+							"B3": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 32.38,
+								"y": 66.74,
+								"z": 21.62
+							},
+							"C3": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 32.38,
+								"y": 57.74,
+								"z": 21.62
+							},
+							"D3": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 32.38,
+								"y": 48.74,
+								"z": 21.62
+							},
+							"E3": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 32.38,
+								"y": 39.74,
+								"z": 21.62
+							},
+							"F3": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 32.38,
+								"y": 30.739999999999995,
+								"z": 21.62
+							},
+							"G3": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 32.38,
+								"y": 21.74,
+								"z": 21.62
+							},
+							"H3": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 32.38,
+								"y": 12.740000000000002,
+								"z": 21.62
+							},
+							"A4": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 41.38,
+								"y": 75.74,
+								"z": 21.62
+							},
+							"B4": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 41.38,
+								"y": 66.74,
+								"z": 21.62
+							},
+							"C4": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 41.38,
+								"y": 57.74,
+								"z": 21.62
+							},
+							"D4": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 41.38,
+								"y": 48.74,
+								"z": 21.62
+							},
+							"E4": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 41.38,
+								"y": 39.74,
+								"z": 21.62
+							},
+							"F4": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 41.38,
+								"y": 30.739999999999995,
+								"z": 21.62
+							},
+							"G4": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 41.38,
+								"y": 21.74,
+								"z": 21.62
+							},
+							"H4": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 41.38,
+								"y": 12.740000000000002,
+								"z": 21.62
+							},
+							"A5": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 50.38,
+								"y": 75.74,
+								"z": 21.62
+							},
+							"B5": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 50.38,
+								"y": 66.74,
+								"z": 21.62
+							},
+							"C5": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 50.38,
+								"y": 57.74,
+								"z": 21.62
+							},
+							"D5": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 50.38,
+								"y": 48.74,
+								"z": 21.62
+							},
+							"E5": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 50.38,
+								"y": 39.74,
+								"z": 21.62
+							},
+							"F5": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 50.38,
+								"y": 30.739999999999995,
+								"z": 21.62
+							},
+							"G5": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 50.38,
+								"y": 21.74,
+								"z": 21.62
+							},
+							"H5": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 50.38,
+								"y": 12.740000000000002,
+								"z": 21.62
+							},
+							"A6": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 59.38,
+								"y": 75.74,
+								"z": 21.62
+							},
+							"B6": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 59.38,
+								"y": 66.74,
+								"z": 21.62
+							},
+							"C6": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 59.38,
+								"y": 57.74,
+								"z": 21.62
+							},
+							"D6": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 59.38,
+								"y": 48.74,
+								"z": 21.62
+							},
+							"E6": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 59.38,
+								"y": 39.74,
+								"z": 21.62
+							},
+							"F6": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 59.38,
+								"y": 30.739999999999995,
+								"z": 21.62
+							},
+							"G6": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 59.38,
+								"y": 21.74,
+								"z": 21.62
+							},
+							"H6": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 59.38,
+								"y": 12.740000000000002,
+								"z": 21.62
+							},
+							"A7": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 68.38,
+								"y": 75.74,
+								"z": 21.62
+							},
+							"B7": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 68.38,
+								"y": 66.74,
+								"z": 21.62
+							},
+							"C7": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 68.38,
+								"y": 57.74,
+								"z": 21.62
+							},
+							"D7": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 68.38,
+								"y": 48.74,
+								"z": 21.62
+							},
+							"E7": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 68.38,
+								"y": 39.74,
+								"z": 21.62
+							},
+							"F7": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 68.38,
+								"y": 30.739999999999995,
+								"z": 21.62
+							},
+							"G7": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 68.38,
+								"y": 21.74,
+								"z": 21.62
+							},
+							"H7": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 68.38,
+								"y": 12.740000000000002,
+								"z": 21.62
+							},
+							"A8": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 77.38,
+								"y": 75.74,
+								"z": 21.62
+							},
+							"B8": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 77.38,
+								"y": 66.74,
+								"z": 21.62
+							},
+							"C8": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 77.38,
+								"y": 57.74,
+								"z": 21.62
+							},
+							"D8": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 77.38,
+								"y": 48.74,
+								"z": 21.62
+							},
+							"E8": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 77.38,
+								"y": 39.74,
+								"z": 21.62
+							},
+							"F8": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 77.38,
+								"y": 30.739999999999995,
+								"z": 21.62
+							},
+							"G8": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 77.38,
+								"y": 21.74,
+								"z": 21.62
+							},
+							"H8": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 77.38,
+								"y": 12.740000000000002,
+								"z": 21.62
+							},
+							"A9": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 86.38,
+								"y": 75.74,
+								"z": 21.62
+							},
+							"B9": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 86.38,
+								"y": 66.74,
+								"z": 21.62
+							},
+							"C9": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 86.38,
+								"y": 57.74,
+								"z": 21.62
+							},
+							"D9": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 86.38,
+								"y": 48.74,
+								"z": 21.62
+							},
+							"E9": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 86.38,
+								"y": 39.74,
+								"z": 21.62
+							},
+							"F9": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 86.38,
+								"y": 30.739999999999995,
+								"z": 21.62
+							},
+							"G9": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 86.38,
+								"y": 21.74,
+								"z": 21.62
+							},
+							"H9": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 86.38,
+								"y": 12.740000000000002,
+								"z": 21.62
+							},
+							"A10": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 95.38,
+								"y": 75.74,
+								"z": 21.62
+							},
+							"B10": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 95.38,
+								"y": 66.74,
+								"z": 21.62
+							},
+							"C10": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 95.38,
+								"y": 57.74,
+								"z": 21.62
+							},
+							"D10": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 95.38,
+								"y": 48.74,
+								"z": 21.62
+							},
+							"E10": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 95.38,
+								"y": 39.74,
+								"z": 21.62
+							},
+							"F10": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 95.38,
+								"y": 30.739999999999995,
+								"z": 21.62
+							},
+							"G10": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 95.38,
+								"y": 21.74,
+								"z": 21.62
+							},
+							"H10": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 95.38,
+								"y": 12.740000000000002,
+								"z": 21.62
+							},
+							"A11": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 104.38,
+								"y": 75.74,
+								"z": 21.62
+							},
+							"B11": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 104.38,
+								"y": 66.74,
+								"z": 21.62
+							},
+							"C11": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 104.38,
+								"y": 57.74,
+								"z": 21.62
+							},
+							"D11": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 104.38,
+								"y": 48.74,
+								"z": 21.62
+							},
+							"E11": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 104.38,
+								"y": 39.74,
+								"z": 21.62
+							},
+							"F11": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 104.38,
+								"y": 30.739999999999995,
+								"z": 21.62
+							},
+							"G11": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 104.38,
+								"y": 21.74,
+								"z": 21.62
+							},
+							"H11": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 104.38,
+								"y": 12.740000000000002,
+								"z": 21.62
+							},
+							"A12": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 113.38,
+								"y": 75.74,
+								"z": 21.62
+							},
+							"B12": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 113.38,
+								"y": 66.74,
+								"z": 21.62
+							},
+							"C12": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 113.38,
+								"y": 57.74,
+								"z": 21.62
+							},
+							"D12": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 113.38,
+								"y": 48.74,
+								"z": 21.62
+							},
+							"E12": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 113.38,
+								"y": 39.74,
+								"z": 21.62
+							},
+							"F12": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 113.38,
+								"y": 30.739999999999995,
+								"z": 21.62
+							},
+							"G12": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 113.38,
+								"y": 21.74,
+								"z": 21.62
+							},
+							"H12": {
+								"depth": 45.66,
+								"totalLiquidVolume": 20,
+								"shape": "circular",
+								"diameter": 5,
+								"x": 113.38,
+								"y": 12.740000000000002,
+								"z": 21.62
+							}
+						},
+						"groups": [
+							{
+								"metadata": {},
+								"wells": [
+									"A1",
+									"B1",
+									"C1",
+									"D1",
+									"E1",
+									"F1",
+									"G1",
+									"H1",
+									"A2",
+									"B2",
+									"C2",
+									"D2",
+									"E2",
+									"F2",
+									"G2",
+									"H2",
+									"A3",
+									"B3",
+									"C3",
+									"D3",
+									"E3",
+									"F3",
+									"G3",
+									"H3",
+									"A4",
+									"B4",
+									"C4",
+									"D4",
+									"E4",
+									"F4",
+									"G4",
+									"H4",
+									"A5",
+									"B5",
+									"C5",
+									"D5",
+									"E5",
+									"F5",
+									"G5",
+									"H5",
+									"A6",
+									"B6",
+									"C6",
+									"D6",
+									"E6",
+									"F6",
+									"G6",
+									"H6",
+									"A7",
+									"B7",
+									"C7",
+									"D7",
+									"E7",
+									"F7",
+									"G7",
+									"H7",
+									"A8",
+									"B8",
+									"C8",
+									"D8",
+									"E8",
+									"F8",
+									"G8",
+									"H8",
+									"A9",
+									"B9",
+									"C9",
+									"D9",
+									"E9",
+									"F9",
+									"G9",
+									"H9",
+									"A10",
+									"B10",
+									"C10",
+									"D10",
+									"E10",
+									"F10",
+									"G10",
+									"H10",
+									"A11",
+									"B11",
+									"C11",
+									"D11",
+									"E11",
+									"F11",
+									"G11",
+									"H11",
+									"A12",
+									"B12",
+									"C12",
+									"D12",
+									"E12",
+									"F12",
+									"G12",
+									"H12"
+								]
+							}
+						],
+						"parameters": {
+							"format": "irregular",
+							"quirks": [],
+							"isTiprack": true,
+							"tipLength": 38,
+							"isMagneticModuleCompatible": false,
+							"loadName": "cosmasanddamian_96_tiprack_20ul"
+						},
+						"namespace": "custom_beta",
+						"version": 1,
+						"schemaVersion": 2,
+						"cornerOffsetFromSlot": {
+							"x": 0,
+							"y": 0,
+							"z": 0
+						}
+					},
+					"offset": {
+						"x": 0,
+						"y": 5,
+						"z": 0
+					}
+				},
+				{
+					"role": "tuberack",
+					"slot": "10",
+					"loadName": "cosmas_and_damian_drybath_tuberack",
+					"definition": {
+						"ordering": [
+							[
+								"A1",
+								"B1",
+								"C1"
+							],
+							[
+								"A2",
+								"B2",
+								"C2"
+							],
+							[
+								"A3",
+								"B3",
+								"C3"
+							],
+							[
+								"A4",
+								"B4",
+								"C4"
+							],
+							[
+								"A5",
+								"B5",
+								"C5"
+							]
+						],
+						"brand": {
+							"brand": "Cosmas and Damian",
+							"brandId": [
+								"HB-15-2-001"
+							]
+						},
+						"metadata": {
+							"displayName": "Cosmas And Damian Dry Bath 15 Tube Rack 2000 µL",
+							"displayCategory": "tubeRack",
+							"displayVolumeUnits": "µL",
+							"tags": []
+						},
+						"dimensions": {
+							"xDimension": 127.7,
+							"yDimension": 85.48,
+							"zDimension": 108
+						},
+						"wells": {
+							"A1": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 36.5,
+								"y": 73,
+								"z": 67.25
+							},
+							"B1": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 36.5,
+								"y": 57,
+								"z": 67.25
+							},
+							"C1": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 36.5,
+								"y": 41,
+								"z": 67.25
+							},
+							"A2": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 50.5,
+								"y": 73,
+								"z": 67.25
+							},
+							"B2": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 50.5,
+								"y": 57,
+								"z": 67.25
+							},
+							"C2": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 50.5,
+								"y": 41,
+								"z": 67.25
+							},
+							"A3": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 64.5,
+								"y": 73,
+								"z": 67.25
+							},
+							"B3": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 64.5,
+								"y": 57,
+								"z": 67.25
+							},
+							"C3": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 64.5,
+								"y": 41,
+								"z": 67.25
+							},
+							"A4": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 78.5,
+								"y": 73,
+								"z": 67.25
+							},
+							"B4": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 78.5,
+								"y": 57,
+								"z": 67.25
+							},
+							"C4": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 78.5,
+								"y": 41,
+								"z": 67.25
+							},
+							"A5": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 92.5,
+								"y": 73,
+								"z": 67.25
+							},
+							"B5": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 92.5,
+								"y": 57,
+								"z": 67.25
+							},
+							"C5": {
+								"depth": 38.6,
+								"totalLiquidVolume": 2000,
+								"shape": "circular",
+								"diameter": 10,
+								"x": 92.5,
+								"y": 41,
+								"z": 67.25
+							}
+						},
+						"groups": [
+							{
+								"metadata": {
+									"wellBottomShape": "u",
+									"displayCategory": "tubeRack"
+								},
+								"wells": [
+									"A1",
+									"B1",
+									"C1",
+									"A2",
+									"B2",
+									"C2",
+									"A3",
+									"B3",
+									"C3",
+									"A4",
+									"B4",
+									"C4",
+									"A5",
+									"B5",
+									"C5"
+								]
+							}
+						],
+						"parameters": {
+							"format": "irregular",
+							"quirks": [],
+							"isTiprack": false,
+							"isMagneticModuleCompatible": false,
+							"loadName": "cosmas_and_damian_drybath_tuberack"
+						},
+						"namespace": "cosmas_damian",
+						"version": 1,
+						"schemaVersion": 2,
+						"cornerOffsetFromSlot": {
+							"x": 0,
+							"y": 0,
+							"z": 0
+						}
+					},
+					"offset": {
+						"x": -2.5,
+						"y": 0,
+						"z": 7.75
+					}
+				}
+			],
+			"maxPerAspiration": 20,
+			"tipCapacity": 21,
+			"firstTipIndex": 16,
+			"tipIndexExact": true,
+			"tiprackRefilled": false,
+			"tipsInRack": 96,
+			"sourceVolume": 100.4,
+			"tubeModel": {
+				"well": "A3",
+				"rimZ": 113.6,
+				"bottomZ": 75,
+				"table": [
+					[
+						50,
+						3.8
+					],
+					[
+						100,
+						4.15
+					],
+					[
+						150,
+						5.65
+					],
+					[
+						200,
+						6.57
+					],
+					[
+						300,
+						7.71
+					],
+					[
+						400,
+						9.9
+					],
+					[
+						500,
+						11.1
+					],
+					[
+						750,
+						15.01
+					],
+					[
+						1000,
+						19.12
+					],
+					[
+						1500,
+						26.33
+					],
+					[
+						2000,
+						33.6
+					],
+					[
+						2250,
+						37.06
+					]
+				],
+				"coverMm": 2,
+				"maxDepthBelowRim": 50.25,
+				"minTipClearance": 1.5,
+				"deadVolume": 50
+			}
+		},
+		"zones": [
+			{
+				"name": "stage",
+				"min": {
+					"x": 187.181,
+					"y": 196.647,
+					"z": 0
+				},
+				"max": {
+					"x": 229.181,
+					"y": 238.647,
+					"z": 91.9
+				}
+			},
+			{
+				"name": "calibrator",
+				"min": {
+					"x": 51.3,
+					"y": 189.4,
+					"z": 0
+				},
+				"max": {
+					"x": 69.829,
+					"y": 207,
+					"z": 88
+				}
+			},
+			{
+				"name": "tube",
+				"min": {
+					"x": 0,
+					"y": 271.5,
+					"z": 0
+				},
+				"max": {
+					"x": 125.2,
+					"y": 356.98,
+					"z": 115.75
+				}
+			},
+			{
+				"name": "tiprack",
+				"min": {
+					"x": 132.5,
+					"y": 276.5,
+					"z": 0
+				},
+				"max": {
+					"x": 260.26,
+					"y": 357,
+					"z": 67.28
+				}
+			},
+			{
+				"name": "trash",
+				"min": {
+					"x": 265,
+					"y": 271.5,
+					"z": 0
+				},
+				"max": {
+					"x": 392.76,
+					"y": 356.98,
+					"z": 82
+				}
+			},
+			{
+				"name": "scan",
+				"min": {
+					"x": 218.181,
+					"y": 246.047,
+					"z": 127.75
+				},
+				"max": {
+					"x": 222.181,
+					"y": 250.047,
+					"z": 129.75
+				}
+			}
+		],
+		"liftedZ": 150,
+		"bounds": {
+			"min": {
+				"x": 0,
+				"y": 0,
+				"z": 0
+			},
+			"max": {
+				"x": 418,
+				"y": 357,
+				"z": 200
+			}
+		},
+		"tracks": {
+			"ot2": [
+				{
+					"id": "ot2.start.home",
+					"type": "home",
+					"label": "Home",
+					"group": "Start-Up"
+				},
+				{
+					"id": "ot2.start.lift",
+					"type": "lift",
+					"label": "Lift",
+					"group": "Start-Up"
+				},
+				{
+					"id": "ot2.start.pick",
+					"type": "pickUpTip",
+					"label": "Pick Up Tip",
+					"group": "Start-Up",
+					"well": "next"
+				},
+				{
+					"id": "ot2.start.probe",
+					"type": "probeTip",
+					"label": "Probe Tip",
+					"group": "Start-Up",
+					"calibrator": {
+						"x": 59,
+						"y": 204,
+						"z": 26
+					},
+					"maxAdjust": 10,
+					"retryWithFreshTip": true,
+					"enabled": true
+				},
+				{
+					"id": "ot2.start.calibrated",
+					"type": "signal",
+					"label": "Signal Calibrated",
+					"group": "Start-Up",
+					"name": "calibrated"
+				},
+				{
+					"id": "ot2.start.park.lift",
+					"type": "lift",
+					"label": "Lift",
+					"group": "Start-Up"
+				},
+				{
+					"id": "ot2.start.park.tube",
+					"type": "moveToWell",
+					"label": "Move To Tube Top",
+					"group": "Start-Up",
+					"labware": "tuberack",
+					"well": "A3",
+					"origin": "top",
+					"offset": {
+						"x": 0,
+						"y": 0,
+						"z": 0
+					}
+				},
+				{
+					"id": "ot2.start.park.aspirate",
+					"type": "aspirate",
+					"label": "Move To Aspirate Height",
+					"group": "Start-Up",
+					"volume": 19.9,
+					"flowRate": 7.56,
+					"well": "A3",
+					"depth": "tubeModel",
+					"draw": false
+				},
+				{
+					"id": "ot2.start.park.park",
+					"type": "park",
+					"label": "Park In Wax",
+					"group": "Start-Up",
+					"well": "A3",
+					"remainder": 11.5
+				},
+				{
+					"id": "ot2.c1.wait-on-stage",
+					"type": "waitFor",
+					"label": "Wait For Cart 1 On Stage",
+					"group": "Cart 1",
+					"name": "onStage:1"
+				},
+				{
+					"id": "ot2.c1.scan.lift",
+					"type": "lift",
+					"label": "Lift",
+					"group": "Cart 1"
+				},
+				{
+					"id": "ot2.c1.scan.move",
+					"type": "move",
+					"label": "Move To Scan",
+					"group": "Cart 1",
+					"to": {
+						"x": 220.18099999999998,
+						"y": 248.047,
+						"z": 129.75
+					},
+					"direct": false,
+					"zone": "scan"
+				},
+				{
+					"id": "ot2.c1.scan.read",
+					"type": "scanBarcode",
+					"label": "Scan Barcode",
+					"group": "Cart 1",
+					"cart": 1,
+					"source": "arm-chute",
+					"timeoutMs": 5000
+				},
+				{
+					"id": "ot2.c1.check",
+					"type": "checkCart",
+					"label": "Check Cart",
+					"group": "Cart 1",
+					"cart": 1,
+					"timeoutMs": 15000,
+					"offline": "pause"
+				},
+				{
+					"id": "ot2.c1.decided",
+					"type": "signal",
+					"label": "Signal Decided 1",
+					"group": "Cart 1",
+					"name": "decided:1"
+				},
+				{
+					"id": "ot2.c1.decide",
+					"type": "ifDecision",
+					"label": "Fill Or Skip Cart 1",
+					"group": "Cart 1",
+					"cart": 1,
+					"fill": [
+						{
+							"id": "ot2.c1.fill.b1.h1.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 1"
+						},
+						{
+							"id": "ot2.c1.fill.b1.h1.arrive",
+							"type": "move",
+							"label": "Arrive Over X2",
+							"group": "Cart 1",
+							"to": {
+								"x": 199.181,
+								"y": 226.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": false,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b1.h1.delay-arriveSettle",
+							"type": "delay",
+							"label": "Arrive Settle",
+							"group": "Cart 1",
+							"seconds": 0.3
+						},
+						{
+							"id": "ot2.c1.fill.b1.h1.down",
+							"type": "move",
+							"label": "Lower Into X2",
+							"group": "Cart 1",
+							"to": {
+								"x": 199.181,
+								"y": 226.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b1.h1.dispense",
+							"type": "dispense",
+							"label": "Dispense X2",
+							"group": "Cart 1",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "X2",
+							"cart": 1
+						},
+						{
+							"id": "ot2.c1.fill.b1.h2.hop",
+							"type": "move",
+							"label": "Hop To X4",
+							"group": "Cart 1",
+							"to": {
+								"x": 199.181,
+								"y": 220.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b1.h2.down",
+							"type": "move",
+							"label": "Lower Into X4",
+							"group": "Cart 1",
+							"to": {
+								"x": 199.181,
+								"y": 220.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b1.h2.dispense",
+							"type": "dispense",
+							"label": "Dispense X4",
+							"group": "Cart 1",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "X4",
+							"cart": 1
+						},
+						{
+							"id": "ot2.c1.fill.b1.h3.hop",
+							"type": "move",
+							"label": "Hop To X6",
+							"group": "Cart 1",
+							"to": {
+								"x": 199.181,
+								"y": 214.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b1.h3.down",
+							"type": "move",
+							"label": "Lower Into X6",
+							"group": "Cart 1",
+							"to": {
+								"x": 199.181,
+								"y": 214.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b1.h3.dispense",
+							"type": "dispense",
+							"label": "Dispense X6",
+							"group": "Cart 1",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "X6",
+							"cart": 1
+						},
+						{
+							"id": "ot2.c1.fill.b1.h4.hop",
+							"type": "move",
+							"label": "Hop To X8",
+							"group": "Cart 1",
+							"to": {
+								"x": 199.181,
+								"y": 208.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b1.h4.down",
+							"type": "move",
+							"label": "Lower Into X8",
+							"group": "Cart 1",
+							"to": {
+								"x": 199.181,
+								"y": 208.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b1.h4.dispense",
+							"type": "dispense",
+							"label": "Dispense X8",
+							"group": "Cart 1",
+							"volume": 1.8,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "X8",
+							"cart": 1
+						},
+						{
+							"id": "ot2.c1.fill.b1.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 1"
+						},
+						{
+							"id": "ot2.c1.fill.b2.aspirate",
+							"type": "aspirate",
+							"label": "Move To Aspirate Height",
+							"group": "Cart 1",
+							"volume": 19.9,
+							"flowRate": 7.56,
+							"well": "A3",
+							"depth": "tubeModel",
+							"draw": false
+						},
+						{
+							"id": "ot2.c1.fill.b2.h5.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 1"
+						},
+						{
+							"id": "ot2.c1.fill.b2.h5.arrive",
+							"type": "move",
+							"label": "Arrive Over W2",
+							"group": "Cart 1",
+							"to": {
+								"x": 208.181,
+								"y": 226.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": false,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b2.h5.delay-arriveSettle",
+							"type": "delay",
+							"label": "Arrive Settle",
+							"group": "Cart 1",
+							"seconds": 0.3
+						},
+						{
+							"id": "ot2.c1.fill.b2.h5.down",
+							"type": "move",
+							"label": "Lower Into W2",
+							"group": "Cart 1",
+							"to": {
+								"x": 208.181,
+								"y": 226.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b2.h5.dispense",
+							"type": "dispense",
+							"label": "Dispense W2",
+							"group": "Cart 1",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "W2",
+							"cart": 1
+						},
+						{
+							"id": "ot2.c1.fill.b2.h6.hop",
+							"type": "move",
+							"label": "Hop To W4",
+							"group": "Cart 1",
+							"to": {
+								"x": 208.181,
+								"y": 220.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b2.h6.down",
+							"type": "move",
+							"label": "Lower Into W4",
+							"group": "Cart 1",
+							"to": {
+								"x": 208.181,
+								"y": 220.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b2.h6.dispense",
+							"type": "dispense",
+							"label": "Dispense W4",
+							"group": "Cart 1",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "W4",
+							"cart": 1
+						},
+						{
+							"id": "ot2.c1.fill.b2.h7.hop",
+							"type": "move",
+							"label": "Hop To W6",
+							"group": "Cart 1",
+							"to": {
+								"x": 208.181,
+								"y": 214.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b2.h7.down",
+							"type": "move",
+							"label": "Lower Into W6",
+							"group": "Cart 1",
+							"to": {
+								"x": 208.181,
+								"y": 214.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b2.h7.dispense",
+							"type": "dispense",
+							"label": "Dispense W6",
+							"group": "Cart 1",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "W6",
+							"cart": 1
+						},
+						{
+							"id": "ot2.c1.fill.b2.h8.hop",
+							"type": "move",
+							"label": "Hop To W8",
+							"group": "Cart 1",
+							"to": {
+								"x": 208.181,
+								"y": 208.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b2.h8.down",
+							"type": "move",
+							"label": "Lower Into W8",
+							"group": "Cart 1",
+							"to": {
+								"x": 208.181,
+								"y": 208.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b2.h8.dispense",
+							"type": "dispense",
+							"label": "Dispense W8",
+							"group": "Cart 1",
+							"volume": 1.8,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "W8",
+							"cart": 1
+						},
+						{
+							"id": "ot2.c1.fill.b2.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 1"
+						},
+						{
+							"id": "ot2.c1.fill.b3.aspirate",
+							"type": "aspirate",
+							"label": "Move To Aspirate Height",
+							"group": "Cart 1",
+							"volume": 19.9,
+							"flowRate": 7.56,
+							"well": "A3",
+							"depth": "tubeModel",
+							"draw": false
+						},
+						{
+							"id": "ot2.c1.fill.b3.h9.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 1"
+						},
+						{
+							"id": "ot2.c1.fill.b3.h9.arrive",
+							"type": "move",
+							"label": "Arrive Over V2",
+							"group": "Cart 1",
+							"to": {
+								"x": 217.181,
+								"y": 226.647,
+								"z": 89.9
+							},
+							"applyAdjust": true,
+							"direct": false,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b3.h9.delay-arriveSettle",
+							"type": "delay",
+							"label": "Arrive Settle",
+							"group": "Cart 1",
+							"seconds": 0.3
+						},
+						{
+							"id": "ot2.c1.fill.b3.h9.down",
+							"type": "move",
+							"label": "Lower Into V2",
+							"group": "Cart 1",
+							"to": {
+								"x": 217.181,
+								"y": 226.647,
+								"z": 82.9
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b3.h9.dispense",
+							"type": "dispense",
+							"label": "Dispense V2",
+							"group": "Cart 1",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "V2",
+							"cart": 1
+						},
+						{
+							"id": "ot2.c1.fill.b3.h10.hop",
+							"type": "move",
+							"label": "Hop To V4",
+							"group": "Cart 1",
+							"to": {
+								"x": 217.181,
+								"y": 220.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b3.h10.down",
+							"type": "move",
+							"label": "Lower Into V4",
+							"group": "Cart 1",
+							"to": {
+								"x": 217.181,
+								"y": 220.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b3.h10.dispense",
+							"type": "dispense",
+							"label": "Dispense V4",
+							"group": "Cart 1",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "V4",
+							"cart": 1
+						},
+						{
+							"id": "ot2.c1.fill.b3.h11.hop",
+							"type": "move",
+							"label": "Hop To V6",
+							"group": "Cart 1",
+							"to": {
+								"x": 217.181,
+								"y": 214.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b3.h11.down",
+							"type": "move",
+							"label": "Lower Into V6",
+							"group": "Cart 1",
+							"to": {
+								"x": 217.181,
+								"y": 214.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b3.h11.dispense",
+							"type": "dispense",
+							"label": "Dispense V6",
+							"group": "Cart 1",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "V6",
+							"cart": 1
+						},
+						{
+							"id": "ot2.c1.fill.b3.h12.hop",
+							"type": "move",
+							"label": "Hop To V8",
+							"group": "Cart 1",
+							"to": {
+								"x": 217.181,
+								"y": 208.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b3.h12.down",
+							"type": "move",
+							"label": "Lower Into V8",
+							"group": "Cart 1",
+							"to": {
+								"x": 217.181,
+								"y": 208.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c1.fill.b3.h12.dispense",
+							"type": "dispense",
+							"label": "Dispense V8",
+							"group": "Cart 1",
+							"volume": 1.8,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "V8",
+							"cart": 1
+						},
+						{
+							"id": "ot2.c1.fill.b3.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 1"
+						},
+						{
+							"id": "ot2.c1.fill.filled",
+							"type": "signal",
+							"label": "Signal Filled 1",
+							"group": "Cart 1",
+							"name": "filled:1"
+						},
+						{
+							"id": "ot2.c1.fill.outcome",
+							"type": "cartOutcome",
+							"label": "Cart Filled",
+							"group": "Cart 1",
+							"cart": 1,
+							"outcome": "filled"
+						},
+						{
+							"id": "ot2.c1.fill.park.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 1"
+						},
+						{
+							"id": "ot2.c1.fill.park.tube",
+							"type": "moveToWell",
+							"label": "Move To Tube Top",
+							"group": "Cart 1",
+							"labware": "tuberack",
+							"well": "A3",
+							"origin": "top",
+							"offset": {
+								"x": 0,
+								"y": 0,
+								"z": 0
+							}
+						},
+						{
+							"id": "ot2.c1.fill.park.clear",
+							"type": "signal",
+							"label": "Signal Clear 1",
+							"group": "Cart 1",
+							"name": "clear:1"
+						},
+						{
+							"id": "ot2.c1.fill.park.aspirate",
+							"type": "aspirate",
+							"label": "Move To Aspirate Height",
+							"group": "Cart 1",
+							"volume": 19.9,
+							"flowRate": 7.56,
+							"well": "A3",
+							"depth": "tubeModel",
+							"draw": false
+						},
+						{
+							"id": "ot2.c1.fill.park.park",
+							"type": "park",
+							"label": "Park In Wax",
+							"group": "Cart 1",
+							"well": "A3",
+							"remainder": 11.5
+						}
+					],
+					"skip": [
+						{
+							"id": "ot2.c1.skip.outcome",
+							"type": "cartOutcome",
+							"label": "Cart Skipped",
+							"group": "Cart 1",
+							"cart": 1,
+							"outcome": "skipped"
+						},
+						{
+							"id": "ot2.c1.skip.park.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 1"
+						},
+						{
+							"id": "ot2.c1.skip.park.tube",
+							"type": "moveToWell",
+							"label": "Move To Tube Top",
+							"group": "Cart 1",
+							"labware": "tuberack",
+							"well": "A3",
+							"origin": "top",
+							"offset": {
+								"x": 0,
+								"y": 0,
+								"z": 0
+							}
+						},
+						{
+							"id": "ot2.c1.skip.park.clear",
+							"type": "signal",
+							"label": "Signal Clear 1",
+							"group": "Cart 1",
+							"name": "clear:1"
+						},
+						{
+							"id": "ot2.c1.skip.park.park",
+							"type": "park",
+							"label": "Park In Wax",
+							"group": "Cart 1",
+							"well": "A3",
+							"remainder": 11.5
+						}
+					]
+				},
+				{
+					"id": "ot2.c2.wait-on-stage",
+					"type": "waitFor",
+					"label": "Wait For Cart 2 On Stage",
+					"group": "Cart 2",
+					"name": "onStage:2"
+				},
+				{
+					"id": "ot2.c2.scan.lift",
+					"type": "lift",
+					"label": "Lift",
+					"group": "Cart 2"
+				},
+				{
+					"id": "ot2.c2.scan.move",
+					"type": "move",
+					"label": "Move To Scan",
+					"group": "Cart 2",
+					"to": {
+						"x": 220.18099999999998,
+						"y": 248.047,
+						"z": 129.75
+					},
+					"direct": false,
+					"zone": "scan"
+				},
+				{
+					"id": "ot2.c2.scan.read",
+					"type": "scanBarcode",
+					"label": "Scan Barcode",
+					"group": "Cart 2",
+					"cart": 2,
+					"source": "arm-chute",
+					"timeoutMs": 5000
+				},
+				{
+					"id": "ot2.c2.check",
+					"type": "checkCart",
+					"label": "Check Cart",
+					"group": "Cart 2",
+					"cart": 2,
+					"timeoutMs": 15000,
+					"offline": "pause"
+				},
+				{
+					"id": "ot2.c2.decided",
+					"type": "signal",
+					"label": "Signal Decided 2",
+					"group": "Cart 2",
+					"name": "decided:2"
+				},
+				{
+					"id": "ot2.c2.decide",
+					"type": "ifDecision",
+					"label": "Fill Or Skip Cart 2",
+					"group": "Cart 2",
+					"cart": 2,
+					"fill": [
+						{
+							"id": "ot2.c2.fill.b1.h1.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 2"
+						},
+						{
+							"id": "ot2.c2.fill.b1.h1.arrive",
+							"type": "move",
+							"label": "Arrive Over X2",
+							"group": "Cart 2",
+							"to": {
+								"x": 199.181,
+								"y": 226.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": false,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b1.h1.delay-arriveSettle",
+							"type": "delay",
+							"label": "Arrive Settle",
+							"group": "Cart 2",
+							"seconds": 0.3
+						},
+						{
+							"id": "ot2.c2.fill.b1.h1.down",
+							"type": "move",
+							"label": "Lower Into X2",
+							"group": "Cart 2",
+							"to": {
+								"x": 199.181,
+								"y": 226.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b1.h1.dispense",
+							"type": "dispense",
+							"label": "Dispense X2",
+							"group": "Cart 2",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "X2",
+							"cart": 2
+						},
+						{
+							"id": "ot2.c2.fill.b1.h2.hop",
+							"type": "move",
+							"label": "Hop To X4",
+							"group": "Cart 2",
+							"to": {
+								"x": 199.181,
+								"y": 220.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b1.h2.down",
+							"type": "move",
+							"label": "Lower Into X4",
+							"group": "Cart 2",
+							"to": {
+								"x": 199.181,
+								"y": 220.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b1.h2.dispense",
+							"type": "dispense",
+							"label": "Dispense X4",
+							"group": "Cart 2",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "X4",
+							"cart": 2
+						},
+						{
+							"id": "ot2.c2.fill.b1.h3.hop",
+							"type": "move",
+							"label": "Hop To X6",
+							"group": "Cart 2",
+							"to": {
+								"x": 199.181,
+								"y": 214.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b1.h3.down",
+							"type": "move",
+							"label": "Lower Into X6",
+							"group": "Cart 2",
+							"to": {
+								"x": 199.181,
+								"y": 214.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b1.h3.dispense",
+							"type": "dispense",
+							"label": "Dispense X6",
+							"group": "Cart 2",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "X6",
+							"cart": 2
+						},
+						{
+							"id": "ot2.c2.fill.b1.h4.hop",
+							"type": "move",
+							"label": "Hop To X8",
+							"group": "Cart 2",
+							"to": {
+								"x": 199.181,
+								"y": 208.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b1.h4.down",
+							"type": "move",
+							"label": "Lower Into X8",
+							"group": "Cart 2",
+							"to": {
+								"x": 199.181,
+								"y": 208.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b1.h4.dispense",
+							"type": "dispense",
+							"label": "Dispense X8",
+							"group": "Cart 2",
+							"volume": 1.8,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "X8",
+							"cart": 2
+						},
+						{
+							"id": "ot2.c2.fill.b1.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 2"
+						},
+						{
+							"id": "ot2.c2.fill.b2.aspirate",
+							"type": "aspirate",
+							"label": "Move To Aspirate Height",
+							"group": "Cart 2",
+							"volume": 19.9,
+							"flowRate": 7.56,
+							"well": "A3",
+							"depth": "tubeModel",
+							"draw": false
+						},
+						{
+							"id": "ot2.c2.fill.b2.h5.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 2"
+						},
+						{
+							"id": "ot2.c2.fill.b2.h5.arrive",
+							"type": "move",
+							"label": "Arrive Over W2",
+							"group": "Cart 2",
+							"to": {
+								"x": 208.181,
+								"y": 226.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": false,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b2.h5.delay-arriveSettle",
+							"type": "delay",
+							"label": "Arrive Settle",
+							"group": "Cart 2",
+							"seconds": 0.3
+						},
+						{
+							"id": "ot2.c2.fill.b2.h5.down",
+							"type": "move",
+							"label": "Lower Into W2",
+							"group": "Cart 2",
+							"to": {
+								"x": 208.181,
+								"y": 226.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b2.h5.dispense",
+							"type": "dispense",
+							"label": "Dispense W2",
+							"group": "Cart 2",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "W2",
+							"cart": 2
+						},
+						{
+							"id": "ot2.c2.fill.b2.h6.hop",
+							"type": "move",
+							"label": "Hop To W4",
+							"group": "Cart 2",
+							"to": {
+								"x": 208.181,
+								"y": 220.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b2.h6.down",
+							"type": "move",
+							"label": "Lower Into W4",
+							"group": "Cart 2",
+							"to": {
+								"x": 208.181,
+								"y": 220.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b2.h6.dispense",
+							"type": "dispense",
+							"label": "Dispense W4",
+							"group": "Cart 2",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "W4",
+							"cart": 2
+						},
+						{
+							"id": "ot2.c2.fill.b2.h7.hop",
+							"type": "move",
+							"label": "Hop To W6",
+							"group": "Cart 2",
+							"to": {
+								"x": 208.181,
+								"y": 214.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b2.h7.down",
+							"type": "move",
+							"label": "Lower Into W6",
+							"group": "Cart 2",
+							"to": {
+								"x": 208.181,
+								"y": 214.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b2.h7.dispense",
+							"type": "dispense",
+							"label": "Dispense W6",
+							"group": "Cart 2",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "W6",
+							"cart": 2
+						},
+						{
+							"id": "ot2.c2.fill.b2.h8.hop",
+							"type": "move",
+							"label": "Hop To W8",
+							"group": "Cart 2",
+							"to": {
+								"x": 208.181,
+								"y": 208.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b2.h8.down",
+							"type": "move",
+							"label": "Lower Into W8",
+							"group": "Cart 2",
+							"to": {
+								"x": 208.181,
+								"y": 208.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b2.h8.dispense",
+							"type": "dispense",
+							"label": "Dispense W8",
+							"group": "Cart 2",
+							"volume": 1.8,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "W8",
+							"cart": 2
+						},
+						{
+							"id": "ot2.c2.fill.b2.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 2"
+						},
+						{
+							"id": "ot2.c2.fill.b3.aspirate",
+							"type": "aspirate",
+							"label": "Move To Aspirate Height",
+							"group": "Cart 2",
+							"volume": 19.9,
+							"flowRate": 7.56,
+							"well": "A3",
+							"depth": "tubeModel",
+							"draw": false
+						},
+						{
+							"id": "ot2.c2.fill.b3.h9.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 2"
+						},
+						{
+							"id": "ot2.c2.fill.b3.h9.arrive",
+							"type": "move",
+							"label": "Arrive Over V2",
+							"group": "Cart 2",
+							"to": {
+								"x": 217.181,
+								"y": 226.647,
+								"z": 89.9
+							},
+							"applyAdjust": true,
+							"direct": false,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b3.h9.delay-arriveSettle",
+							"type": "delay",
+							"label": "Arrive Settle",
+							"group": "Cart 2",
+							"seconds": 0.3
+						},
+						{
+							"id": "ot2.c2.fill.b3.h9.down",
+							"type": "move",
+							"label": "Lower Into V2",
+							"group": "Cart 2",
+							"to": {
+								"x": 217.181,
+								"y": 226.647,
+								"z": 82.9
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b3.h9.dispense",
+							"type": "dispense",
+							"label": "Dispense V2",
+							"group": "Cart 2",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "V2",
+							"cart": 2
+						},
+						{
+							"id": "ot2.c2.fill.b3.h10.hop",
+							"type": "move",
+							"label": "Hop To V4",
+							"group": "Cart 2",
+							"to": {
+								"x": 217.181,
+								"y": 220.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b3.h10.down",
+							"type": "move",
+							"label": "Lower Into V4",
+							"group": "Cart 2",
+							"to": {
+								"x": 217.181,
+								"y": 220.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b3.h10.dispense",
+							"type": "dispense",
+							"label": "Dispense V4",
+							"group": "Cart 2",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "V4",
+							"cart": 2
+						},
+						{
+							"id": "ot2.c2.fill.b3.h11.hop",
+							"type": "move",
+							"label": "Hop To V6",
+							"group": "Cart 2",
+							"to": {
+								"x": 217.181,
+								"y": 214.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b3.h11.down",
+							"type": "move",
+							"label": "Lower Into V6",
+							"group": "Cart 2",
+							"to": {
+								"x": 217.181,
+								"y": 214.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b3.h11.dispense",
+							"type": "dispense",
+							"label": "Dispense V6",
+							"group": "Cart 2",
+							"volume": 2.2,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "V6",
+							"cart": 2
+						},
+						{
+							"id": "ot2.c2.fill.b3.h12.hop",
+							"type": "move",
+							"label": "Hop To V8",
+							"group": "Cart 2",
+							"to": {
+								"x": 217.181,
+								"y": 208.647,
+								"z": 89.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b3.h12.down",
+							"type": "move",
+							"label": "Lower Into V8",
+							"group": "Cart 2",
+							"to": {
+								"x": 217.181,
+								"y": 208.647,
+								"z": 82.8
+							},
+							"applyAdjust": true,
+							"direct": true,
+							"zone": "stage"
+						},
+						{
+							"id": "ot2.c2.fill.b3.h12.dispense",
+							"type": "dispense",
+							"label": "Dispense V8",
+							"group": "Cart 2",
+							"volume": 1.8,
+							"flowRate": 2.457,
+							"draw": false,
+							"hole": "V8",
+							"cart": 2
+						},
+						{
+							"id": "ot2.c2.fill.b3.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 2"
+						},
+						{
+							"id": "ot2.c2.fill.filled",
+							"type": "signal",
+							"label": "Signal Filled 2",
+							"group": "Cart 2",
+							"name": "filled:2"
+						},
+						{
+							"id": "ot2.c2.fill.outcome",
+							"type": "cartOutcome",
+							"label": "Cart Filled",
+							"group": "Cart 2",
+							"cart": 2,
+							"outcome": "filled"
+						},
+						{
+							"id": "ot2.c2.fill.park.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 2"
+						},
+						{
+							"id": "ot2.c2.fill.park.tube",
+							"type": "moveToWell",
+							"label": "Move To Tube Top",
+							"group": "Cart 2",
+							"labware": "tuberack",
+							"well": "A3",
+							"origin": "top",
+							"offset": {
+								"x": 0,
+								"y": 0,
+								"z": 0
+							}
+						},
+						{
+							"id": "ot2.c2.fill.park.clear",
+							"type": "signal",
+							"label": "Signal Clear 2",
+							"group": "Cart 2",
+							"name": "clear:2"
+						},
+						{
+							"id": "ot2.c2.fill.park.park",
+							"type": "park",
+							"label": "Park In Wax",
+							"group": "Cart 2",
+							"well": "A3",
+							"remainder": 11.5
+						}
+					],
+					"skip": [
+						{
+							"id": "ot2.c2.skip.outcome",
+							"type": "cartOutcome",
+							"label": "Cart Skipped",
+							"group": "Cart 2",
+							"cart": 2,
+							"outcome": "skipped"
+						},
+						{
+							"id": "ot2.c2.skip.park.lift",
+							"type": "lift",
+							"label": "Lift",
+							"group": "Cart 2"
+						},
+						{
+							"id": "ot2.c2.skip.park.tube",
+							"type": "moveToWell",
+							"label": "Move To Tube Top",
+							"group": "Cart 2",
+							"labware": "tuberack",
+							"well": "A3",
+							"origin": "top",
+							"offset": {
+								"x": 0,
+								"y": 0,
+								"z": 0
+							}
+						},
+						{
+							"id": "ot2.c2.skip.park.clear",
+							"type": "signal",
+							"label": "Signal Clear 2",
+							"group": "Cart 2",
+							"name": "clear:2"
+						},
+						{
+							"id": "ot2.c2.skip.park.park",
+							"type": "park",
+							"label": "Park In Wax",
+							"group": "Cart 2",
+							"well": "A3",
+							"remainder": 11.5
+						}
+					]
+				},
+				{
+					"id": "ot2.end.lift",
+					"type": "lift",
+					"label": "Lift",
+					"group": "Wind-Down"
+				},
+				{
+					"id": "ot2.end.tube",
+					"type": "moveToWell",
+					"label": "Move To Tube Top",
+					"group": "Wind-Down",
+					"labware": "tuberack",
+					"well": "A3",
+					"origin": "top",
+					"offset": {
+						"x": 0,
+						"y": 0,
+						"z": 0
+					}
+				},
+				{
+					"id": "ot2.end.lift-drop",
+					"type": "lift",
+					"label": "Lift",
+					"group": "Wind-Down"
+				},
+				{
+					"id": "ot2.end.drop",
+					"type": "dropTip",
+					"label": "Drop Tip",
+					"group": "Wind-Down"
+				},
+				{
+					"id": "ot2.end.home",
+					"type": "home",
+					"label": "Home",
+					"group": "Wind-Down"
+				},
+				{
+					"id": "ot2.end.done",
+					"type": "signal",
+					"label": "Signal Done",
+					"group": "Wind-Down",
+					"name": "done"
+				}
+			],
+			"arm": [
+				{
+					"id": "arm.start.wait-calibrated",
+					"type": "waitFor",
+					"label": "Wait For Calibrated",
+					"group": "Start-Up",
+					"name": "calibrated"
+				},
+				{
+					"id": "arm.start.grab",
+					"type": "playArm",
+					"label": "Play Grab",
+					"group": "Start-Up",
+					"animation": {
+						"kind": "move_set",
+						"id": "ms-grab",
+						"name": "Grab Cart"
+					},
+					"recording": "sp-3fce496a-arm.start.grab",
+					"jsonl": "{\"animate_kind\":\"move_set\",\"animate_id\":\"ms-grab\",\"step_program\":true,\"event\":\"header\",\"version\":\"1\",\"timestamp\":\"2026-12-04T00:00:00.000Z\",\"rate_hz\":20,\"joint_names\":[\"shoulder_pan\",\"shoulder_lift\",\"elbow_flex\",\"wrist_flex\",\"wrist_roll\",\"gripper\"],\"follower_neutral\":[2048,1500,2500,2000,2048,1800],\"animated\":\"Play Grab\",\"hold_at_end\":true}\n{\"event\":\"frame\",\"t\":0,\"goal\":[2048,1500,2500,2000,2048,1800]}\n{\"event\":\"frame\",\"t\":0.05,\"goal\":[2048,1500,2500,2000,2048,1800]}\n{\"event\":\"frame\",\"t\":0.1,\"goal\":[2049,1501,2499,2001,2048,1802]}\n{\"event\":\"frame\",\"t\":0.15,\"goal\":[2052,1502,2498,2002,2048,1806]}\n{\"event\":\"frame\",\"t\":0.2,\"goal\":[2057,1504,2496,2004,2048,1814]}\n{\"event\":\"frame\",\"t\":0.25,\"goal\":[2064,1506,2494,2006,2048,1826]}\n{\"event\":\"frame\",\"t\":0.3,\"goal\":[2074,1510,2490,2010,2048,1841]}\n{\"event\":\"frame\",\"t\":0.35,\"goal\":[2086,1515,2485,2015,2048,1861]}\n{\"event\":\"frame\",\"t\":0.4,\"goal\":[2101,1521,2479,2021,2048,1884]}\n{\"event\":\"frame\",\"t\":0.45,\"goal\":[2117,1528,2472,2028,2048,1910]}\n{\"event\":\"frame\",\"t\":0.5,\"goal\":[2135,1535,2465,2035,2048,1939]}\n{\"event\":\"frame\",\"t\":0.55,\"goal\":[2154,1542,2458,2042,2048,1969]}\n{\"event\":\"frame\",\"t\":0.6,\"goal\":[2174,1550,2450,2050,2048,2000]}\n{\"event\":\"frame\",\"t\":0.65,\"goal\":[2194,1558,2442,2058,2048,2031]}\n{\"event\":\"frame\",\"t\":0.7,\"goal\":[2213,1565,2435,2065,2048,2061]}\n{\"event\":\"frame\",\"t\":0.75,\"goal\":[2231,1572,2428,2072,2048,2090]}\n{\"event\":\"frame\",\"t\":0.8,\"goal\":[2247,1579,2421,2079,2048,2116]}\n{\"event\":\"frame\",\"t\":0.85,\"goal\":[2262,1585,2415,2085,2048,2139]}\n{\"event\":\"frame\",\"t\":0.9,\"goal\":[2274,1590,2410,2090,2048,2159]}\n{\"event\":\"frame\",\"t\":0.95,\"goal\":[2284,1594,2406,2094,2048,2174]}\n{\"event\":\"frame\",\"t\":1,\"goal\":[2291,1596,2404,2096,2048,2186]}\n{\"event\":\"frame\",\"t\":1.05,\"goal\":[2296,1598,2402,2098,2048,2194]}\n{\"event\":\"frame\",\"t\":1.1,\"goal\":[2299,1599,2401,2099,2048,2198]}\n{\"event\":\"frame\",\"t\":1.15,\"goal\":[2300,1600,2400,2100,2048,2200]}\n{\"event\":\"frame\",\"t\":1.2,\"goal\":[2300,1600,2400,2100,2048,2200]}\n{\"event\":\"frame\",\"t\":1.25,\"goal\":[2300,1600,2400,2100,2048,2201]}\n{\"event\":\"frame\",\"t\":1.3,\"goal\":[2300,1602,2399,2100,2048,2204]}\n{\"event\":\"frame\",\"t\":1.35,\"goal\":[2301,1605,2398,2099,2048,2210]}\n{\"event\":\"frame\",\"t\":1.4,\"goal\":[2302,1610,2396,2098,2048,2221]}\n{\"event\":\"frame\",\"t\":1.45,\"goal\":[2303,1617,2393,2097,2048,2235]}\n{\"event\":\"frame\",\"t\":1.5,\"goal\":[2305,1625,2390,2095,2048,2250]}\n{\"event\":\"frame\",\"t\":1.55,\"goal\":[2307,1633,2387,2093,2048,2265]}\n{\"event\":\"frame\",\"t\":1.6,\"goal\":[2308,1640,2384,2092,2048,2279]}\n{\"event\":\"frame\",\"t\":1.65,\"goal\":[2309,1645,2382,2091,2048,2290]}\n{\"event\":\"frame\",\"t\":1.7,\"goal\":[2310,1648,2381,2090,2048,2296]}\n{\"event\":\"frame\",\"t\":1.75,\"goal\":[2310,1650,2380,2090,2048,2299]}\n{\"event\":\"frame\",\"t\":1.8,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":1.85,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":1.9,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":1.95,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":2,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"footer\",\"duration_s\":2,\"frames\":41}\n",
+					"frameCount": 41,
+					"durationS": 2,
+					"startPose": [
+						2048,
+						1500,
+						2500,
+						2000,
+						2048,
+						1800
+					],
+					"endPose": [
+						2310,
+						1650,
+						2380,
+						2090,
+						2048,
+						2300
+					],
+					"arrivalTolerance": 150,
+					"hasFires": false
+				},
+				{
+					"id": "arm.start.on-stage",
+					"type": "signal",
+					"label": "Signal Cart 1 On Stage",
+					"group": "Start-Up",
+					"name": "onStage:1"
+				},
+				{
+					"id": "arm.c1.wait-decided",
+					"type": "waitFor",
+					"label": "Wait For Decided 1",
+					"group": "Cart 1",
+					"name": "decided:1"
+				},
+				{
+					"id": "arm.c1.decide",
+					"type": "ifDecision",
+					"label": "Fill Or Skip Cart 1",
+					"group": "Cart 1",
+					"cart": 1,
+					"fill": [
+						{
+							"id": "arm.c1.fill.wait-filled",
+							"type": "waitFor",
+							"label": "Wait For Filled 1",
+							"group": "Cart 1",
+							"name": "filled:1"
+						},
+						{
+							"id": "arm.c1.fill.withdraw",
+							"type": "playArm",
+							"label": "Play Withdraw",
+							"group": "Cart 1",
+							"animation": {
+								"kind": "move_set",
+								"id": "ms-withdraw",
+								"name": "Withdraw Cart"
+							},
+							"recording": "sp-3fce496a-arm.c1.fill.withdraw",
+							"jsonl": "{\"animate_kind\":\"move_set\",\"animate_id\":\"ms-withdraw\",\"step_program\":true,\"event\":\"header\",\"version\":\"1\",\"timestamp\":\"2026-12-04T00:00:00.000Z\",\"rate_hz\":30,\"joint_names\":[\"shoulder_pan\",\"shoulder_lift\",\"elbow_flex\",\"wrist_flex\",\"wrist_roll\",\"gripper\"],\"follower_neutral\":[2310,1650,2380,2090,2048,2300],\"animated\":\"Play Withdraw\",\"hold_at_end\":true}\n{\"event\":\"frame\",\"t\":0,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":0.0333,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":0.0667,\"goal\":[2310,1649,2380,2090,2048,2299]}\n{\"event\":\"frame\",\"t\":0.1,\"goal\":[2310,1648,2381,2090,2048,2296]}\n{\"event\":\"frame\",\"t\":0.1333,\"goal\":[2309,1646,2382,2091,2048,2292]}\n{\"event\":\"frame\",\"t\":0.1667,\"goal\":[2309,1643,2383,2091,2048,2287]}\n{\"event\":\"frame\",\"t\":0.2,\"goal\":[2308,1640,2384,2092,2048,2279]}\n{\"event\":\"frame\",\"t\":0.2333,\"goal\":[2307,1635,2386,2093,2048,2270]}\n{\"event\":\"frame\",\"t\":0.2667,\"goal\":[2306,1630,2388,2094,2048,2260]}\n{\"event\":\"frame\",\"t\":0.3,\"goal\":[2305,1625,2390,2095,2048,2250]}\n{\"event\":\"frame\",\"t\":0.3333,\"goal\":[2304,1620,2392,2096,2048,2240]}\n{\"event\":\"frame\",\"t\":0.3667,\"goal\":[2303,1615,2394,2097,2048,2230]}\n{\"event\":\"frame\",\"t\":0.4,\"goal\":[2302,1610,2396,2098,2048,2221]}\n{\"event\":\"frame\",\"t\":0.4333,\"goal\":[2301,1607,2397,2099,2048,2213]}\n{\"event\":\"frame\",\"t\":0.4667,\"goal\":[2301,1604,2398,2099,2048,2208]}\n{\"event\":\"frame\",\"t\":0.5,\"goal\":[2300,1602,2399,2100,2048,2204]}\n{\"event\":\"frame\",\"t\":0.5333,\"goal\":[2300,1601,2400,2100,2048,2201]}\n{\"event\":\"frame\",\"t\":0.5667,\"goal\":[2300,1600,2400,2100,2048,2200]}\n{\"event\":\"frame\",\"t\":0.6,\"goal\":[2300,1600,2400,2100,2048,2200]}\n{\"event\":\"frame\",\"t\":0.6333,\"goal\":[2300,1600,2400,2100,2048,2200]}\n{\"event\":\"frame\",\"t\":0.6667,\"goal\":[2299,1600,2401,2099,2048,2199]}\n{\"event\":\"frame\",\"t\":0.7,\"goal\":[2296,1599,2402,2098,2048,2197]}\n{\"event\":\"frame\",\"t\":0.7333,\"goal\":[2290,1598,2404,2096,2048,2192]}\n{\"event\":\"frame\",\"t\":0.7667,\"goal\":[2282,1596,2407,2093,2048,2186]}\n{\"event\":\"frame\",\"t\":0.8,\"goal\":[2271,1594,2412,2088,2048,2177]}\n{\"event\":\"frame\",\"t\":0.8333,\"goal\":[2257,1591,2417,2083,2048,2165]}\n{\"event\":\"frame\",\"t\":0.8667,\"goal\":[2239,1588,2424,2076,2048,2151]}\n{\"event\":\"frame\",\"t\":0.9,\"goal\":[2218,1584,2433,2067,2048,2135]}\n{\"event\":\"frame\",\"t\":0.9333,\"goal\":[2195,1579,2442,2058,2048,2116]}\n{\"event\":\"frame\",\"t\":0.9667,\"goal\":[2169,1574,2452,2048,2048,2095]}\n{\"event\":\"frame\",\"t\":1,\"goal\":[2141,1568,2463,2037,2048,2073]}\n{\"event\":\"frame\",\"t\":1.0333,\"goal\":[2112,1562,2475,2025,2048,2049]}\n{\"event\":\"frame\",\"t\":1.0667,\"goal\":[2081,1556,2488,2012,2048,2025]}\n{\"event\":\"frame\",\"t\":1.1,\"goal\":[2050,1550,2500,2000,2048,2000]}\n{\"event\":\"frame\",\"t\":1.1333,\"goal\":[2019,1544,2512,1988,2048,1975]}\n{\"event\":\"frame\",\"t\":1.1667,\"goal\":[1988,1538,2525,1975,2048,1951]}\n{\"event\":\"frame\",\"t\":1.2,\"goal\":[1959,1532,2537,1963,2048,1927]}\n{\"event\":\"frame\",\"t\":1.2333,\"goal\":[1931,1526,2548,1952,2048,1905]}\n{\"event\":\"frame\",\"t\":1.2667,\"goal\":[1905,1521,2558,1942,2048,1884]}\n{\"event\":\"frame\",\"t\":1.3,\"goal\":[1882,1516,2567,1933,2048,1865]}\n{\"event\":\"frame\",\"t\":1.3333,\"goal\":[1861,1512,2576,1924,2048,1849]}\n{\"event\":\"frame\",\"t\":1.3667,\"goal\":[1843,1509,2583,1917,2048,1835]}\n{\"event\":\"frame\",\"t\":1.4,\"goal\":[1829,1506,2588,1912,2048,1823]}\n{\"event\":\"frame\",\"t\":1.4333,\"goal\":[1818,1504,2593,1907,2048,1814]}\n{\"event\":\"frame\",\"t\":1.4667,\"goal\":[1810,1502,2596,1904,2048,1808]}\n{\"event\":\"frame\",\"t\":1.5,\"goal\":[1804,1501,2598,1902,2048,1803]}\n{\"event\":\"frame\",\"t\":1.5333,\"goal\":[1801,1500,2599,1901,2048,1801]}\n{\"event\":\"frame\",\"t\":1.5667,\"goal\":[1800,1500,2600,1900,2048,1800]}\n{\"event\":\"frame\",\"t\":1.6,\"goal\":[1800,1500,2600,1900,2048,1800]}\n{\"event\":\"footer\",\"duration_s\":1.6,\"frames\":49}\n",
+							"frameCount": 49,
+							"durationS": 1.6,
+							"startPose": [
+								2310,
+								1650,
+								2380,
+								2090,
+								2048,
+								2300
+							],
+							"endPose": [
+								1800,
+								1500,
+								2600,
+								1900,
+								2048,
+								1800
+							],
+							"arrivalTolerance": 150,
+							"hasFires": false
+						},
+						{
+							"id": "arm.c1.fill.wait-clear",
+							"type": "waitFor",
+							"label": "Wait For Clear 1",
+							"group": "Cart 1",
+							"name": "clear:1"
+						},
+						{
+							"id": "arm.c1.fill.grab",
+							"type": "playArm",
+							"label": "Play Grab",
+							"group": "Cart 1",
+							"animation": {
+								"kind": "move_set",
+								"id": "ms-grab",
+								"name": "Grab Cart"
+							},
+							"recording": "sp-3fce496a-arm.c1.fill.grab",
+							"jsonl": "{\"animate_kind\":\"move_set\",\"animate_id\":\"ms-grab\",\"step_program\":true,\"event\":\"header\",\"version\":\"1\",\"timestamp\":\"2026-12-04T00:00:00.000Z\",\"rate_hz\":20,\"joint_names\":[\"shoulder_pan\",\"shoulder_lift\",\"elbow_flex\",\"wrist_flex\",\"wrist_roll\",\"gripper\"],\"follower_neutral\":[1800,1500,2600,1900,2048,1800],\"animated\":\"Play Grab\",\"hold_at_end\":true}\n{\"event\":\"frame\",\"t\":0,\"goal\":[1800,1500,2600,1900,2048,1800]}\n{\"event\":\"frame\",\"t\":0.05,\"goal\":[1802,1500,2599,1901,2048,1800]}\n{\"event\":\"frame\",\"t\":0.1,\"goal\":[1814,1500,2594,1906,2048,1800]}\n{\"event\":\"frame\",\"t\":0.15,\"goal\":[1840,1500,2584,1916,2048,1800]}\n{\"event\":\"frame\",\"t\":0.2,\"goal\":[1879,1500,2568,1932,2048,1800]}\n{\"event\":\"frame\",\"t\":0.25,\"goal\":[1924,1500,2550,1950,2048,1800]}\n{\"event\":\"frame\",\"t\":0.3,\"goal\":[1969,1500,2532,1968,2048,1800]}\n{\"event\":\"frame\",\"t\":0.35,\"goal\":[2008,1500,2516,1984,2048,1800]}\n{\"event\":\"frame\",\"t\":0.4,\"goal\":[2034,1500,2506,1994,2048,1800]}\n{\"event\":\"frame\",\"t\":0.45,\"goal\":[2046,1500,2501,1999,2048,1800]}\n{\"event\":\"frame\",\"t\":0.5,\"goal\":[2048,1500,2500,2000,2048,1800]}\n{\"event\":\"frame\",\"t\":0.55,\"goal\":[2048,1500,2500,2000,2048,1800]}\n{\"event\":\"frame\",\"t\":0.6,\"goal\":[2049,1501,2499,2001,2048,1802]}\n{\"event\":\"frame\",\"t\":0.65,\"goal\":[2052,1502,2498,2002,2048,1806]}\n{\"event\":\"frame\",\"t\":0.7,\"goal\":[2057,1504,2496,2004,2048,1814]}\n{\"event\":\"frame\",\"t\":0.75,\"goal\":[2064,1506,2494,2006,2048,1826]}\n{\"event\":\"frame\",\"t\":0.8,\"goal\":[2074,1510,2490,2010,2048,1841]}\n{\"event\":\"frame\",\"t\":0.85,\"goal\":[2086,1515,2485,2015,2048,1861]}\n{\"event\":\"frame\",\"t\":0.9,\"goal\":[2101,1521,2479,2021,2048,1884]}\n{\"event\":\"frame\",\"t\":0.95,\"goal\":[2117,1528,2472,2028,2048,1910]}\n{\"event\":\"frame\",\"t\":1,\"goal\":[2135,1535,2465,2035,2048,1939]}\n{\"event\":\"frame\",\"t\":1.05,\"goal\":[2154,1542,2458,2042,2048,1969]}\n{\"event\":\"frame\",\"t\":1.1,\"goal\":[2174,1550,2450,2050,2048,2000]}\n{\"event\":\"frame\",\"t\":1.15,\"goal\":[2194,1558,2442,2058,2048,2031]}\n{\"event\":\"frame\",\"t\":1.2,\"goal\":[2213,1565,2435,2065,2048,2061]}\n{\"event\":\"frame\",\"t\":1.25,\"goal\":[2231,1572,2428,2072,2048,2090]}\n{\"event\":\"frame\",\"t\":1.3,\"goal\":[2247,1579,2421,2079,2048,2116]}\n{\"event\":\"frame\",\"t\":1.35,\"goal\":[2262,1585,2415,2085,2048,2139]}\n{\"event\":\"frame\",\"t\":1.4,\"goal\":[2274,1590,2410,2090,2048,2159]}\n{\"event\":\"frame\",\"t\":1.45,\"goal\":[2284,1594,2406,2094,2048,2174]}\n{\"event\":\"frame\",\"t\":1.5,\"goal\":[2291,1596,2404,2096,2048,2186]}\n{\"event\":\"frame\",\"t\":1.55,\"goal\":[2296,1598,2402,2098,2048,2194]}\n{\"event\":\"frame\",\"t\":1.6,\"goal\":[2299,1599,2401,2099,2048,2198]}\n{\"event\":\"frame\",\"t\":1.65,\"goal\":[2300,1600,2400,2100,2048,2200]}\n{\"event\":\"frame\",\"t\":1.7,\"goal\":[2300,1600,2400,2100,2048,2200]}\n{\"event\":\"frame\",\"t\":1.75,\"goal\":[2300,1600,2400,2100,2048,2201]}\n{\"event\":\"frame\",\"t\":1.8,\"goal\":[2300,1602,2399,2100,2048,2204]}\n{\"event\":\"frame\",\"t\":1.85,\"goal\":[2301,1605,2398,2099,2048,2210]}\n{\"event\":\"frame\",\"t\":1.9,\"goal\":[2302,1610,2396,2098,2048,2221]}\n{\"event\":\"frame\",\"t\":1.95,\"goal\":[2303,1617,2393,2097,2048,2235]}\n{\"event\":\"frame\",\"t\":2,\"goal\":[2305,1625,2390,2095,2048,2250]}\n{\"event\":\"frame\",\"t\":2.05,\"goal\":[2307,1633,2387,2093,2048,2265]}\n{\"event\":\"frame\",\"t\":2.1,\"goal\":[2308,1640,2384,2092,2048,2279]}\n{\"event\":\"frame\",\"t\":2.15,\"goal\":[2309,1645,2382,2091,2048,2290]}\n{\"event\":\"frame\",\"t\":2.2,\"goal\":[2310,1648,2381,2090,2048,2296]}\n{\"event\":\"frame\",\"t\":2.25,\"goal\":[2310,1650,2380,2090,2048,2299]}\n{\"event\":\"frame\",\"t\":2.3,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":2.35,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":2.4,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":2.45,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":2.5,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"footer\",\"duration_s\":2.5,\"frames\":51}\n",
+							"frameCount": 51,
+							"durationS": 2.5,
+							"startPose": [
+								1800,
+								1500,
+								2600,
+								1900,
+								2048,
+								1800
+							],
+							"endPose": [
+								2310,
+								1650,
+								2380,
+								2090,
+								2048,
+								2300
+							],
+							"arrivalTolerance": 150,
+							"hasFires": false
+						}
+					],
+					"skip": [
+						{
+							"id": "arm.c1.skip.wait-clear",
+							"type": "waitFor",
+							"label": "Wait For Clear 1",
+							"group": "Cart 1",
+							"name": "clear:1"
+						},
+						{
+							"id": "arm.c1.skip.fail",
+							"type": "playArm",
+							"label": "Play Fail",
+							"group": "Cart 1",
+							"animation": {
+								"kind": "move_set",
+								"id": "ms-fail",
+								"name": "Fail Cart"
+							},
+							"recording": "sp-3fce496a-arm.c1.skip.fail",
+							"jsonl": "{\"animate_kind\":\"move_set\",\"animate_id\":\"ms-fail\",\"step_program\":true,\"event\":\"header\",\"version\":\"1\",\"timestamp\":\"2026-12-04T00:00:00.000Z\",\"rate_hz\":30,\"joint_names\":[\"shoulder_pan\",\"shoulder_lift\",\"elbow_flex\",\"wrist_flex\",\"wrist_roll\",\"gripper\"],\"follower_neutral\":[2310,1650,2380,2090,2048,2300],\"animated\":\"Play Fail\",\"hold_at_end\":true,\"fires\":1}\n{\"event\":\"frame\",\"t\":0,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":0.0333,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":0.0667,\"goal\":[2308,1650,2380,2090,2048,2299]}\n{\"event\":\"frame\",\"t\":0.1,\"goal\":[2304,1649,2381,2089,2048,2297]}\n{\"event\":\"frame\",\"t\":0.1333,\"goal\":[2296,1648,2383,2087,2048,2292]}\n{\"event\":\"frame\",\"t\":0.1667,\"goal\":[2285,1646,2386,2085,2048,2286]}\n{\"event\":\"frame\",\"t\":0.2,\"goal\":[2269,1644,2390,2082,2048,2277]}\n{\"event\":\"frame\",\"t\":0.2333,\"goal\":[2248,1641,2395,2078,2048,2265]}\n{\"event\":\"frame\",\"t\":0.2667,\"goal\":[2223,1638,2401,2073,2048,2251]}\n{\"event\":\"frame\",\"t\":0.3,\"goal\":[2194,1634,2408,2067,2048,2235]}\n{\"event\":\"frame\",\"t\":0.3333,\"goal\":[2161,1629,2416,2061,2048,2216]}\n{\"event\":\"frame\",\"t\":0.3667,\"goal\":[2124,1624,2424,2053,2048,2195]}\n{\"event\":\"frame\",\"t\":0.4,\"goal\":[2085,1618,2434,2046,2048,2173]}\n{\"event\":\"frame\",\"t\":0.4333,\"goal\":[2043,1612,2444,2037,2048,2149]}\n{\"event\":\"frame\",\"t\":0.4667,\"goal\":[1999,1606,2454,2029,2048,2125]}\n{\"event\":\"frame\",\"t\":0.5,\"goal\":[1955,1600,2465,2020,2048,2100]}\n{\"event\":\"frame\",\"t\":0.5333,\"goal\":[1911,1594,2476,2011,2048,2075]}\n{\"event\":\"frame\",\"t\":0.5667,\"goal\":[1867,1588,2486,2003,2048,2051]}\n{\"event\":\"frame\",\"t\":0.6,\"goal\":[1825,1582,2496,1994,2048,2027]}\n{\"event\":\"frame\",\"t\":0.6333,\"goal\":[1786,1576,2506,1987,2048,2005]}\n{\"event\":\"frame\",\"t\":0.6667,\"goal\":[1749,1571,2514,1979,2048,1984]}\n{\"event\":\"frame\",\"t\":0.7,\"goal\":[1716,1566,2522,1973,2048,1965]}\n{\"event\":\"frame\",\"t\":0.7333,\"goal\":[1687,1562,2529,1967,2048,1949]}\n{\"event\":\"frame\",\"t\":0.7667,\"goal\":[1662,1559,2535,1962,2048,1935]}\n{\"event\":\"frame\",\"t\":0.8,\"goal\":[1641,1556,2540,1958,2048,1923]}\n{\"event\":\"frame\",\"t\":0.8333,\"goal\":[1625,1554,2544,1955,2048,1914]}\n{\"event\":\"frame\",\"t\":0.8667,\"goal\":[1614,1552,2547,1953,2048,1908]}\n{\"event\":\"frame\",\"t\":0.9,\"goal\":[1606,1551,2549,1951,2048,1903]}\n{\"event\":\"frame\",\"t\":0.9333,\"goal\":[1602,1550,2550,1950,2048,1901]}\n{\"event\":\"frame\",\"t\":0.9667,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1,\"goal\":[1600,1550,2550,1950,2048,1900],\"fire\":{\"pin\":17,\"ms\":200,\"solenoid\":\"A\"}}\n{\"event\":\"frame\",\"t\":1.0333,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.0667,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.1,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.1333,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.1667,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.2,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.2333,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.2667,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.3,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.3333,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.3667,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.4,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.4333,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.4667,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.5,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.5333,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.5667,\"goal\":[1601,1550,2550,1950,2048,1899]}\n{\"event\":\"frame\",\"t\":1.6,\"goal\":[1603,1549,2551,1949,2048,1898]}\n{\"event\":\"frame\",\"t\":1.6333,\"goal\":[1607,1548,2552,1948,2048,1896]}\n{\"event\":\"frame\",\"t\":1.6667,\"goal\":[1613,1547,2553,1947,2048,1894]}\n{\"event\":\"frame\",\"t\":1.7,\"goal\":[1621,1545,2555,1945,2048,1890]}\n{\"event\":\"frame\",\"t\":1.7333,\"goal\":[1630,1542,2558,1942,2048,1885]}\n{\"event\":\"frame\",\"t\":1.7667,\"goal\":[1642,1540,2560,1940,2048,1879]}\n{\"event\":\"frame\",\"t\":1.8,\"goal\":[1655,1536,2564,1936,2048,1872]}\n{\"event\":\"frame\",\"t\":1.8333,\"goal\":[1669,1533,2567,1933,2048,1865]}\n{\"event\":\"frame\",\"t\":1.8667,\"goal\":[1684,1529,2571,1929,2048,1858]}\n{\"event\":\"frame\",\"t\":1.9,\"goal\":[1700,1525,2575,1925,2048,1850]}\n{\"event\":\"frame\",\"t\":1.9333,\"goal\":[1716,1521,2579,1921,2048,1842]}\n{\"event\":\"frame\",\"t\":1.9667,\"goal\":[1731,1517,2583,1917,2048,1835]}\n{\"event\":\"frame\",\"t\":2,\"goal\":[1745,1514,2586,1914,2048,1828]}\n{\"event\":\"frame\",\"t\":2.0333,\"goal\":[1758,1510,2590,1910,2048,1821]}\n{\"event\":\"frame\",\"t\":2.0667,\"goal\":[1770,1508,2592,1908,2048,1815]}\n{\"event\":\"frame\",\"t\":2.1,\"goal\":[1779,1505,2595,1905,2048,1810]}\n{\"event\":\"frame\",\"t\":2.1333,\"goal\":[1787,1503,2597,1903,2048,1806]}\n{\"event\":\"frame\",\"t\":2.1667,\"goal\":[1793,1502,2598,1902,2048,1804]}\n{\"event\":\"frame\",\"t\":2.2,\"goal\":[1797,1501,2599,1901,2048,1802]}\n{\"event\":\"frame\",\"t\":2.2333,\"goal\":[1799,1500,2600,1900,2048,1801]}\n{\"event\":\"frame\",\"t\":2.2667,\"goal\":[1800,1500,2600,1900,2048,1800]}\n{\"event\":\"frame\",\"t\":2.3,\"goal\":[1800,1500,2600,1900,2048,1800]}\n{\"event\":\"footer\",\"duration_s\":2.3,\"frames\":70}\n",
+							"frameCount": 70,
+							"durationS": 2.3,
+							"startPose": [
+								2310,
+								1650,
+								2380,
+								2090,
+								2048,
+								2300
+							],
+							"endPose": [
+								1800,
+								1500,
+								2600,
+								1900,
+								2048,
+								1800
+							],
+							"arrivalTolerance": 150,
+							"hasFires": true
+						},
+						{
+							"id": "arm.c1.skip.grab",
+							"type": "playArm",
+							"label": "Play Grab",
+							"group": "Cart 1",
+							"animation": {
+								"kind": "move_set",
+								"id": "ms-grab",
+								"name": "Grab Cart"
+							},
+							"recording": "sp-3fce496a-arm.c1.skip.grab",
+							"jsonl": "{\"animate_kind\":\"move_set\",\"animate_id\":\"ms-grab\",\"step_program\":true,\"event\":\"header\",\"version\":\"1\",\"timestamp\":\"2026-12-04T00:00:00.000Z\",\"rate_hz\":20,\"joint_names\":[\"shoulder_pan\",\"shoulder_lift\",\"elbow_flex\",\"wrist_flex\",\"wrist_roll\",\"gripper\"],\"follower_neutral\":[1800,1500,2600,1900,2048,1800],\"animated\":\"Play Grab\",\"hold_at_end\":true}\n{\"event\":\"frame\",\"t\":0,\"goal\":[1800,1500,2600,1900,2048,1800]}\n{\"event\":\"frame\",\"t\":0.05,\"goal\":[1802,1500,2599,1901,2048,1800]}\n{\"event\":\"frame\",\"t\":0.1,\"goal\":[1814,1500,2594,1906,2048,1800]}\n{\"event\":\"frame\",\"t\":0.15,\"goal\":[1840,1500,2584,1916,2048,1800]}\n{\"event\":\"frame\",\"t\":0.2,\"goal\":[1879,1500,2568,1932,2048,1800]}\n{\"event\":\"frame\",\"t\":0.25,\"goal\":[1924,1500,2550,1950,2048,1800]}\n{\"event\":\"frame\",\"t\":0.3,\"goal\":[1969,1500,2532,1968,2048,1800]}\n{\"event\":\"frame\",\"t\":0.35,\"goal\":[2008,1500,2516,1984,2048,1800]}\n{\"event\":\"frame\",\"t\":0.4,\"goal\":[2034,1500,2506,1994,2048,1800]}\n{\"event\":\"frame\",\"t\":0.45,\"goal\":[2046,1500,2501,1999,2048,1800]}\n{\"event\":\"frame\",\"t\":0.5,\"goal\":[2048,1500,2500,2000,2048,1800]}\n{\"event\":\"frame\",\"t\":0.55,\"goal\":[2048,1500,2500,2000,2048,1800]}\n{\"event\":\"frame\",\"t\":0.6,\"goal\":[2049,1501,2499,2001,2048,1802]}\n{\"event\":\"frame\",\"t\":0.65,\"goal\":[2052,1502,2498,2002,2048,1806]}\n{\"event\":\"frame\",\"t\":0.7,\"goal\":[2057,1504,2496,2004,2048,1814]}\n{\"event\":\"frame\",\"t\":0.75,\"goal\":[2064,1506,2494,2006,2048,1826]}\n{\"event\":\"frame\",\"t\":0.8,\"goal\":[2074,1510,2490,2010,2048,1841]}\n{\"event\":\"frame\",\"t\":0.85,\"goal\":[2086,1515,2485,2015,2048,1861]}\n{\"event\":\"frame\",\"t\":0.9,\"goal\":[2101,1521,2479,2021,2048,1884]}\n{\"event\":\"frame\",\"t\":0.95,\"goal\":[2117,1528,2472,2028,2048,1910]}\n{\"event\":\"frame\",\"t\":1,\"goal\":[2135,1535,2465,2035,2048,1939]}\n{\"event\":\"frame\",\"t\":1.05,\"goal\":[2154,1542,2458,2042,2048,1969]}\n{\"event\":\"frame\",\"t\":1.1,\"goal\":[2174,1550,2450,2050,2048,2000]}\n{\"event\":\"frame\",\"t\":1.15,\"goal\":[2194,1558,2442,2058,2048,2031]}\n{\"event\":\"frame\",\"t\":1.2,\"goal\":[2213,1565,2435,2065,2048,2061]}\n{\"event\":\"frame\",\"t\":1.25,\"goal\":[2231,1572,2428,2072,2048,2090]}\n{\"event\":\"frame\",\"t\":1.3,\"goal\":[2247,1579,2421,2079,2048,2116]}\n{\"event\":\"frame\",\"t\":1.35,\"goal\":[2262,1585,2415,2085,2048,2139]}\n{\"event\":\"frame\",\"t\":1.4,\"goal\":[2274,1590,2410,2090,2048,2159]}\n{\"event\":\"frame\",\"t\":1.45,\"goal\":[2284,1594,2406,2094,2048,2174]}\n{\"event\":\"frame\",\"t\":1.5,\"goal\":[2291,1596,2404,2096,2048,2186]}\n{\"event\":\"frame\",\"t\":1.55,\"goal\":[2296,1598,2402,2098,2048,2194]}\n{\"event\":\"frame\",\"t\":1.6,\"goal\":[2299,1599,2401,2099,2048,2198]}\n{\"event\":\"frame\",\"t\":1.65,\"goal\":[2300,1600,2400,2100,2048,2200]}\n{\"event\":\"frame\",\"t\":1.7,\"goal\":[2300,1600,2400,2100,2048,2200]}\n{\"event\":\"frame\",\"t\":1.75,\"goal\":[2300,1600,2400,2100,2048,2201]}\n{\"event\":\"frame\",\"t\":1.8,\"goal\":[2300,1602,2399,2100,2048,2204]}\n{\"event\":\"frame\",\"t\":1.85,\"goal\":[2301,1605,2398,2099,2048,2210]}\n{\"event\":\"frame\",\"t\":1.9,\"goal\":[2302,1610,2396,2098,2048,2221]}\n{\"event\":\"frame\",\"t\":1.95,\"goal\":[2303,1617,2393,2097,2048,2235]}\n{\"event\":\"frame\",\"t\":2,\"goal\":[2305,1625,2390,2095,2048,2250]}\n{\"event\":\"frame\",\"t\":2.05,\"goal\":[2307,1633,2387,2093,2048,2265]}\n{\"event\":\"frame\",\"t\":2.1,\"goal\":[2308,1640,2384,2092,2048,2279]}\n{\"event\":\"frame\",\"t\":2.15,\"goal\":[2309,1645,2382,2091,2048,2290]}\n{\"event\":\"frame\",\"t\":2.2,\"goal\":[2310,1648,2381,2090,2048,2296]}\n{\"event\":\"frame\",\"t\":2.25,\"goal\":[2310,1650,2380,2090,2048,2299]}\n{\"event\":\"frame\",\"t\":2.3,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":2.35,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":2.4,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":2.45,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":2.5,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"footer\",\"duration_s\":2.5,\"frames\":51}\n",
+							"frameCount": 51,
+							"durationS": 2.5,
+							"startPose": [
+								1800,
+								1500,
+								2600,
+								1900,
+								2048,
+								1800
+							],
+							"endPose": [
+								2310,
+								1650,
+								2380,
+								2090,
+								2048,
+								2300
+							],
+							"arrivalTolerance": 150,
+							"hasFires": false
+						}
+					]
+				},
+				{
+					"id": "arm.c1.on-stage-next",
+					"type": "signal",
+					"label": "Signal Cart 2 On Stage",
+					"group": "Cart 1",
+					"name": "onStage:2"
+				},
+				{
+					"id": "arm.c2.wait-decided",
+					"type": "waitFor",
+					"label": "Wait For Decided 2",
+					"group": "Cart 2",
+					"name": "decided:2"
+				},
+				{
+					"id": "arm.c2.decide",
+					"type": "ifDecision",
+					"label": "Fill Or Skip Cart 2",
+					"group": "Cart 2",
+					"cart": 2,
+					"fill": [
+						{
+							"id": "arm.c2.fill.wait-filled",
+							"type": "waitFor",
+							"label": "Wait For Filled 2",
+							"group": "Cart 2",
+							"name": "filled:2"
+						},
+						{
+							"id": "arm.c2.fill.withdraw",
+							"type": "playArm",
+							"label": "Play Withdraw",
+							"group": "Cart 2",
+							"animation": {
+								"kind": "move_set",
+								"id": "ms-withdraw",
+								"name": "Withdraw Cart"
+							},
+							"recording": "sp-3fce496a-arm.c2.fill.withdraw",
+							"jsonl": "{\"animate_kind\":\"move_set\",\"animate_id\":\"ms-withdraw\",\"step_program\":true,\"event\":\"header\",\"version\":\"1\",\"timestamp\":\"2026-12-04T00:00:00.000Z\",\"rate_hz\":30,\"joint_names\":[\"shoulder_pan\",\"shoulder_lift\",\"elbow_flex\",\"wrist_flex\",\"wrist_roll\",\"gripper\"],\"follower_neutral\":[2310,1650,2380,2090,2048,2300],\"animated\":\"Play Withdraw\",\"hold_at_end\":true}\n{\"event\":\"frame\",\"t\":0,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":0.0333,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":0.0667,\"goal\":[2310,1649,2380,2090,2048,2299]}\n{\"event\":\"frame\",\"t\":0.1,\"goal\":[2310,1648,2381,2090,2048,2296]}\n{\"event\":\"frame\",\"t\":0.1333,\"goal\":[2309,1646,2382,2091,2048,2292]}\n{\"event\":\"frame\",\"t\":0.1667,\"goal\":[2309,1643,2383,2091,2048,2287]}\n{\"event\":\"frame\",\"t\":0.2,\"goal\":[2308,1640,2384,2092,2048,2279]}\n{\"event\":\"frame\",\"t\":0.2333,\"goal\":[2307,1635,2386,2093,2048,2270]}\n{\"event\":\"frame\",\"t\":0.2667,\"goal\":[2306,1630,2388,2094,2048,2260]}\n{\"event\":\"frame\",\"t\":0.3,\"goal\":[2305,1625,2390,2095,2048,2250]}\n{\"event\":\"frame\",\"t\":0.3333,\"goal\":[2304,1620,2392,2096,2048,2240]}\n{\"event\":\"frame\",\"t\":0.3667,\"goal\":[2303,1615,2394,2097,2048,2230]}\n{\"event\":\"frame\",\"t\":0.4,\"goal\":[2302,1610,2396,2098,2048,2221]}\n{\"event\":\"frame\",\"t\":0.4333,\"goal\":[2301,1607,2397,2099,2048,2213]}\n{\"event\":\"frame\",\"t\":0.4667,\"goal\":[2301,1604,2398,2099,2048,2208]}\n{\"event\":\"frame\",\"t\":0.5,\"goal\":[2300,1602,2399,2100,2048,2204]}\n{\"event\":\"frame\",\"t\":0.5333,\"goal\":[2300,1601,2400,2100,2048,2201]}\n{\"event\":\"frame\",\"t\":0.5667,\"goal\":[2300,1600,2400,2100,2048,2200]}\n{\"event\":\"frame\",\"t\":0.6,\"goal\":[2300,1600,2400,2100,2048,2200]}\n{\"event\":\"frame\",\"t\":0.6333,\"goal\":[2300,1600,2400,2100,2048,2200]}\n{\"event\":\"frame\",\"t\":0.6667,\"goal\":[2299,1600,2401,2099,2048,2199]}\n{\"event\":\"frame\",\"t\":0.7,\"goal\":[2296,1599,2402,2098,2048,2197]}\n{\"event\":\"frame\",\"t\":0.7333,\"goal\":[2290,1598,2404,2096,2048,2192]}\n{\"event\":\"frame\",\"t\":0.7667,\"goal\":[2282,1596,2407,2093,2048,2186]}\n{\"event\":\"frame\",\"t\":0.8,\"goal\":[2271,1594,2412,2088,2048,2177]}\n{\"event\":\"frame\",\"t\":0.8333,\"goal\":[2257,1591,2417,2083,2048,2165]}\n{\"event\":\"frame\",\"t\":0.8667,\"goal\":[2239,1588,2424,2076,2048,2151]}\n{\"event\":\"frame\",\"t\":0.9,\"goal\":[2218,1584,2433,2067,2048,2135]}\n{\"event\":\"frame\",\"t\":0.9333,\"goal\":[2195,1579,2442,2058,2048,2116]}\n{\"event\":\"frame\",\"t\":0.9667,\"goal\":[2169,1574,2452,2048,2048,2095]}\n{\"event\":\"frame\",\"t\":1,\"goal\":[2141,1568,2463,2037,2048,2073]}\n{\"event\":\"frame\",\"t\":1.0333,\"goal\":[2112,1562,2475,2025,2048,2049]}\n{\"event\":\"frame\",\"t\":1.0667,\"goal\":[2081,1556,2488,2012,2048,2025]}\n{\"event\":\"frame\",\"t\":1.1,\"goal\":[2050,1550,2500,2000,2048,2000]}\n{\"event\":\"frame\",\"t\":1.1333,\"goal\":[2019,1544,2512,1988,2048,1975]}\n{\"event\":\"frame\",\"t\":1.1667,\"goal\":[1988,1538,2525,1975,2048,1951]}\n{\"event\":\"frame\",\"t\":1.2,\"goal\":[1959,1532,2537,1963,2048,1927]}\n{\"event\":\"frame\",\"t\":1.2333,\"goal\":[1931,1526,2548,1952,2048,1905]}\n{\"event\":\"frame\",\"t\":1.2667,\"goal\":[1905,1521,2558,1942,2048,1884]}\n{\"event\":\"frame\",\"t\":1.3,\"goal\":[1882,1516,2567,1933,2048,1865]}\n{\"event\":\"frame\",\"t\":1.3333,\"goal\":[1861,1512,2576,1924,2048,1849]}\n{\"event\":\"frame\",\"t\":1.3667,\"goal\":[1843,1509,2583,1917,2048,1835]}\n{\"event\":\"frame\",\"t\":1.4,\"goal\":[1829,1506,2588,1912,2048,1823]}\n{\"event\":\"frame\",\"t\":1.4333,\"goal\":[1818,1504,2593,1907,2048,1814]}\n{\"event\":\"frame\",\"t\":1.4667,\"goal\":[1810,1502,2596,1904,2048,1808]}\n{\"event\":\"frame\",\"t\":1.5,\"goal\":[1804,1501,2598,1902,2048,1803]}\n{\"event\":\"frame\",\"t\":1.5333,\"goal\":[1801,1500,2599,1901,2048,1801]}\n{\"event\":\"frame\",\"t\":1.5667,\"goal\":[1800,1500,2600,1900,2048,1800]}\n{\"event\":\"frame\",\"t\":1.6,\"goal\":[1800,1500,2600,1900,2048,1800]}\n{\"event\":\"footer\",\"duration_s\":1.6,\"frames\":49}\n",
+							"frameCount": 49,
+							"durationS": 1.6,
+							"startPose": [
+								2310,
+								1650,
+								2380,
+								2090,
+								2048,
+								2300
+							],
+							"endPose": [
+								1800,
+								1500,
+								2600,
+								1900,
+								2048,
+								1800
+							],
+							"arrivalTolerance": 150,
+							"hasFires": false
+						}
+					],
+					"skip": [
+						{
+							"id": "arm.c2.skip.wait-clear",
+							"type": "waitFor",
+							"label": "Wait For Clear 2",
+							"group": "Cart 2",
+							"name": "clear:2"
+						},
+						{
+							"id": "arm.c2.skip.fail",
+							"type": "playArm",
+							"label": "Play Fail",
+							"group": "Cart 2",
+							"animation": {
+								"kind": "move_set",
+								"id": "ms-fail",
+								"name": "Fail Cart"
+							},
+							"recording": "sp-3fce496a-arm.c2.skip.fail",
+							"jsonl": "{\"animate_kind\":\"move_set\",\"animate_id\":\"ms-fail\",\"step_program\":true,\"event\":\"header\",\"version\":\"1\",\"timestamp\":\"2026-12-04T00:00:00.000Z\",\"rate_hz\":30,\"joint_names\":[\"shoulder_pan\",\"shoulder_lift\",\"elbow_flex\",\"wrist_flex\",\"wrist_roll\",\"gripper\"],\"follower_neutral\":[2310,1650,2380,2090,2048,2300],\"animated\":\"Play Fail\",\"hold_at_end\":true,\"fires\":1}\n{\"event\":\"frame\",\"t\":0,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":0.0333,\"goal\":[2310,1650,2380,2090,2048,2300]}\n{\"event\":\"frame\",\"t\":0.0667,\"goal\":[2308,1650,2380,2090,2048,2299]}\n{\"event\":\"frame\",\"t\":0.1,\"goal\":[2304,1649,2381,2089,2048,2297]}\n{\"event\":\"frame\",\"t\":0.1333,\"goal\":[2296,1648,2383,2087,2048,2292]}\n{\"event\":\"frame\",\"t\":0.1667,\"goal\":[2285,1646,2386,2085,2048,2286]}\n{\"event\":\"frame\",\"t\":0.2,\"goal\":[2269,1644,2390,2082,2048,2277]}\n{\"event\":\"frame\",\"t\":0.2333,\"goal\":[2248,1641,2395,2078,2048,2265]}\n{\"event\":\"frame\",\"t\":0.2667,\"goal\":[2223,1638,2401,2073,2048,2251]}\n{\"event\":\"frame\",\"t\":0.3,\"goal\":[2194,1634,2408,2067,2048,2235]}\n{\"event\":\"frame\",\"t\":0.3333,\"goal\":[2161,1629,2416,2061,2048,2216]}\n{\"event\":\"frame\",\"t\":0.3667,\"goal\":[2124,1624,2424,2053,2048,2195]}\n{\"event\":\"frame\",\"t\":0.4,\"goal\":[2085,1618,2434,2046,2048,2173]}\n{\"event\":\"frame\",\"t\":0.4333,\"goal\":[2043,1612,2444,2037,2048,2149]}\n{\"event\":\"frame\",\"t\":0.4667,\"goal\":[1999,1606,2454,2029,2048,2125]}\n{\"event\":\"frame\",\"t\":0.5,\"goal\":[1955,1600,2465,2020,2048,2100]}\n{\"event\":\"frame\",\"t\":0.5333,\"goal\":[1911,1594,2476,2011,2048,2075]}\n{\"event\":\"frame\",\"t\":0.5667,\"goal\":[1867,1588,2486,2003,2048,2051]}\n{\"event\":\"frame\",\"t\":0.6,\"goal\":[1825,1582,2496,1994,2048,2027]}\n{\"event\":\"frame\",\"t\":0.6333,\"goal\":[1786,1576,2506,1987,2048,2005]}\n{\"event\":\"frame\",\"t\":0.6667,\"goal\":[1749,1571,2514,1979,2048,1984]}\n{\"event\":\"frame\",\"t\":0.7,\"goal\":[1716,1566,2522,1973,2048,1965]}\n{\"event\":\"frame\",\"t\":0.7333,\"goal\":[1687,1562,2529,1967,2048,1949]}\n{\"event\":\"frame\",\"t\":0.7667,\"goal\":[1662,1559,2535,1962,2048,1935]}\n{\"event\":\"frame\",\"t\":0.8,\"goal\":[1641,1556,2540,1958,2048,1923]}\n{\"event\":\"frame\",\"t\":0.8333,\"goal\":[1625,1554,2544,1955,2048,1914]}\n{\"event\":\"frame\",\"t\":0.8667,\"goal\":[1614,1552,2547,1953,2048,1908]}\n{\"event\":\"frame\",\"t\":0.9,\"goal\":[1606,1551,2549,1951,2048,1903]}\n{\"event\":\"frame\",\"t\":0.9333,\"goal\":[1602,1550,2550,1950,2048,1901]}\n{\"event\":\"frame\",\"t\":0.9667,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1,\"goal\":[1600,1550,2550,1950,2048,1900],\"fire\":{\"pin\":17,\"ms\":200,\"solenoid\":\"A\"}}\n{\"event\":\"frame\",\"t\":1.0333,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.0667,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.1,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.1333,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.1667,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.2,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.2333,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.2667,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.3,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.3333,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.3667,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.4,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.4333,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.4667,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.5,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.5333,\"goal\":[1600,1550,2550,1950,2048,1900]}\n{\"event\":\"frame\",\"t\":1.5667,\"goal\":[1601,1550,2550,1950,2048,1899]}\n{\"event\":\"frame\",\"t\":1.6,\"goal\":[1603,1549,2551,1949,2048,1898]}\n{\"event\":\"frame\",\"t\":1.6333,\"goal\":[1607,1548,2552,1948,2048,1896]}\n{\"event\":\"frame\",\"t\":1.6667,\"goal\":[1613,1547,2553,1947,2048,1894]}\n{\"event\":\"frame\",\"t\":1.7,\"goal\":[1621,1545,2555,1945,2048,1890]}\n{\"event\":\"frame\",\"t\":1.7333,\"goal\":[1630,1542,2558,1942,2048,1885]}\n{\"event\":\"frame\",\"t\":1.7667,\"goal\":[1642,1540,2560,1940,2048,1879]}\n{\"event\":\"frame\",\"t\":1.8,\"goal\":[1655,1536,2564,1936,2048,1872]}\n{\"event\":\"frame\",\"t\":1.8333,\"goal\":[1669,1533,2567,1933,2048,1865]}\n{\"event\":\"frame\",\"t\":1.8667,\"goal\":[1684,1529,2571,1929,2048,1858]}\n{\"event\":\"frame\",\"t\":1.9,\"goal\":[1700,1525,2575,1925,2048,1850]}\n{\"event\":\"frame\",\"t\":1.9333,\"goal\":[1716,1521,2579,1921,2048,1842]}\n{\"event\":\"frame\",\"t\":1.9667,\"goal\":[1731,1517,2583,1917,2048,1835]}\n{\"event\":\"frame\",\"t\":2,\"goal\":[1745,1514,2586,1914,2048,1828]}\n{\"event\":\"frame\",\"t\":2.0333,\"goal\":[1758,1510,2590,1910,2048,1821]}\n{\"event\":\"frame\",\"t\":2.0667,\"goal\":[1770,1508,2592,1908,2048,1815]}\n{\"event\":\"frame\",\"t\":2.1,\"goal\":[1779,1505,2595,1905,2048,1810]}\n{\"event\":\"frame\",\"t\":2.1333,\"goal\":[1787,1503,2597,1903,2048,1806]}\n{\"event\":\"frame\",\"t\":2.1667,\"goal\":[1793,1502,2598,1902,2048,1804]}\n{\"event\":\"frame\",\"t\":2.2,\"goal\":[1797,1501,2599,1901,2048,1802]}\n{\"event\":\"frame\",\"t\":2.2333,\"goal\":[1799,1500,2600,1900,2048,1801]}\n{\"event\":\"frame\",\"t\":2.2667,\"goal\":[1800,1500,2600,1900,2048,1800]}\n{\"event\":\"frame\",\"t\":2.3,\"goal\":[1800,1500,2600,1900,2048,1800]}\n{\"event\":\"footer\",\"duration_s\":2.3,\"frames\":70}\n",
+							"frameCount": 70,
+							"durationS": 2.3,
+							"startPose": [
+								2310,
+								1650,
+								2380,
+								2090,
+								2048,
+								2300
+							],
+							"endPose": [
+								1800,
+								1500,
+								2600,
+								1900,
+								2048,
+								1800
+							],
+							"arrivalTolerance": 150,
+							"hasFires": true
+						}
+					]
+				}
+			]
+		},
+		"safeStop": [
+			{
+				"id": "safe.lift",
+				"type": "lift",
+				"label": "Lift",
+				"group": "Safe Stop"
+			},
+			{
+				"id": "safe.tube",
+				"type": "moveToWell",
+				"label": "Move To Tube Top",
+				"group": "Safe Stop",
+				"labware": "tuberack",
+				"well": "A3",
+				"origin": "top",
+				"offset": {
+					"x": 0,
+					"y": 0,
+					"z": 0
+				}
+			},
+			{
+				"id": "safe.lift-drop",
+				"type": "lift",
+				"label": "Lift",
+				"group": "Safe Stop"
+			},
+			{
+				"id": "safe.drop",
+				"type": "dropTip",
+				"label": "Drop Tip",
+				"group": "Safe Stop"
+			},
+			{
+				"id": "safe.home",
+				"type": "home",
+				"label": "Home",
+				"group": "Safe Stop"
+			}
+		],
+		"runner": {
+			"lookahead": 1,
+			"armPiUrl": "http://169.254.42.1:8000",
+			"armLinkLostMs": 3000
+		}
+	},
+	"scenario": {
+		"decisions": {
+			"1": "fill",
+			"2": "fill"
+		},
+		"barcodes": {
+			"1": "0b6f1c2e-5d4a-4e8b-9c3f-7a1d2e3f4001",
+			"2": "0b6f1c2e-5d4a-4e8b-9c3f-7a1d2e3f4002"
+		},
+		"baseline": {
+			"x": -4.5,
+			"y": 1.2
+		},
+		"probes": [
+			{
+				"xSteps": 16,
+				"ySteps": 21
+			}
+		],
+		"trackerTipIndex": 0
+	},
+	"expected": {
+		"ot2": [
+			{
+				"commandType": "home",
+				"params": {},
+				"stepId": "ot2.start.home"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.start.lift"
+			},
+			{
+				"commandType": "pickUpTip",
+				"params": {
+					"pipetteId": "pipette",
+					"labwareId": "tiprack",
+					"wellName": "A3",
+					"wellLocation": {
+						"origin": "top",
+						"offset": {
+							"x": 0,
+							"y": 0,
+							"z": 0
+						}
+					}
+				},
+				"stepId": "ot2.start.pick"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 59,
+						"y": 204,
+						"z": 26
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 58.4,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 20
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 58.3,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 58.199999999999996,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 58.1,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 58,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 57.9,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 57.8,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 57.699999999999996,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 57.6,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 57.5,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 57.4,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 57.3,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 57.199999999999996,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 57.1,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 57,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 56.9,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 56.8,
+						"y": 197.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 196.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 20
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 196.4,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 196.3,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 196.2,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 196.1,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 196,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 195.9,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 195.8,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 195.7,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 195.6,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 195.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 195.4,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 195.3,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 195.2,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 195.1,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 195,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 194.9,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 194.8,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 194.7,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 194.6,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 194.5,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 67.82900000000001,
+						"y": 194.4,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 5
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 61,
+						"y": 205,
+						"z": 26
+					},
+					"forceDirect": true,
+					"speed": 20
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 61,
+						"y": 205,
+						"z": 46
+					},
+					"forceDirect": true,
+					"speed": 20
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.start.probe"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.start.park.lift"
+			},
+			{
+				"commandType": "moveToWell",
+				"params": {
+					"pipetteId": "pipette",
+					"labwareId": "tuberack",
+					"wellName": "A3",
+					"wellLocation": {
+						"origin": "top",
+						"offset": {
+							"x": 0,
+							"y": 0,
+							"z": 0
+						}
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.start.park.tube"
+			},
+			{
+				"commandType": "moveToWell",
+				"params": {
+					"pipetteId": "pipette",
+					"labwareId": "tuberack",
+					"wellName": "A3",
+					"wellLocation": {
+						"origin": "top",
+						"offset": {
+							"x": 0,
+							"y": 0,
+							"z": -37.035
+						}
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.start.park.aspirate"
+			},
+			{
+				"commandType": "moveToWell",
+				"params": {
+					"pipetteId": "pipette",
+					"labwareId": "tuberack",
+					"wellName": "A3",
+					"wellLocation": {
+						"origin": "top",
+						"offset": {
+							"x": 0,
+							"y": 0,
+							"z": -37.035
+						}
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.start.park.park"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c1.scan.lift"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 220.18099999999998,
+						"y": 248.047,
+						"z": 129.75
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c1.scan.move"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c1.fill.b1.h1.lift"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 225.647,
+						"z": 89.8
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c1.fill.b1.h1.arrive"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 225.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b1.h1.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 219.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b1.h2.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 219.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b1.h2.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 213.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b1.h3.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 213.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b1.h3.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 207.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b1.h4.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 207.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b1.h4.down"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c1.fill.b1.lift"
+			},
+			{
+				"commandType": "moveToWell",
+				"params": {
+					"pipetteId": "pipette",
+					"labwareId": "tuberack",
+					"wellName": "A3",
+					"wellLocation": {
+						"origin": "top",
+						"offset": {
+							"x": 0,
+							"y": 0,
+							"z": -37.099999999999994
+						}
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c1.fill.b2.aspirate"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c1.fill.b2.h5.lift"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 225.647,
+						"z": 89.8
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c1.fill.b2.h5.arrive"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 225.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b2.h5.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 219.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b2.h6.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 219.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b2.h6.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 213.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b2.h7.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 213.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b2.h7.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 207.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b2.h8.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 207.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b2.h8.down"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c1.fill.b2.lift"
+			},
+			{
+				"commandType": "moveToWell",
+				"params": {
+					"pipetteId": "pipette",
+					"labwareId": "tuberack",
+					"wellName": "A3",
+					"wellLocation": {
+						"origin": "top",
+						"offset": {
+							"x": 0,
+							"y": 0,
+							"z": -37.099999999999994
+						}
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c1.fill.b3.aspirate"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c1.fill.b3.h9.lift"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 225.647,
+						"z": 89.9
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c1.fill.b3.h9.arrive"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 225.647,
+						"z": 82.9
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b3.h9.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 219.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b3.h10.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 219.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b3.h10.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 213.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b3.h11.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 213.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b3.h11.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 207.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b3.h12.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 207.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c1.fill.b3.h12.down"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c1.fill.b3.lift"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c1.fill.park.lift"
+			},
+			{
+				"commandType": "moveToWell",
+				"params": {
+					"pipetteId": "pipette",
+					"labwareId": "tuberack",
+					"wellName": "A3",
+					"wellLocation": {
+						"origin": "top",
+						"offset": {
+							"x": 0,
+							"y": 0,
+							"z": 0
+						}
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c1.fill.park.tube"
+			},
+			{
+				"commandType": "moveToWell",
+				"params": {
+					"pipetteId": "pipette",
+					"labwareId": "tuberack",
+					"wellName": "A3",
+					"wellLocation": {
+						"origin": "top",
+						"offset": {
+							"x": 0,
+							"y": 0,
+							"z": -37.099999999999994
+						}
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c1.fill.park.aspirate"
+			},
+			{
+				"commandType": "moveToWell",
+				"params": {
+					"pipetteId": "pipette",
+					"labwareId": "tuberack",
+					"wellName": "A3",
+					"wellLocation": {
+						"origin": "top",
+						"offset": {
+							"x": 0,
+							"y": 0,
+							"z": -37.099999999999994
+						}
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c1.fill.park.park"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c2.scan.lift"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 220.18099999999998,
+						"y": 248.047,
+						"z": 129.75
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c2.scan.move"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c2.fill.b1.h1.lift"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 225.647,
+						"z": 89.8
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c2.fill.b1.h1.arrive"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 225.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b1.h1.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 219.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b1.h2.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 219.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b1.h2.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 213.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b1.h3.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 213.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b1.h3.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 207.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b1.h4.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 192.98100000000002,
+						"y": 207.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b1.h4.down"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c2.fill.b1.lift"
+			},
+			{
+				"commandType": "moveToWell",
+				"params": {
+					"pipetteId": "pipette",
+					"labwareId": "tuberack",
+					"wellName": "A3",
+					"wellLocation": {
+						"origin": "top",
+						"offset": {
+							"x": 0,
+							"y": 0,
+							"z": -36.82169999999999
+						}
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c2.fill.b2.aspirate"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c2.fill.b2.h5.lift"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 225.647,
+						"z": 89.8
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c2.fill.b2.h5.arrive"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 225.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b2.h5.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 219.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b2.h6.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 219.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b2.h6.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 213.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b2.h7.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 213.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b2.h7.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 207.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b2.h8.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 201.98100000000002,
+						"y": 207.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b2.h8.down"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c2.fill.b2.lift"
+			},
+			{
+				"commandType": "moveToWell",
+				"params": {
+					"pipetteId": "pipette",
+					"labwareId": "tuberack",
+					"wellName": "A3",
+					"wellLocation": {
+						"origin": "top",
+						"offset": {
+							"x": 0,
+							"y": 0,
+							"z": -36.8805
+						}
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c2.fill.b3.aspirate"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c2.fill.b3.h9.lift"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 225.647,
+						"z": 89.9
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c2.fill.b3.h9.arrive"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 225.647,
+						"z": 82.9
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b3.h9.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 219.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b3.h10.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 219.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b3.h10.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 213.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b3.h11.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 213.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b3.h11.down"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 207.647,
+						"z": 89.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b3.h12.hop"
+			},
+			{
+				"commandType": "moveToCoordinates",
+				"params": {
+					"pipetteId": "pipette",
+					"coordinates": {
+						"x": 210.98100000000002,
+						"y": 207.647,
+						"z": 82.8
+					},
+					"forceDirect": true
+				},
+				"stepId": "ot2.c2.fill.b3.h12.down"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c2.fill.b3.lift"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.c2.fill.park.lift"
+			},
+			{
+				"commandType": "moveToWell",
+				"params": {
+					"pipetteId": "pipette",
+					"labwareId": "tuberack",
+					"wellName": "A3",
+					"wellLocation": {
+						"origin": "top",
+						"offset": {
+							"x": 0,
+							"y": 0,
+							"z": 0
+						}
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c2.fill.park.tube"
+			},
+			{
+				"commandType": "moveToWell",
+				"params": {
+					"pipetteId": "pipette",
+					"labwareId": "tuberack",
+					"wellName": "A3",
+					"wellLocation": {
+						"origin": "top",
+						"offset": {
+							"x": 0,
+							"y": 0,
+							"z": -36.8805
+						}
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.c2.fill.park.park"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.end.lift"
+			},
+			{
+				"commandType": "moveToWell",
+				"params": {
+					"pipetteId": "pipette",
+					"labwareId": "tuberack",
+					"wellName": "A3",
+					"wellLocation": {
+						"origin": "top",
+						"offset": {
+							"x": 0,
+							"y": 0,
+							"z": 0
+						}
+					},
+					"forceDirect": false
+				},
+				"stepId": "ot2.end.tube"
+			},
+			{
+				"commandType": "home",
+				"params": {
+					"axes": [
+						"rightZ"
+					]
+				},
+				"stepId": "ot2.end.lift-drop"
+			},
+			{
+				"commandType": "moveToAddressableAreaForDropTip",
+				"params": {
+					"pipetteId": "pipette",
+					"addressableAreaName": "fixedTrash",
+					"offset": {
+						"x": 0,
+						"y": 0,
+						"z": 0
+					},
+					"forceDirect": false,
+					"alternateDropLocation": true,
+					"ignoreTipConfiguration": true
+				},
+				"stepId": "ot2.end.drop"
+			},
+			{
+				"commandType": "dropTipInPlace",
+				"params": {
+					"pipetteId": "pipette"
+				},
+				"stepId": "ot2.end.drop"
+			},
+			{
+				"commandType": "home",
+				"params": {},
+				"stepId": "ot2.end.home"
+			}
+		],
+		"arm": [
+			{
+				"method": "GET",
+				"path": "/servos",
+				"stepId": "arm.start.grab"
+			},
+			{
+				"method": "POST",
+				"path": "/replay/start",
+				"body": {
+					"source": "recording:sp-3fce496a-arm.start.grab",
+					"loops": 1,
+					"triggered_by": {
+						"_id": "step-runner",
+						"username": "Step Runner"
+					},
+					"enforce_preflight": true,
+					"preflight_tolerance_steps": 50
+				},
+				"stepId": "arm.start.grab"
+			},
+			{
+				"method": "GET",
+				"path": "/sessions/active",
+				"stepId": "arm.start.grab"
+			},
+			{
+				"method": "GET",
+				"path": "/servos",
+				"stepId": "arm.start.grab"
+			},
+			{
+				"method": "POST",
+				"path": "/barcode/scan",
+				"body": {
+					"timeout_ms": 5000
+				},
+				"stepId": "ot2.c1.scan.read"
+			},
+			{
+				"method": "GET",
+				"path": "/servos",
+				"stepId": "arm.c1.fill.withdraw"
+			},
+			{
+				"method": "POST",
+				"path": "/replay/start",
+				"body": {
+					"source": "recording:sp-3fce496a-arm.c1.fill.withdraw",
+					"loops": 1,
+					"triggered_by": {
+						"_id": "step-runner",
+						"username": "Step Runner"
+					},
+					"enforce_preflight": true,
+					"preflight_tolerance_steps": 50
+				},
+				"stepId": "arm.c1.fill.withdraw"
+			},
+			{
+				"method": "GET",
+				"path": "/sessions/active",
+				"stepId": "arm.c1.fill.withdraw"
+			},
+			{
+				"method": "GET",
+				"path": "/servos",
+				"stepId": "arm.c1.fill.withdraw"
+			},
+			{
+				"method": "GET",
+				"path": "/servos",
+				"stepId": "arm.c1.fill.grab"
+			},
+			{
+				"method": "POST",
+				"path": "/replay/start",
+				"body": {
+					"source": "recording:sp-3fce496a-arm.c1.fill.grab",
+					"loops": 1,
+					"triggered_by": {
+						"_id": "step-runner",
+						"username": "Step Runner"
+					},
+					"enforce_preflight": true,
+					"preflight_tolerance_steps": 50
+				},
+				"stepId": "arm.c1.fill.grab"
+			},
+			{
+				"method": "GET",
+				"path": "/sessions/active",
+				"stepId": "arm.c1.fill.grab"
+			},
+			{
+				"method": "GET",
+				"path": "/servos",
+				"stepId": "arm.c1.fill.grab"
+			},
+			{
+				"method": "POST",
+				"path": "/barcode/scan",
+				"body": {
+					"timeout_ms": 5000
+				},
+				"stepId": "ot2.c2.scan.read"
+			},
+			{
+				"method": "GET",
+				"path": "/servos",
+				"stepId": "arm.c2.fill.withdraw"
+			},
+			{
+				"method": "POST",
+				"path": "/replay/start",
+				"body": {
+					"source": "recording:sp-3fce496a-arm.c2.fill.withdraw",
+					"loops": 1,
+					"triggered_by": {
+						"_id": "step-runner",
+						"username": "Step Runner"
+					},
+					"enforce_preflight": true,
+					"preflight_tolerance_steps": 50
+				},
+				"stepId": "arm.c2.fill.withdraw"
+			},
+			{
+				"method": "GET",
+				"path": "/sessions/active",
+				"stepId": "arm.c2.fill.withdraw"
+			},
+			{
+				"method": "GET",
+				"path": "/servos",
+				"stepId": "arm.c2.fill.withdraw"
+			}
+		],
+		"timeline": [
+			{
+				"track": "ot2",
+				"stepId": "ot2.start.home",
+				"type": "home",
+				"startS": 0,
+				"endS": 6
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.start.lift",
+				"type": "lift",
+				"startS": 6,
+				"endS": 6.1
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.start.pick",
+				"type": "pickUpTip",
+				"startS": 6.1,
+				"endS": 10.895
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.start.probe",
+				"type": "probeTip",
+				"startS": 10.895,
+				"endS": 22.686
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.start.calibrated",
+				"type": "signal",
+				"startS": 22.686,
+				"endS": 22.686
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.start.park.lift",
+				"type": "lift",
+				"startS": 22.686,
+				"endS": 22.786
+			},
+			{
+				"track": "arm",
+				"stepId": "arm.start.wait-calibrated",
+				"type": "waitFor",
+				"startS": 22.686,
+				"endS": 22.686
+			},
+			{
+				"track": "arm",
+				"stepId": "arm.start.grab",
+				"type": "playArm",
+				"startS": 22.686,
+				"endS": 25.686
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.start.park.tube",
+				"type": "moveToWell",
+				"startS": 22.786,
+				"endS": 23.926
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.start.park.aspirate",
+				"type": "aspirate",
+				"startS": 23.926,
+				"endS": 24.323
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.start.park.park",
+				"type": "park",
+				"startS": 24.323,
+				"endS": 24.423
+			},
+			{
+				"track": "arm",
+				"stepId": "arm.start.on-stage",
+				"type": "signal",
+				"startS": 25.686,
+				"endS": 25.686
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.wait-on-stage",
+				"type": "waitFor",
+				"startS": 25.686,
+				"endS": 25.686
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.scan.lift",
+				"type": "lift",
+				"startS": 25.686,
+				"endS": 26.774
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.scan.move",
+				"type": "move",
+				"startS": 26.774,
+				"endS": 27.899
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.scan.read",
+				"type": "scanBarcode",
+				"startS": 27.899,
+				"endS": 28.899
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.check",
+				"type": "checkCart",
+				"startS": 28.899,
+				"endS": 29.399
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.decided",
+				"type": "signal",
+				"startS": 29.399,
+				"endS": 29.399
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.decide",
+				"type": "ifDecision",
+				"startS": 29.399,
+				"endS": 29.399
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.h1.lift",
+				"type": "lift",
+				"startS": 29.399,
+				"endS": 30.061
+			},
+			{
+				"track": "arm",
+				"stepId": "arm.c1.wait-decided",
+				"type": "waitFor",
+				"startS": 29.399,
+				"endS": 29.399
+			},
+			{
+				"track": "arm",
+				"stepId": "arm.c1.decide",
+				"type": "ifDecision",
+				"startS": 29.399,
+				"endS": 29.399
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.h1.arrive",
+				"type": "move",
+				"startS": 30.061,
+				"endS": 31.131
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.h1.delay-arriveSettle",
+				"type": "delay",
+				"startS": 31.131,
+				"endS": 31.431
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.h1.down",
+				"type": "move",
+				"startS": 31.431,
+				"endS": 31.548
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.h1.dispense",
+				"type": "dispense",
+				"startS": 31.548,
+				"endS": 31.548
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.h2.hop",
+				"type": "move",
+				"startS": 31.548,
+				"endS": 31.671
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.h2.down",
+				"type": "move",
+				"startS": 31.671,
+				"endS": 31.789
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.h2.dispense",
+				"type": "dispense",
+				"startS": 31.789,
+				"endS": 31.789
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.h3.hop",
+				"type": "move",
+				"startS": 31.789,
+				"endS": 31.912
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.h3.down",
+				"type": "move",
+				"startS": 31.912,
+				"endS": 32.029
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.h3.dispense",
+				"type": "dispense",
+				"startS": 32.029,
+				"endS": 32.029
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.h4.hop",
+				"type": "move",
+				"startS": 32.029,
+				"endS": 32.152
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.h4.down",
+				"type": "move",
+				"startS": 32.152,
+				"endS": 32.27
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.h4.dispense",
+				"type": "dispense",
+				"startS": 32.27,
+				"endS": 32.27
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b1.lift",
+				"type": "lift",
+				"startS": 32.27,
+				"endS": 33.307
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.aspirate",
+				"type": "aspirate",
+				"startS": 33.307,
+				"endS": 34.869
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.h5.lift",
+				"type": "lift",
+				"startS": 34.869,
+				"endS": 35.957
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.h5.arrive",
+				"type": "move",
+				"startS": 35.957,
+				"endS": 37.398
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.h5.delay-arriveSettle",
+				"type": "delay",
+				"startS": 37.398,
+				"endS": 37.698
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.h5.down",
+				"type": "move",
+				"startS": 37.698,
+				"endS": 37.815
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.h5.dispense",
+				"type": "dispense",
+				"startS": 37.815,
+				"endS": 37.815
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.h6.hop",
+				"type": "move",
+				"startS": 37.815,
+				"endS": 37.938
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.h6.down",
+				"type": "move",
+				"startS": 37.938,
+				"endS": 38.056
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.h6.dispense",
+				"type": "dispense",
+				"startS": 38.056,
+				"endS": 38.056
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.h7.hop",
+				"type": "move",
+				"startS": 38.056,
+				"endS": 38.179
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.h7.down",
+				"type": "move",
+				"startS": 38.179,
+				"endS": 38.296
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.h7.dispense",
+				"type": "dispense",
+				"startS": 38.296,
+				"endS": 38.296
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.h8.hop",
+				"type": "move",
+				"startS": 38.296,
+				"endS": 38.419
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.h8.down",
+				"type": "move",
+				"startS": 38.419,
+				"endS": 38.537
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.h8.dispense",
+				"type": "dispense",
+				"startS": 38.537,
+				"endS": 38.537
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b2.lift",
+				"type": "lift",
+				"startS": 38.537,
+				"endS": 39.574
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.aspirate",
+				"type": "aspirate",
+				"startS": 39.574,
+				"endS": 41.152
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.h9.lift",
+				"type": "lift",
+				"startS": 41.152,
+				"endS": 42.24
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.h9.arrive",
+				"type": "move",
+				"startS": 42.24,
+				"endS": 43.697
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.h9.delay-arriveSettle",
+				"type": "delay",
+				"startS": 43.697,
+				"endS": 43.997
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.h9.down",
+				"type": "move",
+				"startS": 43.997,
+				"endS": 44.115
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.h9.dispense",
+				"type": "dispense",
+				"startS": 44.115,
+				"endS": 44.115
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.h10.hop",
+				"type": "move",
+				"startS": 44.115,
+				"endS": 44.237
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.h10.down",
+				"type": "move",
+				"startS": 44.237,
+				"endS": 44.355
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.h10.dispense",
+				"type": "dispense",
+				"startS": 44.355,
+				"endS": 44.355
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.h11.hop",
+				"type": "move",
+				"startS": 44.355,
+				"endS": 44.478
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.h11.down",
+				"type": "move",
+				"startS": 44.478,
+				"endS": 44.595
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.h11.dispense",
+				"type": "dispense",
+				"startS": 44.595,
+				"endS": 44.595
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.h12.hop",
+				"type": "move",
+				"startS": 44.595,
+				"endS": 44.719
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.h12.down",
+				"type": "move",
+				"startS": 44.719,
+				"endS": 44.836
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.h12.dispense",
+				"type": "dispense",
+				"startS": 44.836,
+				"endS": 44.836
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.b3.lift",
+				"type": "lift",
+				"startS": 44.836,
+				"endS": 45.874
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.filled",
+				"type": "signal",
+				"startS": 45.874,
+				"endS": 45.874
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.outcome",
+				"type": "cartOutcome",
+				"startS": 45.874,
+				"endS": 45.874
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.park.lift",
+				"type": "lift",
+				"startS": 45.874,
+				"endS": 45.974
+			},
+			{
+				"track": "arm",
+				"stepId": "arm.c1.fill.wait-filled",
+				"type": "waitFor",
+				"startS": 45.874,
+				"endS": 45.874
+			},
+			{
+				"track": "arm",
+				"stepId": "arm.c1.fill.withdraw",
+				"type": "playArm",
+				"startS": 45.874,
+				"endS": 48.474
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.park.tube",
+				"type": "moveToWell",
+				"startS": 45.974,
+				"endS": 47.271
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.park.clear",
+				"type": "signal",
+				"startS": 47.271,
+				"endS": 47.271
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.park.aspirate",
+				"type": "aspirate",
+				"startS": 47.271,
+				"endS": 47.667
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c1.fill.park.park",
+				"type": "park",
+				"startS": 47.667,
+				"endS": 47.767
+			},
+			{
+				"track": "arm",
+				"stepId": "arm.c1.fill.wait-clear",
+				"type": "waitFor",
+				"startS": 48.474,
+				"endS": 48.474
+			},
+			{
+				"track": "arm",
+				"stepId": "arm.c1.fill.grab",
+				"type": "playArm",
+				"startS": 48.474,
+				"endS": 51.974
+			},
+			{
+				"track": "arm",
+				"stepId": "arm.c1.on-stage-next",
+				"type": "signal",
+				"startS": 51.974,
+				"endS": 51.974
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.wait-on-stage",
+				"type": "waitFor",
+				"startS": 51.974,
+				"endS": 51.974
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.scan.lift",
+				"type": "lift",
+				"startS": 51.974,
+				"endS": 53.062
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.scan.move",
+				"type": "move",
+				"startS": 53.062,
+				"endS": 54.187
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.scan.read",
+				"type": "scanBarcode",
+				"startS": 54.187,
+				"endS": 55.187
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.check",
+				"type": "checkCart",
+				"startS": 55.187,
+				"endS": 55.687
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.decided",
+				"type": "signal",
+				"startS": 55.687,
+				"endS": 55.687
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.decide",
+				"type": "ifDecision",
+				"startS": 55.687,
+				"endS": 55.687
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.h1.lift",
+				"type": "lift",
+				"startS": 55.687,
+				"endS": 56.349
+			},
+			{
+				"track": "arm",
+				"stepId": "arm.c2.wait-decided",
+				"type": "waitFor",
+				"startS": 55.687,
+				"endS": 55.687
+			},
+			{
+				"track": "arm",
+				"stepId": "arm.c2.decide",
+				"type": "ifDecision",
+				"startS": 55.687,
+				"endS": 55.687
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.h1.arrive",
+				"type": "move",
+				"startS": 56.349,
+				"endS": 57.418
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.h1.delay-arriveSettle",
+				"type": "delay",
+				"startS": 57.418,
+				"endS": 57.718
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.h1.down",
+				"type": "move",
+				"startS": 57.718,
+				"endS": 57.836
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.h1.dispense",
+				"type": "dispense",
+				"startS": 57.836,
+				"endS": 57.836
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.h2.hop",
+				"type": "move",
+				"startS": 57.836,
+				"endS": 57.959
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.h2.down",
+				"type": "move",
+				"startS": 57.959,
+				"endS": 58.077
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.h2.dispense",
+				"type": "dispense",
+				"startS": 58.077,
+				"endS": 58.077
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.h3.hop",
+				"type": "move",
+				"startS": 58.077,
+				"endS": 58.2
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.h3.down",
+				"type": "move",
+				"startS": 58.2,
+				"endS": 58.317
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.h3.dispense",
+				"type": "dispense",
+				"startS": 58.317,
+				"endS": 58.317
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.h4.hop",
+				"type": "move",
+				"startS": 58.317,
+				"endS": 58.44
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.h4.down",
+				"type": "move",
+				"startS": 58.44,
+				"endS": 58.558
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.h4.dispense",
+				"type": "dispense",
+				"startS": 58.558,
+				"endS": 58.558
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b1.lift",
+				"type": "lift",
+				"startS": 58.558,
+				"endS": 59.595
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.aspirate",
+				"type": "aspirate",
+				"startS": 59.595,
+				"endS": 61.155
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.h5.lift",
+				"type": "lift",
+				"startS": 61.155,
+				"endS": 62.24
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.h5.arrive",
+				"type": "move",
+				"startS": 62.24,
+				"endS": 63.681
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.h5.delay-arriveSettle",
+				"type": "delay",
+				"startS": 63.681,
+				"endS": 63.981
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.h5.down",
+				"type": "move",
+				"startS": 63.981,
+				"endS": 64.099
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.h5.dispense",
+				"type": "dispense",
+				"startS": 64.099,
+				"endS": 64.099
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.h6.hop",
+				"type": "move",
+				"startS": 64.099,
+				"endS": 64.222
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.h6.down",
+				"type": "move",
+				"startS": 64.222,
+				"endS": 64.339
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.h6.dispense",
+				"type": "dispense",
+				"startS": 64.339,
+				"endS": 64.339
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.h7.hop",
+				"type": "move",
+				"startS": 64.339,
+				"endS": 64.462
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.h7.down",
+				"type": "move",
+				"startS": 64.462,
+				"endS": 64.58
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.h7.dispense",
+				"type": "dispense",
+				"startS": 64.58,
+				"endS": 64.58
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.h8.hop",
+				"type": "move",
+				"startS": 64.58,
+				"endS": 64.703
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.h8.down",
+				"type": "move",
+				"startS": 64.703,
+				"endS": 64.82
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.h8.dispense",
+				"type": "dispense",
+				"startS": 64.82,
+				"endS": 64.82
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b2.lift",
+				"type": "lift",
+				"startS": 64.82,
+				"endS": 65.858
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.aspirate",
+				"type": "aspirate",
+				"startS": 65.858,
+				"endS": 67.433
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.h9.lift",
+				"type": "lift",
+				"startS": 67.433,
+				"endS": 68.52
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.h9.arrive",
+				"type": "move",
+				"startS": 68.52,
+				"endS": 69.977
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.h9.delay-arriveSettle",
+				"type": "delay",
+				"startS": 69.977,
+				"endS": 70.277
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.h9.down",
+				"type": "move",
+				"startS": 70.277,
+				"endS": 70.394
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.h9.dispense",
+				"type": "dispense",
+				"startS": 70.394,
+				"endS": 70.394
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.h10.hop",
+				"type": "move",
+				"startS": 70.394,
+				"endS": 70.517
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.h10.down",
+				"type": "move",
+				"startS": 70.517,
+				"endS": 70.635
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.h10.dispense",
+				"type": "dispense",
+				"startS": 70.635,
+				"endS": 70.635
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.h11.hop",
+				"type": "move",
+				"startS": 70.635,
+				"endS": 70.758
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.h11.down",
+				"type": "move",
+				"startS": 70.758,
+				"endS": 70.875
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.h11.dispense",
+				"type": "dispense",
+				"startS": 70.875,
+				"endS": 70.875
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.h12.hop",
+				"type": "move",
+				"startS": 70.875,
+				"endS": 70.998
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.h12.down",
+				"type": "move",
+				"startS": 70.998,
+				"endS": 71.116
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.h12.dispense",
+				"type": "dispense",
+				"startS": 71.116,
+				"endS": 71.116
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.b3.lift",
+				"type": "lift",
+				"startS": 71.116,
+				"endS": 72.153
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.filled",
+				"type": "signal",
+				"startS": 72.153,
+				"endS": 72.153
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.outcome",
+				"type": "cartOutcome",
+				"startS": 72.153,
+				"endS": 72.153
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.park.lift",
+				"type": "lift",
+				"startS": 72.153,
+				"endS": 72.253
+			},
+			{
+				"track": "arm",
+				"stepId": "arm.c2.fill.wait-filled",
+				"type": "waitFor",
+				"startS": 72.153,
+				"endS": 72.153
+			},
+			{
+				"track": "arm",
+				"stepId": "arm.c2.fill.withdraw",
+				"type": "playArm",
+				"startS": 72.153,
+				"endS": 74.753
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.park.tube",
+				"type": "moveToWell",
+				"startS": 72.253,
+				"endS": 73.55
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.park.clear",
+				"type": "signal",
+				"startS": 73.55,
+				"endS": 73.55
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.c2.fill.park.park",
+				"type": "park",
+				"startS": 73.55,
+				"endS": 73.945
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.end.lift",
+				"type": "lift",
+				"startS": 73.945,
+				"endS": 75.032
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.end.tube",
+				"type": "moveToWell",
+				"startS": 75.032,
+				"endS": 75.823
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.end.lift-drop",
+				"type": "lift",
+				"startS": 75.823,
+				"endS": 76.614
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.end.drop",
+				"type": "dropTip",
+				"startS": 76.614,
+				"endS": 81.373
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.end.home",
+				"type": "home",
+				"startS": 81.373,
+				"endS": 87.373
+			},
+			{
+				"track": "ot2",
+				"stepId": "ot2.end.done",
+				"type": "signal",
+				"startS": 87.373,
+				"endS": 87.373
+			}
+		],
+		"finalVars": {
+			"adjust": {
+				"x": -6.2,
+				"y": -1
+			},
+			"cart.1.barcode": "0b6f1c2e-5d4a-4e8b-9c3f-7a1d2e3f4001",
+			"cart.1.decision": "fill",
+			"cart.2.barcode": "0b6f1c2e-5d4a-4e8b-9c3f-7a1d2e3f4002",
+			"cart.2.decision": "fill",
+			"holding": 0,
+			"sourceVolume": 100.4,
+			"tipIndex": 17
+		},
+		"error": null
+	}
+}
