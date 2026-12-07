@@ -24,7 +24,7 @@ from http_util import LinkError
 from probe import ProbeRejected, calibrate_tip
 from robot import CommandFailed, RobotError, duration_ms
 
-RUNNER_VERSION = 'ot2-step-runner/0.3.3'
+RUNNER_VERSION = 'ot2-step-runner/0.3.4'
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's
@@ -566,7 +566,8 @@ class Executor(object):
         """The OT-2 has no tip sensor, so this always runs, tip or not (an eject with no tip
         does nothing). Same moves as BIMS's dropTipInTrash(unknownTip): home first so the
         travel starts high, stop 40 mm above the trash rim so an unmodelled tip clears the
-        bin, eject with the plunger homed after, home again. A failure ends the run as
+        bin, eject with the plunger homed after. No home after it (0.3.4): the gantry is already
+        high over the trash and every program starts with its own Home step. A failure ends the run as
         Setup Failed before the arm or the program moves."""
         up = {'x': 0.0, 'y': 0.0, 'z': float('inf')}
         self.note('runner', None, 'Clearing Any Tip Left On')
@@ -575,7 +576,6 @@ class Executor(object):
                   {'pipetteId': self._pid(), 'addressableAreaName': 'fixedTrash', 'offset': {'x': 0.0, 'y': 0.0, 'z': 40.0},
                    'forceDirect': False, 'alternateDropLocation': False, 'ignoreTipConfiguration': True}, TRASH, track='runner')
         self.send(None, 'dropTipInPlace', {'pipetteId': self._pid(), 'homeAfter': True}, None, track='runner')
-        self.send(None, 'home', {}, up, track='runner')
         self.has_tip = False
         self.holding = 0.0
         self.loaded = 0.0
