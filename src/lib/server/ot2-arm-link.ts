@@ -54,6 +54,8 @@ export interface ArmLinkView {
 	enabled: boolean;
 	status: ArmLinkStatus | null;
 	checkedAt: string;
+	/** The robot asked about (its name), so the Run tab's chip can re-check the link live. */
+	robotName?: string | null;
 }
 
 const CACHE_MS = 20_000;
@@ -84,22 +86,29 @@ export function markLinkDown(reason: string): void {
 	cache = { at: Date.now() - CACHE_MS + DOWN_MS, status: null, error: reason };
 }
 
+/** Usable or not for a robot named robotName, from one /ot2/link read. No database: the live chip calls it every few seconds. */
+export function judgeLink(status: ArmLinkStatus | null, error: string | null, robotName: string | null | undefined): { usable: boolean; reason: string | null } {
+	if (!status) return { usable: false, reason: `Arm Pi: ${error ?? 'unreachable'}` };
+	if (!status.active) return { usable: false, reason: `No path to the OT-2 from the Pi (cable: ${status.cable.error ?? 'down'}; LAN: ${status.lan.error ?? 'down'})` };
+	const want = robotSlot(robotName);
+	const got = robotSlot(status.robot.name);
+	if (want && got && want !== got) return { usable: false, reason: `The Pi's cable reaches ${status.robot.name}, not ${robotName}` };
+	return { usable: true, reason: null };
+}
+
 /** Is the cable link usable for this robot? The Setup switch, the Pi, a path up, and the right robot on it. */
 export async function armLinkFor(robot: { _id?: unknown; name?: string } | null | undefined, opts: { fresh?: boolean } = {}): Promise<ArmLinkView> {
 	const checkedAt = new Date().toISOString();
 	await connectDB();
 	const settings = (await ArmWaxFillSettings.findById('default').select('useArmLink robotId').lean()) as { useArmLink?: boolean; robotId?: string } | null;
 	const enabled = settings?.useArmLink !== false;
-	const out = (usable: boolean, reason: string | null, status: ArmLinkStatus | null): ArmLinkView => ({ usable, reason, enabled, status, checkedAt });
+	const robotName = robot?.name ?? null;
+	const out = (usable: boolean, reason: string | null, status: ArmLinkStatus | null): ArmLinkView => ({ usable, reason, enabled, status, checkedAt, robotName });
 	if (!enabled) return out(false, 'Cable link off in Setup', null);
 	if (!robot) return out(false, 'No robot', null);
 	const { status, error } = await armLinkStatus(opts);
-	if (!status) return out(false, `Arm Pi: ${error ?? 'unreachable'}`, null);
-	if (!status.active) return out(false, `No path to the OT-2 from the Pi (cable: ${status.cable.error ?? 'down'}; LAN: ${status.lan.error ?? 'down'})`, status);
-	const want = robotSlot(robot.name);
-	const got = robotSlot(status.robot.name);
-	if (want && got && want !== got) return out(false, `The Pi's cable reaches ${status.robot.name}, not ${robot.name}`, status);
-	return out(true, null, status);
+	const v = judgeLink(status, error, robotName);
+	return out(v.usable, v.reason, status);
 }
 
 // ── Movement Log rows ────────────────────────────────────────────────────

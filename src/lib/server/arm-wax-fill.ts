@@ -104,16 +104,26 @@ import {
 	CART_LOCATION_LIMITS,
 	HOLE_OFFSET_LIMIT_MM,
 	STAGE_ROTATION_DEFAULT_DEG,
+	STAGE_LINE_SPEC,
 	STAGE_WELL_NAMES,
 	WAX_HOLE_DEPTH_MM,
 	depthFromLive,
 	holeOffsetParamNames,
+	lineTargets,
+	reagentOriginFromWax,
 	stageTargets,
 	type HoleOffsets,
-	type StageHole
+	type PipetteSize,
+	type StageHole,
+	type StageLine
 } from '$lib/robot-arm/stage-geometry';
 import { CAL_Z_LIMITS } from '$lib/server/services/deck-calibration/tip-calibrator';
 import { DRY_FILL_TUBE, planDryFill, type DryFillPlan } from '$lib/robot-arm/dry-fill-plan';
+import { REAGENT_DRY_FILL_TUBE, REAGENT_RECIPE, planReagentDryFill } from '$lib/robot-arm/reagent-dry-fill-plan';
+// The two stage protocols ship with the app: picking a Pipette Size on the Stage
+// page puts the matching one on the robot when it is not there already.
+import WAX_STAGE_PY from '../../../protocols/Wax_Filling_GEN7_ArmStage.py?raw';
+import REAGENT_STAGE_PY from '../../../protocols/Reagent_Filling_GEN7_ArmStage.py?raw';
 import { GATES, MAX_PER_ASPIRATION_UL, gateVolumesFrom, gateVolumesText, parseGateVolumes, rowTotalUl, tripsPerRow, type GateKey, type GateVolumes } from '$lib/robot-arm/gate-volumes';
 import { calibrationRtpValues } from '$lib/server/opentrons/calibration-rtps';
 import { logChangesFromAudit } from '$lib/server/robot-arm-change-log';
@@ -180,6 +190,21 @@ const STAGE_MARKER = `variable_name="${CART_LOCATION_RTPS[0]}"`;
  * library rows are never offered or deployed again.
  */
 const REHEARSAL_MARKER = 'variable_name="z_cal_p300"';
+/**
+ * The reagent stage protocol (Reagent_Filling_GEN7_ArmStage.py, 2026-12-07). It
+ * also declares arm_cart_x, so every wax-stage list, library add and deploy
+ * below leaves it out; it lives on the robot under its own protocol type.
+ */
+const REAGENT_STAGE_MARKER = 'variable_name="reagent"';
+/**
+ * The robot protocols[] entry the reagent stage protocol is kept under. Its own
+ * type, never 'reagent-filling': the normal reagent fill on the same robot reads
+ * that entry (and its run-start re-sync the library rows filed under it), and it
+ * must never pick up the arm's protocol. The library row is filed as 'other'.
+ */
+export const ARM_REAGENT_PROTOCOL_TYPE = 'arm-reagent-filling';
+export const REAGENT_STAGE_FILE = 'Reagent_Filling_GEN7_ArmStage.py';
+export const WAX_STAGE_FILE = 'Wax_Filling_GEN7_ArmStage.py';
 
 /**
  * The FAIL ROUTE. A step listed here that fails does not end the loop where it
@@ -479,6 +504,10 @@ export interface DispenseDepthView {
 
 export interface CalibrationView {
 	robotId: string;
+	/** Which fill this view is: the wax holes or the reagent wells (Pipette Size p20 / p300). */
+	line: StageLine;
+	/** Reagent only: the first reagent well is not taught yet, so it is placed from the taught first wax hole. */
+	cartLocationDerived: boolean;
 	scanPosition: TaughtPoint | null;
 	scanPositionSetId: string | null;
 	cartLocation: TaughtPoint | null;
@@ -506,10 +535,10 @@ export interface StageEditView {
 	after: { x: number; y: number; z: number };
 }
 
-function offsetsOf(d: any): HoleOffsets {
+function offsetsOf(d: any, names: readonly string[] = STAGE_WELL_NAMES): HoleOffsets {
 	const out: HoleOffsets = {};
 	for (const o of (d?.holeOffsets ?? []) as any[]) {
-		if (!o?.name || !STAGE_WELL_NAMES.includes(o.name)) continue;
+		if (!o?.name || !names.includes(o.name)) continue;
 		out[o.name] = { dx: Number(o.dx) || 0, dy: Number(o.dy) || 0, dz: Number(o.dz) || 0 };
 	}
 	return out;
@@ -529,12 +558,37 @@ function point(d: any): TaughtPoint | null {
 	};
 }
 
-function calibrationView(robotId: string, d: any): CalibrationView {
-	const cartLocation = point(d?.cartLocation);
+/** The stored teach of one line: the document itself for wax, its `reagent` block for reagent. */
+function lineDoc(d: any, line: StageLine): any {
+	return line === 'reagent' ? (d?.reagent ?? {}) : d;
+}
+
+/** Field path of a line's teach in the document ('cartLocation' or 'reagent.cartLocation'). */
+function linePath(line: StageLine, field: string): string {
+	return line === 'reagent' ? `reagent.${field}` : field;
+}
+
+/**
+ * A line's first-hole point: the taught one, or — reagent only, until its first
+ * well is taught — X1 placed from the taught first wax hole (same tip adjust).
+ */
+function lineCartLocation(d: any, line: StageLine): { point: TaughtPoint | null; derived: boolean } {
+	const own = point(lineDoc(d, line)?.cartLocation);
+	if (own || line === 'wax') return { point: own, derived: false };
+	const wax = point(d?.cartLocation);
+	if (!wax) return { point: null, derived: false };
+	const rot = Number.isFinite(Number(d?.stageRotationDeg)) ? Number(d.stageRotationDeg) : STAGE_ROTATION_DEFAULT_DEG;
+	const o = reagentOriginFromWax(wax.x, wax.y, wax.z, rot);
+	return { point: { ...wax, x: o.x, y: o.y, z: o.z }, derived: true };
+}
+
+function calibrationView(robotId: string, d: any, line: StageLine = 'wax'): CalibrationView {
+	const ld = lineDoc(d, line);
+	const { point: cartLocation, derived } = lineCartLocation(d, line);
 	const stageRotationDeg = Number.isFinite(Number(d?.stageRotationDeg)) ? Number(d.stageRotationDeg) : STAGE_ROTATION_DEFAULT_DEG;
-	const dd = d?.dispenseDepth;
-	const holeOffsets = offsetsOf(d);
-	const edits: StageEditView[] = ((d?.edits ?? []) as any[])
+	const dd = ld?.dispenseDepth;
+	const holeOffsets = offsetsOf(ld, STAGE_LINE_SPEC[line].names);
+	const edits: StageEditView[] = ((ld?.edits ?? []) as any[])
 		.slice(-50)
 		.reverse()
 		.map((e) => ({
@@ -548,6 +602,8 @@ function calibrationView(robotId: string, d: any): CalibrationView {
 		}));
 	return {
 		robotId,
+		line,
+		cartLocationDerived: derived,
 		scanPosition: point(d?.scanPosition),
 		scanPositionSetId: d?.scanPositionSetId ?? null,
 		cartLocation,
@@ -556,7 +612,7 @@ function calibrationView(robotId: string, d: any): CalibrationView {
 				? { mm: dd.mm, liveZ: typeof dd.liveZ === 'number' ? dd.liveZ : null, taughtAt: iso(dd.taughtAt), taughtBy: dd.taughtBy?.username ?? null }
 				: null,
 		stageRotationDeg,
-		holes: cartLocation ? stageTargets(cartLocation.x, cartLocation.y, cartLocation.z, stageRotationDeg, holeOffsets) : null,
+		holes: cartLocation ? lineTargets(line, cartLocation.x, cartLocation.y, cartLocation.z, stageRotationDeg, holeOffsets) : null,
 		holeOffsets,
 		edits,
 		pipetteMount: d?.pipetteMount === 'right' ? 'right' : 'left',
@@ -564,10 +620,15 @@ function calibrationView(robotId: string, d: any): CalibrationView {
 	};
 }
 
-export async function getCalibration(robotId: string | null): Promise<CalibrationView | null> {
+export async function getCalibration(robotId: string | null, line: StageLine = 'wax'): Promise<CalibrationView | null> {
 	if (!robotId) return null;
 	await connectDB();
-	return calibrationView(robotId, await ArmWaxFillCalibration.findById(robotId).lean());
+	return calibrationView(robotId, await ArmWaxFillCalibration.findById(robotId).lean(), line);
+}
+
+/** 'wax' | 'reagent' from a form field; anything else is the wax fill. */
+export function asStageLine(v: unknown): StageLine {
+	return v === 'reagent' ? 'reagent' : 'wax';
 }
 
 type PointInput = { x: unknown; y: unknown; z: unknown; pipetteMount?: unknown; pipetteName?: unknown; testScanBarcode?: unknown };
@@ -623,7 +684,7 @@ async function upsertScanSet(
 	return String(set._id);
 }
 
-export async function saveScanPosition(user: User, robotId: string, input: PointInput): Promise<CalibrationView> {
+export async function saveScanPosition(user: User, robotId: string, input: PointInput, line: StageLine = 'wax'): Promise<CalibrationView> {
 	await connectDB();
 	if (!robotId) throw new ArmWaxFillError('Save the setup (robot) first.');
 	const p = cleanPoint(input);
@@ -647,7 +708,7 @@ export async function saveScanPosition(user: User, robotId: string, input: Point
 		{ upsert: true }
 	);
 	await audit(user, 'arm_wax_fill.scan_position', 'arm_wax_fill_calibrations', robotId, { ...p, testScanBarcode, scanPositionSetId: setId, before: point(prev?.scanPosition) });
-	return calibrationView(robotId, await ArmWaxFillCalibration.findById(robotId).lean());
+	return calibrationView(robotId, await ArmWaxFillCalibration.findById(robotId).lean(), line);
 }
 
 type CartLocationInput = PointInput & { hasTip?: unknown; adjustX?: unknown; adjustY?: unknown; tipWell?: unknown };
@@ -660,7 +721,7 @@ type CartLocationInput = PointInput & { hasTip?: unknown; adjustX?: unknown; adj
  * hole whichever tip is on. A point taught without a probed tip would carry the
  * teaching tip's bend into every fill, so it is refused here.
  */
-export async function saveCartLocation(user: User, robotId: string, input: CartLocationInput): Promise<CalibrationView> {
+export async function saveCartLocation(user: User, robotId: string, input: CartLocationInput, line: StageLine = 'wax'): Promise<CalibrationView> {
 	await connectDB();
 	if (!robotId) throw new ArmWaxFillError('Save the setup (robot) first.');
 	const live = cleanPoint(input);
@@ -680,20 +741,30 @@ export async function saveCartLocation(user: User, robotId: string, input: CartL
 	const pipetteName = String(input.pipetteName ?? '').trim() || prev?.pipetteName || null;
 	const tipWell = String(input.tipWell ?? '').trim().toUpperCase() || null;
 	const now = new Date();
+	// The pipette the cart was last taught with is the wax line's (the Run tab's teach aid reads it).
+	const waxOnly = line === 'wax' ? { pipetteMount: mount, pipetteName } : {};
 	await ArmWaxFillCalibration.updateOne(
 		{ _id: robotId },
 		{
 			$set: {
-				cartLocation: { ...p, live, tipAdjust: { x: ax, y: ay }, tipWell, taughtAt: now, taughtBy: opRef(user) },
-				pipetteMount: mount,
-				pipetteName,
+				[linePath(line, 'cartLocation')]: { ...p, live, tipAdjust: { x: ax, y: ay }, tipWell, taughtAt: now, taughtBy: opRef(user) },
+				...waxOnly,
 				updatedBy: opRef(user)
 			}
 		},
 		{ upsert: true }
 	);
-	await audit(user, 'arm_wax_fill.cart_location', 'arm_wax_fill_calibrations', robotId, { ...p, live, tipAdjust: { x: ax, y: ay }, tipWell, before: point(prev?.cartLocation) });
-	return calibrationView(robotId, await ArmWaxFillCalibration.findById(robotId).lean());
+	await audit(user, line === 'reagent' ? 'arm_wax_fill.reagent_cart_location' : 'arm_wax_fill.cart_location', 'arm_wax_fill_calibrations', robotId, {
+		line,
+		...p,
+		live,
+		tipAdjust: { x: ax, y: ay },
+		tipWell,
+		pipetteMount: mount,
+		pipetteName,
+		before: point(lineDoc(prev, line)?.cartLocation)
+	});
+	return calibrationView(robotId, await ArmWaxFillCalibration.findById(robotId).lean(), line);
 }
 
 /**
@@ -704,29 +775,39 @@ export async function saveCartLocation(user: User, robotId: string, input: CartL
  * probe does not enter into it (Z is not probed), but a tip must be on: the
  * number is about the tip end, not the nozzle.
  */
-export async function saveDispenseDepth(user: User, robotId: string, input: { z: unknown; hasTip: unknown }): Promise<CalibrationView> {
+export async function saveDispenseDepth(user: User, robotId: string, input: { z: unknown; hasTip: unknown }, line: StageLine = 'wax'): Promise<CalibrationView> {
 	await connectDB();
 	if (!robotId) throw new ArmWaxFillError('Save the setup (robot) first.');
 	const prev = (await ArmWaxFillCalibration.findById(robotId).lean()) as any;
-	const rim = point(prev?.cartLocation);
-	if (!rim) throw new ArmWaxFillError("Teach the cart location (the first wax hole's rim) first — the dispense depth is measured down from it.");
-	if (String(input.hasTip ?? '') !== 'true') throw new ArmWaxFillError('Pick up a tip first — the dispense depth is where the TIP END sits when wax is dispensed.');
+	const rim = lineCartLocation(prev, line).point;
+	const what = line === 'reagent' ? 'reagent' : 'wax';
+	if (!rim) throw new ArmWaxFillError(`Teach the cart location (the first ${line === 'reagent' ? 'reagent well' : 'wax hole'}'s rim) first — the dispense depth is measured down from it.`);
+	if (String(input.hasTip ?? '') !== 'true') throw new ArmWaxFillError(`Pick up a tip first — the dispense depth is where the TIP END sits when ${what} is dispensed.`);
 	const liveZ = num(input.z, 'z');
 	const mm = depthFromLive(rim.z, liveZ);
-	if (mm < DISPENSE_DEPTH_LIMITS.min || mm > DISPENSE_DEPTH_LIMITS.max) {
+	const limits = STAGE_LINE_SPEC[line].depthLimits;
+	if (mm < limits.min || mm > limits.max) {
 		throw new ArmWaxFillError(
-			`The tip is ${Math.abs(mm)} mm ${mm >= 0 ? 'below' : 'above'} the taught rim (z ${rim.z}). The protocol accepts ` +
-				`${DISPENSE_DEPTH_LIMITS.min} (hover ${Math.abs(DISPENSE_DEPTH_LIMITS.min)} mm above) to ${DISPENSE_DEPTH_LIMITS.max} mm into the ${WAX_HOLE_DEPTH_MM} mm-deep hole; deeper snaps tips.`
+			line === 'reagent'
+				? `The tip is ${Math.abs(mm)} mm ${mm >= 0 ? 'below' : 'above'} the taught rim (z ${rim.z}). The reagent protocol accepts ${limits.min} to ${limits.max} mm.`
+				: `The tip is ${Math.abs(mm)} mm ${mm >= 0 ? 'below' : 'above'} the taught rim (z ${rim.z}). The protocol accepts ` +
+						`${DISPENSE_DEPTH_LIMITS.min} (hover ${Math.abs(DISPENSE_DEPTH_LIMITS.min)} mm above) to ${DISPENSE_DEPTH_LIMITS.max} mm into the ${WAX_HOLE_DEPTH_MM} mm-deep hole; deeper snaps tips.`
 		);
 	}
 	const now = new Date();
 	await ArmWaxFillCalibration.updateOne(
 		{ _id: robotId },
-		{ $set: { dispenseDepth: { mm, liveZ, taughtAt: now, taughtBy: opRef(user) }, updatedBy: opRef(user) } },
+		{ $set: { [linePath(line, 'dispenseDepth')]: { mm, liveZ, taughtAt: now, taughtBy: opRef(user) }, updatedBy: opRef(user) } },
 		{ upsert: true }
 	);
-	await audit(user, 'arm_wax_fill.dispense_depth', 'arm_wax_fill_calibrations', robotId, { mm, liveZ, rimZ: rim.z, before: prev?.dispenseDepth?.mm ?? null });
-	return calibrationView(robotId, await ArmWaxFillCalibration.findById(robotId).lean());
+	await audit(user, line === 'reagent' ? 'arm_wax_fill.reagent_dispense_depth' : 'arm_wax_fill.dispense_depth', 'arm_wax_fill_calibrations', robotId, {
+		line,
+		mm,
+		liveZ,
+		rimZ: rim.z,
+		before: lineDoc(prev, line)?.dispenseDepth?.mm ?? null
+	});
+	return calibrationView(robotId, await ArmWaxFillCalibration.findById(robotId).lean(), line);
 }
 
 type StageEditInput = { wellName: string; dx: number; dy: number; dz: number };
@@ -755,7 +836,8 @@ export async function applyStageEdits(
 	user: User,
 	robotId: string,
 	rawEdits: unknown,
-	rawLabel: unknown
+	rawLabel: unknown,
+	line: StageLine = 'wax'
 ): Promise<{ calibration: CalibrationView; applied: number; failed: { wellName: string; reason: string }[]; mode: 'translate' | 'offsets' }> {
 	await connectDB();
 	if (!robotId) throw new ArmWaxFillError('Save the setup (robot) first.');
@@ -766,24 +848,25 @@ export async function applyStageEdits(
 		throw new ArmWaxFillError('edits must be JSON.');
 	}
 	if (!Array.isArray(parsed) || parsed.length === 0) throw new ArmWaxFillError('No edits.');
+	const names = STAGE_LINE_SPEC[line].names;
 	const edits: StageEditInput[] = [];
 	for (const e of parsed) {
 		const wellName = String(e?.wellName ?? '').trim().toUpperCase();
 		const dx = Number(e?.dx ?? 0), dy = Number(e?.dy ?? 0), dz = Number(e?.dz ?? 0);
-		if (!STAGE_WELL_NAMES.includes(wellName)) throw new ArmWaxFillError(`${wellName || '(blank)'} is not one of the cart's wax holes.`);
+		if (!names.includes(wellName)) throw new ArmWaxFillError(`${wellName || '(blank)'} is not one of the cart's ${line === 'reagent' ? 'reagent wells' : 'wax holes'}.`);
 		if (![dx, dy, dz].every(Number.isFinite)) throw new ArmWaxFillError(`Delta for ${wellName} must be numbers.`);
 		if (edits.some((x) => x.wellName === wellName)) throw new ArmWaxFillError(`${wellName} appears twice.`);
 		edits.push({ wellName, dx, dy, dz });
 	}
 	const label = String(rawLabel ?? '').trim().slice(0, 120) || null;
 	const prev = (await ArmWaxFillCalibration.findById(robotId).lean()) as any;
-	const rim = point(prev?.cartLocation);
+	const rim = lineCartLocation(prev, line).point;
 	if (!rim) throw new ArmWaxFillError('Teach the cart location (the first wax hole) first — the holes are laid out from it.');
 	const rotation = Number.isFinite(Number(prev?.stageRotationDeg)) ? Number(prev.stageRotationDeg) : 0;
-	const offsets = offsetsOf(prev);
+	const offsets = offsetsOf(lineDoc(prev, line), names);
 	const failed: { wellName: string; reason: string }[] = [];
 	const uniform = edits.every((e) => e.dx === edits[0].dx && e.dy === edits[0].dy && e.dz === edits[0].dz);
-	const whole = edits.length === STAGE_WELL_NAMES.length && uniform;
+	const whole = edits.length === names.length && uniform;
 	let cart = { x: rim.x, y: rim.y, z: rim.z };
 	let moved: StageEditInput[] = [];
 	if (whole) {
@@ -816,7 +899,7 @@ export async function applyStageEdits(
 			);
 		}
 	}
-	const after = new Map(stageTargets(cart.x, cart.y, cart.z, rotation, offsets).map((h) => [h.name, h]));
+	const after = new Map(lineTargets(line, cart.x, cart.y, cart.z, rotation, offsets).map((h) => [h.name, h]));
 	const now = new Date();
 	const history = moved.map((e) => ({
 		_id: generateId(),
@@ -828,12 +911,14 @@ export async function applyStageEdits(
 		after: { x: after.get(e.wellName)!.x, y: after.get(e.wellName)!.y, z: after.get(e.wellName)!.z }
 	}));
 	const $set: Record<string, unknown> = {
-		holeOffsets: STAGE_WELL_NAMES.filter((n) => offsets[n]).map((n) => ({ name: n, ...offsets[n] })),
+		[linePath(line, 'holeOffsets')]: names.filter((n) => offsets[n]).map((n) => ({ name: n, ...offsets[n] })),
 		updatedBy: opRef(user)
 	};
-	if (whole) $set['cartLocation'] = { ...(prev.cartLocation ?? {}), x: cart.x, y: cart.y, z: cart.z };
-	await ArmWaxFillCalibration.updateOne({ _id: robotId }, { $set, $push: { edits: { $each: history, $slice: -200 } } });
-	await audit(user, 'arm_wax_fill.stage_edit', 'arm_wax_fill_calibrations', robotId, {
+	// A reagent first well still placed from the wax hole becomes its own taught point on a whole-cart shift.
+	if (whole) $set[linePath(line, 'cartLocation')] = { ...(lineDoc(prev, line)?.cartLocation ?? rim), x: cart.x, y: cart.y, z: cart.z };
+	await ArmWaxFillCalibration.updateOne({ _id: robotId }, { $set, $push: { [linePath(line, 'edits')]: { $each: history, $slice: -200 } } });
+	await audit(user, line === 'reagent' ? 'arm_wax_fill.reagent_stage_edit' : 'arm_wax_fill.stage_edit', 'arm_wax_fill_calibrations', robotId, {
+		line,
 		mode: whole ? 'translate' : 'offsets',
 		label,
 		edits: moved,
@@ -841,7 +926,7 @@ export async function applyStageEdits(
 		cartLocationBefore: { x: rim.x, y: rim.y, z: rim.z },
 		cartLocationAfter: cart
 	});
-	return { calibration: calibrationView(robotId, await ArmWaxFillCalibration.findById(robotId).lean()), applied: moved.length, failed, mode: whole ? 'translate' : 'offsets' };
+	return { calibration: calibrationView(robotId, await ArmWaxFillCalibration.findById(robotId).lean(), line), applied: moved.length, failed, mode: whole ? 'translate' : 'offsets' };
 }
 
 /**
@@ -911,7 +996,7 @@ export async function saveStageCalibrator(
  * The cart's rotation on the stage. (No travel height any more: the pipette
  * goes all the way up before every move — see the header.)
  */
-export async function saveStageGeometry(user: User, robotId: string, input: { rotationDeg: unknown }): Promise<CalibrationView> {
+export async function saveStageGeometry(user: User, robotId: string, input: { rotationDeg: unknown }, line: StageLine = 'wax'): Promise<CalibrationView> {
 	await connectDB();
 	if (!robotId) throw new ArmWaxFillError('Save the setup (robot) first.');
 	const rotationDeg = input.rotationDeg === null || String(input.rotationDeg).trim() === '' ? STAGE_ROTATION_DEFAULT_DEG : num(input.rotationDeg, 'Cart rotation');
@@ -926,7 +1011,7 @@ export async function saveStageGeometry(user: User, robotId: string, input: { ro
 		rotationDeg,
 		before: { rotationDeg: prev?.stageRotationDeg ?? null }
 	});
-	return calibrationView(robotId, await ArmWaxFillCalibration.findById(robotId).lean());
+	return calibrationView(robotId, await ArmWaxFillCalibration.findById(robotId).lean(), line);
 }
 
 // ── page load ────────────────────────────────────────────────────────────
@@ -1103,14 +1188,25 @@ export async function activeLoop(): Promise<LoopView | null> {
 	return d ? loopView(d) : null;
 }
 
-async function protocolFor(robotId: string | null): Promise<ProtocolView | null> {
+/** The robot's entry for a line's stage protocol: wax = its 'wax-filling' entry, reagent = its own ARM_REAGENT_PROTOCOL_TYPE entry. */
+async function lineProtocolEntry(robotId: string, line: StageLine): Promise<any | null> {
+	if (line === 'wax') return currentProtocolEntry(robotId, 'wax-filling');
+	await connectDB();
+	const robotDoc = (await OpentronsRobot.findById(robotId).select('protocols').lean()) as any;
+	const entries = ((robotDoc?.protocols ?? []) as any[])
+		.filter((p) => p.protocolType === ARM_REAGENT_PROTOCOL_TYPE && p.opentronsProtocolId)
+		.sort((a, b) => new Date(a.createdAt ?? 0).getTime() - new Date(b.createdAt ?? 0).getTime());
+	return entries[entries.length - 1] ?? null;
+}
+
+async function protocolFor(robotId: string | null, line: StageLine = 'wax'): Promise<ProtocolView | null> {
 	if (!robotId) return null;
-	const entry = await currentProtocolEntry(robotId, 'wax-filling');
+	const entry = await lineProtocolEntry(robotId, line);
 	if (!entry) return null;
 	const declared = new Set(((entry.parametersSchema ?? []) as any[]).map((p) => p?.variableName));
 	const remainderDefault = ((entry.parametersSchema ?? []) as any[]).find((p) => p?.variableName === 'aspirate_remainder')?.default;
 	const remainder = remainderDefault === null || remainderDefault === undefined ? NaN : Number(remainderDefault);
-	const protocolName = entry.protocolName ?? 'wax-filling';
+	const protocolName = entry.protocolName ?? (line === 'reagent' ? REAGENT_STAGE_FILE : 'wax-filling');
 	return {
 		opentronsProtocolId: String(entry.opentronsProtocolId),
 		protocolName,
@@ -1148,7 +1244,12 @@ export async function listStageProtocolOptions(robotId: string, current: Protoco
 		.sort({ createdAt: -1 })
 		.lean()) as any[];
 	return rows
-		.filter((r) => String(r.fileContent ?? '').includes(STAGE_MARKER) && !String(r.fileContent).includes(REHEARSAL_MARKER))
+		.filter(
+			(r) =>
+				String(r.fileContent ?? '').includes(STAGE_MARKER) &&
+				!String(r.fileContent).includes(REHEARSAL_MARKER) &&
+				!String(r.fileContent).includes(REAGENT_STAGE_MARKER)
+		)
 		.map((r) => {
 			const mine = ((r.deployments ?? []) as any[])
 				.filter((d) => String(d.robotId) === String(robotId))
@@ -1186,6 +1287,7 @@ export async function addStageProtocolToLibrary(
 	if (!/\.py$/i.test(fileName)) throw new ArmWaxFillError('Pick a .py file.');
 	if (!content.trim()) throw new ArmWaxFillError(`${fileName} is empty.`);
 	if (!content.includes(STAGE_MARKER)) throw new ArmWaxFillError(`${fileName} does not declare arm_cart_x/y/z — only a stage protocol goes in from here.`);
+	if (content.includes(REAGENT_STAGE_MARKER)) throw new ArmWaxFillError(`${fileName} is the reagent stage protocol. It goes on the robot from the Stage page: pick Pipette Size p300.`);
 	const fileHash = crypto.createHash('sha256').update(content).digest('hex');
 	const same = (await OpentronProtocol.findOne({ fileHash, isActive: true }).select('_id').lean()) as any;
 	let libraryId: string;
@@ -1253,6 +1355,7 @@ export async function deployStageProtocol(user: User, rawLibraryId: unknown): Pr
 	const content = String(row.fileContent ?? '');
 	if (!content.includes(STAGE_MARKER)) throw new ArmWaxFillError(`${row.protocolName} does not declare arm_cart_x/y/z — only a stage protocol can go on the arm's OT-2 from here.`);
 	if (content.includes(REHEARSAL_MARKER)) throw new ArmWaxFillError(`${row.protocolName} is the old p300 rehearsal; only real fills run now.`);
+	if (content.includes(REAGENT_STAGE_MARKER)) throw new ArmWaxFillError(`${row.protocolName} is the reagent stage protocol. It goes on the robot from the Stage page: pick Pipette Size p300.`);
 	if (row.processType !== 'wax-filling') {
 		// The run-start re-sync looks the robot's .py up under 'wax-filling'; a stage protocol filed as 'other' would never be found.
 		await OpentronProtocol.updateOne({ _id: row._id }, { $set: { processType: 'wax-filling', lastModifiedBy: user.username } });
@@ -1347,6 +1450,173 @@ export async function deployStageProtocol(user: User, rawLibraryId: unknown): Pr
 	const protocol = await protocolFor(robotId);
 	if (!protocol) throw new ArmWaxFillError('Deployed, but the robot entry could not be read back.', 500);
 	return { protocol, analysisStatus };
+}
+
+// ── Pipette Size: the stage protocol on the robot follows the picked size ──
+
+/**
+ * Whether the robot already holds the stage protocol a line runs, so picking that
+ * Pipette Size needs no upload. Wax: its 'wax-filling' entry is a wax stage
+ * protocol (whichever one the Wax Fill tab deployed is kept). Reagent: its own
+ * entry is the reagent stage file THIS app ships, uploaded from the library row
+ * of exactly that content. An upload happens once per protocol version; after
+ * that every pick is instant.
+ */
+export async function stageProtocolReady(robotId: string, line: StageLine): Promise<boolean> {
+	await connectDB();
+	const entry = await lineProtocolEntry(robotId, line).catch(() => null);
+	if (!entry || (entry.analysisStatus && entry.analysisStatus !== 'completed')) return false;
+	const declared = new Set(((entry.parametersSchema ?? []) as any[]).map((p) => p?.variableName));
+	if (line === 'wax') return declared.has(CART_LOCATION_RTPS[0]) && !declared.has('z_cal_p300') && !declared.has('reagent');
+	if (entry.protocolName !== REAGENT_STAGE_FILE) return false;
+	const fileHash = crypto.createHash('sha256').update(REAGENT_STAGE_PY).digest('hex');
+	const row = (await OpentronProtocol.findOne({ fileHash, isActive: true }).select('deployments.robotId deployments.opentronsProtocolId').lean()) as any;
+	return ((row?.deployments ?? []) as any[]).some((d) => String(d.robotId) === robotId && String(d.opentronsProtocolId) === String(entry.opentronsProtocolId));
+}
+
+/** The library row for the reagent stage file this app ships: reused by content, else filed as 'other' (never 'reagent-filling'). */
+async function reagentStageLibraryRow(user: User): Promise<any> {
+	const content = REAGENT_STAGE_PY;
+	const fileHash = crypto.createHash('sha256').update(content).digest('hex');
+	let row = (await OpentronProtocol.findOne({ fileHash, isActive: true }).lean()) as any;
+	if (!row) {
+		const _id = generateId();
+		await OpentronProtocol.create({
+			_id,
+			protocolName: REAGENT_STAGE_FILE.replace(/\.py$/i, ''),
+			description: 'Robot-arm stage protocol, reagents (put on the robot by the Stage page, Pipette Size p300)',
+			processType: 'other',
+			fileName: REAGENT_STAGE_FILE,
+			fileHash,
+			fileContent: content,
+			tags: ['arm-reagent-stage'],
+			uploadedBy: user.username
+		});
+		row = await OpentronProtocol.findById(_id).lean();
+		// Older versions of the same file are archived (their deployment history stays).
+		const older = (await OpentronProtocol.find({ _id: { $ne: _id }, fileName: REAGENT_STAGE_FILE, isActive: true }).select('_id').lean()) as any[];
+		if (older.length) await OpentronProtocol.updateMany({ _id: { $in: older.map((o) => o._id) } }, { $set: { isActive: false, lastModifiedBy: user.username } });
+		await audit(user, 'arm_wax_fill.library_reagent_stage', 'opentrons_protocols', _id, { fileName: REAGENT_STAGE_FILE, fileHash, archived: older.map((o) => String(o._id)) });
+	}
+	return row;
+}
+
+/**
+ * Upload the reagent stage protocol to the arm's OT-2 and point the robot's own
+ * ARM_REAGENT_PROTOCOL_TYPE entry at it. Same checks as deployStageProtocol: a
+ * dropped run-time parameter or an analysis with errors leaves the robot as it was.
+ */
+async function deployReagentStageProtocol(user: User, robot: any): Promise<void> {
+	const robotId = String(robot._id);
+	const row = await reagentStageLibraryRow(user);
+	const content = String(row.fileContent ?? REAGENT_STAGE_PY);
+	const bundle = await assembleProtocolUpload(robot, REAGENT_STAGE_FILE, content);
+	let uploaded;
+	try {
+		uploaded = await uploadAssembledProtocol(robot, bundle);
+	} catch (e) {
+		throw new ArmWaxFillError(`Upload to ${robot.name} failed: ${e instanceof Error ? e.message : String(e)}`, 502);
+	}
+	const analysisStatus = uploaded.analysisStatus === 'completed' || uploaded.analysisStatus === 'failed' ? uploaded.analysisStatus : 'pending';
+	const analysisErrors: string[] = uploaded.analysisErrors ?? [];
+	if (analysisStatus === 'completed') {
+		const missing = missingDeclaredParams(content, uploaded.parametersSchema);
+		if (missing.length) {
+			throw new ArmWaxFillError(`${robot.name} did not take ${missing.length} run-time parameter${missing.length === 1 ? '' : 's'} of ${REAGENT_STAGE_FILE} (${missing.slice(0, 6).join(', ')}).`, 422);
+		}
+	}
+	await OpentronProtocol.updateOne(
+		{ _id: row._id },
+		{
+			$push: {
+				deployments: {
+					_id: generateId(),
+					robotId,
+					robotName: robot.name,
+					opentronsProtocolId: uploaded.opentronsProtocolId,
+					analysisStatus,
+					analysisErrors,
+					deployedAt: new Date(),
+					deployedBy: user.username
+				}
+			},
+			...(analysisStatus === 'completed' ? { $set: { parametersSchema: uploaded.parametersSchema ?? null } } : {})
+		}
+	);
+	await AuditLog.create({
+		_id: generateId(),
+		tableName: 'opentrons_protocols',
+		recordId: String(row._id),
+		action: 'deploy',
+		newData: { robotId, opentronsProtocolId: uploaded.opentronsProtocolId, analysisStatus, analysisErrors, line: 'queue', from: 'arm-stage-pipette-size' },
+		changedAt: new Date(),
+		changedBy: user.username
+	});
+	if (analysisStatus !== 'completed' || analysisErrors.length) {
+		throw new ArmWaxFillError(
+			`${REAGENT_STAGE_FILE} was uploaded to ${robot.name} but its analysis ${analysisStatus === 'failed' ? 'FAILED' : analysisStatus === 'completed' ? 'completed WITH ERRORS' : 'did not complete'}` +
+				`${analysisErrors.length ? `: ${analysisErrors.join(' | ')}` : ''}. The robot keeps what it had.`,
+			502
+		);
+	}
+	const before = await lineProtocolEntry(robotId, 'reagent');
+	await OpentronsRobot.updateOne({ _id: robotId }, { $pull: { protocols: { protocolType: ARM_REAGENT_PROTOCOL_TYPE } } });
+	await OpentronsRobot.updateOne(
+		{ _id: robotId },
+		{
+			$push: {
+				protocols: {
+					_id: generateId(),
+					opentronsProtocolId: uploaded.opentronsProtocolId,
+					protocolName: REAGENT_STAGE_FILE,
+					protocolType: ARM_REAGENT_PROTOCOL_TYPE,
+					parametersSchema: uploaded.parametersSchema ?? null,
+					analysisStatus: uploaded.analysisStatus,
+					labwareDefinitions: uploaded.labwareDefinitions ?? null,
+					pipettesRequired: uploaded.pipettesRequired ?? null,
+					uploadedBy: `arm stage pipette size (${user.username})`,
+					createdAt: new Date(),
+					updatedAt: new Date()
+				}
+			}
+		}
+	);
+	await audit(user, 'arm_wax_fill.deploy_reagent_protocol', 'opentrons_robots', robotId, {
+		libraryId: String(row._id),
+		fileName: REAGENT_STAGE_FILE,
+		opentronsProtocolId: uploaded.opentronsProtocolId,
+		before: before?.opentronsProtocolId ?? null
+	});
+}
+
+/**
+ * Stage page, Pipette Size picked: make sure the robot holds the stage protocol
+ * of that size's fill (p20 = wax, p300 = reagent), uploading it only when it is
+ * not there yet. Never while a loop runs.
+ */
+export async function ensureStageProtocol(user: User, rawSize: unknown): Promise<{ line: StageLine; uploaded: boolean; protocolName: string | null }> {
+	await connectDB();
+	if (rawSize !== 'p20' && rawSize !== 'p300') throw new ArmWaxFillError('Pipette Size must be p20 or p300.');
+	const size = rawSize as PipetteSize;
+	const line: StageLine = size === 'p300' ? 'reagent' : 'wax';
+	const settings = await getSettings();
+	if (!settings.robotId) throw new ArmWaxFillError('Setup: pick the OT-2 the arm feeds first.');
+	const robotId = settings.robotId;
+	if (await stageProtocolReady(robotId, line)) {
+		return { line, uploaded: false, protocolName: (await protocolFor(robotId, line))?.protocolName ?? null };
+	}
+	if (await activeLoop()) throw new ArmWaxFillError('A loop is running. Stop it before the protocol on the robot changes.', 409);
+	const robot = await getRobot(robotId);
+	if (!robot) throw new ArmWaxFillError('Robot not found.', 404);
+	if (line === 'reagent') {
+		await deployReagentStageProtocol(user, robot);
+	} else {
+		// The newest wax stage protocol in the library, else the one this app ships.
+		const options = await listStageProtocolOptions(robotId, null);
+		const libraryId = options[0]?.libraryId ?? (await addStageProtocolToLibrary(user, { fileName: WAX_STAGE_FILE, content: WAX_STAGE_PY })).libraryId;
+		await deployStageProtocol(user, libraryId);
+	}
+	return { line, uploaded: true, protocolName: (await protocolFor(robotId, line))?.protocolName ?? null };
 }
 
 /** Why a loop cannot start yet (empty = ready) and softer notes. */
@@ -1491,9 +1761,22 @@ export function stageTipProfile(_protocol: ProtocolView | null): TipProfile {
 }
 
 /** The Stage calibration tab's checklist: what the stage protocol needs from this OT-2, and what is taught. */
-export function stageChecklist(calibration: CalibrationView | null, protocol: ProtocolView | null): { key: string; label: string; ok: boolean; detail: string }[] {
+export function stageChecklist(calibration: CalibrationView | null, protocol: ProtocolView | null, line: StageLine = 'wax'): { key: string; label: string; ok: boolean; detail: string }[] {
 	const cl = calibration?.cartLocation ?? null;
 	const dd = calibration?.dispenseDepth ?? null;
+	if (line === 'reagent') {
+		return [
+			{ key: 'protocol', label: 'Reagent Stage Protocol', ok: !!protocol?.declaresCartLocation, detail: protocol?.protocolName ?? 'Not on the robot.' },
+			{ key: 'scan', label: 'Scan Position', ok: !!calibration?.scanPosition, detail: calibration?.scanPosition ? `x ${calibration.scanPosition.x} · y ${calibration.scanPosition.y} · z ${calibration.scanPosition.z}` : 'Not taught.' },
+			{
+				key: 'cart',
+				label: 'First Reagent Well',
+				ok: !!cl?.tipAdjust && !calibration?.cartLocationDerived,
+				detail: !cl ? 'Not taught.' : calibration?.cartLocationDerived ? 'Placed from the first wax hole.' : `x ${cl.x} · y ${cl.y} · z ${cl.z}`
+			},
+			{ key: 'depth', label: 'Dispense Depth', ok: !!dd, detail: dd ? `${Math.abs(dd.mm)} mm ${dd.mm >= 0 ? 'below' : 'above'} the rim` : 'Not taught.' }
+		];
+	}
 	return [
 		{
 			key: 'protocol',
@@ -1526,19 +1809,48 @@ export function stageChecklist(calibration: CalibrationView | null, protocol: Pr
 	];
 }
 
-/** Everything the Stage calibration tab shows for the OT-2 the arm feeds. */
+/** One fill's half of the Stage page: what is taught, the protocol on the robot, the tip, the Dry Fill. */
+export interface StageLineView {
+	line: StageLine;
+	calibration: CalibrationView | null;
+	protocol: ProtocolView | null;
+	/** The robot already holds this fill's stage protocol: picking its size uploads nothing. */
+	protocolReady: boolean;
+	teach: TeachAid | null;
+	dryFill: DryFillView;
+	checklist: { key: string; label: string; ok: boolean; detail: string }[];
+}
+
+async function stageLineView(robotId: string | null, line: StageLine): Promise<StageLineView> {
+	const tube = line === 'reagent' ? REAGENT_DRY_FILL_TUBE : DRY_FILL_TUBE;
+	if (!robotId) {
+		return { line, calibration: null, protocol: null, protocolReady: false, teach: null, dryFill: { plan: null, why: 'No OT-2 is chosen.', tube }, checklist: stageChecklist(null, null, line) };
+	}
+	const [calibration, protocol, protocolReady] = await Promise.all([
+		getCalibration(robotId, line),
+		protocolFor(robotId, line).catch(() => null),
+		stageProtocolReady(robotId, line).catch(() => false)
+	]);
+	const teach = await teachAid(robotId, line === 'reagent' ? 'reagent' : 'wax', calibration, line).catch((): TeachAid | null => null);
+	const dryFill = line === 'reagent' ? await reagentDryFillPlanFor(robotId, protocol, calibration) : await dryFillPlanFor(robotId, protocol, calibration);
+	return { line, calibration, protocol, protocolReady, teach, dryFill, checklist: stageChecklist(calibration, protocol, line) };
+}
+
+/**
+ * Everything the Stage calibration tab shows for the OT-2 the arm feeds. Both
+ * fills come down at once: the page holds no Pipette Size until the operator
+ * picks one (every visit), then shows that fill's half.
+ */
 export async function loadStageCalibration() {
 	await connectDB();
 	const settings = await getSettings();
 	const robotId = settings.robotId;
-	const [robots, calibration, protocol, active] = await Promise.all([
+	const [robots, active, wax, reagent] = await Promise.all([
 		OpentronsRobot.find({ isActive: { $ne: false } }).select('_id name').sort({ name: 1 }).lean(),
-		getCalibration(robotId),
-		protocolFor(robotId).catch(() => null),
-		activeLoop()
+		activeLoop(),
+		stageLineView(robotId, 'wax'),
+		stageLineView(robotId, 'reagent')
 	]);
-	// The teach aid: the p20 / wax tip of the stage fill.
-	const teach: TeachAid | null = robotId ? await teachAid(robotId, stageTipProfile(protocol), calibration).catch((): TeachAid | null => null) : null;
 	const robotName: string | null = (robots as any[]).find((r) => String(r._id) === robotId)?.name ?? null;
 	// The Run page's robot bar (menu, health, Identify / Lights / Home / Recover) sits on this page too.
 	const health: RobotHealth | null = robotId
@@ -1553,12 +1865,8 @@ export async function loadStageCalibration() {
 		link,
 		robots: (robots as any[]).map((r) => ({ _id: String(r._id), name: r.name ?? String(r._id) })),
 		scannerDeviceId: scannerDeviceIdForRobot(robotName),
-		calibration,
-		protocol,
-		teach,
 		loopRunning: !!active,
-		dryFill: robotId ? await dryFillPlanFor(robotId, protocol, calibration) : ({ plan: null, why: 'No OT-2 is chosen.', tube: DRY_FILL_TUBE } as DryFillView),
-		checklist: stageChecklist(calibration, protocol)
+		lines: { wax, reagent } as Record<StageLine, StageLineView>
 	};
 }
 
@@ -1566,7 +1874,45 @@ export interface DryFillView {
 	plan: DryFillPlan | null;
 	/** Why there is no plan (shown on the button). */
 	why: string | null;
-	tube: typeof DRY_FILL_TUBE;
+	/** The rack the plan's tubes are in (slot 10) and its default tube. */
+	tube: { loadName: string; slot: string; well: string };
+}
+
+/**
+ * Dry Fill All Wells for the reagent fill: one cart by the reagent stage
+ * protocol's own defaults (rows, reagents, volume per well, tube floor) and the
+ * standard 24-tube rack's labware depth. Nothing of the normal reagent fill is
+ * read: its fixture settings and rack offsets belong to that line.
+ */
+async function reagentDryFillPlanFor(robotId: string, protocol: ProtocolView | null, calibration: CalibrationView | null): Promise<DryFillView> {
+	const none = (why: string): DryFillView => ({ plan: null, why, tube: REAGENT_DRY_FILL_TUBE });
+	if (!protocol) return none('The reagent stage protocol is not on the robot.');
+	if (!calibration?.cartLocation) return none('Teach the first hole first.');
+	try {
+		const entry = await lineProtocolEntry(robotId, 'reagent');
+		const schema = ((entry?.parametersSchema ?? []) as any[]).filter((p) => p?.variableName);
+		const def = (k: string): unknown => schema.find((p) => p.variableName === k)?.default;
+		const num = (k: string, fallback: number) => {
+			const v = Number(def(k));
+			return Number.isFinite(v) ? v : fallback;
+		};
+		const on = (k: string) => def(k) !== false;
+		const rows = CHANNELS.filter((c) => on(c.rtp)).map((c) => c.label.match(/row (\w)/)?.[1] ?? '');
+		const fillRows = rows.length ? rows : ['X', 'W', 'V'];
+		const lw = await resolveLabwareForRobot(REAGENT_DRY_FILL_TUBE.loadName, { robotId, slot: REAGENT_DRY_FILL_TUBE.slot });
+		const depth = Number((lw.definition as any)?.wells?.[REAGENT_DRY_FILL_TUBE.well]?.depth);
+		if (!Number.isFinite(depth) || depth <= 0) return none(`The ${REAGENT_DRY_FILL_TUBE.loadName} definition has no ${REAGENT_DRY_FILL_TUBE.well} depth.`);
+		const plan = planReagentDryFill({
+			wells: STAGE_LINE_SPEC.reagent.names.filter((n) => fillRows.includes(n.replace(/\d+$/, ''))),
+			reagents: ['well_2', 'well_3', 'well_4', 'well_5'].filter(on),
+			wellVolume: num('well_volume', REAGENT_RECIPE.wellVolume),
+			minTipClearanceMm: num('min_tip_clearance', 1.5),
+			tubeDepthMm: depth
+		});
+		return { plan, why: null, tube: REAGENT_DRY_FILL_TUBE };
+	} catch (e) {
+		return none(e instanceof Error ? e.message : String(e));
+	}
 }
 
 /**
@@ -1620,12 +1966,12 @@ export async function recordDryFill(user: User, robotId: string, input: { event:
 	await audit(user, `arm_wax_fill.dry_fill_${event}`, 'opentrons_robots', robotId, { detail: String(input.detail ?? '').slice(0, 500) || null });
 }
 
-async function teachAid(robotId: string, profile: TipProfile, calibration: CalibrationView | null): Promise<TeachAid> {
+async function teachAid(robotId: string, profile: TipProfile, calibration: CalibrationView | null, line: StageLine = 'wax'): Promise<TeachAid> {
 	const spec = TIP_PROFILE[profile];
 	const [cal, tip, entry] = await Promise.all([
 		resolveCalibratorPoint(robotId, profile, {}),
 		nextStudioTipWell(robotId, profile),
-		currentProtocolEntry(robotId, 'wax-filling').catch(() => null)
+		lineProtocolEntry(robotId, line).catch(() => null)
 	]);
 	const declared = new Set(((entry?.parametersSchema ?? []) as any[]).map((p) => p?.variableName));
 	// Mount: the one the cart was last taught on if that was this tip, else where
