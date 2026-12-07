@@ -24,7 +24,7 @@ from http_util import LinkError
 from probe import ProbeRejected, calibrate_tip
 from robot import CommandFailed, RobotError, duration_ms
 
-RUNNER_VERSION = 'ot2-step-runner/0.3.1'
+RUNNER_VERSION = 'ot2-step-runner/0.3.2'
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's
@@ -247,6 +247,22 @@ class Executor(object):
             return
         self.emit(self.track_of.get(step_id, 'runner'), step_id, 'arm_call', status is not None and 200 <= status < 300,
                   {'method': method, 'path': path, 'status': status, 'ms': ms}, None if status else 'No Answer')
+
+    def _log_arrival(self, sid, step, misses):
+        """0.3.2: one note per arrival check with each servo's target, position and delta,
+        pass or miss, so the margin is in the Movement Log (Protocol mode's Arrival rows)."""
+        read = getattr(self.arm, 'last_arrival', None) or {}
+        rows = read.get('servos') or []
+        parts = []
+        for r in rows:
+            d = r.get('delta')
+            parts.append('S%d %s' % (r['servo'], 'No Read' if d is None else '%+d' % round(d)))
+        worst = max([abs(r['delta']) for r in rows if r.get('delta') is not None] or [0])
+        text = '%s  %s  Tolerance %s' % ('Arm Arrived' if not misses else 'Arm Missed', '  '.join(parts), step.get('arrivalTolerance'))
+        self.emit('arm', sid, 'note', not misses,
+                  {'text': text, 'arrival': True, 'servos': rows, 'tolerance': step.get('arrivalTolerance'),
+                   'worstDelta': round(worst, 1), 'endPose': step.get('endPose')},
+                  None if not misses else 'Arm Did Not Arrive')
 
     # ── control from BIMS ────────────────────────────────────────────────
     def handle_control(self, ctl):
@@ -1103,6 +1119,7 @@ class Executor(object):
                     # The play has ended; only the read failed. A lost cable pauses
                     # the run (spec §7.4); Resume reads the servos again (never replays).
                     self.control.hold('Arm Link Lost')
+            self._log_arrival(sid, step, misses)
             if misses:
                 raise RunFailed('Arm Did Not Arrive')
         elif t == 'fire':

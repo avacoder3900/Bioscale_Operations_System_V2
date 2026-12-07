@@ -145,15 +145,25 @@ class ArmClient(object):
             self._sleep(PLAY_POLL_S)
 
     def arrival(self, end_pose, tolerance, step_id=None):
-        """Servos 1-5 within tolerance of endPose. Returns the misses {id: delta}."""
+        """Servos 1-5 within tolerance of endPose. Returns the misses {id: delta}.
+
+        0.3.2: the whole read is kept on self.last_arrival (positions, target, delta per
+        servo, tolerance) so the executor can log the margin of every arrival, pass or miss.
+        """
+        self.last_arrival = None
         servos = self.servos(step_id)
         pos = {int(s.get('id')): s.get('position') for s in servos if s.get('id') is not None}
         misses = {}
+        rows = []
         for sid in range(1, 6):
             want = end_pose[sid - 1]
             have = pos.get(sid)
-            if have is None or abs(float(have) - float(want)) > float(tolerance):
-                misses[sid] = None if have is None else float(have) - float(want)
+            delta = None if have is None else float(have) - float(want)
+            miss = have is None or abs(delta) > float(tolerance)
+            if miss:
+                misses[sid] = delta
+            rows.append({'servo': sid, 'target': want, 'position': have, 'delta': delta, 'miss': miss})
+        self.last_arrival = {'servos': rows, 'tolerance': tolerance}
         return misses
 
     def at_pose(self, pose, tolerance=50, step_id=None):

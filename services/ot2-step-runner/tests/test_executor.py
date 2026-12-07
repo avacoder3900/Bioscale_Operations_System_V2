@@ -566,6 +566,27 @@ class TestRefusalsAndFailures(unittest.TestCase):
         self.assertEqual(h.arm_fake.plays, ['sp-abcd1234-arm.grab1'])
         safe = [c[0] for c in h.commands() if c[2].startswith('safe.')]
         self.assertEqual(safe[-1], 'home')
+        # 0.3.2: the miss is logged with each servo's delta.
+        arr = [e for e in h.events('note') if (e.get('detail') or {}).get('arrival')]
+        self.assertEqual(len(arr), 1)
+        self.assertFalse(arr[0]['ok'])
+        self.assertTrue(arr[0]['detail']['text'].startswith('Arm Missed  S1 +500'), arr[0]['detail']['text'])
+        s1 = arr[0]['detail']['servos'][0]
+        self.assertEqual((s1['servo'], s1['delta'], s1['miss']), (1, 500.0, True))
+        self.assertEqual(arr[0]['detail']['worstDelta'], 500.0)
+
+    def test_arrival_logged_on_every_pass(self):
+        """0.3.2: every arrival check leaves a note with the servo deltas, pass or miss."""
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        self.assertEqual(h.run(), 'completed')
+        arr = [e for e in h.events('note') if (e.get('detail') or {}).get('arrival')]
+        self.assertEqual(len(arr), len(h.arm_fake.plays))
+        for e in arr:
+            self.assertTrue(e['ok'])
+            self.assertEqual(e['track'], 'arm')
+            self.assertTrue(e['detail']['text'].startswith('Arm Arrived  S1 '), e['detail']['text'])
+            self.assertEqual([r['servo'] for r in e['detail']['servos']], [1, 2, 3, 4, 5])
+            self.assertFalse(any(r['miss'] for r in e['detail']['servos']))
 
     def test_robot_command_failure_safe_stop(self):
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
