@@ -29409,3 +29409,30 @@ tab is visible (no database read on that path). Latency = mean round trip of the
 the active path in the last 10 s (from /ot2/calls), else the Pi's last health probe. ot2-arm-link.ts:
 judgeLink() split out of armLinkFor(), ArmLinkView carries robotName. npm run check 14 errors (= baseline),
 ot2-arm-link tests 4/4. Not merged.
+
+================================================================================
+2026-12-07 — feat/arm-reagent-stage — Stage Calibration: Pipette Size p20 (wax) / p300 (reagent)
+================================================================================
+Robot Arm Stage Calibration gets a Pipette Size picker (p20 / p300) beside Pipette Mount. Both start
+unselected on every visit and are never saved. p20 teaches the wax holes; p300 teaches the reagent wells.
+Picking a size switches the tip rack, probe Z, calibrator, wells, Dry Fill and the protocol on the robot,
+so the old pipette-mismatch warning is gone.
+
+- Reagent mode copies the normal Opentrons reagent procedure: custom_2ml_24_tube_rack, tubes D3–D6
+  (beads → col 7, tracer → col 5, wash → col 3, elution → col 1), 19 µL per well, 200 µL Biotix tips,
+  p300 on the left, a fresh probed tip per reagent.
+- Reagent wells sit on the wax lattice (X1 = wax X2 + rotated hole offset) and rotate with the cart.
+  They have their own first well, depth and per-well corrections in a `reagent` block of the same
+  ArmWaxFillCalibration document, derived from the wax first hole until taught.
+- New protocol protocols/Reagent_Filling_GEN7_ArmStage.py, its own protocolType 'arm-reagent-filling',
+  library row processType 'other' (tag arm-reagent-stage), so the normal reagent fill and its re-sync never
+  see it. Simulated OK on opentrons 8.7.
+- Updating Protocol: picking a size uploads only when the robot lacks that protocol version (matched by
+  file sha256 + deployment), motion locked while it uploads. Once per version, never again after.
+- Files: protocols/Reagent_Filling_GEN7_ArmStage.py, protocols/tests/test_arm_reagent_stage.py,
+  src/lib/robot-arm/{stage-geometry,dry-fill-plan,reagent-dry-fill-plan}.ts (+ tests),
+  src/lib/server/arm-wax-fill.ts, src/lib/server/db/models/arm-wax-fill-calibration.ts,
+  src/lib/server/opentrons/declared-params.test.ts, calibrate/stage/+page.server.ts + +page.svelte.
+- Includes 031c81ba (Cable/Wi-Fi chip updates every 3 s).
+- npm run check: 14 errors = baseline 14 (unrelated files). vitest robot-arm + opentrons: 42 files,
+  521 tests pass. protocols/tests pass.
