@@ -29342,3 +29342,23 @@ Deployment: production — https://vercel.com/brevitest/bioscale-operations-syst
 Source: branch master @ commit 7a007a43
 Retrieve this exact code: git checkout 7a007a43
 What this deployment is for: Cart Check Live / Pre-fetched in the experimental step mode; LOCAL-FIRST-1 docs.
+
+================================================================================
+2026-12-07 — feat/step-program-run-toggle — Run Mode toggle on the Run tab, Teach Step Programs removed
+================================================================================
+Experimental Step Program mode only (Alejandro: no new submenu, reuse the Run page's controls). Run Mode in
+Setup is a Protocol / Step Program toggle saved on click (no Save Run Mode button, no runner / robot software /
+"No Checked Step Program" lines). Fluid (default Dry), Cart Check and Snapshot Max Age show only in Step
+Program mode and save with Save Setup (arm_wax_fill_settings.stepRunOptions). In Step Program mode the Run
+card's Runs / New Tip Rack / Next Tip start a step run: startStepRunFromSetup compiles from Setup, checks and
+starts (lift home, final home, chained grab, OT-2 scanner, lookahead 1 as in Protocol mode). Teach > Step
+Programs (list + editor), StepCard, CheckPanel and the --sp text sizes are deleted. Readiness no longer needs a
+saved program. Protocol mode markup and actions unchanged. Merged with PR #155 (Teleop card, Run starts at
+Grab) without conflicts.
+Files: RunModeSection.svelte, StepRunPanel.svelte, step-view.ts, service.ts (+ tests), arm-wax-fill-settings.ts,
+run/+page.server.ts, run/+page.svelte, step-program-ui.test.ts. npm run check: 13 errors (baseline 13);
+unit tests 507/507 (step program, robot arm).
+Deployment: production — pending Vercel build of master
+Source: branch master @ commit 9d6e1ede (merge of feat/step-program-run-toggle @ 461f0e66 + PR #155)
+Retrieve this exact code: git checkout master at commit 9d6e1ede
+What this deployment is for: Run Mode toggle for the experimental Step Program mode; local server 5180 runs it now.
