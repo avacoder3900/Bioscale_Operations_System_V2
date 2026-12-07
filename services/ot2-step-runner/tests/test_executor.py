@@ -324,6 +324,23 @@ class TestControl(unittest.TestCase):
         safe = [c[0] for c in h.commands() if c[2].startswith('safe.')]
         self.assertEqual(safe, ['home', 'moveToWell', 'home', 'home'])
 
+    def test_stop_during_setup_starts_nothing_more(self):
+        """0.3.6 (first Stop on B07, 2026-12-07): a Stop during the tip clear's home ends the run there:
+        no trash move, no eject, no arm move to the start pose, no program step."""
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        h.arm_fake.positions[0] += 999
+        reached, release = h.robot_fake.gate('home', 1)
+        h.start()
+        self.assertTrue(reached.wait(10))
+        h.executor.handle_control({'seq': 1, 'action': 'stop'})
+        release.set()
+        self.assertEqual(h.wait(), 'stopped')
+        types = [c[0] for c in h.commands(step_ids=False)]
+        self.assertEqual(types[-1], 'home')
+        self.assertNotIn('moveToAddressableAreaForDropTip', types)
+        self.assertEqual(h.arm_fake.plays, [])
+        self.assertEqual(h.robot_fake.deleted, ['mrun-1'])
+
     def test_arm_link_lost_auto_pause(self):
         from arm import ArmClient
         from watchdog import ArmWatchdog

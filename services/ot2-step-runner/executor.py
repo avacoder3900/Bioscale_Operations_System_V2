@@ -25,7 +25,7 @@ from http_util import LinkError
 from probe import ProbeRejected, calibrate_tip
 from robot import CommandFailed, RobotError, duration_ms
 
-RUNNER_VERSION = 'ot2-step-runner/0.3.5'
+RUNNER_VERSION = 'ot2-step-runner/0.3.6'
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's
@@ -66,6 +66,10 @@ class RunStopped(Exception):
 
 class RunFailed(Exception):
     """A failure that ends the run with this short reason."""
+
+
+class SetupStopped(Exception):
+    """0.3.6: a Stop (or Recover) arrived during setup: nothing more is started."""
 
 
 class Refused(Exception):
@@ -378,9 +382,17 @@ class Executor(object):
             self.track_of[s['id']] = 'runner'
         self.arm.on_call = self._on_arm_call
 
+        # 0.3.6: listen for Stop / Pause from the start, not only once the tracks run
+        # (a Stop pressed during setup used to be heard only after setup had finished,
+        # arm move included).
+        if self.bims is not None and self.config.get('control_poll', True):
+            threading.Thread(target=self._control_poller, name='control-poller', daemon=True).start()
+
         try:
             self.preflight()
             self.setup()
+        except SetupStopped:
+            pass  # handled just below, as a Stop before any program step
         except Refused as e:
             self._teardown_robot_run()
             self._close_calibrator()
@@ -391,8 +403,9 @@ class Executor(object):
             return self._finish('failed', 'Setup Failed: %s' % e)
 
         if self.control.stop_requested:
-            # Stopped during preflight / setup: no program step ran and nothing
-            # moved, so there is nothing for a Safe Stop to undo.
+            # Stopped during preflight / setup: no program step ran. Setup's own moves
+            # (the tip clear's homes and eject, the arm to its start pose) leave the
+            # robot high with the tip ejected or never reach the stage, so no Safe Stop.
             self._done.set()
             self._teardown_robot_run()
             self._close_calibrator()
@@ -400,10 +413,6 @@ class Executor(object):
                 return self._finish('failed', self.control.failure or ABORT_REASON)
             return self._finish('stopped', self.control.stop_reason or 'Operator Stop')
 
-        poller = None
-        if self.bims is not None and self.config.get('control_poll', True):
-            poller = threading.Thread(target=self._control_poller, name='control-poller', daemon=True)
-            poller.start()
         if self.watchdog_factory is not None:
             self.watchdog = self.watchdog_factory(self.program['runner']['armLinkLostMs'], self._link_lost, self._link_back)
             if self.watchdog is not None:
@@ -529,8 +538,14 @@ class Executor(object):
                 raise Refused('Calibrator Not Found')
 
     # ── setup (§7.1.5) ───────────────────────────────────────────────────
+    def _setup_check(self):
+        """0.3.6: between setup actions, stop starting new ones once a Stop has come in."""
+        if self.control.stop_requested:
+            raise SetupStopped()
+
     def setup(self):
         p = self.program
+        self._setup_check()
         for s in prog.plays(p):
             if s['recording'] in self.recording_paths:
                 continue
@@ -543,6 +558,7 @@ class Executor(object):
             except LinkError:
                 raise Refused('Arm Not Answering')
 
+        self._setup_check()
         self.robot_run_id = self.robot.create_maintenance_run()
         # Journaled at once: after an unclean exit journal.recover deletes it,
         # or every later run is refused Robot Busy.
@@ -572,6 +588,7 @@ class Executor(object):
         self._clear_leftover_tip()
         # 0.3.5: then, with the OT-2 high over the trash, bring the arm to the first play's start pose.
         if self.arm_to_start:
+            self._setup_check()
             self._arm_to_start(self.arm_to_start)
 
         setup = p['setup']
@@ -596,8 +613,10 @@ class Executor(object):
         high over the trash and every program starts with its own Home step. A failure ends the run as
         Setup Failed before the arm or the program moves."""
         up = {'x': 0.0, 'y': 0.0, 'z': float('inf')}
+        self._setup_check()
         self.note('runner', None, 'Clearing Any Tip Left On')
         self.send(None, 'home', {}, up, track='runner')
+        self._setup_check()
         self.send(None, 'moveToAddressableAreaForDropTip',
                   {'pipetteId': self._pid(), 'addressableAreaName': 'fixedTrash', 'offset': {'x': 0.0, 'y': 0.0, 'z': 40.0},
                    'forceDirect': False, 'alternateDropLocation': False, 'ignoreTipConfiguration': True}, TRASH, track='runner')
@@ -640,14 +659,18 @@ class Executor(object):
             raise Refused(str(e))
         except LinkError:
             raise Refused('Arm Not Answering')
+        sid = 'setup.arm-to-start'
         self._claim_arm()
+        t0 = time.monotonic()
         try:
-            self.arm.replay_start(path)
-            self.arm.wait_session_end(duration)
+            self.arm.replay_start(path, step_id=sid)
+            waited = self.arm.wait_session_end(duration, step_id=sid)
         except (ArmError, LinkError) as e:
             raise Refused('Arm Move To Start Failed: %s' % e)
         finally:
             self._release_arm()
+        self.emit('runner', sid, 'arm_call', True, {'method': 'GET', 'path': '/sessions/active', 'status': 200,
+                                                    'ms': int((time.monotonic() - t0) * 1000), 'waitS': round(waited, 2)})
         torque_ok, misses = self.arm.at_pose(target, 50)
         if misses or not torque_ok:
             raise Refused('Arm Not At Start Pose')
