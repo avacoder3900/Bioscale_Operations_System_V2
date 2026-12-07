@@ -257,3 +257,9 @@ The leftover-tip clear no longer homes after the eject: the gantry is already hi
 
 Updated at 22:55 UTC on 2026-12-07, on B07 only. `executor.py` only (md5 `ee1d13f7…`), backup `executor.py.bak-0.3.4`. No maintenance run and 0 active step runs before (last run 22:52 failed "Arm Not At Start Pose"). BIMS sees `ot2-step-runner/0.3.5` idle.
 An arm off the first play's start pose no longer refuses the run. After the leftover-tip clear (OT-2 high over the trash, out of the arm zone), the runner uploads `step-runner-go-to-start` (absolute goals from the arm's read position, smoothstep, ~300 steps/s, 1.5 to 8 s, 0.5 s hold, `hold_at_end`) and plays it with the Pi's preflight, then reads the arm again: still off by more than 50 steps refuses "Arm Not At Start Pose". Notes: "Arm Not At Start Pose: Will Move There", "Arm To Start Pose  S1 -999 …  3.3 s", "Arm At Start Pose". Roll back by copying `executor.py.bak-0.3.4` back, then `systemctl restart ot2-step-runner`.
+
+## Update To 0.3.6 (2026-12-07)
+
+Updated at 23:00:50 UTC on 2026-12-07, on B07 only. `executor.py` only (md5 `ff2324ea…`), backup `executor.py.bak-0.3.5`. 0 active step runs before. A BIMS maintenance run (77ab8a54, Alejandro's Home at 22:58: loadPipette, home, savePosition) was open and idle; the swap did not touch it. BIMS sees `ot2-step-runner/0.3.6` idle.
+At 23:01:42 that idle maintenance run was deleted (HTTP 200, no motion) with Alejandro's OK, because the runner's preflight refuses "Robot Busy" while any maintenance run is open.
+What 0.3.6 fixes (the first Stop, run `yuHuSCPDzRHwISSgOgjzo`): the control poller now starts before preflight, and setup checks for a Stop before the maintenance run, before the tip clear, before the trash move and before the arm move to the start pose. A Stop during setup starts nothing more. The arm move's 100 ms session polls are summarised in one row. Roll back by copying `executor.py.bak-0.3.5` back, then `systemctl restart ot2-step-runner`.

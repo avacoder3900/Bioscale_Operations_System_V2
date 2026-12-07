@@ -29441,3 +29441,10 @@ Runner tests 127 OK. B07 executor.py swapped (backup .bak-0.3.3), BIMS sees 0.3.
 999 steps off, the rest within 53); Alejandro asked it to go there. Preflight now remembers the pose; setup, after the
 tip clear, plays a generated go-to-start recording (like BIMS Go To Pose, ~300 steps/s, 1.5-8 s, collision guard
 claimed) and re-reads the arm (>50 steps off still refuses). Runner tests 128 OK. B07 executor.py swapped (.bak-0.3.4).
+0.3.6 (23:00 UTC, 9ee4525f): first Stop (yuHuSCPDzRHwISSgOgjzo, 22:56): Stop pressed at :38 during the tip clear's
+18.4 s home; the runner heard it 7.4 s late (control poller only started after setup) and still did the trash
+move, the eject and the arm move to the start pose (16 s after Stop). Now: poller before preflight, a Stop check
+before each setup action, one summary row for the arm move. Runner tests 129 OK (new
+test_stop_during_setup_starts_nothing_more). B07 executor.py swapped (.bak-0.3.5). BIMS's Run-tab Home leaves its
+maintenance run open, which the runner refuses as "Robot Busy": deleted the idle one (77ab8a54) at 23:01 with OK.
+Open: the tip clear ejects only the p20 (right); a tip on the p300 (left) is not cleared.
