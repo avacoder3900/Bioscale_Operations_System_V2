@@ -127,7 +127,7 @@
 
 	/**
 	 * The tip-probe adjust applies to CARTRIDGE HOLES only. Every fill protocol
-	 * (wax carriage, wax arm stage, its p300 rehearsal, reagent) aspirates from the
+	 * (wax carriage, wax arm stage, reagent) aspirates from the
 	 * tube rack at `source_well.top(...)` and picks up from the tip rack with NO
 	 * adjust; only the deck / stage holes get `+ adjust`. Before 2026-11-19 the
 	 * Studio folded the adjust into every Move To Hole, racks included, so a tube

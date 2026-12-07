@@ -201,9 +201,9 @@ export const actions: Actions = {
 			return failFrom(err);
 		}
 		// Step Program mode's own settings: their fields are on the form only while Step Program is on.
-		if (d.has('stepFluid')) {
+		if (d.has('stepCartCheck')) {
 			try {
-				await saveStepRunOptions(user, { fluid: field(d, 'stepFluid'), cartCheck: field(d, 'stepCartCheck'), cartCheckMaxAgeS: field(d, 'stepCartCheckMaxAgeS') });
+				await saveStepRunOptions(user, { cartCheck: field(d, 'stepCartCheck'), cartCheckMaxAgeS: field(d, 'stepCartCheckMaxAgeS') });
 			} catch (err) {
 				return stepFail(err);
 			}
@@ -233,8 +233,7 @@ export const actions: Actions = {
 		}
 	},
 
-	// Put a stage protocol from the library on the arm's OT-2 — the production fill or the
-	// p300 rehearsal — over the server line, and repoint the robot's wax-filling entry to it.
+	// Put a stage protocol from the library on the arm's OT-2 over the server line, and repoint the robot's wax-filling entry to it.
 	// File a stage .py in the library as THE row for that file name (older rows of the
 	// same name are archived), so the picker cannot offer a stale copy beside the new one.
 	addToLibrary: async (ev) => {
@@ -259,7 +258,7 @@ export const actions: Actions = {
 		try {
 			const r = await deployStageProtocol(user, field(d, 'libraryId'));
 			return {
-				success: `${r.protocol.protocolName} is now the wax-filling protocol on the robot${r.protocol.rehearsal ? ' — REHEARSAL: p300, air, no wax' : ''}.`,
+				success: `${r.protocol.protocolName} is now the wax-filling protocol on the robot.`,
 				protocol: json(r.protocol)
 			};
 		} catch (err) {
@@ -383,7 +382,7 @@ export const actions: Actions = {
 		}
 	},
 
-	// The cart is good: on the wax run (production) or checked only (rehearsal), then `fill`.
+	// The cart is good: on the wax run (or checked only, barcode present only), then `fill`.
 	cycleDecide: async (ev) => {
 		const { d, user } = await writer(ev, true);
 		const id = field(d, 'loopId');

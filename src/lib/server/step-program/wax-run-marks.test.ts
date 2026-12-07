@@ -19,10 +19,10 @@ describe('WaxFillingRun step-program marks', () => {
 	});
 
 	it('a strict update would drop them (why strict:false is needed)', () => {
-		const q = M.updateOne({ _id: 'w1' }, { $set: { 'armWaxFill.stepProgramRunId': 'run1', 'armWaxFill.rehearsal': true } });
+		const q = M.updateOne({ _id: 'w1' }, { $set: { 'armWaxFill.stepProgramRunId': 'run1', 'armWaxFill.oneRunPerLoop': true } });
 		const cast = (q as any)._castUpdate((q as any)._update);
 		expect(cast.$set['armWaxFill.stepProgramRunId']).toBeUndefined();
-		expect(cast.$set['armWaxFill.rehearsal']).toBe(true);
+		expect(cast.$set['armWaxFill.oneRunPerLoop']).toBe(true);
 	});
 
 	it('a lean() query on the fields keeps its filter', () => {

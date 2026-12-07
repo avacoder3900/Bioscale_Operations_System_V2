@@ -354,7 +354,7 @@ export const ARM_TEXT = {
 			//   first hole (‹rim›, ‹y›, ‹z›), first hole not taught
 			'message-small': '11px', // ‹text›
 			'text-small': '11px', // Cartridge On Stage, Tube Rack, Tip Rack, Left / Right
-			'message': '12px' // ‹pip› · ‹tipUl› µL Rack · Slot 11, Rehearsal On The Robot, Production Stage Fill,
+			'message': '12px' // ‹pip› · ‹tipUl› µL Rack · Slot 11,
 			//   A wax-fill loop is running on this robot; motion is locked., No OT-2 chosen, Wax Fill → Setup,
 			//   ‹error›, ‹errMsg›, ‹msg›
 		},
@@ -426,7 +426,6 @@ export const ARM_TEXT = {
 			'text': '11px', // No wax-filling protocol on ‹robotName›.,
 			//   ‹protocolName› is the carriage protocol; it reads no stage calibration.,
 			//   ✓ ‹protocolName› reads the first hole, rotation and dispense depth.,
-			//   REHEARSAL (p300): re-teach the cart location with the p20 before a production fill.,
 			//   ✓ reads the per-hole corrections (hole_01…12). / ○ This upload predates per-hole corrections; Apply / Align will not reach the fill.
 			'button': '11px' // Re-Check
 		},

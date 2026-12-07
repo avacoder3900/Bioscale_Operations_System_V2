@@ -18,9 +18,8 @@
 	 * plays only while the robot reports the PARKED pause; the run leaves the
 	 * tube only after the arm's play has settled.
 	 *
-	 * The fail route: a scan that fails (nothing read, or — production only — the
-	 * cart is not a backed cart; the rehearsal accepts any barcode and checks
-	 * nothing) sends `skip` (the gantry back to the tube), the arm plays the
+	 * The fail route: a scan that fails (nothing read, or the cart is not a backed
+	 * cart unless Setup accepts any barcode) sends `skip` (the gantry back to the tube), the arm plays the
 	 * FAIL animation once the run is parked, and the loop ends failed.
 	 */
 	import { onDestroy, onMount } from 'svelte';
@@ -120,10 +119,8 @@
 	// The robot runs the stage protocol (Wax_Filling_GEN7_ArmStage.py: fills the taught,
 	// tip-neutral cart location, loads no deck) rather than the legacy carriage protocol.
 	const stage = $derived(!!data.protocol?.declaresCartLocation);
-	// The p300 / air REHEARSAL of the stage fill is on the robot: every station, nothing dispensed.
-	const rehearsal = $derived(!!data.protocol?.rehearsal);
 
-	// ── Protocol on the robot (Setup): the production stage fill or the rehearsal, from the library ──
+	// ── Protocol on the robot (Setup): a stage fill from the library ──
 	let deployLibraryId = $state('');
 	let deploying = $state(false);
 	let deployMsg = $state<{ text: string; ok: boolean } | null>(null);
@@ -476,7 +473,7 @@
 						}
 						if (fillBroke) break;
 					}
-					note(`${tag}: ${rehearsal || data.settings.scanPresenceOnly ? `barcode ${cycle.barcode} read (${rehearsal ? "rehearsal" : "barcode present only"}: not checked, not changed)` : `cart ${cycle.barcode} goes on the wax run`} — telling the OT-2 to fill.`);
+					note(`${tag}: ${data.settings.scanPresenceOnly ? `barcode ${cycle.barcode} read (barcode present only: not checked, not changed)` : `cart ${cycle.barcode} goes on the wax run`} — telling the OT-2 to fill.`);
 					const r = await post('cycleDecide', { loopId: loopId });
 					if (!r.ok) {
 						await fail('decide', r.error);
@@ -486,7 +483,7 @@
 					const after = loop!.cycles[loop!.cycles.length - 1];
 					if (after?.step === 'fail') note(`${tag}: ${after.error ?? 'the cart cannot be filled.'} Taking the fail route.`, 'warn');
 				} else if (cycle.step === 'fill') {
-					note(`${tag}: the OT-2 is filling ${cycle.barcode ?? 'the cart'}${rehearsal ? ' (rehearsal: air)' : ''} — waiting for its final row.`);
+					note(`${tag}: the OT-2 is filling ${cycle.barcode ?? 'the cart'} — waiting for its final row.`);
 					let pending = true;
 					let broke = false;
 					while (pending) {
@@ -668,7 +665,6 @@
 			busy = false;
 		}
 	}
-	const stepDry = $derived(data.stepProgram?.options?.fluid !== 'wax');
 
 	async function stop() {
 		if (!loop || busy) return;
@@ -1152,7 +1148,7 @@
 			message: '13px', // ‹text›, ‹error›
 			heading: '16px', // Run
 			'main-button': '16px', // Resume, Stopping After This Cart… / Stop After This Cart, Stopping… / STOP RUN,
-			//   Starting… / Start A ‹Rehearsal›Run Of ‹runs› Loop‹runs›
+			//   Starting… / Start A Run Of ‹runs› Loop‹runs›
 			'field-label': '16px', // Runs, New Tip Rack, Next Tip, Set Next Tip
 			'field-value': '16px', // the number box,
 			//   A1 … H12 (Next Tip), the text box
@@ -1189,11 +1185,10 @@
 		},
 		protocol: {
 			heading: '16px', // Protocol On The Robot
-			badge: '12px', // Rehearsal · p300 · Air · No Wax, Production Stage Fill
-			file: '12px', // Rehearsal Protocol, Stage Protocol, Carriage Protocol, ‹protocolName›,
+			file: '12px', // Stage Protocol, Carriage Protocol, ‹protocolName›,
 			//   No wax-filling protocol on this robot yet.
 			choose: '14px', // — Choose A Stage Protocol —,
-			//   ‹protocolName›· REHEARSAL (p300, Air) / · Production Fill · File ‹fileHash8› Added ‹addedAt›· On The Robot Now / · Last Deployed ‹lastDeployedAt› / · Never Deployed Here
+			//   ‹protocolName› · File ‹fileHash8› Added ‹addedAt›· On The Robot Now / · Last Deployed ‹lastDeployedAt› / · Never Deployed Here
 			'deploy-button': '14px', // Deploying… / Deploy To Robot
 			library: '12px', // Add Stage.py To Library, Adding… / Add To Library
 			message: '12px', // No Stage Protocol In The Library, ‹text›
@@ -1344,7 +1339,7 @@
 						</label>
 						<button type="submit" disabled={busy || haltBusy || (!!loop && loop.status === 'running')}
 							class="rounded-lg bg-[var(--color-tron-cyan)] px-5 py-2 text-[length:var(--run-main-button)] font-semibold text-white hover:bg-[var(--color-tron-cyan)]/80 disabled:opacity-40">
-							{busy ? 'Starting…' : `Start A ${stepDry ? 'Dry ' : ''}Run Of ${runs} Loop${runs === 1 ? '' : 's'}`}
+							{busy ? 'Starting…' : `Start A Run Of ${runs} Loop${runs === 1 ? '' : 's'}`}
 						</button>
 					</form>
 				</div>
@@ -1409,7 +1404,7 @@
 					</label>
 					<button type="submit" disabled={busy || haltBusy || data.readiness.blocking.length > 0}
 						class="rounded-lg bg-[var(--color-tron-cyan)] px-5 py-2 text-[length:var(--run-main-button)] font-semibold text-white hover:bg-[var(--color-tron-cyan)]/80 disabled:opacity-40">
-						{busy ? 'Starting…' : `Start A ${rehearsal ? 'Rehearsal ' : ''}Run Of ${runs} Loop${runs === 1 ? '' : 's'}`}
+						{busy ? 'Starting…' : `Start A Run Of ${runs} Loop${runs === 1 ? '' : 's'}`}
 					</button>
 				</form>
 			{/if}
@@ -1624,7 +1619,7 @@
 				<!-- STEP-PROGRAM-1: Run Mode toggle; its Step Program settings save with Save Setup. -->
 				<RunModeSection panel={data.stepProgram} robotId={data.settings.robotId} bind:mode={runMode} />
 				<label class="flex items-start gap-2" style="color: var(--color-tron-text-secondary)"
-					title="The scan only asks whether a barcode is there: any barcode passes (unknown cart, bucket label, any status), nothing is looked up, no cart is put on the wax run or recorded as wax-filled. Only a read of nothing takes the fail route. The rehearsal protocol always works this way; this box applies it to the production protocol too (wax is still dispensed).">
+					title="The scan only asks whether a barcode is there: any barcode passes (unknown cart, bucket label, any status), nothing is looked up, no cart is put on the wax run or recorded as wax-filled. Only a read of nothing takes the fail route. Wax is still dispensed.">
 					<input type="checkbox" name="scanPresenceOnly" checked={data.settings.scanPresenceOnly} class="mt-0.5" />
 					<span class="text-[length:var(--setup-option)]">Accept Any Barcode, Record Nothing</span>
 				</label>
@@ -1640,20 +1635,15 @@
 				</div>
 			</form>
 
-			<!-- Protocol on the robot: the production stage fill or the p300 rehearsal, from the library -->
+			<!-- Protocol on the robot: a stage fill from the library -->
 			{#if data.settings.robotId}
 				<div class="mt-4 border-t border-[var(--color-tron-border)] pt-3 text-[length:var(--protocol-text)]">
 					<div class="flex items-center justify-between gap-2">
 						<span class="text-[length:var(--protocol-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Protocol On The Robot</span>
-						{#if data.protocol?.rehearsal}
-							<span class="rounded border border-amber-500/50 bg-amber-900/20 px-2 py-0.5 text-[length:var(--protocol-badge)] font-bold uppercase text-amber-300">Rehearsal · p300 · Air · No Wax</span>
-						{:else if data.protocol?.declaresCartLocation}
-							<span class="rounded border border-green-500/40 bg-green-900/15 px-2 py-0.5 text-[length:var(--protocol-badge)] font-bold uppercase text-green-300">Production Stage Fill</span>
-						{/if}
 					</div>
 					<p class="mt-1 text-[length:var(--protocol-file)]" style="color: var(--color-tron-text-secondary)">
 						{#if data.protocol}
-							{#if data.protocol.rehearsal}Rehearsal Protocol:{:else if data.protocol.declaresCartLocation}Stage Protocol:{:else}Carriage Protocol:{/if}
+							{#if data.protocol.declaresCartLocation}Stage Protocol:{:else}Carriage Protocol:{/if}
 							<span class="font-mono" style="color: var(--color-tron-text)">{data.protocol.protocolName}</span>
 						{:else}
 							<span class="text-amber-300">No wax-filling protocol on this robot yet.</span>
@@ -1665,7 +1655,7 @@
 							<option value="">— Choose A Stage Protocol —</option>
 							{#each data.protocolOptions as o (o.libraryId)}
 								<option value={o.libraryId}>
-									{o.protocolName}{o.rehearsal ? ' · REHEARSAL (p300, Air)' : ' · Production Fill'} · File {o.fileHash8}{o.addedAt ? ` Added ${new Date(o.addedAt).toLocaleString()}` : ''}{o.onRobot ? ' · On The Robot Now' : o.lastDeployedAt ? ` · Last Deployed ${new Date(o.lastDeployedAt).toLocaleDateString()}` : ' · Never Deployed Here'}
+									{o.protocolName} · File {o.fileHash8}{o.addedAt ? ` Added ${new Date(o.addedAt).toLocaleString()}` : ''}{o.onRobot ? ' · On The Robot Now' : o.lastDeployedAt ? ` · Last Deployed ${new Date(o.lastDeployedAt).toLocaleDateString()}` : ' · Never Deployed Here'}
 								</option>
 							{/each}
 						</select>

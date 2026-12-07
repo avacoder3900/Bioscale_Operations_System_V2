@@ -172,15 +172,14 @@ export const CHANNELS = [
 export type ChannelKey = (typeof CHANNELS)[number]['key'];
 /** Prefix of the error a *Done step raises when the arm did not reach its animation's end; the page keeps the loop open on it. */
 export const ARRIVAL_MISS = 'ARM DID NOT ARRIVE:';
-/**
- * Declared only by protocols/Wax_Filling_GEN7_ArmStage_Rehearsal_p300.py — the
- * stage fill walked on the p300 with 200 µL tips and AIR. A robot carrying it
- * rehearses the loop; it never fills a cart.
- */
-export const REHEARSAL_RTP = 'z_cal_p300';
-/** A stored .py that declares the taught-cart RTPs (a stage protocol) / the rehearsal's own RTP. */
+/** A stored .py that declares the taught-cart RTPs (a stage protocol). */
 const STAGE_MARKER = `variable_name="${CART_LOCATION_RTPS[0]}"`;
-const REHEARSAL_MARKER = `variable_name="${REHEARSAL_RTP}"`;
+/**
+ * The old p300 / air rehearsal of the stage fill (removed 2026-12-07, Alejandro: "we
+ * only need real runs"; a dry run = the wax moved out of the way, same steps). Its
+ * library rows are never offered or deployed again.
+ */
+const REHEARSAL_MARKER = 'variable_name="z_cal_p300"';
 
 /**
  * The FAIL ROUTE. A step listed here that fails does not end the loop where it
@@ -190,9 +189,8 @@ const REHEARSAL_MARKER = `variable_name="${REHEARSAL_RTP}"`;
  * and only then does the loop end as failed. Today only the scan takes it:
  * the scanner read nothing (sweep errored, timed out or completed without a
  * barcode), or it read a barcode but the cart is not in the right state to be
- * filled (not a backed cart, a bucket label, unknown outside test mode). The
- * REHEARSAL protocol takes only the first of those: any barcode read passes,
- * unchecked and untouched (Alejandro, 2026-11-06). A
+ * filled (not a backed cart, a bucket label, unknown outside test mode). With
+ * Setup's barcode-present-only box only the first applies. A
  * failure of the fail route itself (home refused, play refused) ends the loop
  * the plain way, with the cart still on the stage. More fail modes add their
  * step here and call enterFailRoute.
@@ -280,7 +278,7 @@ export interface SettingsView {
 	/**
 	 * Barcode present only (2026-11-06): the scan only asks whether a barcode is
 	 * there — nothing is looked up, no cart is put on the wax run or advanced;
-	 * only an empty read fails. The rehearsal protocol does this regardless.
+	 * only an empty read fails.
 	 */
 	scanPresenceOnly: boolean;
 	grabAnimation: AnimationRef | null;
@@ -323,11 +321,11 @@ export async function getSettings(): Promise<SettingsView> {
 /**
  * Whether the scan only asks that a barcode is THERE (Alejandro, 2026-11-06):
  * any barcode passes, nothing is looked up, the cart is not put on the wax run
- * and not advanced; only an empty read takes the fail route. Always so on the
- * rehearsal protocol; on any protocol when Setup's "Accept Any Barcode, Record Nothing" is on.
+ * and not advanced; only an empty read takes the fail route. On when Setup's
+ * "Accept Any Barcode, Record Nothing" is on.
  */
-export function scanPresenceOnly(settings: Pick<SettingsView, 'scanPresenceOnly'>, protocol: Pick<ProtocolView, 'rehearsal'> | null | undefined): boolean {
-	return !!protocol?.rehearsal || settings.scanPresenceOnly;
+export function scanPresenceOnly(settings: Pick<SettingsView, 'scanPresenceOnly'>): boolean {
+	return settings.scanPresenceOnly;
 }
 
 export async function saveSetup(
@@ -944,8 +942,6 @@ export interface ProtocolView {
 	declaresGateVolumes: boolean;
 	/** Its aspirate_remainder default, µL (the arm line sends none, so this is what runs); null when it declares none. */
 	aspirateRemainder: number | null;
-	/** The p300 / air REHEARSAL of the stage fill (declares z_cal_p300): walks every station, dispenses nothing. */
-	rehearsal: boolean;
 	/** The protocol serves a whole loop in one run (declares cartridges + arm_scan_x/y/z — ARM-WAX-LOOP-B §5.3). */
 	declaresLoop: boolean;
 }
@@ -955,7 +951,6 @@ export interface ProtocolOption {
 	libraryId: string;
 	protocolName: string;
 	fileName: string;
-	rehearsal: boolean;
 	/** Its file is the robot's current wax-filling entry. */
 	onRobot: boolean;
 	lastDeployedAt: string | null;
@@ -1120,7 +1115,6 @@ async function protocolFor(robotId: string | null): Promise<ProtocolView | null>
 		opentronsProtocolId: String(entry.opentronsProtocolId),
 		protocolName,
 		declaresCartLocation: CART_LOCATION_RTPS.every((k) => declared.has(k)),
-		rehearsal: declared.has(REHEARSAL_RTP) || /rehearsal/i.test(protocolName),
 		declaresLoop: declared.has('cartridges') && ['arm_scan_x', 'arm_scan_y', 'arm_scan_z'].every((k) => declared.has(k)),
 		declaresChannels: CHANNELS.every((c) => declared.has(c.rtp)),
 		declaresGateVolumes: GATES.every((g) => declared.has(g.rtp)),
@@ -1131,11 +1125,10 @@ async function protocolFor(robotId: string | null): Promise<ProtocolView | null>
 /**
  * A gate no single aspiration can hold stops the stage protocol at its first
  * batch (plan_batches raises). The sentence to show, or null when every gate
- * fits — or when the protocol's remainder is not known, or it is the rehearsal
- * (which keeps its own air volumes).
+ * fits — or when the protocol's remainder is not known.
  */
-function gateTooBig(v: GateVolumes, protocol: Pick<ProtocolView, 'aspirateRemainder' | 'rehearsal'> | null): string | null {
-	if (!protocol || protocol.rehearsal || protocol.aspirateRemainder === null) return null;
+function gateTooBig(v: GateVolumes, protocol: Pick<ProtocolView, 'aspirateRemainder'> | null): string | null {
+	if (!protocol || protocol.aspirateRemainder === null) return null;
 	const usable = Math.round((MAX_PER_ASPIRATION_UL - protocol.aspirateRemainder) * 100) / 100;
 	const big = GATES.find((g) => v[g.key] > usable + 1e-9);
 	if (!big) return null;
@@ -1144,7 +1137,7 @@ function gateTooBig(v: GateVolumes, protocol: Pick<ProtocolView, 'aspirateRemain
 
 /**
  * The stage protocols in the library (active wax-filling rows whose .py declares
- * arm_cart_x) — the production fill and the p300 rehearsal — with whether each
+ * arm_cart_x), never the old rehearsal, with whether each
  * is the file on the robot now and when it last went to this robot.
  */
 export async function listStageProtocolOptions(robotId: string, current: ProtocolView | null): Promise<ProtocolOption[]> {
@@ -1155,7 +1148,7 @@ export async function listStageProtocolOptions(robotId: string, current: Protoco
 		.sort({ createdAt: -1 })
 		.lean()) as any[];
 	return rows
-		.filter((r) => String(r.fileContent ?? '').includes(STAGE_MARKER))
+		.filter((r) => String(r.fileContent ?? '').includes(STAGE_MARKER) && !String(r.fileContent).includes(REHEARSAL_MARKER))
 		.map((r) => {
 			const mine = ((r.deployments ?? []) as any[])
 				.filter((d) => String(d.robotId) === String(robotId))
@@ -1165,7 +1158,6 @@ export async function listStageProtocolOptions(robotId: string, current: Protoco
 				libraryId: String(r._id),
 				protocolName: String(r.protocolName ?? fileName),
 				fileName,
-				rehearsal: String(r.fileContent).includes(REHEARSAL_MARKER),
 				onRobot: !!current && current.protocolName === fileName,
 				lastDeployedAt: iso(mine[0]?.deployedAt),
 				lastDeployedBy: mine[0]?.deployedBy ?? null,
@@ -1260,13 +1252,13 @@ export async function deployStageProtocol(user: User, rawLibraryId: unknown): Pr
 	if (!row || row.isActive === false || !['wax-filling', 'other'].includes(row.processType)) throw new ArmWaxFillError('That protocol is not an active wax-filling protocol in the library.', 404);
 	const content = String(row.fileContent ?? '');
 	if (!content.includes(STAGE_MARKER)) throw new ArmWaxFillError(`${row.protocolName} does not declare arm_cart_x/y/z — only a stage protocol can go on the arm's OT-2 from here.`);
+	if (content.includes(REHEARSAL_MARKER)) throw new ArmWaxFillError(`${row.protocolName} is the old p300 rehearsal; only real fills run now.`);
 	if (row.processType !== 'wax-filling') {
 		// The run-start re-sync looks the robot's .py up under 'wax-filling'; a stage protocol filed as 'other' would never be found.
 		await OpentronProtocol.updateOne({ _id: row._id }, { $set: { processType: 'wax-filling', lastModifiedBy: user.username } });
 		await audit(user, 'arm_wax_fill.protocol_process_type', 'opentrons_protocols', String(row._id), { from: row.processType, to: 'wax-filling' });
 	}
 	const fileName = String(row.fileName ?? `${row.protocolName}.py`);
-	const rehearsal = content.includes(REHEARSAL_MARKER);
 	const robotId = String(robot._id);
 
 	const bundle = await assembleProtocolUpload(robot, fileName, content);
@@ -1328,7 +1320,7 @@ export async function deployStageProtocol(user: User, rawLibraryId: unknown): Pr
 		tableName: 'opentrons_protocols',
 		recordId: String(row._id),
 		action: 'deploy',
-		newData: { robotId, opentronsProtocolId: uploaded.opentronsProtocolId, analysisStatus, analysisErrors, line: 'queue', from: 'arm-wax-fill', rehearsal },
+		newData: { robotId, opentronsProtocolId: uploaded.opentronsProtocolId, analysisStatus, analysisErrors, line: 'queue', from: 'arm-wax-fill' },
 		changedAt: new Date(),
 		changedBy: user.username
 	});
@@ -1350,7 +1342,6 @@ export async function deployStageProtocol(user: User, rawLibraryId: unknown): Pr
 	await audit(user, 'arm_wax_fill.deploy_protocol', 'opentrons_robots', robotId, {
 		libraryId: String(row._id),
 		fileName,
-		rehearsal,
 		opentronsProtocolId: uploaded.opentronsProtocolId
 	});
 	const protocol = await protocolFor(robotId);
@@ -1383,20 +1374,20 @@ export function readiness(
 	if (settings.robotId && !calibration?.scanPosition) blocking.push('Calibration: teach the scan position (the run itself goes there to scan; it is sent as arm_scan_x/y/z).');
 	if (settings.robotId && protocol && !stage) {
 		blocking.push(
-			`${protocol.protocolName} is the carriage protocol — the arm line runs one stage protocol per loop. Add the current Wax_Filling_GEN7_ArmStage.py (or the p300 rehearsal) to the library and deploy it to this robot.`
+			`${protocol.protocolName} is the carriage protocol — the arm line runs one stage protocol per loop. Add the current Wax_Filling_GEN7_ArmStage.py to the library and deploy it to this robot.`
 		);
 	}
 	if (settings.robotId && stage && !protocol?.declaresLoop) {
 		blocking.push(
-			`${protocol?.protocolName} predates the one-run-per-loop fill (no cartridges / arm_scan_x RTPs). Add the current Wax_Filling_GEN7_ArmStage.py (or the p300 rehearsal) to the library and deploy it to this robot.`
+			`${protocol?.protocolName} predates the one-run-per-loop fill (no cartridges / arm_scan_x RTPs). Add the current Wax_Filling_GEN7_ArmStage.py to the library and deploy it to this robot.`
 		);
 	}
 	if (settings.robotId && stage) {
 		const cl = calibration?.cartLocation ?? null;
 		if (!cl) blocking.push('Stage calibration: teach the cart location — pick up a tip, calibrate it, jog onto the rim of the first wax hole, save (the protocol reads arm_cart_x/y/z).');
 		else if (!cl.tipAdjust) blocking.push('Stage calibration: the cart location was taught without a probed tip. Teach it again (pick up a tip, calibrate it, then save) so it is tip-neutral, as the fill expects.');
-		else if (!protocol?.rehearsal && /p300/i.test(calibration?.pipetteName ?? ''))
-			blocking.push(`Stage calibration: the cart location was taught with the p300 (${calibration?.pipetteName}) while the rehearsal was on the robot. Teach it again with the p20 before a production fill.`);
+		else if (/p300/i.test(calibration?.pipetteName ?? ''))
+			blocking.push(`Stage calibration: the cart location was taught with the p300 (${calibration?.pipetteName}). Teach it again with the p20.`);
 		if (cl && !calibration?.dispenseDepth) blocking.push('Stage calibration: teach the dispense depth — jog the tip to the height it should dispense at over the first wax hole and save it.');
 		if (cl?.tipAdjust && calibration?.dispenseDepth) {
 			notes.push(
@@ -1408,13 +1399,7 @@ export function readiness(
 		if (!calibration?.cartLocation) notes.push(`Cart location is not taught. The current protocol does not read it; it fills deck position ${settings.cartPosition} from the deck calibration.`);
 		else notes.push(`The current protocol does not declare arm_cart_x/y/z, so the taught cart location is kept but not sent; it fills deck position ${settings.cartPosition}. Upload protocols/Wax_Filling_GEN7_ArmStage.py to fill the stage.`);
 	}
-	if (settings.robotId && protocol?.rehearsal) {
-		notes.push(
-			`REHEARSAL protocol on the robot (${protocol.protocolName}): the p300 walks the stage fill with 200 µL tips and air — nothing is dispensed. ` +
-				'Any cart with a barcode is fine: the scan only asks whether a barcode is there (its status, bucket or existence in the system is NOT checked, and nothing is looked up or changed); only a read of nothing takes the fail route. The cart stays as it was and nothing is recorded as wax-filled. ' +
-				'Deploy the production stage protocol (Setup → Protocol on the robot) before a real fill.'
-		);
-	} else if (settings.robotId && settings.scanPresenceOnly) {
+	if (settings.robotId && settings.scanPresenceOnly) {
 		notes.push(
 			'Setup: BARCODE PRESENT ONLY — the scan only asks whether a barcode is there (the cart\'s status, bucket or existence in the system is NOT checked, and nothing is looked up or changed); only a read of nothing takes the fail route. ' +
 				'Wax IS dispensed, but no cart is put on the wax run, drawn from its bucket or recorded as wax-filled. Untick it in Setup for a production fill.'
@@ -1432,7 +1417,7 @@ export function readiness(
 			notes.push(`Channels ${on.map((c) => c.label).join(', ')}: ${on.length} row${on.length === 1 ? '' : 's'} of 4 holes per cart${on.length < 3 ? ` — the other row${on.length === 2 ? '' : 's'} skipped, ${on.length} tube trip${on.length === 1 ? '' : 's'} instead of 3` : ''}.`);
 		else if (protocol && on.length < 3)
 			notes.push(`Channels: the protocol on the robot predates the channel checkboxes and fills all 3 rows; add the current stage .py to the library and deploy it to fill only ${on.map((c) => c.label).join(', ')}.`);
-		if (protocol && !protocol.rehearsal) {
+		if (protocol) {
 			const tooBig = gateTooBig(settings.gateVolumes, protocol);
 			if (tooBig) blocking.push(`Setup: ${tooBig}`);
 			else if (protocol.declaresGateVolumes) {
@@ -1450,7 +1435,7 @@ export function readiness(
 	}
 	if (settings.failAnimation)
 		notes.push(
-			`If the scan fails — ${scanPresenceOnly(settings, protocol) ? `nothing read (${protocol?.rehearsal ? 'the rehearsal accepts any barcode' : 'Accept Any Barcode, Record Nothing is on'})` : 'nothing read, or the cart is not a backed cart'} — the fail animation "${settings.failAnimation.name ?? ''}" plays instead of the fill; that loop is skipped and the run continues with the next cart.`
+			`If the scan fails — ${scanPresenceOnly(settings) ? 'nothing read (Accept Any Barcode, Record Nothing is on)' : 'nothing read, or the cart is not a backed cart'} — the fail animation "${settings.failAnimation.name ?? ''}" plays instead of the fill; that loop is skipped and the run continues with the next cart.`
 		);
 	if (active) blocking.push(`A loop is already running (started ${active.startedAt ? new Date(active.startedAt).toLocaleString() : ''}).`);
 	if (robotConflict) blocking.push(conflictLine(robotConflict));
@@ -1481,10 +1466,7 @@ export interface BlockingRunView {
 export interface TeachAid {
 	/**
 	 * The tip the page picks up, probes and teaches with — decided by the
-	 * wax-filling protocol on the robot (stageTipProfile): 'wax' = the p20 and
-	 * its 20 µL rack for the production stage fill; 'reagent' = the p300 and the
-	 * 200 µL rack for the p300 / air rehearsal, which probes at its own depth
-	 * (z_cal_p300 ← zCalReagent). The probe Z below is that tip's.
+	 * stage fill: 'wax' = the p20 and its 20 µL rack. The probe Z below is that tip's.
 	 */
 	tipProfile: TipProfile;
 	/** 'p20' | 'p300' — for labels. */
@@ -1503,14 +1485,9 @@ export interface TeachAid {
 	protocolDeclaresHoleOffsets: boolean;
 }
 
-/**
- * Which tip the Stage Calibration Studio teaches with: the protocol on the
- * robot decides. The p300 rehearsal probes and fills (air) with the p300 on
- * the 200 µL rack, so teaching with the p20 would probe the wrong tip at the
- * wrong depth; everything else is the production p20 / wax tip.
- */
-export function stageTipProfile(protocol: ProtocolView | null): TipProfile {
-	return protocol?.rehearsal ? 'reagent' : 'wax';
+/** The Stage Calibration Studio teaches with the stage fill's tip: the p20 / wax tip. */
+export function stageTipProfile(_protocol: ProtocolView | null): TipProfile {
+	return 'wax';
 }
 
 /** The Stage calibration tab's checklist: what the stage protocol needs from this OT-2, and what is taught. */
@@ -1525,7 +1502,7 @@ export function stageChecklist(calibration: CalibrationView | null, protocol: Pr
 			detail: !protocol
 				? 'No wax-filling protocol — upload protocols/Wax_Filling_GEN7_ArmStage.py on /opentrons and deploy it to this robot.'
 				: protocol.declaresCartLocation
-					? `${protocol.protocolName}${protocol.rehearsal ? ' — REHEARSAL: p300, 200 µL tips, air. This page teaches with the p300.' : ''}`
+					? protocol.protocolName
 					: `${protocol.protocolName} is the carriage protocol (no arm_cart_x/y/z) — upload Wax_Filling_GEN7_ArmStage.py to this robot.`
 		},
 		{
@@ -1560,7 +1537,7 @@ export async function loadStageCalibration() {
 		protocolFor(robotId).catch(() => null),
 		activeLoop()
 	]);
-	// The teach aid follows the protocol on the robot (p20 for the fill, p300 for the rehearsal).
+	// The teach aid: the p20 / wax tip of the stage fill.
 	const teach: TeachAid | null = robotId ? await teachAid(robotId, stageTipProfile(protocol), calibration).catch((): TeachAid | null => null) : null;
 	const robotName: string | null = (robots as any[]).find((r) => String(r._id) === robotId)?.name ?? null;
 	// The Run page's robot bar (menu, health, Identify / Lights / Home / Recover) sits on this page too.
@@ -1602,7 +1579,6 @@ export interface DryFillView {
 async function dryFillPlanFor(robotId: string, protocol: ProtocolView | null, calibration: CalibrationView | null): Promise<DryFillView> {
 	const none = (why: string): DryFillView => ({ plan: null, why, tube: DRY_FILL_TUBE });
 	if (!protocol) return none('No stage protocol is on the robot.');
-	if (protocol.rehearsal) return none('The p300 rehearsal is on the robot; Dry Fill follows the p20 wax fill.');
 	if (!calibration?.cartLocation) return none('Teach the first hole first.');
 	try {
 		const entry = await currentProtocolEntry(robotId, 'wax-filling');
@@ -1710,7 +1686,7 @@ export async function loadArmWaxFill() {
 			armLine: !!run?.armWaxFill?.loopId
 		};
 	}
-	// The teach aid follows the protocol on the robot (p20 for the fill, p300 for the rehearsal).
+	// The teach aid: the p20 / wax tip of the stage fill.
 	const teach: TeachAid | null = settings.robotId ? await teachAid(settings.robotId, stageTipProfile(protocol), calibration).catch((): TeachAid | null => null) : null;
 	const robotName = (robots as any[]).find((r) => String(r._id) === settings.robotId)?.name ?? null;
 	const protocolOptions: ProtocolOption[] = settings.robotId
@@ -1748,7 +1724,7 @@ export async function loadArmWaxFill() {
 
 /**
  * Run tab: point the arm's OT-2 at its next fresh tip by hand (2026-11-19). The
- * rack follows the protocol on the robot (p20 fill or p300 rehearsal). The next
+ * rack is the stage fill's (p20). The next
  * loop's run starts exactly there (bims_tip_exact), then tracking carries on.
  */
 export async function setNextTip(user: User, rawWell: unknown): Promise<{ well: string; robotName: string | null }> {
@@ -1798,7 +1774,7 @@ export async function startLoop(
 		activeLoop(),
 		settings.robotId ? checkRobotConflict(settings.robotId) : Promise.resolve(null)
 	]);
-	if (startAt === 'decide' && !scanPresenceOnly(settings, protocol)) {
+	if (startAt === 'decide' && !scanPresenceOnly(settings)) {
 		// The same checks the scan applies, before the OT-2 run is created
 		// (barcode-present-only checks nothing: a typed barcode is enough, like a read one).
 		const problem = await cartScanProblem(startBarcode, settings.testMode);
@@ -1859,15 +1835,13 @@ export async function startLoop(
 		cartridgeIds: [],
 		plannedCartridgeCount: requestedRuns,
 		setupTimestamp: now,
-		armWaxFill: { loopId: _id, rehearsal: protocol.rehearsal, oneRunPerLoop: true },
+		armWaxFill: { loopId: _id, oneRunPerLoop: true },
 		notes: [
 			{
 				_id: generateId(),
-				body: protocol.rehearsal
-					? `Robot-arm wax fill REHEARSAL (p300, air, nothing dispensed): one run for loop ${_id} (${requestedRuns} cart${requestedRuns === 1 ? '' : 's'}); carts are only read at the scan — none is put on this run, drawn from its bucket or advanced.`
-					: settings.scanPresenceOnly
-						? `Robot-arm wax fill, BARCODE PRESENT ONLY (Setup): one run for loop ${_id} (${requestedRuns} cart${requestedRuns === 1 ? '' : 's'}) at the taught stage location; carts are only read at the scan — none is put on this run, drawn from its bucket or advanced, although wax is dispensed.`
-						: `Robot-arm wax fill: one run for loop ${_id} (${requestedRuns} cart${requestedRuns === 1 ? '' : 's'}) at the taught stage location; one tip for the whole loop, parked in the wax between carts.`,
+				body: settings.scanPresenceOnly
+					? `Robot-arm wax fill, BARCODE PRESENT ONLY (Setup): one run for loop ${_id} (${requestedRuns} cart${requestedRuns === 1 ? '' : 's'}) at the taught stage location; carts are only read at the scan — none is put on this run, drawn from its bucket or advanced, although wax is dispensed.`
+					: `Robot-arm wax fill: one run for loop ${_id} (${requestedRuns} cart${requestedRuns === 1 ? '' : 's'}) at the taught stage location; one tip for the whole loop, parked in the wax between carts.`,
 				phase: 'wax_run',
 				author: opRef(user),
 				createdAt: now
@@ -1875,7 +1849,7 @@ export async function startLoop(
 		]
 	});
 	await ArmWaxFillRun.updateOne({ _id }, { $set: { waxRunId } });
-	await audit(user, 'arm_wax_fill.wax_run_create', 'wax_filling_runs', waxRunId, { loopId: _id, requestedRuns, rehearsal: protocol.rehearsal });
+	await audit(user, 'arm_wax_fill.wax_run_create', 'wax_filling_runs', waxRunId, { loopId: _id, requestedRuns });
 
 	// 3. The ordinary start (freshness gate, create, play). The protocol homes,
 	//    takes its one tip, probes it, aspirates and parks → `ARM PARKED 1`.
@@ -1897,7 +1871,6 @@ export async function startLoop(
 		cartPosition: settings.cartPosition,
 		waxRunId,
 		opentronsRunId: started.opentronsRunId,
-		rehearsal: protocol.rehearsal,
 		grab: settings.grabAnimation,
 		withdraw: settings.withdrawAnimation,
 		fail: settings.failAnimation
@@ -2653,16 +2626,16 @@ export async function cycleScanRead(user: User, loopId: string): Promise<{ pendi
 	await patchCycle(loopId, cycle.index, { scanReadAt: new Date() });
 	await audit(user, 'arm_wax_fill.scan_read', 'arm_wax_fill_runs', loopId, { cycle: cycle.index, barcode: barcode || null, raw: raw.slice(0, 200) });
 	if (!barcode) return { pending: false, loop: await enterFailRoute(user, loopId, cycle, 'scan', 'the scanner read nothing') };
-	// BARCODE PRESENT ONLY (Alejandro, 2026-11-06; the rehearsal, or Setup's box):
+	// BARCODE PRESENT ONLY (Alejandro, 2026-11-06; Setup's box):
 	// the scan only asks whether a barcode is there. Whatever it reads passes —
 	// an unknown cart, a bucket label, a cart at any status — and nothing is
 	// looked up or changed. Only an empty read fails.
-	const [settings, protocol] = await Promise.all([getSettings(), protocolFor(String(loop.robot?._id ?? ''))]);
-	const presenceOnly = scanPresenceOnly(settings, protocol);
+	const settings = await getSettings();
+	const presenceOnly = scanPresenceOnly(settings);
 	const problem = presenceOnly ? null : await cartScanProblem(barcode, settings.testMode);
 	if (problem) return { pending: false, loop: await enterFailRoute(user, loopId, cycle, 'scan', problem, { barcode }) };
 	await patchCycle(loopId, cycle.index, { step: 'decide', barcode });
-	await audit(user, 'arm_wax_fill.cycle_scan', 'arm_wax_fill_runs', loopId, { cycle: cycle.index, barcode, rehearsal: !!protocol?.rehearsal, presenceOnly, checked: !presenceOnly });
+	await audit(user, 'arm_wax_fill.cycle_scan', 'arm_wax_fill_runs', loopId, { cycle: cycle.index, barcode, presenceOnly, checked: !presenceOnly });
 	return { pending: false, loop: (await getLoop(loopId))! };
 }
 
@@ -2670,7 +2643,7 @@ export async function cycleScanRead(user: User, loopId: string): Promise<{ pendi
  * Why a barcode the scanner read cannot be filled, or null if it can. The
  * rules attachCart enforces at the fill, checked at the scan so a wrong cart
  * takes the fail route instead of failing the loop with the cart on the stage.
- * Production only: the rehearsal never calls this (any barcode passes there).
+ * Not called when Setup's barcode-present-only box is on (any barcode passes there).
  */
 async function cartScanProblem(barcode: string, testMode: boolean): Promise<string | null> {
 	const cart = (await CartridgeRecord.findById(barcode).select('_id status').lean()) as any;
@@ -2686,7 +2659,7 @@ async function cartScanProblem(barcode: string, testMode: boolean): Promise<stri
 
 /**
  * Step 3: the cart is good — put it on the wax run (production: drawn from its
- * bucket, wax_filling; rehearsal: checked only) and tell the protocol to fill.
+ * bucket, wax_filling; barcode present only: checked only) and tell the protocol to fill.
  * A cart the bucket side refuses takes the fail route from here (the gantry is
  * still at the scan position; the skip brings it back to the tube first).
  */
@@ -2696,12 +2669,10 @@ export async function cycleDecide(user: User, loopId: string): Promise<LoopView>
 	if (!cycle.barcode) throw new ArmWaxFillError('This cycle has no scanned barcode.', 409);
 	if (cycle.fillSeq) return (await getLoop(loopId))!; // a retry after a reload
 	const settings = await getSettings();
-	const protocol = await protocolFor(String(loop.robot?._id ?? ''));
-	const rehearsal = !!protocol?.rehearsal;
 	const robot = await loopRobot(loop);
-	if (scanPresenceOnly(settings, protocol)) {
-		// REHEARSAL, or Setup's Accept Any Barcode, Record Nothing: the barcode was read at the scan and that is all that happens to the cart.
-		await audit(user, rehearsal ? 'arm_wax_fill.rehearsal_cart' : 'arm_wax_fill.presence_only_cart', 'arm_wax_fill_runs', loopId, {
+	if (scanPresenceOnly(settings)) {
+		// Setup's Accept Any Barcode, Record Nothing: the barcode was read at the scan and that is all that happens to the cart.
+		await audit(user, 'arm_wax_fill.presence_only_cart', 'arm_wax_fill_runs', loopId, {
 			cycle: cycle.index,
 			waxRunId: loop.waxRunId ?? null,
 			barcode: cycle.barcode,
@@ -2718,7 +2689,7 @@ export async function cycleDecide(user: User, loopId: string): Promise<LoopView>
 	const seq = await writeInstruction(user, loop, robot, 'fill', cycle.index, cycle.barcode);
 	await resumeRun(robot, String(loop.opentronsRunId));
 	await patchCycle(loopId, cycle.index, { step: 'fill', fillSeq: seq, waxRunId: loop.waxRunId ?? null, opentronsRunId: loop.opentronsRunId ?? null });
-	await audit(user, 'arm_wax_fill.cycle_fill', 'arm_wax_fill_runs', loopId, { cycle: cycle.index, seq, waxRunId: loop.waxRunId ?? null, opentronsRunId: loop.opentronsRunId ?? null, barcode: cycle.barcode, rehearsal });
+	await audit(user, 'arm_wax_fill.cycle_fill', 'arm_wax_fill_runs', loopId, { cycle: cycle.index, seq, waxRunId: loop.waxRunId ?? null, opentronsRunId: loop.opentronsRunId ?? null, barcode: cycle.barcode });
 	return (await getLoop(loopId))!;
 }
 
@@ -2940,8 +2911,8 @@ function loopRunForm(
 	form.set('param_tiprack_refilled', tiprackRefilled ? 'true' : 'false');
 	// Which rows to fill (the carriage line's checkboxes, declared by the current stage .py).
 	for (const c of CHANNELS) form.set(`param_${c.rtp}`, settings.channels[c.key] ? 'true' : 'false');
-	// Wax per gate (Setup, 2026-11-09). The p300 rehearsal keeps its own air volumes.
-	if (!protocol.rehearsal) for (const g of GATES) form.set(`param_${g.rtp}`, String(settings.gateVolumes[g.key]));
+	// Wax per gate (Setup, 2026-11-09).
+	for (const g of GATES) form.set(`param_${g.rtp}`, String(settings.gateVolumes[g.key]));
 	form.set('runId', waxRunId);
 	form.set('opentronsProtocolId', protocol.opentronsProtocolId);
 	const cl = calibration.cartLocation!;
@@ -3087,7 +3058,7 @@ export async function cycleWithdrawDone(user: User, loopId: string): Promise<{ l
 /**
  * After `end`: wait for the run to finish (tip to the trash, home) and record
  * its end on the wax run — a succeeded run advances the carts it filled to
- * wax_filled and completes (rehearsal runs advance nothing). Works whatever
+ * wax_filled and completes. Works whatever
  * the loop's final status. Bounded; `done` false means call again.
  */
 export async function loopFinish(user: User, loopId: string): Promise<{ done: boolean; status: string | null; loop: LoopView }> {

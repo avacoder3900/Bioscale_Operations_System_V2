@@ -11,7 +11,7 @@ const BASE_FORM = {
 	name: 'B14 Dry 2',
 	robotId: 'r1',
 	carts: '2',
-	fluid: 'dry',
+	fluid: 'wax',
 	liftMode: 'home',
 	scanSource: 'ot2-scanner',
 	lookahead: '1',
@@ -27,7 +27,7 @@ describe('parseCompileForm', () => {
 			value: {
 				robotId: 'r1',
 				name: 'B14 Dry 2',
-				options: { carts: 2, fluid: 'dry', liftMode: 'home', finalHome: true, chainGrab: true, scanSource: 'ot2-scanner', lookahead: 1 }
+				options: { carts: 2, fluid: 'wax', liftMode: 'home', finalHome: true, chainGrab: true, scanSource: 'ot2-scanner', lookahead: 1 }
 			}
 		});
 	});

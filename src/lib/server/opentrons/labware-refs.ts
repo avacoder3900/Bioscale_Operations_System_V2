@@ -43,9 +43,9 @@ const PATTERNS: RegExp[] = [
 
 /**
  * The same calls with a NAME instead of a literal — resolved through the
- * module-level string constants of the file (2026-10-29). The arm's p300
- * rehearsal loads its rack as `load_labware(REHEARSAL_TIPRACK, 11)` with
- * `REHEARSAL_TIPRACK = '...200ul_tiprack'` at the top; the literal-only
+ * module-level string constants of the file (2026-10-29). A .py that loads its
+ * rack as `load_labware(TIPRACK_NAME, 11)` with
+ * `TIPRACK_NAME = '...200ul_tiprack'` at the top: the literal-only
  * patterns above missed it, the 200 µL rack was left out of the upload bundle,
  * and the robot's analysis failed on the unknown labware — which the run-start
  * freshness gate then reported as "analysis completed with errors".

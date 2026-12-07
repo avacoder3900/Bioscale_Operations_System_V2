@@ -666,10 +666,7 @@ export function rackLineForSchema(declared: ReadonlySet<string>): RackLine {
 /** Which rack each fill loads in slots 10 and 11 (mirrors the load_labware calls in the .py files). */
 export function rackLoadNamesFor(kind: FillKind, rtp: Record<string, unknown>, declared: ReadonlySet<string> = new Set()): Partial<Record<RackSlot, string>> {
 	if (kind === 'wax') {
-		// The robot-arm rehearsal (Wax_Filling_GEN7_ArmStage_Rehearsal_p300.py, the only
-		// .py declaring z_cal_p300) loads the p300's 200 uL rack in slot 11 (2026-11-06).
-		const tip11 = declared.has('z_cal_p300') ? 'cosmas_and_damian_biotix_96_200ul_tiprack' : 'cosmasanddamian_96_tiprack_20ul';
-		return { '10': 'cosmas_and_damian_drybath_tuberack', '11': tip11 };
+		return { '10': 'cosmas_and_damian_drybath_tuberack', '11': 'cosmasanddamian_96_tiprack_20ul' };
 	}
 	if (kind === 'diluent') {
 		// Falcon 15 mL conicals in the Opentrons 15-tube rack; the tip rack follows the pipette choice.
@@ -715,13 +712,10 @@ async function startContext(
 		// Robot-arm wax fill (2026-10-28): one cart the arm placed at a taught location —
 		// there is no deck to identify, but the cart must still be on the run.
 		const armFill = !!run.armWaxFill?.loopId;
-		// The p300 / air REHEARSAL (2026-10-29) dispenses nothing and carries no cart on
-		// purpose: the scanned cart was only checked, and nothing may ever be advanced.
-		const armRehearsal = armFill && !!run.armWaxFill?.rehearsal;
 		// ARM-WAX-LOOP-B: one run serves the whole loop — carts are scanned and attached
 		// one by one while it runs, so it legitimately starts with none.
 		const armOneRun = armFill && !!run.armWaxFill?.oneRunPerLoop;
-		if (armFill && !armRehearsal && !armOneRun && !run.cartridgeIds?.length) return actionFail(400, 'This arm wax fill run has no scanned cartridge.');
+		if (armFill && !armOneRun && !run.cartridgeIds?.length) return actionFail(400, 'This arm wax fill run has no scanned cartridge.');
 		if (!testFill && !armFill && (!run.deckId || !run.cartridgeIds?.length)) {
 			return actionFail(
 				400,
@@ -1358,11 +1352,8 @@ export async function finishConfirm(kind: FillKind, run: any, obs: FinishObserva
 		// the carts the robot log proves were finished).
 		let advanced = 0;
 		if (finalStatus === 'succeeded') {
-			// A robot-arm REHEARSAL run dispensed air and carries no cart: complete it, advance nothing.
-			if (!run.armWaxFill?.rehearsal) {
-				const r = await advanceCartsToWaxFilled(run, run.cartridgeIds ?? [], user, 'run-complete auto-advance');
-				advanced = r.advanced;
-			}
+			const r = await advanceCartsToWaxFilled(run, run.cartridgeIds ?? [], user, 'run-complete auto-advance');
+			advanced = r.advanced;
 			await WaxFillingRun.findByIdAndUpdate(runId, { $set: { status: 'completed', robotReleasedAt: now, runEndTime: now } });
 		}
 		return { success: true, consumed, nextTipIndex: finalIndex, advanced, autoCompleted: finalStatus === 'succeeded' };

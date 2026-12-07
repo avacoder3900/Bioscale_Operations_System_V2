@@ -14,7 +14,6 @@ import types
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILES = {
     'production': os.path.join(ROOT, 'Wax_Filling_GEN7_ArmStage.py'),
-    'rehearsal': os.path.join(ROOT, 'Wax_Filling_GEN7_ArmStage_Rehearsal_p300.py'),
 }
 
 
@@ -342,12 +341,7 @@ def main():
         check_reader(mods[k], k)
         check_reader_pi(mods[k], k)
         check_surface(mods[k], srcs[k], k)
-    # The rehearsal mirrors production: same instruction class source.
-    def class_src(s):
-        m = re.search(r'class ArmLoopInstructions:.*?\n(?=\n\n)', s, re.S)
-        return m.group(0)
-    assert class_src(srcs['production']) == class_src(srcs['rehearsal'])
-    print('ok: ARM-WAX-LOOP-B protocol surface (production = rehearsal)')
+    print('ok: ARM-WAX-LOOP-B protocol surface')
 
 
 if __name__ == '__main__':

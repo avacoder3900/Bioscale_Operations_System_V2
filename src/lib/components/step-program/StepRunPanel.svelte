@@ -135,7 +135,7 @@
 	<div class="rounded border border-[var(--color-tron-border)] bg-black/30 p-3 space-y-3">
 		<div class="flex flex-wrap items-center justify-between gap-2 text-[length:var(--step-status)]">
 			<span style="color: var(--color-tron-text)">
-				<span class="font-semibold">{run.fluid === 'wax' ? 'Wax' : 'Dry'} · {run.carts} Cart{run.carts === 1 ? '' : 's'}</span>
+				<span class="font-semibold">{run.carts} Cart{run.carts === 1 ? '' : 's'}</span>
 				· {run.robot.name} · {run.startedBy} {when(run.startedAt)}{#if run.endedAt} – {when(run.endedAt)}{/if}
 			</span>
 			<span class="rounded px-2 py-0.5 text-[length:var(--step-badge)] font-bold uppercase tracking-wider {statusCls(run.status)}">{STEP_RUN_STATUS_LABEL[run.status] ?? run.status}</span>

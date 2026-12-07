@@ -241,14 +241,14 @@ describe('compileStepProgram', () => {
 // ── Run tab start (2026-12-07) ─────────────────────────────────────────────
 
 describe('Step run options and the Run card start', () => {
-	it('defaults to Dry / Pre-fetched, validates, saves only a change and audits it', async () => {
-		expect(await getStepRunOptions()).toEqual({ fluid: 'dry', cartCheck: 'prefetched', cartCheckMaxAgeS: 1800 });
-		expect(() => cleanStepRunOptions({ fluid: 'oil' })).toThrow('Fluid Must Be Wax Or Dry');
-		expect(() => cleanStepRunOptions({ fluid: 'dry', cartCheck: 'prefetched', cartCheckMaxAgeS: '5' })).toThrow('Snapshot Max Age');
-		await saveStepRunOptions(USER, { fluid: 'dry', cartCheck: 'prefetched', cartCheckMaxAgeS: '1800' });
+	it('defaults to Pre-fetched, validates, saves only a change and audits it', async () => {
+		expect(await getStepRunOptions()).toEqual({ cartCheck: 'prefetched', cartCheckMaxAgeS: 1800 });
+		expect(() => cleanStepRunOptions({ cartCheck: 'maybe' })).toThrow('Cart Check Must Be Live Or Pre-fetched');
+		expect(() => cleanStepRunOptions({ cartCheck: 'prefetched', cartCheckMaxAgeS: '5' })).toThrow('Snapshot Max Age');
+		await saveStepRunOptions(USER, { cartCheck: 'prefetched', cartCheckMaxAgeS: '1800' });
 		expect(M.AuditLog.all().filter((a) => a.action === 'step_program.run_options')).toHaveLength(0);
-		await saveStepRunOptions(USER, { fluid: 'wax', cartCheck: 'live', cartCheckMaxAgeS: '600' });
-		expect(await getStepRunOptions()).toEqual({ fluid: 'wax', cartCheck: 'live', cartCheckMaxAgeS: 600 });
+		await saveStepRunOptions(USER, { cartCheck: 'live', cartCheckMaxAgeS: '600' });
+		expect(await getStepRunOptions()).toEqual({ cartCheck: 'live', cartCheckMaxAgeS: 600 });
 		expect(M.AuditLog.all().filter((a) => a.action === 'step_program.run_options')).toHaveLength(1);
 	});
 	it('refuses outside Step Program mode and for more than 24 carts, compiling nothing', async () => {
@@ -265,7 +265,7 @@ describe('Step run options and the Run card start', () => {
 		expect(await refusal(startStepRunFromSetup(USER, { robotId: 'robot-b14', carts: 3, tiprackRefilled: false }))).toBe('409 Check Failed: Cart Too Low');
 		const row = M.StepProgram.all()[0];
 		expect(row.archived).toBe(true);
-		expect(row.options).toMatchObject({ carts: 3, fluid: 'dry', liftMode: 'home', finalHome: true, chainGrab: true, scanSource: 'ot2-scanner', lookahead: 1, cartCheck: 'prefetched', cartCheckMaxAgeS: 1800 });
+		expect(row.options).toMatchObject({ carts: 3, fluid: 'wax', liftMode: 'home', finalHome: true, chainGrab: true, scanSource: 'ot2-scanner', lookahead: 1, cartCheck: 'prefetched', cartCheckMaxAgeS: 1800 });
 		expect(M.StepProgramRun.all()).toHaveLength(0);
 	});
 	it('starts the compiled program', async () => {
@@ -274,7 +274,7 @@ describe('Step run options and the Run card start', () => {
 		vi.mocked(compileArmWaxLine).mockReturnValue(tinyProgram());
 		vi.mocked(checkProgram).mockReturnValue(OK_CHECK);
 		const run = await startStepRunFromSetup(USER, { robotId: 'robot-b14', carts: 2, tiprackRefilled: true });
-		expect(run).toMatchObject({ status: 'queued', fluid: 'dry', programName: 'Dry · 2 Carts' });
+		expect(run).toMatchObject({ status: 'queued', fluid: 'wax', programName: '2 Carts' });
 		expect(M.StepProgramRun.all()[0].tiprackRefilled).toBe(true);
 	});
 });
@@ -349,7 +349,7 @@ describe('startStepRun', () => {
 		expect(M.WaxFillingRun.all()).toHaveLength(0);
 	});
 
-	it('creates the WaxFillingRun (experimental, rehearsal for dry), the queued run and holds the arm lease', async () => {
+	it('creates the WaxFillingRun (experimental), the queued run and holds the arm lease', async () => {
 		seedProgram();
 		stepMode();
 		freshRunner();
@@ -362,7 +362,7 @@ describe('startStepRun', () => {
 		const run = M.StepProgramRun.get(v._id)!;
 		expect(run).toMatchObject({ deviceId: DEVICE, stamp: seedProgram().stamp, waxRunId: v.waxRunId });
 		const wax = M.WaxFillingRun.get(v.waxRunId!)!;
-		expect(wax).toMatchObject({ status: 'Loading', robot: { _id: 'robot-b14' }, armWaxFill: { stepProgramRunId: v._id, experimental: true, rehearsal: false } });
+		expect(wax).toMatchObject({ status: 'Loading', robot: { _id: 'robot-b14' }, armWaxFill: { stepProgramRunId: v._id, experimental: true, oneRunPerLoop: true } });
 		expect(wax.pipetteTipState.before.nextTipIndex).toBe(5);
 		expect(h.lease.holder).toBe(`step-program:${v._id}`);
 		const strictOff = M.WaxFillingRun.calls.find((c) => c.op === 'updateOne' && (c.args[2] as any)?.strict === false);
@@ -370,12 +370,16 @@ describe('startStepRun', () => {
 		expect(M.AuditLog.all().map((a) => a.action)).toEqual(expect.arrayContaining(['step_program.run_start', 'step_program.wax_run_create']));
 	});
 
-	it('a dry program marks the wax run as a rehearsal', async () => {
+	it('refuses a dry program: real wax runs only', async () => {
 		seedProgram({ fluid: 'dry' });
 		stepMode();
 		freshRunner();
-		const v = await start();
-		expect(M.WaxFillingRun.get(v.waxRunId!)!.armWaxFill.rehearsal).toBe(true);
+		expect(await refusal(start())).toBe('409 Only Real Wax Runs');
+		expect(M.StepProgramRun.all()).toHaveLength(0);
+	});
+	it('compile refuses a dry fluid', async () => {
+		expect(() => cleanCompileOptions({ carts: 2, fluid: 'dry' })).toThrow('Only Real Wax Runs');
+		expect(cleanCompileOptions({ carts: 2 })).toMatchObject({ fluid: 'wax' });
 	});
 });
 

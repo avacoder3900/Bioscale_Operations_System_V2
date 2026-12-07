@@ -11,15 +11,15 @@ describe('labwareNamesReferencedBy', () => {
 		expect(labwareNamesReferencedBy(src).sort()).toEqual(['cosmas_and_damian_drybath_tuberack', 'cosmasanddamian_96_tiprack_20ul']);
 	});
 
-	it('resolves a module-level string constant used as the load name (the p300 rehearsal rack)', () => {
+	it('resolves a module-level string constant used as the load name (any rack)', () => {
 		const src = [
-			"REHEARSAL_PIPETTE = 'p300_single_gen2'",
-			"REHEARSAL_TIPRACK = 'cosmas_and_damian_biotix_96_200ul_tiprack'",
+			"PIPETTE_NAME = 'p300_single_gen2'",
+			"TIPRACK_NAME = 'cosmas_and_damian_biotix_96_200ul_tiprack'",
 			'',
 			'def run(protocol):',
 			"    tuberack = protocol.load_labware('cosmas_and_damian_drybath_tuberack', 10)",
-			'    tiprack = protocol.load_labware(REHEARSAL_TIPRACK, 11)',
-			'    pipette = protocol.load_instrument(REHEARSAL_PIPETTE, mount=mount, tip_racks=[tiprack])'
+			'    tiprack = protocol.load_labware(TIPRACK_NAME, 11)',
+			'    pipette = protocol.load_instrument(PIPETTE_NAME, mount=mount, tip_racks=[tiprack])'
 		].join('\n');
 		expect(labwareNamesReferencedBy(src).sort()).toEqual(['cosmas_and_damian_biotix_96_200ul_tiprack', 'cosmas_and_damian_drybath_tuberack']);
 	});

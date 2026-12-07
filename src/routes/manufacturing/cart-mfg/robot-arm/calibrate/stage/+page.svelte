@@ -71,10 +71,8 @@
 		`/manufacturing/cart-mfg/robot-arm/calibrate/${page}${robotId ? `?robot=${encodeURIComponent(robotId)}` : ''}`;
 
 	// ── which tip this page teaches with ─────────────────────────────────────
-	// The protocol on the robot decides (stageTipProfile on the server): the
-	// production stage fill → the p20 on the 20 µL rack, probe Z = zCalWax; the
-	// p300 / air REHEARSAL → the p300 on the 200 µL rack, probe Z = zCalReagent
-	// (its z_cal_p300). Every pick-up, probe and label below follows it.
+	// The stage fill's tip (stageTipProfile on the server): the p20 on the 20 µL
+	// rack, probe Z = zCalWax. Every pick-up, probe and label below follows it.
 	const tipProfile = $derived<'wax' | 'reagent'>(data.teach?.tipProfile ?? 'wax');
 	const pip = $derived(data.teach?.pipette ?? 'p20');
 	const tipUl = $derived(data.teach?.tipUl ?? 20);
@@ -464,7 +462,7 @@
 	let connecting = $state(false);
 	let stepSize = $state(1);
 	let zAxis = $state<'leftZ' | 'rightZ'>(desiredMount === 'right' ? 'rightZ' : 'leftZ');
-	/** The run's pipette is not the one the protocol on the robot uses (p20 run while the p300 rehearsal is deployed, or the reverse). */
+	/** The run's pipette is not the one the stage fill uses. */
 	const pipetteMismatch = $derived(!!pipetteName && !new RegExp(pip, 'i').test(pipetteName));
 	let liveX = $state<number | null>(null);
 	let liveY = $state<number | null>(null);
@@ -1528,10 +1526,9 @@
 			</div>
 		</div>
 		<div class="text-[length:var(--cal-stage-header-text)]" style="color: var(--color-tron-text-secondary)">Tip
-			<div class="mt-1 rounded border px-2 py-1.5 text-[length:var(--cal-stage-header-message)] {data.protocol?.rehearsal ? 'border-amber-500/50 bg-amber-900/15 text-amber-200' : 'border-[var(--color-tron-border)] bg-black/30'}" style={data.protocol?.rehearsal ? '' : 'color: var(--color-tron-text)'}
-				title="Follows the wax-filling protocol on the robot: the production stage fill teaches with the p20 (20 µL rack, probe Z = zCalWax); the p300 / air rehearsal teaches with the p300 (200 µL rack, probe Z = zCalReagent → z_cal_p300).">
+			<div class="mt-1 rounded border px-2 py-1.5 text-[length:var(--cal-stage-header-message)] border-[var(--color-tron-border)] bg-black/30" style="color: var(--color-tron-text)"
+				title="The stage fill teaches with the p20 (20 µL rack, probe Z = zCalWax).">
 				<span class="font-semibold">{pip}</span> · {tipUl} µL Rack · Slot 11
-				{#if data.protocol?.rehearsal}<span class="ml-1 font-bold uppercase">· Rehearsal On The Robot</span>{:else}<span class="ml-1 opacity-60">· Production Stage Fill</span>{/if}
 			</div>
 		</div>
 		<div class="text-[length:var(--cal-stage-header-text)]" style="color: var(--color-tron-text-secondary)">
@@ -1804,7 +1801,7 @@
 				<label title="Pre-probe travel height: where the tip parks before the probe runs. Never the touch-off depth.">Approach Z <input type="number" step="0.1" min={CAL_Z_MIN} max={CAL_Z_MAX} bind:value={calZ} class="mt-0.5 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-0.5 font-mono" style="color: var(--color-tron-text)" /></label>
 			</div>
 			<div class="mt-2 grid grid-cols-2 gap-2 rounded border border-purple-400/30 bg-purple-900/10 p-1.5 text-[length:var(--cal-stage-tip-calibrator-text)]" style="color: var(--color-tron-text-secondary)">
-				<label class="block" title={tipProfile === 'reagent' ? 'Touch-off depth the limit-switch probe descends to with the p300 / 200 µL tip — the rehearsal\'s z_cal_p300 for this robot' : 'Touch-off depth the limit-switch probe descends to — production z_cal for this robot'}>Probe Z · {pip} ({zCalKey})
+				<label class="block" title="Touch-off depth the limit-switch probe descends to — z_cal for this robot">Probe Z · {pip} ({zCalKey})
 					<input type="number" step="0.1" min={CAL_Z_MIN} max={CAL_Z_MAX} bind:value={probeZ} class="mt-0.5 w-full rounded border border-purple-400/40 bg-black/30 px-1 py-0.5 font-mono" style="color: var(--color-tron-text)" />
 				</label>
 				<label class="block" title="Largest probe adjust the fill accepts before it stops (raw, carries this fixture's baseline). Blank = the protocol's 4.0">Max Tip Adjust (mm)
@@ -1827,9 +1824,6 @@
 					<p class="text-amber-300"><span class="font-mono">{data.protocol.protocolName}</span> is the carriage protocol; it reads no stage calibration.</p>
 				{:else}
 					<p style="color: var(--color-tron-text)">✓ <span class="font-mono">{data.protocol.protocolName}</span> reads the first hole, rotation and dispense depth.</p>
-					{#if data.protocol.rehearsal}
-						<p class="text-amber-300">REHEARSAL (p300): re-teach the cart location with the p20 before a production fill.</p>
-					{/if}
 					<p class={data.teach?.protocolDeclaresHoleOffsets ? '' : 'text-amber-300'} style={data.teach?.protocolDeclaresHoleOffsets ? 'color: var(--color-tron-text)' : ''}>
 						{data.teach?.protocolDeclaresHoleOffsets ? '✓ reads the per-hole corrections (hole_01…12).' : '○ This upload predates per-hole corrections; Apply / Align will not reach the fill.'}
 					</p>

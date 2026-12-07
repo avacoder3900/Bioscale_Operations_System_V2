@@ -185,7 +185,8 @@ export function cleanCompileOptions(raw: unknown): CompileOptions {
 	};
 	const carts = Number(o.carts);
 	if (!Number.isInteger(carts) || carts < 1 || carts > 24) bad('Carts Must Be 1 To 24');
-	const fluid: 'wax' | 'dry' = o.fluid === 'dry' ? 'dry' : o.fluid === 'wax' ? 'wax' : bad('Fluid Must Be Wax Or Dry');
+	// Real runs only (Alejandro, 2026-12-07): a dry run is the wax moved out of the way, same steps.
+	const fluid = o.fluid === 'wax' || o.fluid == null || o.fluid === '' ? ('wax' as const) : bad('Only Real Wax Runs');
 	const liftMode: 'home' | 'safeHeight' =
 		o.liftMode === 'safeHeight' ? 'safeHeight' : o.liftMode === 'home' || o.liftMode == null ? 'home' : bad('Unknown Lift Mode');
 	let safeTravelZ: number | undefined;
@@ -498,6 +499,8 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 	if (d.archived) throw new StepProgramError(409, 'Program Archived');
 	if ((d.check as Partial<CheckResult> | null)?.ok !== true) throw new StepProgramError(409, 'Program Check Not Ok');
 	if (stampOf(String(d.programJson)) !== d.stamp) throw new StepProgramError(409, 'Program Stamp Mismatch');
+	// Real runs only (2026-12-07): an older dry program is refused before anything is claimed.
+	if (d.fluid === 'dry') throw new StepProgramError(409, 'Only Real Wax Runs');
 	const program = JSON.parse(String(d.programJson)) as StepProgram;
 	const robotId = String(d.robot?._id ?? '');
 	const robot = await loadRobot(robotId);
@@ -525,7 +528,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 	const now = new Date();
 	const waxRunId = generateId();
 	const robotRef = { _id: String(robot._id), name: String(robot.name ?? robot._id) };
-	const fluid: 'wax' | 'dry' = d.fluid === 'dry' ? 'dry' : 'wax';
+	const fluid = 'wax' as const;
 	const carts = Number(d.carts) || Number(program.meta?.carts) || 0;
 	const plural = carts === 1 ? '' : 's';
 	try {
@@ -538,17 +541,14 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 			cartridgeIds: [],
 			plannedCartridgeCount: carts,
 			setupTimestamp: now,
-			armWaxFill: { rehearsal: fluid === 'dry', oneRunPerLoop: true },
+			armWaxFill: { oneRunPerLoop: true },
 			pipetteTipState: { before: { nextTipIndex: tiprackRefilled ? 0 : program.setup.firstTipIndex, capturedAt: now } },
 			notes: [
 				{
 					_id: generateId(),
-					body:
-						fluid === 'dry'
-							? `Robot-arm Step Program DRY run (experimental): run ${runId} of "${d.name}" (${carts} cart${plural}); nothing is drawn or dispensed and no cart is recorded.`
-							: settings.scanPresenceOnly
-								? `Robot-arm Step Program run (experimental), BARCODE PRESENT ONLY: run ${runId} of "${d.name}" (${carts} cart${plural}); wax is dispensed but no cart is put on this run.`
-								: `Robot-arm Step Program run (experimental): run ${runId} of "${d.name}" (${carts} cart${plural}) at the taught stage location.`,
+					body: settings.scanPresenceOnly
+						? `Robot-arm Step Program run (experimental), BARCODE PRESENT ONLY: run ${runId} of "${d.name}" (${carts} cart${plural}); wax is dispensed but no cart is put on this run.`
+						: `Robot-arm Step Program run (experimental): run ${runId} of "${d.name}" (${carts} cart${plural}) at the taught stage location.`,
 					phase: 'wax_run',
 					author: opRef(user),
 					createdAt: now
@@ -602,7 +602,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 		const tipName = program.setup.labware.find((l) => l.role === 'tiprack')?.loadName;
 		if (tipName) await clearManualTip(robotId, profileForTiprack(tipName)).catch((e) => console.warn('[step-program] clearManualTip failed', e instanceof Error ? e.message : e));
 	}
-	await audit(user, 'step_program.wax_run_create', 'wax_filling_runs', waxRunId, { stepProgramRunId: runId, fluid, carts, rehearsal: fluid === 'dry' });
+	await audit(user, 'step_program.wax_run_create', 'wax_filling_runs', waxRunId, { stepProgramRunId: runId, fluid, carts });
 	await audit(user, 'step_program.run_start', RUNS, runId, {
 		programId: String(d._id),
 		programVersion: d.version ?? 1,
@@ -627,25 +627,22 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 // scanner, lookahead 1.
 
 export interface StepRunOptions {
-	fluid: 'wax' | 'dry';
 	cartCheck: 'live' | 'prefetched';
 	cartCheckMaxAgeS: number;
 }
 
 // Pre-fetched is the default: it is what the experimental mode is testing (2026-12-07). Live stays an option.
-export const STEP_RUN_OPTIONS_DEFAULT: StepRunOptions = { fluid: 'dry', cartCheck: 'prefetched', cartCheckMaxAgeS: CART_CHECK_MAX_AGE_DEFAULT_S };
+export const STEP_RUN_OPTIONS_DEFAULT: StepRunOptions = { cartCheck: 'prefetched', cartCheckMaxAgeS: CART_CHECK_MAX_AGE_DEFAULT_S };
 
 /** Untrusted form values → StepRunOptions, or a StepProgramError(400). */
-export function cleanStepRunOptions(raw: { fluid?: unknown; cartCheck?: unknown; cartCheckMaxAgeS?: unknown }): StepRunOptions {
-	const fluid = raw.fluid === 'wax' ? 'wax' : raw.fluid === 'dry' ? 'dry' : null;
-	if (!fluid) throw new StepProgramError(400, 'Fluid Must Be Wax Or Dry');
+export function cleanStepRunOptions(raw: { cartCheck?: unknown; cartCheckMaxAgeS?: unknown }): StepRunOptions {
 	const cartCheck = raw.cartCheck === 'live' ? 'live' : raw.cartCheck === 'prefetched' || raw.cartCheck == null || raw.cartCheck === '' ? 'prefetched' : null;
 	if (!cartCheck) throw new StepProgramError(400, 'Cart Check Must Be Live Or Pre-fetched');
 	const age = raw.cartCheckMaxAgeS == null || raw.cartCheckMaxAgeS === '' ? CART_CHECK_MAX_AGE_DEFAULT_S : Number(raw.cartCheckMaxAgeS);
 	if (!Number.isInteger(age) || age < CART_CHECK_MAX_AGE_MIN_S || age > CART_CHECK_MAX_AGE_MAX_S) {
 		throw new StepProgramError(400, `Snapshot Max Age Must Be ${CART_CHECK_MAX_AGE_MIN_S} To ${CART_CHECK_MAX_AGE_MAX_S} s`);
 	}
-	return { fluid, cartCheck, cartCheckMaxAgeS: age };
+	return { cartCheck, cartCheckMaxAgeS: age };
 }
 
 function optionsFrom(s: Doc | null): StepRunOptions {
@@ -663,10 +660,10 @@ export async function getStepRunOptions(): Promise<StepRunOptions> {
 	return optionsFrom((await ArmWaxFillSettings.findById('default').select('stepRunOptions').lean()) as Doc | null);
 }
 
-export async function saveStepRunOptions(user: User, raw: { fluid?: unknown; cartCheck?: unknown; cartCheckMaxAgeS?: unknown }): Promise<StepRunOptions> {
+export async function saveStepRunOptions(user: User, raw: { cartCheck?: unknown; cartCheckMaxAgeS?: unknown }): Promise<StepRunOptions> {
 	const next = cleanStepRunOptions(raw);
 	const before = await getStepRunOptions();
-	if (before.fluid !== next.fluid || before.cartCheck !== next.cartCheck || before.cartCheckMaxAgeS !== next.cartCheckMaxAgeS) {
+	if (before.cartCheck !== next.cartCheck || before.cartCheckMaxAgeS !== next.cartCheckMaxAgeS) {
 		await ArmWaxFillSettings.updateOne({ _id: 'default' }, { $set: { stepRunOptions: next, updatedBy: opRef(user) } }, { upsert: true });
 		await audit(user, 'step_program.run_options', 'arm_wax_fill_settings', 'default', { from: before, to: next });
 	}
@@ -685,7 +682,7 @@ export async function startStepRunFromSetup(user: User, input: { robotId: string
 	if (!Number.isInteger(carts) || carts < 1 || carts > 24) throw new StepProgramError(400, 'Runs Must Be 1 To 24');
 	const options: CompileOptions = {
 		carts,
-		fluid: o.fluid,
+		fluid: 'wax',
 		liftMode: 'home',
 		finalHome: true,
 		chainGrab: true,
@@ -693,7 +690,7 @@ export async function startStepRunFromSetup(user: User, input: { robotId: string
 		lookahead: 1,
 		...(o.cartCheck === 'prefetched' ? { cartCheck: 'prefetched' as const, cartCheckMaxAgeS: o.cartCheckMaxAgeS } : {})
 	};
-	const name = `${o.fluid === 'dry' ? 'Dry' : 'Wax'} · ${carts} Cart${carts === 1 ? '' : 's'}`;
+	const name = `${carts} Cart${carts === 1 ? '' : 's'}`;
 	const program = await compileStepProgram(user, { robotId, name, options });
 	if (!program.check.ok) {
 		await setStepProgramArchived(user, program._id, true);

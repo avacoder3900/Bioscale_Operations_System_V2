@@ -70,13 +70,6 @@
 		{#if mode === 'step-program'}
 			<div class="flex flex-wrap items-center gap-x-6 gap-y-2">
 				<label class="flex items-center gap-2 text-[length:var(--runmode-field-label)]" style="color: var(--color-tron-text-secondary)">
-					Fluid
-					<select name="stepFluid" value={panel.options.fluid} class={box} style="color: var(--color-tron-text)">
-						<option value="dry">Dry</option>
-						<option value="wax">Wax</option>
-					</select>
-				</label>
-				<label class="flex items-center gap-2 text-[length:var(--runmode-field-label)]" style="color: var(--color-tron-text-secondary)">
 					Cart Check
 					<select name="stepCartCheck" bind:value={cartCheck} class={box} style="color: var(--color-tron-text)">
 						<option value="live">Live</option>
