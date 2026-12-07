@@ -103,6 +103,21 @@ const armWaxFillSettingsSchema = new Schema(
 		 * $lib/server/step-program saveRunMode.
 		 */
 		runModeByRobot: { type: Map, of: { type: String, enum: ['protocol', 'step-program'] }, default: undefined },
+		/**
+		 * The Step Program run's own settings (Run tab ▸ Setup ▸ Run Mode, shown only in
+		 * Step Program mode, saved by Save Setup). Protocol mode never reads them.
+		 */
+		stepRunOptions: {
+			type: new Schema(
+				{
+					fluid: { type: String, enum: ['wax', 'dry'], default: 'dry' },
+					cartCheck: { type: String, enum: ['live', 'prefetched'], default: 'live' },
+					cartCheckMaxAgeS: { type: Number, default: 1800 }
+				},
+				{ _id: false }
+			),
+			default: undefined
+		},
 		animationsChangedAt: Date,
 		animationsChangedBy: { _id: String, username: String },
 		updatedBy: { _id: String, username: String }

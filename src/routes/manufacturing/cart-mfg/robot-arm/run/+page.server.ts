@@ -63,11 +63,13 @@ import {
 	controlStepRun,
 	getActiveStepRun,
 	getRunMode,
-	listStepPrograms,
+	getStepRunOptions,
 	recoverStepRun,
 	runModeReadiness,
 	saveRunMode,
-	startStepRun,
+	saveStepRunOptions,
+	startStepRunFromSetup,
+	STEP_RUN_OPTIONS_DEFAULT,
 	stepRunGuard
 } from '$lib/server/step-program/service';
 import type { RunnerControlAction } from '$lib/step-program/types';
@@ -94,7 +96,7 @@ const notImplemented = (err: unknown) => err instanceof StepProgramError && err.
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 async function loadStepProgramPanel(robotId: string | null): Promise<StepProgramPanelData> {
-	const empty: StepProgramPanelData = { available: false, error: null, mode: 'protocol', readiness: null, programs: [], activeRun: null };
+	const empty: StepProgramPanelData = { available: false, error: null, mode: 'protocol', readiness: null, options: { ...STEP_RUN_OPTIONS_DEFAULT }, activeRun: null };
 	if (!robotId) return { ...empty, available: true };
 	let mode: StepProgramPanelData['mode'];
 	try {
@@ -121,9 +123,9 @@ async function loadStepProgramPanel(robotId: string | null): Promise<StepProgram
 			return fallback;
 		}
 	};
-	const [readiness, programs, activeRun] = await Promise.all([
+	const [readiness, options, activeRun] = await Promise.all([
 		soft(runModeReadiness(robotId), null),
-		soft(listStepPrograms(robotId), []),
+		soft(getStepRunOptions(), { ...STEP_RUN_OPTIONS_DEFAULT }),
 		soft(getActiveStepRun(robotId), null)
 	]);
 	return {
@@ -131,7 +133,7 @@ async function loadStepProgramPanel(robotId: string | null): Promise<StepProgram
 		error: errors.length ? errors.join(' · ') : null,
 		mode,
 		readiness,
-		programs: programs.filter((p) => p.checkOk && !p.archived),
+		options,
 		activeRun
 	};
 }
@@ -198,10 +200,18 @@ export const actions: Actions = {
 				// Chain withdraw + next grab, cable link and Pi driver are always on (2026-11-24): left out, saveSetup saves them on.
 				scanPresenceOnly: checked(d, 'scanPresenceOnly')
 			});
-			return { success: 'Setup saved.' };
 		} catch (err) {
 			return failFrom(err);
 		}
+		// Step Program mode's own settings: their fields are on the form only while Step Program is on.
+		if (d.has('stepFluid')) {
+			try {
+				await saveStepRunOptions(user, { fluid: field(d, 'stepFluid'), cartCheck: field(d, 'stepCartCheck'), cartCheckMaxAgeS: field(d, 'stepCartCheckMaxAgeS') });
+			} catch (err) {
+				return stepFail(err);
+			}
+		}
+		return { success: 'Setup saved.' };
 	},
 
 	// The robot menu on the Run card: only the robot changes, the rest of Setup stays.
@@ -595,12 +605,13 @@ export const actions: Actions = {
 		}
 	},
 
+	// The Run card's Start in Step Program mode: a program is compiled from Setup and started (Runs = carts).
 	startStepRun: async (ev) => {
 		const { d, user } = await writer(ev, true);
-		const programId = field(d, 'programId');
-		if (!programId) return fail(400, { error: 'Choose A Step Program' });
 		try {
-			return { stepRun: json(await startStepRun(user, { programId, tiprackRefilled: checked(d, 'tiprackRefilled') })) };
+			const robotId = (await getSettings()).robotId;
+			if (!robotId) return fail(400, { error: 'No Robot Chosen' });
+			return { stepRun: json(await startStepRunFromSetup(user, { robotId, carts: Number(field(d, 'runs')), tiprackRefilled: checked(d, 'tiprackRefilled') })) };
 		} catch (err) {
 			return stepFail(err);
 		}

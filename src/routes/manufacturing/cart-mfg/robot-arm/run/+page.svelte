@@ -659,6 +659,25 @@
 		void drive();
 	}
 
+	// Step Program mode: the same Runs / New Tip Rack / Next Tip start a step run (compiled from Setup on the server).
+	async function startStep() {
+		if (busy || stepRunActive) return;
+		busy = true;
+		pageError = null;
+		try {
+			const r = await post('startStepRun', { runs: String(runs), tiprackRefilled: newTipRack ? 'true' : 'false' });
+			if (!r.ok) {
+				pageError = r.error;
+				return;
+			}
+			newTipRack = false;
+			await invalidateAll();
+		} finally {
+			busy = false;
+		}
+	}
+	const stepDry = $derived(data.stepProgram?.options?.fluid !== 'wax');
+
 	async function stop() {
 		if (!loop || busy) return;
 		busy = true;
@@ -1210,21 +1229,17 @@
 		},
 		runmode: {
 			heading: '16px', // Run Mode
-			text: '14px', // Step Programs Not Available, No OT-2 Chosen
-			select: '14px', // Protocol / Step Program
-			chip: '12px', // Experimental, Step Program
-			button: '16px', // Saving… / Save Run Mode
-			detail: '13px' // ‹reasons›, Runner, ‹deviceId› · ‹version› · Last Seen ‹lastSeenAt›, Arm Link Up / Down, Not Seen,
-			//   Robot Software, ‹robotSoftware›, ⚠ ‹versionWarning›, ‹error›
+			toggle: '14px', // Protocol, Step Program
+			'field-label': '14px', // Fluid, Cart Check, Snapshot Max Age (s)
+			'field-value': '14px', // Dry / Wax, Live / Pre-fetched, the number box
+			message: '13px' // ‹error›
 		},
 		step: {
-			heading: '16px', // Step Program
-			badge: '12px', // Experimental, Queued / Preflight / Running / Paused / Stopping / Completed / Stopped / Failed
-			'main-button': '16px', // Start Run / Starting…, Pause, Resume, Stop
-			'field-label': '16px', // Program, Tiprack Refilled
-			'field-value': '16px', // ‹name› · Wax / Dry · ‹carts› Carts, No Checked Step Program
-			message: '14px', // ‹error›, Step Programs Not Available
-			status: '16px', // ‹programName› · ‹fluid› · ‹carts› Carts · ‹robot› · ‹startedBy› ‹startedAt›
+			heading: '16px', // Run
+			badge: '12px', // Queued / Preflight / Running / Paused / Stopping / Completed / Stopped / Failed
+			'main-button': '16px', // Pause, Resume, Stop
+			message: '14px', // ‹error›
+			status: '16px', // ‹fluid› · ‹carts› Carts · ‹robot› · ‹startedBy› ‹startedAt›
 			tile: '16px', // OT-2, Arm, ‹label›
 			detail: '13px', // ‹stepId›, Pause Sent / Resume Sent / Stop Sent, Arm Link, BIMS Link, Last Event, Events, Wax Run, ‹pollError›
 			table: '14px' // Cart, Barcode, Decision, Outcome, ‹barcode›, Fill / Skip, Filled / Skipped
@@ -1304,8 +1319,40 @@
 		</div>
 
 		{#if stepMode}
-			<!-- STEP-PROGRAM-1: Step Program mode — this panel instead of the loop controls below. -->
-			<StepRunPanel panel={data.stepProgram} {robotId} blocked={!!loop && loop.status === 'running'} />
+			<!-- STEP-PROGRAM-1: Step Program mode — the same Run controls start a step run; the panel shows it. -->
+			{#if !stepRunActive}
+				<div class="flex flex-wrap items-center justify-between gap-3">
+					<h3 class="text-[length:var(--run-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Run</h3>
+					<form class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-8 gap-y-3 pl-6" onsubmit={(e) => { e.preventDefault(); void startStep(); }}>
+						<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)">
+							Runs
+							<input type="number" min="1" max="24" bind:value={runs}
+								class="w-20 rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-[length:var(--run-field-value)]" style="color: var(--color-tron-text)" />
+						</label>
+						<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)">
+							<input type="checkbox" bind:checked={newTipRack} class="rounded border-[var(--color-tron-border)] bg-black/40" />
+							New Tip Rack
+						</label>
+						<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)">
+							Next Tip
+							{#if newTipRack}
+								<span class="font-mono" style="color: var(--color-tron-text)">A1</span>
+							{:else}
+								<select bind:value={nextTipPick} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-[length:var(--run-field-value)]" style="color: var(--color-tron-text)">
+									{#each TIP_WELLS as w (w)}<option value={w}>{w}</option>{/each}
+								</select>
+								<button type="button" onclick={saveNextTip} disabled={busy || nextTipPick === (data.teach?.nextTipWell ?? '')}
+									class="rounded border border-green-500/50 bg-green-900/20 px-2 py-1.5 text-[length:var(--run-field-label)] font-semibold text-green-300 hover:bg-green-900/30 disabled:opacity-40">Set Next Tip</button>
+							{/if}
+						</label>
+						<button type="submit" disabled={busy || haltBusy || (!!loop && loop.status === 'running')}
+							class="rounded-lg bg-[var(--color-tron-cyan)] px-5 py-2 text-[length:var(--run-main-button)] font-semibold text-white hover:bg-[var(--color-tron-cyan)]/80 disabled:opacity-40">
+							{busy ? 'Starting…' : `Start A ${stepDry ? 'Dry ' : ''}Run Of ${runs} Loop${runs === 1 ? '' : 's'}`}
+						</button>
+					</form>
+				</div>
+			{/if}
+			<StepRunPanel panel={data.stepProgram} {robotId} />
 			{#if stepRunActive && data.stepProgram?.activeRun?.waxRunId}
 				<!-- Cancel during a step run (spec §14.20): stops it; its own end sorts the carts. -->
 				<div class="flex justify-end">
@@ -1589,6 +1636,8 @@
 						{#if data.protocol && !data.protocol.declaresChannels}<span class="text-amber-300">The protocol on the robot fills all three rows; deploy the current stage .py.</span>{/if}
 					</p>
 				</fieldset>
+				<!-- STEP-PROGRAM-1: Run Mode toggle; its Step Program settings save with Save Setup. -->
+				<RunModeSection panel={data.stepProgram} robotId={data.settings.robotId} />
 				<label class="flex items-start gap-2" style="color: var(--color-tron-text-secondary)"
 					title="The scan only asks whether a barcode is there: any barcode passes (unknown cart, bucket label, any status), nothing is looked up, no cart is put on the wax run or recorded as wax-filled. Only a read of nothing takes the fail route. The rehearsal protocol always works this way; this box applies it to the production protocol too (wax is still dispensed).">
 					<input type="checkbox" name="scanPresenceOnly" checked={data.settings.scanPresenceOnly} class="mt-0.5" />
@@ -1662,8 +1711,6 @@
 				</div>
 			{/if}
 
-			<!-- STEP-PROGRAM-1: Run Mode (its own form and Save button). -->
-			<RunModeSection panel={data.stepProgram} robotId={data.settings.robotId} />
 		</section>
 
 		<!-- Right column: the animations the run plays, with the stage calibration it runs on directly under them -->
