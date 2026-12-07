@@ -29405,7 +29405,9 @@ carrier (cable.up false, error "no carrier", Pi has no cable IPv4), so the Pi fe
 (wlan0 → 192.168.1.59, B07). A physical link problem (cable, adapter or B07's USB-B side), not code.
 
 Change: ArmLinkChip.svelte re-reads GET /api/robot-arm/ot2-link?live=1&robot=<name> every 3 s while the
-tab is visible (no database read on that path). Latency = mean round trip of the Pi's robot calls over
-the active path in the last 10 s (from /ot2/calls), else the Pi's last health probe. ot2-arm-link.ts:
+tab is visible (no database read on that path). Latency = one GET /health through the Pi on the active path
+each read (x-ot2-ms, the Pi → robot time; the mean of recent robot calls read ~213 ms on the cable because
+/runs is slow on the robot), else the Pi's last probe. The Pi itself already re-checks the cable every 3 s
+while down, 15 s while up; the cable was back at 22:2x UTC. ot2-arm-link.ts:
 judgeLink() split out of armLinkFor(), ArmLinkView carries robotName. npm run check 14 errors (= baseline),
 ot2-arm-link tests 4/4. Not merged.

@@ -6,8 +6,7 @@
 	 * reason on hover). First read from armLinkFor() in $lib/server/ot2-arm-link
 	 * (the page load); since 2026-12-07 it re-reads GET /api/robot-arm/ot2-link?live=1
 	 * every 3 s while the tab is visible, so the path and the latency stay current.
-	 * The latency is the mean round trip of the Pi's robot calls in the last 10 s,
-	 * or its last health probe when the robot was idle.
+	 * The latency is a fresh Pi → robot health check on that path, every read.
 	 */
 	import { onMount } from 'svelte';
 	import type { ArmLinkView } from '$lib/server/ot2-arm-link';
