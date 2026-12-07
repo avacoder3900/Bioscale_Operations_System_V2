@@ -29378,3 +29378,18 @@ Put on localhost:5180 (feat/arm-run-tweaks fast-forwarded, the other session's u
 progress.txt edits stashed and restored untouched), server restarted for the schema change.
 B07 runner updated 0.2.0 -> 0.3.1 at 16:11 UTC (file swap + restart only, no run, nothing moved; details
 and rollback in docs/hardware/B07-STEP-RUNNER-INSTALL-2026-12-04.md).
+
+================================================================================
+2026-12-07 — feat/step-program-fast-toggle — Rehearsal removed; real runs only
+================================================================================
+Alejandro: "We do not need whatever this Rehearsal stuff is. If we want to do a dry run, we simply move
+the wax out of the way." Protocol mode: protocols/Wax_Filling_GEN7_ArmStage_Rehearsal_p300.py and its test
+deleted; arm-wax-fill.ts drops every rehearsal branch (picker hides old rehearsal library rows, deploy
+refuses them); Run page + Stage calibration lose the Rehearsal badges/notes; run-lifecycle-records,
+calibration-rtps (z_cal_p300), change-from-audit, wax-filling-run model cleaned. B07 already runs
+Wax_Filling_GEN7_ArmStage.py with the p20 (taught 2026-11-11); no open rehearsal wax runs (17 closed ones
+keep their old field). Step Program: Fluid (Dry/Wax) setting removed, every run is the wax steps; compile
+and start refuse 'dry' ("Only Real Wax Runs"). Compiler-internal dry path + dry vectors left for a later
+cleanup. Gates: npm run check 13 (baseline 13), vitest 857 OK across step-program/opentrons/robot-arm,
+runner 124 OK, protocols/tests 4 OK. Commit feb3750b, not pushed. On 5180 (other session's uncommitted
+colour edits restored; their badge/"Dry" edits are now part of feb3750b), server restarted.
