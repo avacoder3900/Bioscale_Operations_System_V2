@@ -1,20 +1,19 @@
 <script lang="ts">
 	/**
 	 * Run tab ▸ Setup ▸ Run Mode (STEP-PROGRAM-1, reworked 2026-12-07): a toggle,
-	 * Protocol or Step Program, saved the moment it is clicked. It sits inside the
+	 * Python Protocol or Step Program. It flips at once and saves in the background
+	 * (no page reload); a refused save flips it back with the reason. It sits inside the
 	 * Setup form: the Step Program settings below it appear only in Step Program
 	 * mode and are saved by Save Setup with the rest of Setup.
 	 */
 	import { deserialize } from '$app/forms';
-	import { invalidateAll } from '$app/navigation';
 	import type { StepProgramPanelData } from './step-view';
 
-	let { panel, robotId }: { panel: StepProgramPanelData; robotId: string | null } = $props();
-
-	let mode = $state<'protocol' | 'step-program'>('protocol');
-	$effect(() => {
-		mode = panel.mode;
-	});
+	let {
+		panel,
+		robotId,
+		mode = $bindable('protocol')
+	}: { panel: StepProgramPanelData; robotId: string | null; mode?: 'protocol' | 'step-program' } = $props();
 	let cartCheck = $state<'live' | 'prefetched'>('live');
 	$effect(() => {
 		cartCheck = panel.options.cartCheck;
@@ -25,6 +24,8 @@
 
 	async function setMode(next: 'protocol' | 'step-program') {
 		if (!robotId || saving || next === mode) return;
+		const prev = mode;
+		mode = next;
 		saving = true;
 		error = null;
 		try {
@@ -33,12 +34,13 @@
 			fd.set('mode', next);
 			const res = await fetch('?/saveRunMode', { method: 'POST', body: fd, headers: { 'x-sveltekit-action': 'true' } });
 			const r = deserialize(await res.text());
-			if (r.type === 'success') {
-				mode = next;
-				await invalidateAll();
-			} else if (r.type === 'failure') error = String((r.data as { error?: string } | undefined)?.error ?? 'Failed');
-			else error = r.type === 'error' ? (r.error?.message ?? 'Failed') : 'Failed';
+			if (r.type !== 'success') {
+				mode = prev;
+				if (r.type === 'failure') error = String((r.data as { error?: string } | undefined)?.error ?? 'Failed');
+				else error = r.type === 'error' ? (r.error?.message ?? 'Failed') : 'Failed';
+			}
 		} catch (e) {
+			mode = prev;
 			error = e instanceof Error ? e.message : String(e);
 		} finally {
 			saving = false;

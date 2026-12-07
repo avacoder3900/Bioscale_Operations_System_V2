@@ -1128,7 +1128,12 @@
 	// A protocol loop still running (or a Stop Run still homing) keeps its own controls.
 	// §14.14: an active step run always shows its panel, whatever the mode read says.
 	const stepRunActive = $derived(!!data.stepProgram?.activeRun);
-	const stepMode = $derived((data.stepProgram?.mode === 'step-program' && !(loop && loop.status === 'running') && !haltBusy) || stepRunActive);
+	// The Run Mode toggle flips this at once (no page reload); a reload brings the saved mode.
+	let runMode = $state<'protocol' | 'step-program'>('protocol');
+	$effect(() => {
+		runMode = data.stepProgram?.mode ?? 'protocol';
+	});
+	const stepMode = $derived((runMode === 'step-program' && !(loop && loop.status === 'running') && !haltBusy) || stepRunActive);
 
 	// ── Text sizes, one set per section of the Run tab (2026-11-24) ──────────────
 	// Each entry is a CSS variable --<section>-<name> used by that text only.
@@ -1617,7 +1622,7 @@
 					</p>
 				</fieldset>
 				<!-- STEP-PROGRAM-1: Run Mode toggle; its Step Program settings save with Save Setup. -->
-				<RunModeSection panel={data.stepProgram} robotId={data.settings.robotId} />
+				<RunModeSection panel={data.stepProgram} robotId={data.settings.robotId} bind:mode={runMode} />
 				<label class="flex items-start gap-2" style="color: var(--color-tron-text-secondary)"
 					title="The scan only asks whether a barcode is there: any barcode passes (unknown cart, bucket label, any status), nothing is looked up, no cart is put on the wax run or recorded as wax-filled. Only a read of nothing takes the fail route. The rehearsal protocol always works this way; this box applies it to the production protocol too (wax is still dispensed).">
 					<input type="checkbox" name="scanPresenceOnly" checked={data.settings.scanPresenceOnly} class="mt-0.5" />

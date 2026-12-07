@@ -62,10 +62,8 @@ import {
 	cancelStepRun,
 	controlStepRun,
 	getActiveStepRun,
-	getRunMode,
-	getStepRunOptions,
+	getStepModeSettings,
 	recoverStepRun,
-	runModeReadiness,
 	saveRunMode,
 	saveStepRunOptions,
 	startStepRunFromSetup,
@@ -84,8 +82,8 @@ export const config = { maxDuration: 120 };
 export const load: PageServerLoad = async ({ locals }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
-	const page = await loadArmWaxFill();
-	const stepProgram = await loadStepProgramPanel(page.settings.robotId);
+	// The Step Program reads run alongside the page's own load, not after it (2026-12-07).
+	const [page, stepProgram] = await Promise.all([loadArmWaxFill(), getSettings().then((s) => loadStepProgramPanel(s.robotId))]);
 	return { ...(JSON.parse(JSON.stringify(page)) as typeof page), stepProgram: JSON.parse(JSON.stringify(stepProgram)) as StepProgramPanelData };
 };
 
@@ -98,14 +96,17 @@ const errText = (err: unknown) => (err instanceof Error ? err.message : String(e
 async function loadStepProgramPanel(robotId: string | null): Promise<StepProgramPanelData> {
 	const empty: StepProgramPanelData = { available: false, error: null, mode: 'protocol', readiness: null, options: { ...STEP_RUN_OPTIONS_DEFAULT }, activeRun: null };
 	if (!robotId) return { ...empty, available: true };
-	let mode: StepProgramPanelData['mode'];
+	// One settings read (mode + Step Program settings) and the active run, in parallel (2026-12-07).
+	let modeSettings: Awaited<ReturnType<typeof getStepModeSettings>>;
+	const activeRead = getActiveStepRun(robotId);
+	activeRead.catch(() => null);
 	try {
-		mode = await getRunMode(robotId);
+		modeSettings = await getStepModeSettings(robotId);
 	} catch (err) {
 		if (notImplemented(err)) return empty;
 		console.error('[step-program] run mode', err);
 		// §14.14: an active step run is shown whatever the mode read answered.
-		const activeRun = await getActiveStepRun(robotId).catch((e: unknown) => {
+		const activeRun = await activeRead.catch((e: unknown) => {
 			console.error('[step-program] active run', e);
 			return null;
 		});
@@ -123,17 +124,13 @@ async function loadStepProgramPanel(robotId: string | null): Promise<StepProgram
 			return fallback;
 		}
 	};
-	const [readiness, options, activeRun] = await Promise.all([
-		soft(runModeReadiness(robotId), null),
-		soft(getStepRunOptions(), { ...STEP_RUN_OPTIONS_DEFAULT }),
-		soft(getActiveStepRun(robotId), null)
-	]);
+	const activeRun = await soft(activeRead, null);
 	return {
 		available: true,
 		error: errors.length ? errors.join(' · ') : null,
-		mode,
-		readiness,
-		options,
+		mode: modeSettings.mode,
+		readiness: null,
+		options: modeSettings.options,
 		activeRun
 	};
 }
@@ -598,8 +595,7 @@ export const actions: Actions = {
 		const mode = parseRunMode(field(d, 'mode'));
 		if (!mode.ok) return fail(400, { error: mode.error });
 		try {
-			await saveRunMode(user, robotId, mode.value);
-			return { success: mode.value === 'step-program' ? 'Run Mode: Step Program' : 'Run Mode: Protocol' };
+			return { runMode: (await saveRunMode(user, robotId, mode.value)).mode };
 		} catch (err) {
 			return stepFail(err);
 		}

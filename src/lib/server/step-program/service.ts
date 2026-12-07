@@ -22,6 +22,7 @@ import {
 	RobotSoftwareVersion,
 	StepProgram as StepProgramModel,
 	StepProgramRun,
+	StepProgramRunner,
 	WaxFillingRun
 } from '$lib/server/db';
 import { getSettings } from '$lib/server/arm-wax-fill';
@@ -33,7 +34,7 @@ import { ACTIVE_STATUSES, audit, iso, isTerminal, opRef, runChecker, stampOf } f
 import { applyStructureEdit, applyValueEdits } from './edits';
 import { compileWithoutSaving } from './preview';
 import { robotSlot, runnerDeviceIdForRobot } from './devices';
-import { RUNNER_SILENT_MS, claimRunLease, endRunInBims, ensureFinalized, leaseOwner, reapStaleQueued, runView, runnerState } from './runs';
+import { RUNNER_FRESH_MS, RUNNER_SILENT_MS, claimRunLease, endRunInBims, ensureFinalized, leaseOwner, reapStaleQueued, runView, runnerState } from './runs';
 import { versionLabel, versionWarning } from './software-version';
 import * as runner from './runner';
 
@@ -429,24 +430,49 @@ export async function runModeReadiness(robotId: string): Promise<RunModeReadines
 	};
 }
 
-/** Refuses 'step-program' unless ready; refuses 'protocol' while a Step Program run is active. */
-export async function saveRunMode(user: User, robotId: string, mode: RunMode): Promise<RunModeReadiness> {
+/**
+ * The Run Mode toggle (2026-12-07: one round of reads, one of writes, so the click is quick).
+ * Refuses 'step-program' while its runner is not installed / offline or a Python Protocol loop
+ * runs; refuses 'protocol' while a Step Program run is active.
+ */
+export async function saveRunMode(user: User, robotId: string, mode: RunMode): Promise<{ mode: RunMode }> {
 	if (mode !== 'protocol' && mode !== 'step-program') throw new StepProgramError(400, 'Unknown Run Mode');
 	if (!ROBOT_ID_RE.test(String(robotId ?? ''))) throw new StepProgramError(400, 'Robot Required');
 	await connectDB();
-	await loadRobot(robotId);
-	const before = await getRunMode(robotId);
-	if (mode === 'step-program') {
-		const r = await runModeReadiness(robotId);
-		if (!r.ready) throw new StepProgramError(409, r.reasons.join(', '));
-	} else if (await stepRunActiveOn(robotId)) {
+	const toStep = mode === 'step-program';
+	const [robot, s, runner, loop, active] = await Promise.all([
+		getRobot(robotId) as Promise<Doc | null>,
+		ArmWaxFillSettings.findById('default').select('runModeByRobot').lean() as Promise<Doc | null>,
+		toStep ? (StepProgramRunner.findOne({ robotId }).sort({ lastSeenAt: -1 }).select('lastSeenAt').lean() as Promise<Doc | null>) : null,
+		toStep ? ArmWaxFillRun.exists({ status: 'running' }) : null,
+		toStep ? null : StepProgramRun.exists({ 'robot._id': robotId, status: { $in: [...ACTIVE_STATUSES] } })
+	]);
+	if (!robot) throw new StepProgramError(404, 'Robot Not Found');
+	const before = modeFrom(s, robotId);
+	if (toStep) {
+		const reasons: string[] = [];
+		if (!runner) reasons.push('Runner Not Installed');
+		else if (Date.now() - new Date(runner.lastSeenAt ?? 0).getTime() > RUNNER_FRESH_MS) reasons.push('Runner Offline');
+		if (loop) reasons.push('Robot Busy');
+		if (reasons.length) throw new StepProgramError(409, reasons.join(', '));
+	} else if (active && (await stepRunActiveOn(robotId))) {
+		// Re-read with the stale-queue reap, so a run the runner never took does not hold the toggle.
 		throw new StepProgramError(409, 'Step Program Run Active');
 	}
 	if (before !== mode) {
-		await ArmWaxFillSettings.updateOne({ _id: 'default' }, { $set: { [`runModeByRobot.${robotId}`]: mode, updatedBy: opRef(user) } }, { upsert: true });
-		await audit(user, 'step_program.run_mode', 'arm_wax_fill_settings', 'default', { robotId, from: before, to: mode });
+		await Promise.all([
+			ArmWaxFillSettings.updateOne({ _id: 'default' }, { $set: { [`runModeByRobot.${robotId}`]: mode, updatedBy: opRef(user) } }, { upsert: true }),
+			audit(user, 'step_program.run_mode', 'arm_wax_fill_settings', 'default', { robotId, from: before, to: mode })
+		]);
 	}
-	return runModeReadiness(robotId);
+	return { mode };
+}
+
+/** The Run tab load: the robot's Run Mode and the Step Program settings in one read. */
+export async function getStepModeSettings(robotId: string): Promise<{ mode: RunMode; options: StepRunOptions }> {
+	await connectDB();
+	const s = (await ArmWaxFillSettings.findById('default').select('runModeByRobot stepRunOptions').lean()) as Doc | null;
+	return { mode: modeFrom(s, robotId), options: optionsFrom(s) };
 }
 
 /**
@@ -606,13 +632,14 @@ export interface StepRunOptions {
 	cartCheckMaxAgeS: number;
 }
 
-export const STEP_RUN_OPTIONS_DEFAULT: StepRunOptions = { fluid: 'dry', cartCheck: 'live', cartCheckMaxAgeS: CART_CHECK_MAX_AGE_DEFAULT_S };
+// Pre-fetched is the default: it is what the experimental mode is testing (2026-12-07). Live stays an option.
+export const STEP_RUN_OPTIONS_DEFAULT: StepRunOptions = { fluid: 'dry', cartCheck: 'prefetched', cartCheckMaxAgeS: CART_CHECK_MAX_AGE_DEFAULT_S };
 
 /** Untrusted form values → StepRunOptions, or a StepProgramError(400). */
 export function cleanStepRunOptions(raw: { fluid?: unknown; cartCheck?: unknown; cartCheckMaxAgeS?: unknown }): StepRunOptions {
 	const fluid = raw.fluid === 'wax' ? 'wax' : raw.fluid === 'dry' ? 'dry' : null;
 	if (!fluid) throw new StepProgramError(400, 'Fluid Must Be Wax Or Dry');
-	const cartCheck = raw.cartCheck === 'prefetched' ? 'prefetched' : raw.cartCheck === 'live' || raw.cartCheck == null || raw.cartCheck === '' ? 'live' : null;
+	const cartCheck = raw.cartCheck === 'live' ? 'live' : raw.cartCheck === 'prefetched' || raw.cartCheck == null || raw.cartCheck === '' ? 'prefetched' : null;
 	if (!cartCheck) throw new StepProgramError(400, 'Cart Check Must Be Live Or Pre-fetched');
 	const age = raw.cartCheckMaxAgeS == null || raw.cartCheckMaxAgeS === '' ? CART_CHECK_MAX_AGE_DEFAULT_S : Number(raw.cartCheckMaxAgeS);
 	if (!Number.isInteger(age) || age < CART_CHECK_MAX_AGE_MIN_S || age > CART_CHECK_MAX_AGE_MAX_S) {
@@ -621,9 +648,7 @@ export function cleanStepRunOptions(raw: { fluid?: unknown; cartCheck?: unknown;
 	return { fluid, cartCheck, cartCheckMaxAgeS: age };
 }
 
-export async function getStepRunOptions(): Promise<StepRunOptions> {
-	await connectDB();
-	const s = (await ArmWaxFillSettings.findById('default').select('stepRunOptions').lean()) as Doc | null;
+function optionsFrom(s: Doc | null): StepRunOptions {
 	const o = s?.stepRunOptions as Partial<StepRunOptions> | undefined;
 	if (!o) return { ...STEP_RUN_OPTIONS_DEFAULT };
 	try {
@@ -631,6 +656,11 @@ export async function getStepRunOptions(): Promise<StepRunOptions> {
 	} catch {
 		return { ...STEP_RUN_OPTIONS_DEFAULT };
 	}
+}
+
+export async function getStepRunOptions(): Promise<StepRunOptions> {
+	await connectDB();
+	return optionsFrom((await ArmWaxFillSettings.findById('default').select('stepRunOptions').lean()) as Doc | null);
 }
 
 export async function saveStepRunOptions(user: User, raw: { fluid?: unknown; cartCheck?: unknown; cartCheckMaxAgeS?: unknown }): Promise<StepRunOptions> {

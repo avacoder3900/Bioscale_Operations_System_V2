@@ -111,7 +111,7 @@ const armWaxFillSettingsSchema = new Schema(
 			type: new Schema(
 				{
 					fluid: { type: String, enum: ['wax', 'dry'], default: 'dry' },
-					cartCheck: { type: String, enum: ['live', 'prefetched'], default: 'live' },
+					cartCheck: { type: String, enum: ['live', 'prefetched'], default: 'prefetched' },
 					cartCheckMaxAgeS: { type: Number, default: 1800 }
 				},
 				{ _id: false }

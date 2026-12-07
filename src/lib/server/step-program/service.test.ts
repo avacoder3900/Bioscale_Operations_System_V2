@@ -130,7 +130,8 @@ import {
 	cleanStepRunOptions,
 	getStepRunOptions,
 	saveStepRunOptions,
-	startStepRunFromSetup
+	startStepRunFromSetup,
+	getStepModeSettings
 } from './service';
 import { stampOf } from './common';
 
@@ -239,14 +240,14 @@ describe('compileStepProgram', () => {
 // ── Run tab start (2026-12-07) ─────────────────────────────────────────────
 
 describe('Step run options and the Run card start', () => {
-	it('defaults to Dry / Live, validates, saves only a change and audits it', async () => {
-		expect(await getStepRunOptions()).toEqual({ fluid: 'dry', cartCheck: 'live', cartCheckMaxAgeS: 1800 });
+	it('defaults to Dry / Pre-fetched, validates, saves only a change and audits it', async () => {
+		expect(await getStepRunOptions()).toEqual({ fluid: 'dry', cartCheck: 'prefetched', cartCheckMaxAgeS: 1800 });
 		expect(() => cleanStepRunOptions({ fluid: 'oil' })).toThrow('Fluid Must Be Wax Or Dry');
 		expect(() => cleanStepRunOptions({ fluid: 'dry', cartCheck: 'prefetched', cartCheckMaxAgeS: '5' })).toThrow('Snapshot Max Age');
-		await saveStepRunOptions(USER, { fluid: 'dry', cartCheck: 'live', cartCheckMaxAgeS: '1800' });
+		await saveStepRunOptions(USER, { fluid: 'dry', cartCheck: 'prefetched', cartCheckMaxAgeS: '1800' });
 		expect(M.AuditLog.all().filter((a) => a.action === 'step_program.run_options')).toHaveLength(0);
-		await saveStepRunOptions(USER, { fluid: 'wax', cartCheck: 'prefetched', cartCheckMaxAgeS: '600' });
-		expect(await getStepRunOptions()).toEqual({ fluid: 'wax', cartCheck: 'prefetched', cartCheckMaxAgeS: 600 });
+		await saveStepRunOptions(USER, { fluid: 'wax', cartCheck: 'live', cartCheckMaxAgeS: '600' });
+		expect(await getStepRunOptions()).toEqual({ fluid: 'wax', cartCheck: 'live', cartCheckMaxAgeS: 600 });
 		expect(M.AuditLog.all().filter((a) => a.action === 'step_program.run_options')).toHaveLength(1);
 	});
 	it('refuses outside Step Program mode and for more than 24 carts, compiling nothing', async () => {
@@ -263,8 +264,7 @@ describe('Step run options and the Run card start', () => {
 		expect(await refusal(startStepRunFromSetup(USER, { robotId: 'robot-b14', carts: 3, tiprackRefilled: false }))).toBe('409 Check Failed: Cart Too Low');
 		const row = M.StepProgram.all()[0];
 		expect(row.archived).toBe(true);
-		expect(row.options).toMatchObject({ carts: 3, fluid: 'dry', liftMode: 'home', finalHome: true, chainGrab: true, scanSource: 'ot2-scanner', lookahead: 1 });
-		expect(row.options.cartCheck).toBeUndefined();
+		expect(row.options).toMatchObject({ carts: 3, fluid: 'dry', liftMode: 'home', finalHome: true, chainGrab: true, scanSource: 'ot2-scanner', lookahead: 1, cartCheck: 'prefetched', cartCheckMaxAgeS: 1800 });
 		expect(M.StepProgramRun.all()).toHaveLength(0);
 	});
 	it('starts the compiled program', async () => {
@@ -290,12 +290,13 @@ describe('Run Mode', () => {
 	});
 	it('refuses Step Program until ready, then saves it and audits', async () => {
 		expect(await refusal(saveRunMode(USER, 'robot-b14', 'step-program'))).toBe('409 Runner Not Installed');
+		freshRunner(new Date(Date.now() - 120_000));
+		M.ArmWaxFillRun.reset([{ _id: 'loop', status: 'running' }]);
+		expect(await refusal(saveRunMode(USER, 'robot-b14', 'step-program'))).toBe('409 Runner Offline, Robot Busy');
+		M.ArmWaxFillRun.reset([]);
 		freshRunner();
-		seedProgram();
-		const r = await saveRunMode(USER, 'robot-b14', 'step-program');
-		expect(r.mode).toBe('step-program');
-		expect(r.ready).toBe(true);
-		expect(r.runner).toMatchObject({ deviceId: DEVICE, robotSoftware: '7.0.2', armLink: true });
+		expect(await saveRunMode(USER, 'robot-b14', 'step-program')).toEqual({ mode: 'step-program' });
+		expect(await getStepModeSettings('robot-b14')).toMatchObject({ mode: 'step-program', options: { cartCheck: 'prefetched' } });
 		expect(M.ArmWaxFillSettings.get('default')!.runModeByRobot['robot-b14']).toBe('step-program');
 		expect(M.AuditLog.all().find((a) => a.action === 'step_program.run_mode')?.newData).toMatchObject({ robotId: 'robot-b14', from: 'protocol', to: 'step-program' });
 	});
