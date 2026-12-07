@@ -1220,7 +1220,8 @@
 		},
 		runmode: {
 			heading: '16px', // Run Mode
-			toggle: '14px', // Protocol, Step Program
+			toggle: '14px', // Python Protocol, Step Program
+			chip: '12px', // Experimental
 			'field-label': '14px', // Fluid, Cart Check, Snapshot Max Age (s)
 			'field-value': '14px', // Dry / Wax, Live / Pre-fetched, the number box
 			message: '13px' // ‹error›

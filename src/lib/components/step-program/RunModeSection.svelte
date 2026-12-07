@@ -56,10 +56,13 @@
 		<legend class="px-1 text-[length:var(--runmode-heading)]" style="color: var(--color-tron-text-secondary)">Run Mode</legend>
 		<div class="inline-flex overflow-hidden rounded border border-[var(--color-tron-cyan)]/50" role="group" aria-label="Run Mode">
 			<button type="button" onclick={() => void setMode('protocol')} disabled={saving || runActive} aria-pressed={mode === 'protocol'}
-				class="{seg} {mode === 'protocol' ? on : off}">Protocol</button>
+				class="{seg} {mode === 'protocol' ? on : off}">Python Protocol</button>
 			<button type="button" onclick={() => void setMode('step-program')} disabled={saving} aria-pressed={mode === 'step-program'}
 				class="{seg} border-l border-[var(--color-tron-cyan)]/50 {mode === 'step-program' ? on : off}">Step Program</button>
 		</div>
+		{#if mode === 'step-program'}
+			<span class="ml-2 rounded border border-[var(--color-tron-cyan)]/50 px-2 py-0.5 align-middle text-[length:var(--runmode-chip)] font-bold uppercase text-[var(--color-tron-cyan)]">Experimental</span>
+		{/if}
 		{#if error}<p class="text-[length:var(--runmode-message)] text-red-300">{error}</p>{/if}
 
 		{#if mode === 'step-program'}
