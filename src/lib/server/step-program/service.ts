@@ -131,7 +131,7 @@ export interface RunModeReadiness {
 	mode: RunMode;
 	/** Step Program may be switched on. */
 	ready: boolean;
-	/** Title Case short reasons when not ready: "Runner Not Installed", "Runner Offline", "Robot Busy", "No Checked Step Program". */
+	/** Title Case short reasons when not ready: "Runner Not Installed", "Runner Offline", "Robot Busy". */
 	reasons: string[];
 	runner: { deviceId: string; lastSeenAt: string; version: string; robotSoftware: string | null; armLink: boolean | null } | null;
 	/** "Robot Software Changed" warning text, when the robot's version moved since it was first seen. */
@@ -398,10 +398,10 @@ export async function runModeReadiness(robotId: string): Promise<RunModeReadines
 	if (!robot) return { mode, ready: false, reasons: ['Robot Not Found'], runner: null, versionWarning: null, activeRunId: null };
 	const deviceId = runnerDeviceIdForRobot(robot as { name?: string; bridgeDeviceId?: string });
 	await reapStaleQueued({ 'robot._id': robotId });
-	const [rs, loop, checked, version, active] = await Promise.all([
+	// A program is compiled at Start from the Run tab (no saved program needed first).
+	const [rs, loop, version, active] = await Promise.all([
 		runnerState(deviceId),
 		ArmWaxFillRun.findOne({ status: 'running' }).select('_id').lean(),
-		StepProgramModel.countDocuments({ 'robot._id': robotId, archived: { $ne: true }, 'check.ok': true }),
 		RobotSoftwareVersion.findById(robotId).lean(),
 		StepProgramRun.findOne({ 'robot._id': robotId, status: { $in: [...ACTIVE_STATUSES] } }).sort({ startedAt: -1 }).select('_id').lean()
 	]);
@@ -409,7 +409,6 @@ export async function runModeReadiness(robotId: string): Promise<RunModeReadines
 	if (!rs.doc) reasons.push('Runner Not Installed');
 	else if (!rs.fresh) reasons.push('Runner Offline');
 	if (loop) reasons.push('Robot Busy');
-	if (!checked) reasons.push('No Checked Step Program');
 	const r = rs.doc;
 	const sw = r ? { api: r.robot?.apiVersion ?? null, system: r.robot?.systemVersion ?? null } : null;
 	return {
@@ -592,6 +591,91 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 		testMode: settings.testMode
 	});
 	return (await getStepRun(runId))!;
+}
+
+// ── Run tab start (2026-12-07): the Run card's own controls start a step run ──
+// No saved program is chosen: Start compiles one from today's Setup (channels,
+// animations, calibration, tip cursor) plus the Run Mode settings below, checks
+// it and starts it. The options not on the Run tab keep the Protocol mode's
+// behaviour: lift to Z home, final home, chained withdraw + grab, the OT-2
+// scanner, lookahead 1.
+
+export interface StepRunOptions {
+	fluid: 'wax' | 'dry';
+	cartCheck: 'live' | 'prefetched';
+	cartCheckMaxAgeS: number;
+}
+
+export const STEP_RUN_OPTIONS_DEFAULT: StepRunOptions = { fluid: 'dry', cartCheck: 'live', cartCheckMaxAgeS: CART_CHECK_MAX_AGE_DEFAULT_S };
+
+/** Untrusted form values → StepRunOptions, or a StepProgramError(400). */
+export function cleanStepRunOptions(raw: { fluid?: unknown; cartCheck?: unknown; cartCheckMaxAgeS?: unknown }): StepRunOptions {
+	const fluid = raw.fluid === 'wax' ? 'wax' : raw.fluid === 'dry' ? 'dry' : null;
+	if (!fluid) throw new StepProgramError(400, 'Fluid Must Be Wax Or Dry');
+	const cartCheck = raw.cartCheck === 'prefetched' ? 'prefetched' : raw.cartCheck === 'live' || raw.cartCheck == null || raw.cartCheck === '' ? 'live' : null;
+	if (!cartCheck) throw new StepProgramError(400, 'Cart Check Must Be Live Or Pre-fetched');
+	const age = raw.cartCheckMaxAgeS == null || raw.cartCheckMaxAgeS === '' ? CART_CHECK_MAX_AGE_DEFAULT_S : Number(raw.cartCheckMaxAgeS);
+	if (!Number.isInteger(age) || age < CART_CHECK_MAX_AGE_MIN_S || age > CART_CHECK_MAX_AGE_MAX_S) {
+		throw new StepProgramError(400, `Snapshot Max Age Must Be ${CART_CHECK_MAX_AGE_MIN_S} To ${CART_CHECK_MAX_AGE_MAX_S} s`);
+	}
+	return { fluid, cartCheck, cartCheckMaxAgeS: age };
+}
+
+export async function getStepRunOptions(): Promise<StepRunOptions> {
+	await connectDB();
+	const s = (await ArmWaxFillSettings.findById('default').select('stepRunOptions').lean()) as Doc | null;
+	const o = s?.stepRunOptions as Partial<StepRunOptions> | undefined;
+	if (!o) return { ...STEP_RUN_OPTIONS_DEFAULT };
+	try {
+		return cleanStepRunOptions(o);
+	} catch {
+		return { ...STEP_RUN_OPTIONS_DEFAULT };
+	}
+}
+
+export async function saveStepRunOptions(user: User, raw: { fluid?: unknown; cartCheck?: unknown; cartCheckMaxAgeS?: unknown }): Promise<StepRunOptions> {
+	const next = cleanStepRunOptions(raw);
+	const before = await getStepRunOptions();
+	if (before.fluid !== next.fluid || before.cartCheck !== next.cartCheck || before.cartCheckMaxAgeS !== next.cartCheckMaxAgeS) {
+		await ArmWaxFillSettings.updateOne({ _id: 'default' }, { $set: { stepRunOptions: next, updatedBy: opRef(user) } }, { upsert: true });
+		await audit(user, 'step_program.run_options', 'arm_wax_fill_settings', 'default', { from: before, to: next });
+	}
+	return next;
+}
+
+/** The Run card's Start in Step Program mode: compile from Setup, check, start. */
+export async function startStepRunFromSetup(user: User, input: { robotId: string; carts: number; tiprackRefilled: boolean }): Promise<StepRunView> {
+	await connectDB();
+	const robotId = String(input?.robotId ?? '');
+	if (!ROBOT_ID_RE.test(robotId)) throw new StepProgramError(400, 'No Robot Chosen');
+	if ((await getRunMode(robotId)) !== 'step-program') throw new StepProgramError(409, 'Run Mode Is Not Step Program');
+	if (await stepRunActiveOn(robotId)) throw new StepProgramError(409, 'Step Program Run Active');
+	const o = await getStepRunOptions();
+	const carts = Number(input?.carts);
+	if (!Number.isInteger(carts) || carts < 1 || carts > 24) throw new StepProgramError(400, 'Runs Must Be 1 To 24');
+	const options: CompileOptions = {
+		carts,
+		fluid: o.fluid,
+		liftMode: 'home',
+		finalHome: true,
+		chainGrab: true,
+		scanSource: 'ot2-scanner',
+		lookahead: 1,
+		...(o.cartCheck === 'prefetched' ? { cartCheck: 'prefetched' as const, cartCheckMaxAgeS: o.cartCheckMaxAgeS } : {})
+	};
+	const name = `${o.fluid === 'dry' ? 'Dry' : 'Wax'} · ${carts} Cart${carts === 1 ? '' : 's'}`;
+	const program = await compileStepProgram(user, { robotId, name, options });
+	if (!program.check.ok) {
+		await setStepProgramArchived(user, program._id, true);
+		const msgs = (program.check.errors ?? []).map((e) => e.message).filter(Boolean);
+		throw new StepProgramError(409, msgs.length ? `Check Failed: ${msgs.slice(0, 3).join(' · ')}${msgs.length > 3 ? ` (+${msgs.length - 3})` : ''}` : 'Check Failed');
+	}
+	try {
+		return await startStepRun(user, { programId: program._id, tiprackRefilled: input?.tiprackRefilled === true });
+	} catch (e) {
+		await setStepProgramArchived(user, program._id, true).catch(() => null);
+		throw e;
+	}
 }
 
 /** Why a run in `status` refuses `action`, or null. Pure; exported for tests. */

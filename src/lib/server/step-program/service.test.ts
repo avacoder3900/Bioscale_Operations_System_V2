@@ -126,7 +126,11 @@ import {
 	saveRunMode,
 	startStepRun,
 	stepRunGuard,
-	cleanCompileOptions
+	cleanCompileOptions,
+	cleanStepRunOptions,
+	getStepRunOptions,
+	saveStepRunOptions,
+	startStepRunFromSetup
 } from './service';
 import { stampOf } from './common';
 
@@ -232,18 +236,60 @@ describe('compileStepProgram', () => {
 	});
 });
 
+// ── Run tab start (2026-12-07) ─────────────────────────────────────────────
+
+describe('Step run options and the Run card start', () => {
+	it('defaults to Dry / Live, validates, saves only a change and audits it', async () => {
+		expect(await getStepRunOptions()).toEqual({ fluid: 'dry', cartCheck: 'live', cartCheckMaxAgeS: 1800 });
+		expect(() => cleanStepRunOptions({ fluid: 'oil' })).toThrow('Fluid Must Be Wax Or Dry');
+		expect(() => cleanStepRunOptions({ fluid: 'dry', cartCheck: 'prefetched', cartCheckMaxAgeS: '5' })).toThrow('Snapshot Max Age');
+		await saveStepRunOptions(USER, { fluid: 'dry', cartCheck: 'live', cartCheckMaxAgeS: '1800' });
+		expect(M.AuditLog.all().filter((a) => a.action === 'step_program.run_options')).toHaveLength(0);
+		await saveStepRunOptions(USER, { fluid: 'wax', cartCheck: 'prefetched', cartCheckMaxAgeS: '600' });
+		expect(await getStepRunOptions()).toEqual({ fluid: 'wax', cartCheck: 'prefetched', cartCheckMaxAgeS: 600 });
+		expect(M.AuditLog.all().filter((a) => a.action === 'step_program.run_options')).toHaveLength(1);
+	});
+	it('refuses outside Step Program mode and for more than 24 carts, compiling nothing', async () => {
+		const start = (carts: number) => startStepRunFromSetup(USER, { robotId: 'robot-b14', carts, tiprackRefilled: false });
+		expect(await refusal(start(2))).toBe('409 Run Mode Is Not Step Program');
+		stepMode();
+		expect(await refusal(start(25))).toBe('400 Runs Must Be 1 To 24');
+		expect(M.StepProgram.all()).toHaveLength(0);
+	});
+	it('compiles from the saved options with the Protocol defaults, archives a program whose check fails', async () => {
+		stepMode();
+		vi.mocked(compileArmWaxLine).mockReturnValue(tinyProgram());
+		vi.mocked(checkProgram).mockReturnValue({ ...OK_CHECK, ok: false, errors: [{ rule: 'bounds', stepId: null, message: 'Cart Too Low' }] });
+		expect(await refusal(startStepRunFromSetup(USER, { robotId: 'robot-b14', carts: 3, tiprackRefilled: false }))).toBe('409 Check Failed: Cart Too Low');
+		const row = M.StepProgram.all()[0];
+		expect(row.archived).toBe(true);
+		expect(row.options).toMatchObject({ carts: 3, fluid: 'dry', liftMode: 'home', finalHome: true, chainGrab: true, scanSource: 'ot2-scanner', lookahead: 1 });
+		expect(row.options.cartCheck).toBeUndefined();
+		expect(M.StepProgramRun.all()).toHaveLength(0);
+	});
+	it('starts the compiled program', async () => {
+		stepMode();
+		freshRunner();
+		vi.mocked(compileArmWaxLine).mockReturnValue(tinyProgram());
+		vi.mocked(checkProgram).mockReturnValue(OK_CHECK);
+		const run = await startStepRunFromSetup(USER, { robotId: 'robot-b14', carts: 2, tiprackRefilled: true });
+		expect(run).toMatchObject({ status: 'queued', fluid: 'dry', programName: 'Dry · 2 Carts' });
+		expect(M.StepProgramRun.all()[0].tiprackRefilled).toBe(true);
+	});
+});
+
 // ── run mode ───────────────────────────────────────────────────────────────
 
 describe('Run Mode', () => {
 	it('reports every readiness reason in Title Case', async () => {
 		const r = await runModeReadiness('robot-b14');
-		expect(r).toMatchObject({ mode: 'protocol', ready: false, reasons: ['Runner Not Installed', 'No Checked Step Program'], runner: null, activeRunId: null });
+		expect(r).toMatchObject({ mode: 'protocol', ready: false, reasons: ['Runner Not Installed'], runner: null, activeRunId: null });
 		freshRunner(new Date(Date.now() - 120_000));
 		M.ArmWaxFillRun.reset([{ _id: 'loop', status: 'running' }]);
-		expect((await runModeReadiness('robot-b14')).reasons).toEqual(['Runner Offline', 'Robot Busy', 'No Checked Step Program']);
+		expect((await runModeReadiness('robot-b14')).reasons).toEqual(['Runner Offline', 'Robot Busy']);
 	});
 	it('refuses Step Program until ready, then saves it and audits', async () => {
-		expect(await refusal(saveRunMode(USER, 'robot-b14', 'step-program'))).toBe('409 Runner Not Installed, No Checked Step Program');
+		expect(await refusal(saveRunMode(USER, 'robot-b14', 'step-program'))).toBe('409 Runner Not Installed');
 		freshRunner();
 		seedProgram();
 		const r = await saveRunMode(USER, 'robot-b14', 'step-program');

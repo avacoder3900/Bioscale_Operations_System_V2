@@ -5,7 +5,7 @@
  * Svelte components and the route actions.
  */
 import type { Step, StepProgram, CheckIssue } from '$lib/step-program/types';
-import type { RunMode, RunModeReadiness, StepProgramSummary, StepRunStatus, StepRunView } from '$lib/server/step-program/service';
+import type { RunMode, RunModeReadiness, StepRunOptions, StepRunStatus, StepRunView } from '$lib/server/step-program/service';
 
 export type EditTrack = 'ot2' | 'arm' | 'safeStop';
 
@@ -235,7 +235,7 @@ export interface StepProgramPanelData {
 	error: string | null;
 	mode: RunMode;
 	readiness: RunModeReadiness | null;
-	/** Checked, non-archived programs for the selected robot. */
-	programs: StepProgramSummary[];
+	/** The Step Program run's own settings (Run Mode, shown only in Step Program mode). */
+	options: StepRunOptions;
 	activeRun: StepRunView | null;
 }

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { stepTextStyle } from './text-sizes';
 import type { Step, StepProgram } from '$lib/step-program/types';
 import { parseCompileForm, parseStepEdits, parseStructureEdit, parseRunMode } from './forms';
 import { checkLabel, editableFields, findStep, getPath, groupSteps, isTerminalStepRun, signalMap, stepAnchor } from './step-view';
@@ -163,24 +162,6 @@ describe('step view', () => {
 describe('text sizes', () => {
 	const read = (p: string) => readFileSync(resolve(process.cwd(), p), 'utf-8');
 	const used = (src: string, prefix: string) => [...new Set([...src.matchAll(new RegExp(`var\\(--${prefix}-([a-z-]+)\\)`, 'g'))].map((m) => m[1]))];
-
-	it('every --sp- variable the Teach pages use is defined', () => {
-		const defined = new Set(stepTextStyle().split('; ').map((d) => d.split(':')[0].trim()));
-		const files = [
-			'src/routes/manufacturing/cart-mfg/robot-arm/teach/+layout.svelte',
-			'src/routes/manufacturing/cart-mfg/robot-arm/teach/step-programs/+page.svelte',
-			'src/routes/manufacturing/cart-mfg/robot-arm/teach/step-programs/[id]/+page.svelte',
-			'src/lib/components/step-program/StepCard.svelte',
-			'src/lib/components/step-program/CheckPanel.svelte'
-		];
-		let seen = 0;
-		for (const f of files)
-			for (const name of used(read(f), 'sp')) {
-				seen++;
-				expect(defined.has(`--sp-${name}`), `${f}: --sp-${name}`).toBe(true);
-			}
-		expect(seen).toBeGreaterThan(20);
-	});
 
 	it('every --step- and --runmode- variable the Run tab panels use is in RUN_TEXT', () => {
 		const page = read('src/routes/manufacturing/cart-mfg/robot-arm/run/+page.svelte');

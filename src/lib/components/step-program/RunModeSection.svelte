@@ -1,11 +1,12 @@
 <script lang="ts">
 	/**
-	 * Run tab ▸ Setup ▸ Run Mode (STEP-PROGRAM-1 §9.4, §10): Protocol (the loop on
-	 * this page) or Step Program (experimental), per robot, saved only on Save Run
-	 * Mode. Shows why Step Program is not ready, the runner and the robot software,
-	 * and the version warning.
+	 * Run tab ▸ Setup ▸ Run Mode (STEP-PROGRAM-1, reworked 2026-12-07): a toggle,
+	 * Protocol or Step Program, saved the moment it is clicked. It sits inside the
+	 * Setup form: the Step Program settings below it appear only in Step Program
+	 * mode and are saved by Save Setup with the rest of Setup.
 	 */
-	import { enhance } from '$app/forms';
+	import { deserialize } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
 	import type { StepProgramPanelData } from './step-view';
 
 	let { panel, robotId }: { panel: StepProgramPanelData; robotId: string | null } = $props();
@@ -14,63 +15,79 @@
 	$effect(() => {
 		mode = panel.mode;
 	});
+	let cartCheck = $state<'live' | 'prefetched'>('live');
+	$effect(() => {
+		cartCheck = panel.options.cartCheck;
+	});
 	let saving = $state(false);
-	const r = $derived(panel.readiness);
-	const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString() : '');
-	// Step Program can be chosen when ready, or kept when it is already the mode.
-	const stepDisabled = $derived(!r?.ready && panel.mode !== 'step-program');
+	let error = $state<string | null>(null);
+	const runActive = $derived(!!panel.activeRun);
+
+	async function setMode(next: 'protocol' | 'step-program') {
+		if (!robotId || saving || next === mode) return;
+		saving = true;
+		error = null;
+		try {
+			const fd = new FormData();
+			fd.set('robotId', robotId);
+			fd.set('mode', next);
+			const res = await fetch('?/saveRunMode', { method: 'POST', body: fd, headers: { 'x-sveltekit-action': 'true' } });
+			const r = deserialize(await res.text());
+			if (r.type === 'success') {
+				mode = next;
+				await invalidateAll();
+			} else if (r.type === 'failure') error = String((r.data as { error?: string } | undefined)?.error ?? 'Failed');
+			else error = r.type === 'error' ? (r.error?.message ?? 'Failed') : 'Failed';
+		} catch (e) {
+			error = e instanceof Error ? e.message : String(e);
+		} finally {
+			saving = false;
+		}
+	}
+
+	const seg = 'px-4 py-1.5 text-[length:var(--runmode-toggle)] font-bold transition-colors disabled:opacity-40';
+	const on = 'bg-[var(--color-tron-cyan)]/20 text-[var(--color-tron-cyan)]';
+	const off = 'text-[var(--color-tron-text-secondary)] hover:text-[var(--color-tron-text)]';
+	const box = 'rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 text-[length:var(--runmode-field-value)]';
 </script>
 
-<div class="mt-4 border-t border-[var(--color-tron-border)] pt-3 space-y-2 text-[length:var(--runmode-text)]">
-	<div class="flex items-center justify-between gap-2">
-		<span class="text-[length:var(--runmode-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Run Mode</span>
-		{#if panel.mode === 'step-program'}
-			<span class="rounded border border-[var(--color-tron-cyan)]/50 px-2 py-0.5 text-[length:var(--runmode-chip)] font-bold uppercase text-[var(--color-tron-cyan)]">Step Program</span>
+{#if panel.available && robotId}
+	<fieldset class="rounded border border-[var(--color-tron-border)] p-2 space-y-2">
+		<legend class="px-1 text-[length:var(--runmode-heading)]" style="color: var(--color-tron-text-secondary)">Run Mode</legend>
+		<div class="inline-flex overflow-hidden rounded border border-[var(--color-tron-cyan)]/50" role="group" aria-label="Run Mode">
+			<button type="button" onclick={() => void setMode('protocol')} disabled={saving || runActive} aria-pressed={mode === 'protocol'}
+				class="{seg} {mode === 'protocol' ? on : off}">Protocol</button>
+			<button type="button" onclick={() => void setMode('step-program')} disabled={saving} aria-pressed={mode === 'step-program'}
+				class="{seg} border-l border-[var(--color-tron-cyan)]/50 {mode === 'step-program' ? on : off}">Step Program</button>
+		</div>
+		{#if error}<p class="text-[length:var(--runmode-message)] text-red-300">{error}</p>{/if}
+
+		{#if mode === 'step-program'}
+			<div class="flex flex-wrap items-center gap-x-6 gap-y-2">
+				<label class="flex items-center gap-2 text-[length:var(--runmode-field-label)]" style="color: var(--color-tron-text-secondary)">
+					Fluid
+					<select name="stepFluid" value={panel.options.fluid} class={box} style="color: var(--color-tron-text)">
+						<option value="dry">Dry</option>
+						<option value="wax">Wax</option>
+					</select>
+				</label>
+				<label class="flex items-center gap-2 text-[length:var(--runmode-field-label)]" style="color: var(--color-tron-text-secondary)">
+					Cart Check
+					<select name="stepCartCheck" bind:value={cartCheck} class={box} style="color: var(--color-tron-text)">
+						<option value="live">Live</option>
+						<option value="prefetched">Pre-fetched</option>
+					</select>
+				</label>
+				{#if cartCheck === 'prefetched'}
+					<label class="flex items-center gap-2 text-[length:var(--runmode-field-label)]" style="color: var(--color-tron-text-secondary)">
+						Snapshot Max Age (s)
+						<input name="stepCartCheckMaxAgeS" type="number" min="60" max="14400" step="1" value={panel.options.cartCheckMaxAgeS} required
+							class="w-24 font-mono {box}" style="color: var(--color-tron-text)" />
+					</label>
+				{:else}
+					<input type="hidden" name="stepCartCheckMaxAgeS" value={panel.options.cartCheckMaxAgeS} />
+				{/if}
+			</div>
 		{/if}
-	</div>
-	{#if !panel.available}
-		<p class="text-[length:var(--runmode-text)]" style="color: var(--color-tron-text-secondary)">{panel.error ?? 'Step Programs Not Available'}</p>
-	{:else if !robotId}
-		<p class="text-[length:var(--runmode-text)]" style="color: var(--color-tron-text-secondary)">No OT-2 Chosen</p>
-	{:else}
-		<form method="POST" action="?/saveRunMode"
-			use:enhance={() => { saving = true; return async ({ update }) => { saving = false; await update({ reset: false }); }; }}
-			class="flex flex-wrap items-center gap-2">
-			<input type="hidden" name="robotId" value={robotId} />
-			<select name="mode" bind:value={mode} disabled={saving}
-				class="rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 text-[length:var(--runmode-select)]" style="color: var(--color-tron-text)">
-				<option value="protocol">Protocol</option>
-				<option value="step-program" disabled={stepDisabled}>Step Program</option>
-			</select>
-			<span class="rounded border border-[var(--color-tron-cyan)]/50 px-2 py-0.5 text-[length:var(--runmode-chip)] font-bold uppercase text-[var(--color-tron-cyan)]">Experimental</span>
-			<button type="submit" disabled={saving || mode === panel.mode || (mode === 'step-program' && stepDisabled) || (mode === 'protocol' && !!r?.activeRunId)}
-				class="ml-auto rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-4 py-1.5 text-[length:var(--runmode-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">
-				{saving ? 'Saving…' : 'Save Run Mode'}
-			</button>
-		</form>
-		{#if panel.error}<p class="text-[length:var(--runmode-detail)] text-red-300">{panel.error}</p>{/if}
-		{#if r}
-			{#if r.reasons.length}
-				<ul class="text-[length:var(--runmode-detail)]" style="color: var(--color-tron-text-secondary)">
-					{#each r.reasons as reason (reason)}<li>· {reason}</li>{/each}
-				</ul>
-			{/if}
-			<dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[length:var(--runmode-detail)]" style="color: var(--color-tron-text-secondary)">
-				<dt>Runner</dt>
-				<dd style="color: var(--color-tron-text)">
-					{#if r.runner}
-						<span class="font-mono">{r.runner.deviceId}</span> · {r.runner.version} · Last Seen {when(r.runner.lastSeenAt)}
-						{#if r.runner.armLink !== null} · Arm Link {r.runner.armLink ? 'Up' : 'Down'}{/if}
-					{:else}
-						Not Seen
-					{/if}
-				</dd>
-				<dt>Robot Software</dt>
-				<dd class="font-mono" style="color: var(--color-tron-text)">{r.runner?.robotSoftware ?? '—'}</dd>
-			</dl>
-			{#if r.versionWarning}
-				<p class="rounded border border-amber-500/50 bg-amber-900/15 px-2 py-1 text-[length:var(--runmode-detail)] font-semibold text-amber-300">⚠ {r.versionWarning}</p>
-			{/if}
-		{/if}
-	{/if}
-</div>
+	</fieldset>
+{/if}
