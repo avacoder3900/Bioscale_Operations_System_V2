@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -139,3 +140,64 @@ class PrefetchedTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CartRefreshTests(unittest.TestCase):
+    """0.3.1: the heartbeat keeps the Pre-fetched list fresh (hash out, new list back only on change)."""
+
+    def make(self, eligible=('A', 'B'), records_carts=True):
+        h = Harness(programs.build(carts=1, prefetch=900), barcodes=['A'],
+                    snapshot=programs.snapshot(list(eligible), records_carts=records_carts))
+        return h, h.executor
+
+    def test_hash_matches_bims_formula(self):
+        self.assertEqual(cart_check.list_hash(['b', 'a']), cart_check.list_hash(['a', 'b']))
+        # Same string BIMS's cartListHash hashes: sorted, joined by \n, sha1 hex.
+        import hashlib
+        self.assertEqual(cart_check.list_hash(['b', 'a']), hashlib.sha1(b'a\nb').hexdigest())
+
+    def test_carts_hash_none_without_a_list(self):
+        h, ex = self.make(records_carts=False)
+        self.assertIsNone(ex.carts_hash())
+        h2, ex2 = self.make()
+        self.assertEqual(ex2.carts_hash(), cart_check.list_hash(['A', 'B']))
+
+    def test_new_list_replaces_and_resets_age(self):
+        h, ex = self.make()
+        ex._snapshot_t0 -= 5000
+        new = ['B', 'C', 'D']
+        ok = ex.apply_cart_refresh({'runId': ex.run_id, 'takenAt': '2026-12-07T10:00:00.000Z',
+                                    'hash': cart_check.list_hash(new), 'complete': True, 'eligible': new})
+        self.assertTrue(ok)
+        self.assertEqual(ex._snapshot_eligible, {'B', 'C', 'D'})
+        self.assertEqual(ex.cart_snapshot['takenAt'], '2026-12-07T10:00:00.000Z')
+        self.assertLess(time.monotonic() - ex._snapshot_t0, 5)
+        self.assertEqual(ex.carts_hash(), cart_check.list_hash(new))
+
+    def test_hash_only_answer_resets_age(self):
+        h, ex = self.make()
+        ex._snapshot_t0 -= 5000
+        ok = ex.apply_cart_refresh({'runId': ex.run_id, 'takenAt': '2026-12-07T10:00:00.000Z',
+                                    'hash': cart_check.list_hash(['A', 'B']), 'complete': True})
+        self.assertTrue(ok)
+        self.assertLess(time.monotonic() - ex._snapshot_t0, 5)
+        self.assertEqual(ex._snapshot_eligible, {'A', 'B'})
+
+    def test_bad_answers_ignored(self):
+        h, ex = self.make()
+        t0 = ex._snapshot_t0
+        good = cart_check.list_hash(['X'])
+        self.assertFalse(ex.apply_cart_refresh({'runId': 'other', 'hash': good, 'eligible': ['X']}))
+        self.assertFalse(ex.apply_cart_refresh({'runId': ex.run_id, 'hash': 'nope', 'eligible': ['X']}))
+        self.assertFalse(ex.apply_cart_refresh({'runId': ex.run_id, 'hash': good}))  # hash-only but differs
+        self.assertFalse(ex.apply_cart_refresh({'runId': ex.run_id, 'hash': good, 'eligible': [1]}))
+        self.assertFalse(ex.apply_cart_refresh(None))
+        self.assertEqual(ex._snapshot_eligible, {'A', 'B'})
+        self.assertEqual(ex._snapshot_t0, t0)
+
+    def test_refreshed_list_drives_the_decision(self):
+        h, ex = self.make(eligible=())
+        ex.apply_cart_refresh({'runId': ex.run_id, 'takenAt': '2026-12-07T10:00:00.000Z',
+                               'hash': cart_check.list_hash(['A']), 'complete': True, 'eligible': ['A']})
+        h.run()
+        self.assertEqual(h.bims_fake.check_calls, [])

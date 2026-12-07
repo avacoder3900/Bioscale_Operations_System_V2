@@ -24,7 +24,7 @@ from http_util import LinkError
 from probe import ProbeRejected, calibrate_tip
 from robot import CommandFailed, RobotError, duration_ms
 
-RUNNER_VERSION = 'ot2-step-runner/0.3.0'
+RUNNER_VERSION = 'ot2-step-runner/0.3.1'
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's
@@ -214,6 +214,8 @@ class Executor(object):
         self.cart_snapshot = snap if cart_check.is_snapshot(snap) else None
         self._snapshot_eligible = set(self.cart_snapshot['eligible']) if self.cart_snapshot else None
         self._snapshot_t0 = time.monotonic()
+        # The heartbeat thread refreshes the list (0.3.1); _check_cart reads it under this lock.
+        self._snapshot_lock = threading.Lock()
         self._filled_barcodes = set()
 
     # ── events ───────────────────────────────────────────────────────────
@@ -964,6 +966,44 @@ class Executor(object):
         self.set_var('ot2', sid, 'cart.%d.barcode' % cart, code)
         self.emit('ot2', sid, 'cart', True, {'cart': cart, 'barcode': code})
 
+    # ── Cart Check Pre-fetched: kept fresh on the heartbeat (0.3.1) ──────────
+    def carts_hash(self):
+        """The sha1 of the Pi's fillable-cart list, sent on the heartbeat; None when
+        there is no list to keep fresh (Live, dry or barcode-present-only runs)."""
+        with self._snapshot_lock:
+            snap = self.cart_snapshot
+            if not snap or not snap.get('recordsCarts') or self._snapshot_eligible is None:
+                return None
+            return cart_check.list_hash(self._snapshot_eligible)
+
+    def apply_cart_refresh(self, upd):
+        """BIMS's heartbeat answer. A new list replaces the Pi's; with or without one,
+        the list is fresh as of now. Returns True when it was applied."""
+        if not isinstance(upd, dict) or upd.get('runId') != self.run_id:
+            return False
+        with self._snapshot_lock:
+            snap = self.cart_snapshot
+            if not snap or not snap.get('recordsCarts'):
+                return False
+            eligible = upd.get('eligible')
+            if eligible is not None:
+                if not isinstance(eligible, list) or not all(isinstance(b, str) for b in eligible):
+                    return False
+                if cart_check.list_hash(eligible) != upd.get('hash'):
+                    return False
+                before = self._snapshot_eligible or set()
+                after = set(eligible)
+                self.cart_snapshot = dict(snap, eligible=list(eligible), takenAt=upd.get('takenAt') or snap.get('takenAt'),
+                                          complete=bool(upd.get('complete', snap.get('complete'))))
+                self._snapshot_eligible = after
+                self.note('ot2', None, 'Cart List Refreshed: %d Added, %d Removed' % (len(after - before), len(before - after)))
+            elif upd.get('hash') != cart_check.list_hash(self._snapshot_eligible or set()):
+                return False
+            else:
+                self.cart_snapshot = dict(snap, takenAt=upd.get('takenAt') or snap.get('takenAt'))
+            self._snapshot_t0 = time.monotonic()
+        return True
+
     def _check_cart(self, step):
         sid = step['id']
         cart = int(step['cart'])
@@ -975,10 +1015,11 @@ class Executor(object):
             self.set_var('ot2', sid, 'cart.%d.decision' % cart, decision)
             self.emit('ot2', sid, 'cart', True, {'cart': cart, 'barcode': barcode, 'decision': decision, 'reason': reason})
             return
-        snap = self.cart_snapshot
-        age_s = round(time.monotonic() - self._snapshot_t0, 1)
-        out = cart_check.decide(snap, barcode, age_s, prefetch.get('maxAgeS'), self._filled_barcodes,
-                                self._snapshot_eligible)
+        with self._snapshot_lock:
+            snap = self.cart_snapshot
+            eligible_set = self._snapshot_eligible
+            age_s = round(time.monotonic() - self._snapshot_t0, 1)
+        out = cart_check.decide(snap, barcode, age_s, prefetch.get('maxAgeS'), self._filled_barcodes, eligible_set)
         taken_at = snap.get('takenAt') if snap else None
         if 'fallback' in out:
             self.note('ot2', sid, 'Cart Check Live: %s' % {'no-snapshot': 'No Snapshot', 'stale': 'Snapshot Too Old',

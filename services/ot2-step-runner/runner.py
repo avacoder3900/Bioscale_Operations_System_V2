@@ -119,12 +119,17 @@ class Runner(object):
             # Runs whose journal BIMS has not taken in full yet: BIMS must not
             # call such a run lost while this runner says it is idle.
             'pendingRunIds': self.uploader.pending_run_ids(),
+            # Cart Check Pre-fetched (0.3.1): BIMS answers with a new list only when this differs.
+            'cartsHash': ex.carts_hash() if ex is not None else None,
         }
 
     def _heartbeat_loop(self):
         while not self._stop.is_set():
             try:
-                self.bims.heartbeat(self.heartbeat_body())
+                res = self.bims.heartbeat(self.heartbeat_body())
+                ex = self.executor
+                if ex is not None and isinstance(res, dict) and res.get('cartRefresh'):
+                    ex.apply_cart_refresh(res['cartRefresh'])
             except Exception as e:
                 log.debug('heartbeat failed: %s', e)
             self._stop.wait(HEARTBEAT_S)

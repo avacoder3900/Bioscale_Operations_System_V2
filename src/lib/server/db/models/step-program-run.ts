@@ -92,7 +92,11 @@ const stepProgramRunSchema = new Schema(
 		 * lastTakenAt is the newest. Each cart row's basis.snapshotTakenAt says which one the Pi used.
 		 */
 		cartSnapshot: {
-			type: new Schema({ takenAt: Date, lastTakenAt: Date, handouts: Number, eligible: Number, complete: Boolean, maxAgeS: Number }, { _id: false }),
+			// refreshedAt / refreshes / changes / lastChangedAt: the heartbeat refresh of the Pi's list (2026-12-07).
+			type: new Schema(
+				{ takenAt: Date, lastTakenAt: Date, handouts: Number, eligible: Number, complete: Boolean, maxAgeS: Number, refreshedAt: Date, refreshes: Number, changes: Number, lastChangedAt: Date },
+				{ _id: false }
+			),
 			default: undefined
 		},
 		/** Cart Check Pre-fetched: Pi decisions BIMS's live re-check disagreed with. */

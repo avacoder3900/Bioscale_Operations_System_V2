@@ -134,6 +134,7 @@ import {
 	getStepModeSettings
 } from './service';
 import { stampOf } from './common';
+import { cartListHash } from './runner';
 
 const M = db as unknown as Record<string, FakeModel>;
 const USER = { _id: 'u1', username: 'alejandro' };
@@ -811,6 +812,38 @@ function prefetchedProgramJson(maxAgeS = 900): string {
 	walk(p.tracks.ot2);
 	return JSON.stringify(p);
 }
+
+describe('runnerHeartbeat: Pre-fetched cart list refresh', () => {
+	const old = () => ({ schema: 'bims.cart-snapshot/1', takenAt: new Date(Date.now() - 120_000), eligible: 1, complete: true, maxAgeS: 900 });
+	it('matches the runner list hash (sorted, newline-joined sha1)', () => {
+		expect(cartListHash(['b', 'a'])).toBe(crypto.createHash('sha1').update('a' + String.fromCharCode(10) + 'b').digest('hex'));
+	});
+	it('sends the new list only when the Pi hash differs, at most once a minute', async () => {
+		seedRun({ status: 'running', programJson: prefetchedProgramJson(900), cartSnapshot: old() });
+		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'backing' }, { _id: 'CART-B', status: 'backing' }]);
+		const r = await runnerHeartbeat(DEVICE, { state: 'running', runId: 'r1', cartsHash: cartListHash(['CART-A']) });
+		expect(r.cartRefresh).toMatchObject({ runId: 'r1', hash: cartListHash(['CART-A', 'CART-B']), eligible: ['CART-A', 'CART-B'], complete: true });
+		expect(M.StepProgramRun.get('r1')!.cartSnapshot).toMatchObject({ refreshes: 1, changes: 1, eligible: 2 });
+		const again = await runnerHeartbeat(DEVICE, { state: 'running', runId: 'r1', cartsHash: cartListHash(['CART-A']) });
+		expect(again.cartRefresh).toBeUndefined();
+	});
+	it('an unchanged list answers with the hash only, so the Pi just resets its age', async () => {
+		seedRun({ status: 'running', programJson: prefetchedProgramJson(900), cartSnapshot: old() });
+		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'backing' }]);
+		const r = await runnerHeartbeat(DEVICE, { state: 'running', runId: 'r1', cartsHash: cartListHash(['CART-A']) });
+		expect(r.cartRefresh).toMatchObject({ hash: cartListHash(['CART-A']) });
+		expect(r.cartRefresh!.eligible).toBeUndefined();
+		expect(M.StepProgramRun.get('r1')!.cartSnapshot.changes).toBeUndefined();
+	});
+	it('dry, barcode-present-only and hashless heartbeats get nothing', async () => {
+		seedRun({ status: 'running', fluid: 'dry', programJson: prefetchedProgramJson(900), cartSnapshot: old() });
+		expect((await runnerHeartbeat(DEVICE, { state: 'running', runId: 'r1', cartsHash: 'x' })).cartRefresh).toBeUndefined();
+		seedRun({ status: 'running', scanPresenceOnly: true, programJson: prefetchedProgramJson(900), cartSnapshot: old() });
+		expect((await runnerHeartbeat(DEVICE, { state: 'running', runId: 'r1', cartsHash: 'x' })).cartRefresh).toBeUndefined();
+		seedRun({ status: 'running', programJson: prefetchedProgramJson(900), cartSnapshot: old() });
+		expect((await runnerHeartbeat(DEVICE, { state: 'running', runId: 'r1' })).cartRefresh).toBeUndefined();
+	});
+});
 
 const piBasis = (rule = 'eligible') => ({ mode: 'prefetched', rule, snapshotTakenAt: '2026-12-04T12:00:00.000Z', snapshotAgeS: 12.3 });
 

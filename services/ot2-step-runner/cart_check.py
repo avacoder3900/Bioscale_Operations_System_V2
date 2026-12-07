@@ -4,7 +4,15 @@ asked live. A hand mirror of src/lib/step-program/cart-check.ts
 decidePrefetched; both are held to
 src/lib/step-program/__vectors__/cart-check/prefetch.json."""
 
+import hashlib
+
 SNAPSHOT_SCHEMA = 'bims.cart-snapshot/1'
+
+
+def list_hash(eligible):
+    """sha1 of the sorted barcodes joined by newlines: BIMS's cartListHash (runner.ts).
+    The heartbeat sends it so BIMS answers with a new list only when the Pi's is out of date."""
+    return hashlib.sha1('\n'.join(sorted(eligible)).encode('utf-8')).hexdigest()
 NO_BARCODE_REASON = 'No Barcode Read'
 
 

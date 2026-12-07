@@ -6,6 +6,7 @@
  * Long-polls poll the database inside the request (≤ 20 s, every 300–500 ms):
  * every Vercel request is its own instance, so there is nothing to wake.
  */
+import crypto from 'node:crypto';
 import { connectDB, RobotArmMove, StepProgramRun, StepProgramRunner, WaxFillingRun } from '$lib/server/db';
 import type { RunnerControlAction, RunnerEvent, StepProgram } from '$lib/step-program/types';
 import { STEP_RUNNER_USER, auditQuiet, clampWait, isActive, isTerminal, sleep } from './common';
@@ -383,7 +384,56 @@ const n = (v: unknown): number | null => (typeof v === 'number' && Number.isFini
 const b = (v: unknown): boolean | null => (typeof v === 'boolean' ? v : null);
 const o = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
-export async function runnerHeartbeat(deviceId: string, rawBody: unknown): Promise<{ ok: true; serverTime: string }> {
+/**
+ * Cart Check Pre-fetched, kept fresh on the heartbeat the runner already sends (2026-12-07): no new
+ * request. While a Pre-fetched run that records carts is active, BIMS rebuilds the fillable-cart list
+ * at most once per CART_REFRESH_MS (the same indexed query as the hand-out) and answers with it only
+ * when it differs from the Pi's (the Pi sends the sha1 of its list). Either way the answer resets the
+ * list's age on the Pi, so a long Pause never ages it into per-cart live calls.
+ */
+export const CART_REFRESH_MS = 60_000;
+
+export interface CartRefresh {
+	runId: string;
+	takenAt: string;
+	hash: string;
+	complete: boolean;
+	/** Present only when the Pi's list is out of date. */
+	eligible?: string[];
+}
+
+/** sha1 of the sorted list joined by newlines: the Pi computes the same (cart_check.list_hash). */
+export function cartListHash(eligible: string[]): string {
+	return crypto.createHash('sha1').update([...eligible].sort().join('\n'), 'utf8').digest('hex');
+}
+
+async function cartRefreshFor(run: RunDoc, piHash: string, now: Date): Promise<CartRefresh | undefined> {
+	const snap = run.cartSnapshot as Record<string, any> | null | undefined;
+	if (!snap || run.fluid !== 'wax' || run.scanPresenceOnly) return undefined;
+	const last = new Date(snap.refreshedAt ?? snap.lastTakenAt ?? snap.takenAt ?? 0).getTime();
+	if (now.getTime() - last < CART_REFRESH_MS) return undefined;
+	// Claim this minute's refresh first, so two heartbeats never both rebuild.
+	const claim = await StepProgramRun.updateOne(
+		{ _id: run._id, $or: [{ 'cartSnapshot.refreshedAt': null }, { 'cartSnapshot.refreshedAt': { $lte: new Date(now.getTime() - CART_REFRESH_MS) } }] },
+		{ $set: { 'cartSnapshot.refreshedAt': now }, $inc: { 'cartSnapshot.refreshes': 1 } }
+	);
+	if (!(claim as { modifiedCount?: number }).modifiedCount) return undefined;
+	const fresh = await buildCartSnapshot(run, now);
+	const hash = cartListHash(fresh.eligible);
+	const out: CartRefresh = { runId: String(run._id), takenAt: fresh.takenAt, hash, complete: fresh.complete };
+	if (hash !== piHash) {
+		out.eligible = fresh.eligible;
+		await StepProgramRun.updateOne({ _id: run._id }, { $set: { 'cartSnapshot.lastChangedAt': now, 'cartSnapshot.eligible': fresh.eligible.length }, $inc: { 'cartSnapshot.changes': 1 } });
+		await auditQuiet(STEP_RUNNER_USER, 'step_program.cart_snapshot_refresh', 'step_program_runs', String(run._id), {
+			takenAt: fresh.takenAt,
+			eligible: fresh.eligible.length,
+			complete: fresh.complete
+		});
+	}
+	return out;
+}
+
+export async function runnerHeartbeat(deviceId: string, rawBody: unknown): Promise<{ ok: true; serverTime: string; cartRefresh?: CartRefresh }> {
 	requireDevice(deviceId);
 	const body = o(rawBody);
 	const now = new Date();
@@ -413,12 +463,18 @@ export async function runnerHeartbeat(deviceId: string, rawBody: unknown): Promi
 	// §9.5: the robot's version as the runner read it from GET /health. Never throws.
 	await recordRobotSoftwareVersion(robotId, versionFromHealth(robot), now, 'runner');
 
-	// The run the runner is on: keep its lease and its arm link fresh.
+	// The run the runner is on: keep its lease and its arm link fresh, and its Pre-fetched cart list.
+	let cartRefresh: CartRefresh | undefined;
 	if (runId) {
-		const run = (await StepProgramRun.findById(runId).select('_id deviceId status').lean()) as RunDoc | null;
+		const run = (await StepProgramRun.findById(runId).select('_id deviceId status cartSnapshot fluid scanPresenceOnly testMode').lean()) as RunDoc | null;
 		if (run && run.deviceId === deviceId && isActive(run.status)) {
 			await renewRunLease(runId);
 			if (typeof armLink.up === 'boolean') await StepProgramRun.updateOne({ _id: runId }, { $set: { 'links.arm': armLink.up } });
+			const piHash = s(body.cartsHash, 64);
+			if (piHash) cartRefresh = await cartRefreshFor(run, piHash, now).catch((e) => {
+				console.error('[step-program] cart refresh failed:', runId, e instanceof Error ? e.message : e);
+				return undefined;
+			});
 		}
 	}
 	// A runner that says it is idle has no run: a run of this device it was on, silent for a minute, was lost (a reboot mid-run).
@@ -437,7 +493,7 @@ export async function runnerHeartbeat(deviceId: string, rawBody: unknown): Promi
 	// End effects that did not land the first time.
 	const unfinished = (await StepProgramRun.find({ deviceId, status: { $in: ['completed', 'stopped', 'failed'] }, finalizedAt: null }).select('_id').limit(5).lean()) as RunDoc[];
 	for (const u of unfinished) await ensureFinalized(String(u._id));
-	return { ok: true, serverTime: now.toISOString() };
+	return cartRefresh ? { ok: true, serverTime: now.toISOString(), cartRefresh } : { ok: true, serverTime: now.toISOString() };
 }
 
 // ── check-cart ────────────────────────────────────────────────────────────
