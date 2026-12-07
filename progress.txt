@@ -29442,3 +29442,9 @@ so the old pipette-mismatch warning is gone.
 - Includes 031c81ba (Cable/Wi-Fi chip updates every 3 s).
 - npm run check: 14 errors = baseline 14 (unrelated files). vitest robot-arm + opentrons: 42 files,
   521 tests pass. protocols/tests pass.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/8gTVqcjVJMybdpVF8zKFb9aG2477
+Source: branch master @ commit 2e6a0184 (merge of feat/arm-reagent-stage d389b2e9, includes feat/arm-link-chip-live 031c81ba)
+Retrieve this exact code: git checkout master at commit 2e6a0184
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Stage Calibration Pipette Size p20 (wax) / p300 (reagent) with the arm reagent stage protocol; Cable/Wi-Fi chip updates every 3 s.
+Merged check: npm run check 13 errors = master baseline 13. This log line is committed on master locally and rides with the next push (no extra Vercel build).
