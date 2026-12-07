@@ -228,3 +228,22 @@ What 0.3.2 adds:
 - Uses the existing `note` kind, so production BIMS stores it with no BIMS change.
 
 Roll back by copying the two `.bak-0.3.1` files back, then `systemctl restart ot2-step-runner`.
+
+## Update To 0.3.3 (2026-12-07)
+
+Updated at 22:47 UTC on 2026-12-07, on B07 only. File swap and service restart only. No run was started. Nothing moved.
+
+| Item | Value |
+|---|---|
+| Source | branch `feat/step-runner-arrival-log` @ `43f8983d` (not on master) |
+| Changed Files | `arm.py` (md5 `f9b4e383…`), `executor.py` (md5 `cc2b4785…`) |
+| Backups | `arm.py.bak-0.3.2`, `executor.py.bak-0.3.2` |
+| `.env` | not touched; md5 `24f401a9…` |
+| Before | no current run, no maintenance run, 0 active step runs (last run 22:43 failed "Arm Torque Off") |
+| Restart | 22:47:36; 0.3.3 started 22:47:41; BIMS sees `ot2-step-runner/0.3.3` idle |
+
+What 0.3.3 adds:
+- Arm torque off at preflight, or before a play: the runner posts the arm Pi's `/servos/hold` (goal = present, then torque on, so the arm does not jump), reads again and goes on. Note "Arm Torque Turned On". A Pi without the route refuses "Arm Torque Off" as before: never a plain torque-on.
+- At setup, before any program step: home, `moveToAddressableAreaForDropTip` 40 mm above the trash rim, `dropTipInPlace` with `homeAfter`, home. Always, since the OT-2 has no tip sensor (BIMS's `dropTipInTrash` unknown-tip moves). Note "Clearing Any Tip Left On". A failure ends the run "Setup Failed" before the arm or the program moves.
+
+Roll back by copying the two `.bak-0.3.2` files back, then `systemctl restart ot2-step-runner`.

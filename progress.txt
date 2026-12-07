@@ -29424,3 +29424,13 @@ already accepted by production BIMS (unknown kinds are dropped), so no BIMS chan
 (new: test_arrival_logged_on_every_pass, miss assertions). Installed on B07 22:42 UTC (2 files, backups
 .bak-0.3.1, robot idle before, BIMS sees 0.3.2 idle); details in docs/hardware/B07-STEP-RUNNER-INSTALL-2026-12-04.md.
 Branch stacked on feat/arm-link-chip-live, put on 5180; not merged.
+
+================================================================================
+2026-12-07 — feat/step-runner-arrival-log — Step runner 0.3.3: torque on in place, leftover tip cleared at start
+================================================================================
+Alejandro's first start attempt (step run 9wuURvLajhbH3QLBfkI6M, 22:43 UTC) refused "Arm Torque Off"; he asked the
+runner to turn torque on itself, and to remove any tip before doing anything (a tip was on). arm.py hold() posts
+the Pi's /servos/hold (no jump; 404 = refuse, never a plain torque-on); preflight and the per-play precheck use it.
+executor.py _clear_leftover_tip() at setup after the labware loads: home, trash +40 mm, dropTipInPlace homeAfter,
+home, every run (no tip sensor), same moves as BIMS dropTipInTrash(unknownTip). Runner tests 127 OK (3 new, 1 gate
+count moved). Installed on B07 22:47 UTC, backups .bak-0.3.2; details in the B07 install doc. On 5180; not merged.
