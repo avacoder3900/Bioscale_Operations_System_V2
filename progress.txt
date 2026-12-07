@@ -29393,3 +29393,19 @@ and start refuse 'dry' ("Only Real Wax Runs"). Compiler-internal dry path + dry 
 cleanup. Gates: npm run check 13 (baseline 13), vitest 857 OK across step-program/opentrons/robot-arm,
 runner 124 OK, protocols/tests 4 OK. Commit feb3750b, not pushed. On 5180 (other session's uncommitted
 colour edits restored; their badge/"Dry" edits are now part of feb3750b), server restarted.
+
+================================================================================
+2026-12-07 — feat/arm-link-chip-live — Cable/Wi-Fi chip updates every 3 s
+================================================================================
+Alejandro saw the Run tab / Stage Calibration link chip read "Wi-Fi" and asked why the USB cable was
+not used, and noted the latency was a one-time read.
+
+Why Wi-Fi: production GET /api/robot-arm/ot2-link?fresh=1 at 21:41 UTC showed the Pi's eth1 with no
+carrier (cable.up false, error "no carrier", Pi has no cable IPv4), so the Pi fell back to the LAN path
+(wlan0 → 192.168.1.59, B07). A physical link problem (cable, adapter or B07's USB-B side), not code.
+
+Change: ArmLinkChip.svelte re-reads GET /api/robot-arm/ot2-link?live=1&robot=<name> every 3 s while the
+tab is visible (no database read on that path). Latency = mean round trip of the Pi's robot calls over
+the active path in the last 10 s (from /ot2/calls), else the Pi's last health probe. ot2-arm-link.ts:
+judgeLink() split out of armLinkFor(), ArmLinkView carries robotName. npm run check 14 errors (= baseline),
+ot2-arm-link tests 4/4. Not merged.
