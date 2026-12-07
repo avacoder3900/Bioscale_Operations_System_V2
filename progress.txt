@@ -29434,3 +29434,6 @@ the Pi's /servos/hold (no jump; 404 = refuse, never a plain torque-on); prefligh
 executor.py _clear_leftover_tip() at setup after the labware loads: home, trash +40 mm, dropTipInPlace homeAfter,
 home, every run (no tip sensor), same moves as BIMS dropTipInTrash(unknownTip). Runner tests 127 OK (3 new, 1 gate
 count moved). Installed on B07 22:47 UTC, backups .bak-0.3.2; details in the B07 install doc. On 5180; not merged.
+0.3.4 (22:51 UTC, ab693ed3): Alejandro asked whether the clear needed two homes. It did not: the trailing home duplicated
+the program's own first Home step. Removed; the home before the trash move stays (unknown position, tip may be on).
+Runner tests 127 OK. B07 executor.py swapped (backup .bak-0.3.3), BIMS sees 0.3.4 idle.

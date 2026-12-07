@@ -247,3 +247,8 @@ What 0.3.3 adds:
 - At setup, before any program step: home, `moveToAddressableAreaForDropTip` 40 mm above the trash rim, `dropTipInPlace` with `homeAfter`, home. Always, since the OT-2 has no tip sensor (BIMS's `dropTipInTrash` unknown-tip moves). Note "Clearing Any Tip Left On". A failure ends the run "Setup Failed" before the arm or the program moves.
 
 Roll back by copying the two `.bak-0.3.2` files back, then `systemctl restart ot2-step-runner`.
+
+## Update To 0.3.4 (2026-12-07)
+
+Updated at 22:51 UTC on 2026-12-07, on B07 only. `executor.py` only (md5 `d1a8726f…`), backup `executor.py.bak-0.3.3`. No maintenance run and 0 active step runs before. BIMS sees `ot2-step-runner/0.3.4` idle.
+The leftover-tip clear no longer homes after the eject: the gantry is already high over the trash and every program's first step is its own Home. Roll back by copying `executor.py.bak-0.3.3` back, then `systemctl restart ot2-step-runner`.
