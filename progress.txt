@@ -29362,3 +29362,19 @@ Deployment: production — pending Vercel build of master
 Source: branch master @ commit 9d6e1ede (merge of feat/step-program-run-toggle @ 461f0e66 + PR #155)
 Retrieve this exact code: git checkout master at commit 9d6e1ede
 What this deployment is for: Run Mode toggle for the experimental Step Program mode; local server 5180 runs it now.
+
+================================================================================
+2026-12-07 — feat/step-program-fast-toggle — Pre-fetched cart list kept fresh; B07 runner 0.3.1
+================================================================================
+Step Program (experimental mode only). The runner's 10 s heartbeat now carries the sha1 of its
+Pre-fetched cart list. At most once a minute BIMS rebuilds the list (one ~70 ms query) and answers with
+the hash only (Pi resets the list's age) or, when it differs, with the new list. No new requests. Wax
+runs only; dry and barcode-present-only runs need no list. Files: services/ot2-step-runner/{cart_check,
+executor,runner}.py (RUNNER_VERSION 0.3.1), src/lib/server/step-program/{runner,service}.ts,
+src/lib/server/db/models/step-program-run.ts (cartSnapshot refreshedAt/refreshes/changes/lastChangedAt),
+tests in test_cart_check.py (6) and service.test.ts (4). Gates: runner 124 tests OK, step-program vitest
+103 OK, npm run check 13 errors (baseline 13). Commit f9d6461d, not pushed.
+Put on localhost:5180 (feat/arm-run-tweaks fast-forwarded, the other session's uncommitted Run page and
+progress.txt edits stashed and restored untouched), server restarted for the schema change.
+B07 runner updated 0.2.0 -> 0.3.1 at 16:11 UTC (file swap + restart only, no run, nothing moved; details
+and rollback in docs/hardware/B07-STEP-RUNNER-INSTALL-2026-12-04.md).

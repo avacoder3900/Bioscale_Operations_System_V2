@@ -159,3 +159,38 @@ The old 0.1.0 process took 17 s to stop after SIGTERM.
 It had no program, so this was not a Safe Stop.
 
 Roll back by copying the two `.bak-0.1.0` files over `bims.py` and `executor.py`, then `systemctl restart ot2-step-runner`.
+
+## Update To 0.3.1 (2026-12-07)
+
+Updated at 16:11 UTC on 2026-12-07, on B07 only.
+File swap and service restart only.
+No run was started. Nothing moved.
+
+| Item | Value |
+|---|---|
+| Source | `services/ot2-step-runner` on branch `feat/step-program-fast-toggle` @ `f9d6461d` (not on master yet) |
+| Copied | 19 files: all `*.py`, `install.sh`, `reinstall-after-update.sh`, `ot2-step-runner.service` (no tests, no dot-files) |
+| Changed Files | `executor.py`, `program.py`, `runner.py`; new `cart_check.py` |
+| Backups | `executor.py.bak-0.2.0`, `program.py.bak-0.2.0`, `runner.py.bak-0.2.0` |
+| `.env` | not touched; md5 `24f401a9…` before and after |
+| Unit File | unchanged (md5 `eb036aa4…` in `/data` and `/etc`), so no `install.sh` |
+| Method | tar piped through the arm Pi into a staging folder, md5 checked (19 of 19), copied over, staging removed |
+| Restart | `systemctl restart ot2-step-runner` at 16:11:45; 0.3.1 started 16:11:47; the old process stopped in 1 s |
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Before: `GET /runs` | no current run (5 runs); `NoCurrentRunFound` on maintenance runs |
+| After: `GET /runs` | no current run |
+| `ot2-step-runner` | active, 0 restarts, no warnings in the first 3 min |
+| `ot2-bridge` | active, not touched |
+| BIMS `step_program_runners` / `ot2-b07-steprunner` | `version: ot2-step-runner/0.3.1`, `state: idle` |
+| BIMS active step runs | 0 |
+
+What 0.3.1 adds:
+- Cart Check Pre-fetched decides on the Pi (0.2.0 ignored it and asked BIMS live).
+- The heartbeat sends the cart list's hash, and takes back a fresh list when BIMS answers with one.
+- Production BIMS sends no refresh until this branch is merged; until then the Pi keeps the list it got at the start.
+
+Roll back by copying the three `.bak-0.2.0` files back, deleting `cart_check.py`, then `systemctl restart ot2-step-runner`.
