@@ -29437,3 +29437,7 @@ count moved). Installed on B07 22:47 UTC, backups .bak-0.3.2; details in the B07
 0.3.4 (22:51 UTC, ab693ed3): Alejandro asked whether the clear needed two homes. It did not: the trailing home duplicated
 the program's own first Home step. Removed; the home before the trash move stays (unknown position, tip may be on).
 Runner tests 127 OK. B07 executor.py swapped (backup .bak-0.3.3), BIMS sees 0.3.4 idle.
+0.3.5 (22:55 UTC, 103af8ef): the next start (Wz-fSB-1t6DIYQbunplcT, 22:52) refused "Arm Not At Start Pose" (shoulder pan
+999 steps off, the rest within 53); Alejandro asked it to go there. Preflight now remembers the pose; setup, after the
+tip clear, plays a generated go-to-start recording (like BIMS Go To Pose, ~300 steps/s, 1.5-8 s, collision guard
+claimed) and re-reads the arm (>50 steps off still refuses). Runner tests 128 OK. B07 executor.py swapped (.bak-0.3.4).

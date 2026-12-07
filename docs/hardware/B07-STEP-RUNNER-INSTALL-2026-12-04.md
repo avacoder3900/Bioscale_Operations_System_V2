@@ -252,3 +252,8 @@ Roll back by copying the two `.bak-0.3.2` files back, then `systemctl restart ot
 
 Updated at 22:51 UTC on 2026-12-07, on B07 only. `executor.py` only (md5 `d1a8726f…`), backup `executor.py.bak-0.3.3`. No maintenance run and 0 active step runs before. BIMS sees `ot2-step-runner/0.3.4` idle.
 The leftover-tip clear no longer homes after the eject: the gantry is already high over the trash and every program's first step is its own Home. Roll back by copying `executor.py.bak-0.3.3` back, then `systemctl restart ot2-step-runner`.
+
+## Update To 0.3.5 (2026-12-07)
+
+Updated at 22:55 UTC on 2026-12-07, on B07 only. `executor.py` only (md5 `ee1d13f7…`), backup `executor.py.bak-0.3.4`. No maintenance run and 0 active step runs before (last run 22:52 failed "Arm Not At Start Pose"). BIMS sees `ot2-step-runner/0.3.5` idle.
+An arm off the first play's start pose no longer refuses the run. After the leftover-tip clear (OT-2 high over the trash, out of the arm zone), the runner uploads `step-runner-go-to-start` (absolute goals from the arm's read position, smoothstep, ~300 steps/s, 1.5 to 8 s, 0.5 s hold, `hold_at_end`) and plays it with the Pi's preflight, then reads the arm again: still off by more than 50 steps refuses "Arm Not At Start Pose". Notes: "Arm Not At Start Pose: Will Move There", "Arm To Start Pose  S1 -999 …  3.3 s", "Arm At Start Pose". Roll back by copying `executor.py.bak-0.3.4` back, then `systemctl restart ot2-step-runner`.
