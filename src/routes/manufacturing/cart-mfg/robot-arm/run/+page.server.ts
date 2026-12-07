@@ -285,7 +285,7 @@ export const actions: Actions = {
 			}
 		}
 		try {
-			const started = await startLoop(user, field(d, 'runs'), { startAt: field(d, 'startAt'), barcode: field(d, 'barcode'), tiprackRefilled: field(d, 'tiprackRefilled') });
+			const started = await startLoop(user, field(d, 'runs'), { startAt: 'grab', tiprackRefilled: field(d, 'tiprackRefilled') });
 			// Setup "Arm Pi Drives The Loop" (on by default): the Pi runs the steps; else, or when it cannot, the browser does.
 			if (await armPiDrives()) {
 				await startArmDriver(started._id);

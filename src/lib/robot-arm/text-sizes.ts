@@ -52,9 +52,6 @@ export const ARM_TEXT = {
 			'arm-chip': '12px', // Arm Unreachable, Following Control Arm, ‹session› Running
 			'message': '14px', // Servo ‹tooHot› at or above ‹SERVO_TEMP_STOP_C› °C. Motion refused until it cools., ‹libraryError›,
 			//   ‹error›, ‹warning›, ‹success›
-			'follow-label': '12px', // Following Control Arm
-			'name-box': '14px', // Pose Name (box), the text box
-			'button': '14px' // Save, Done, Follow Leader Arm
 		},
 		// Verified Run card (shows while a verified run plays or after it)
 		'verified-run': {
@@ -139,10 +136,17 @@ export const ARM_TEXT = {
 			'button': '14px', // Pulse, Stop, Force Off
 			'message': '12px' // ‹error›, ‹statusError›
 		},
-		// Teleop Recording card
+		// Teleop card (Follow Leader Arm + recording)
+		'teleop': {
+			'follow-label': '12px', // Following Control Arm
+			'name-box': '14px', // Pose Name (box), the text box
+			'pose-button': '14px', // Follow Leader Arm, Save, Done
+			'note': '12px' // Drives The Pose Editor
+		},
 		'teleop-record': {
-			'heading': '14px', // Teleop Recording
+			'heading': '14px', // Teleop
 			'import-link': '12px', // Import Recording
+			'hide-button': '12px', // Show / Hide
 			'label': '12px', // Name, Rate (Hz), Duration (s)
 			'box': '14px', // e.g. movementtest1 (box), the text box, the number box, Until Stopped (box)
 			'button': '12px' // ● Recording, ■ Stop Recording, ● Start Recording

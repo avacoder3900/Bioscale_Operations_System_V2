@@ -87,9 +87,7 @@
 	});
 
 	let runs = $state(1);
-	// Where the first cart starts (Start At): grab, or with a cart already on the stage.
-	let startAt = $state<'grab' | 'scan' | 'decide' | 'withdraw'>('grab');
-	let startBarcode = $state('');
+	// Every run starts at Grab (Alejandro, 2026-12-07: Start At removed).
 	// New Tip Rack: the protocol's tiprack_refilled — take the tip from A1 and reset the tracker on the robot.
 	let newTipRack = $state(false);
 	// Next Tip (2026-11-19): point the rack at its next fresh tip by hand; the next
@@ -110,12 +108,6 @@
 			busy = false;
 		}
 	}
-	const START_AT_LABEL: Record<string, string> = {
-		grab: 'Grab',
-		scan: 'Scan (Cart On The Stage)',
-		decide: 'Fill (Cart On The Stage, Barcode Typed)',
-		withdraw: 'Withdraw (Filled Cart On The Stage)'
-	};
 	let driving = $state(false);
 	let busy = $state(false);
 	let pageError = $state<string | null>(null);
@@ -644,7 +636,7 @@
 		pageError = null;
 		log = [];
 		try {
-			const r = await post('startLoop', { runs: String(runs), startAt, barcode: startAt === 'decide' ? startBarcode : '', tiprackRefilled: newTipRack ? 'true' : 'false' });
+			const r = await post('startLoop', { runs: String(runs), startAt: 'grab', tiprackRefilled: newTipRack ? 'true' : 'false' });
 			if (!r.ok) {
 				pageError = r.error;
 				return;
@@ -1137,10 +1129,9 @@
 			heading: '16px', // Run
 			'main-button': '16px', // Resume, Stopping After This Cart… / Stop After This Cart, Stopping… / STOP RUN,
 			//   Starting… / Start A ‹Rehearsal›Run Of ‹runs› Loop‹runs›
-			'field-label': '16px', // Runs, Start At, New Tip Rack, Next Tip, Set Next Tip, Barcode
+			'field-label': '16px', // Runs, New Tip Rack, Next Tip, Set Next Tip
 			'field-value': '16px', // the number box,
-			//   Grab / Scan (Cart On The Stage) / Fill (Cart On The Stage, Barcode Typed) / Withdraw (Filled Cart On The Stage),
-			//   A1 … H12 (Next Tip), Cart On The Stage (box), the text box
+			//   A1 … H12 (Next Tip), the text box
 			notice: '16px', // Stop Run In Progress…,
 			//   Stop run: stopping the arm and the OT-2… / Stop run: waiting for the step in progress to let go… / Stop run: homing the OT-2… / Stop run: closing the claw… / Stop run: arm returning home — attempt ‹attempt› · ‹now› s of ‹HOME_LOOP_MS› s‹mouth› / Stop run complete: OT-2 home, arm home (‹done›), ‹closed›. / Stop run failed.,
 			//   Stop Returning, Try Again, FROZEN — return the arm to home by hand. ‹message›, ‹message›, ‹b›,
@@ -1346,12 +1337,6 @@
 						<input type="number" min="1" max="500" bind:value={runs}
 							class="w-20 rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-[length:var(--run-field-value)]" style="color: var(--color-tron-text)" />
 					</label>
-					<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)" title="Where the first cart starts. Scan / Fill / Withdraw: a cart is already on the stage; the OT-2 still homes, takes and probes its tip and parks first.">
-						Start At
-						<select bind:value={startAt} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 text-[length:var(--run-field-value)]" style="color: var(--color-tron-text)">
-							{#each Object.entries(START_AT_LABEL) as [v, l] (v)}<option value={v}>{l}</option>{/each}
-						</select>
-					</label>
 					<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)"
 						title="Tick after putting a fresh rack on the robot: the protocol takes its tip from A1 and resets the tip tracker on the robot (the protocol's Tiprack Refilled parameter). Leave off to keep taking the next fresh tip.">
 						<input type="checkbox" bind:checked={newTipRack} class="rounded border-[var(--color-tron-border)] bg-black/40" />
@@ -1369,12 +1354,6 @@
 								class="rounded border border-green-500/50 bg-green-900/20 px-2 py-1.5 text-[length:var(--run-field-label)] font-semibold text-green-300 hover:bg-green-900/30 disabled:opacity-40">Set Next Tip</button>
 						{/if}
 					</label>
-					{#if startAt === 'decide'}
-						<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)">
-							Barcode
-							<input bind:value={startBarcode} required placeholder="Cart On The Stage" class="w-56 rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-[length:var(--run-field-value)]" style="color: var(--color-tron-text)" />
-						</label>
-					{/if}
 					<button type="submit" disabled={busy || haltBusy || data.readiness.blocking.length > 0}
 						class="rounded-lg bg-[var(--color-tron-cyan)] px-5 py-2 text-[length:var(--run-main-button)] font-semibold text-white hover:bg-[var(--color-tron-cyan)]/80 disabled:opacity-40">
 						{busy ? 'Starting…' : `Start A ${rehearsal ? 'Rehearsal ' : ''}Run Of ${runs} Loop${runs === 1 ? '' : 's'}`}

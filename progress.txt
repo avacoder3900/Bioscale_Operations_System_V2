@@ -29239,6 +29239,27 @@ Retrieve this exact code: git checkout master at commit 0bca255c
 What this deployment is for: Home tab without drag sliders.
 
 ================================================================================
+2026-12-04 — feat/arm-teleop-pose-editor (uncommitted) — Teleop Pose Editor card, everything hidden by default
+================================================================================
+- Follow Leader Arm left the Pose Editor (beforeLive snippet prop removed). New Teach card
+  "Teleop Pose Editor" under the conveyor belt holds Follow Leader Arm, and while following
+  the Following Control Arm line with Pose Name / Save / Done (it shows while following even
+  when hidden). Sizes: teach.teleop-pose in text-sizes.ts (header follow-label / name-box /
+  button moved there).
+- Teleop Recording got Show / Hide (a recording in progress still shows its Stop).
+- Hidden by default: HideToggle now starts hidden (Conveyor Belt, Trapdoor Solenoids, Move
+  Sets, Sequences, Teleop Recording, Teleop Pose Editor) and so does Poses. A browser that
+  already pressed Show keeps its choice.
+npm run check: 13 errors (baseline); vitest src/lib/robot-arm 384 passed.
+- Same day, replaced: the separate Teleop Pose Editor card is merged into the Teleop Recording
+  card, now titled "Teleop" (one Show / Hide, hidden by default): Follow Leader Arm (and while
+  following, Pose Name / Save / Done) above the recording form. TeleopRecordPanel takes a
+  `posing` snippet + `following`; sizes teach.teleop (follow-label, name-box, pose-button).
+- Teleop: "Drives The Pose Editor" beside Follow Leader Arm (size teach.teleop.note).
+- Run page: Start At removed (Alejandro, 2026-12-07: every run starts at Grab). The page sends startAt 'grab'
+  and the startLoop action now always passes 'grab' (no barcode); startLoop in arm-wax-fill.ts still takes
+  other steps for a future start (e.g. an OT-2 calibration first). Files: run/+page.svelte, run/+page.server.ts.
+  npm run check: 13 errors (baseline).
 2026-12-04 — feat/step-program-mode — Experimental Robot Arm Mode (Step Programs): spec, contract, build started
 ================================================================================
 Alejandro wants step-by-step control of the OT-2 instead of large Python protocols, as a SECOND, experimental
