@@ -162,14 +162,14 @@
 	let renaming = $state<string | null>(null);
 	let showArchived = $state(false);
 	const listToggles = { moveSets: new HideToggle('robot-arm:teach-move-sets-hidden'), sequences: new HideToggle('robot-arm:teach-sequences-hidden') };
-	// Poses card Hide/Show (2026-11-04); shown by default, an explicit Hide is remembered.
+	// Poses card Hide/Show (2026-11-04); hidden by default since 2026-12-04, an explicit choice is remembered.
 	const POSES_HIDDEN_KEY = 'robot-arm:teach-poses-hidden';
-	let posesHidden = $state(false);
+	let posesHidden = $state(true);
 	$effect(() => {
 		try {
-			posesHidden = localStorage.getItem(POSES_HIDDEN_KEY) === '1';
+			posesHidden = localStorage.getItem(POSES_HIDDEN_KEY) !== '0';
 		} catch {
-			/* storage unavailable — default to shown */
+			/* storage unavailable — stay hidden */
 		}
 	});
 	function setPosesHidden(value: boolean) {
@@ -351,11 +351,11 @@
 
 	const input = 'rounded border bg-black/40 px-2 py-1';
 	const inputStyle = 'border-color: var(--color-tron-border); color: var(--color-tron-text)';
-	const btn = 'min-h-[38px] rounded px-3 text-[length:var(--teach-header-button)] font-semibold disabled:cursor-not-allowed disabled:opacity-40';
 	const cyan = 'background: rgba(56,189,248,0.15); color: var(--color-tron-cyan); border: 1px solid var(--color-tron-cyan);';
 	const green = 'background: rgba(74,222,128,0.12); color: #4ade80; border: 1px solid #4ade80;';
 	const red = 'background: rgba(239,68,68,0.15); color: #fca5a5; border: 1px solid #ef4444;';
 	const card = 'rounded border p-3 sm:p-4';
+	const teleopBtn = 'min-h-[38px] rounded px-3 text-[length:var(--teach-teleop-pose-button,14px)] font-semibold disabled:cursor-not-allowed disabled:opacity-40';
 	const cardStyle = 'border-color: var(--color-tron-border); background: var(--color-tron-surface);';
 	const muted = 'color: var(--color-tron-text-secondary)';
 	const gray = 'background: rgba(148,163,184,0.12); color: var(--color-tron-text-secondary); border: 1px solid rgba(148,163,184,0.5);';
@@ -423,27 +423,6 @@
 	<div>
 		<!-- editor column -->
 		<div class="space-y-3">
-			<!-- control arm: only while following (Follow Leader Arm itself sits next to Live in the pose editor) -->
-			{#if following}
-			<div class="{card} flex flex-wrap items-end gap-3" style="border-color: #4ade80; background: var(--color-tron-surface);">
-				<div class="w-full text-[length:var(--teach-header-follow-label)] text-emerald-300">Following Control Arm</div>
-				<form method="POST" action="?/saveLeaderPose" use:enhance class="flex flex-wrap items-end gap-2">
-					<input type="hidden" name="resume" value="1" />
-					<input name="name" required maxlength="80" placeholder="Pose Name" class="{input} text-[length:var(--teach-header-name-box)] w-44" style={inputStyle} aria-label="Pose name" />
-					<button type="submit" class={btn} style={green} disabled={!armReachable}>Save</button>
-				</form>
-				<form method="POST" action="?/stopLeaderPosing" use:enhance>
-					<button type="submit" class={btn} style={cyan} disabled={!armReachable}>Done</button>
-				</form>
-			</div>
-			{/if}
-
-			{#snippet followLeader()}
-				<form method="POST" action="?/poseWithLeader" use:enhance onsubmit={(e) => { if (!confirm('The follower will move to wherever the control arm is now, then follow it. Is the control arm roughly matching the follower and is the path clear?')) e.preventDefault(); }}>
-					<button type="submit" class={btn} style={cyan} disabled={blocked || !!heat?.tooHot.length}>Follow Leader Arm</button>
-				</form>
-			{/snippet}
-
 			{#key editing}
 				<PoseEditor
 					pose={editPose}
@@ -455,7 +434,6 @@
 					ongoto={goTo}
 					onclose={editPose ? () => (editing = 'new') : undefined}
 					{home}
-					beforeLive={following ? undefined : followLeader}
 				/>
 				{#if editPose}
 					<PoseCameraCard pose={editPose} {camera} cameras={cameraNames} oncamera={setCamera} calibration={calFor(editPose._id)} arm={armNow} {armReachable} {blocked} {blockReason} ongoto={goTo} />
@@ -465,7 +443,28 @@
 			<!-- The cartridge trapdoors, under the pose editor, then the conveyor belt and teleop recording. Fire steps go in a move set; these test the GPIO without the arm. -->
 			<SolenoidPanel status={(data.solenoids ?? null) as SolenoidStatus | null} {armReachable} />
 			<ConveyorPanel initial={data.conveyor} />
-			<TeleopRecordPanel active={data.active} {armReachable} />
+			<!-- One Teleop card (2026-12-04): Follow Leader Arm (posing with the control arm) and Teleop Recording. -->
+			{#snippet teleopPosing()}
+				{#if following}
+					<div class="flex flex-wrap items-end gap-3">
+						<div class="w-full text-[length:var(--teach-teleop-follow-label,12px)] text-emerald-300">Following Control Arm</div>
+						<form method="POST" action="?/saveLeaderPose" use:enhance class="flex flex-wrap items-end gap-2">
+							<input type="hidden" name="resume" value="1" />
+							<input name="name" required maxlength="80" placeholder="Pose Name" class="{input} w-44 text-[length:var(--teach-teleop-name-box,14px)]" style={inputStyle} aria-label="Pose name" />
+							<button type="submit" class={teleopBtn} style={green} disabled={!armReachable}>Save</button>
+						</form>
+						<form method="POST" action="?/stopLeaderPosing" use:enhance>
+							<button type="submit" class={teleopBtn} style={cyan} disabled={!armReachable}>Done</button>
+						</form>
+					</div>
+				{:else}
+					<form method="POST" action="?/poseWithLeader" use:enhance class="flex flex-wrap items-center gap-3" onsubmit={(e) => { if (!confirm('The follower will move to wherever the control arm is now, then follow it. Is the control arm roughly matching the follower and is the path clear?')) e.preventDefault(); }}>
+						<button type="submit" class={teleopBtn} style={cyan} disabled={blocked || !!heat?.tooHot.length}>Follow Leader Arm</button>
+						<span class="text-[length:var(--teach-teleop-note,12px)]" style={muted}>Drives The Pose Editor</span>
+					</form>
+				{/if}
+			{/snippet}
+			<TeleopRecordPanel active={data.active} {armReachable} {following} posing={teleopPosing} />
 		</div>
 	</div>
 

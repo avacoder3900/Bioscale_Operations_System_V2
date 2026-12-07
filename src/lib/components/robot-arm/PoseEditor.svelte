@@ -40,7 +40,6 @@
 	 * there. Live and Edit Values never run together; Live takes the arm's
 	 * position, so it asks before throwing unsaved values away.
 	 */
-	import type { Snippet } from 'svelte';
 	import { enhance } from '$app/forms';
 	import { onDestroy } from 'svelte';
 	import {
@@ -77,13 +76,11 @@
 		/** Play a Go to for this pose (the page owns playback). */
 		ongoto?: (pose: PoseSummary) => void;
 		onclose?: () => void;
-		/** Drawn just left of Live (the Animate page puts Follow Leader Arm here). */
-		beforeLive?: Snippet;
 		/** Home as encoder steps (servo 1..6; null where unknown), from the Vision tab's calibration — the default reference marker. */
 		home?: (number | null)[] | null;
 	}
 
-	let { pose, allPoses, arm, armReachable, blocked, blockReason, ongoto, onclose, home = null, beforeLive }: Props = $props();
+	let { pose, allPoses, arm, armReachable, blocked, blockReason, ongoto, onclose, home = null }: Props = $props();
 
 	// "The arm is at these values": Go To Pose hides inside AT_POSE_STEPS. The Movement Log's
 	// Arrival and Pose Saved rows judge with the same number ($lib/robot-arm/arrival).
@@ -352,7 +349,6 @@
 			{#if pose && ongoto && !atValues}
 				<button type="button" class={btn} style={amber} disabled={!canLive} onclick={() => ongoto?.(pose!)}>Go To Pose</button>
 			{/if}
-			{@render beforeLive?.()}
 			<button type="button" class={btn} style={editing ? amber : cyan} onclick={() => (editing = !editing)} title={editing ? 'Lock the numbers again' : 'Change the numbers without moving the arm; Save Pose keeps them'}>{editing ? 'Stop Editing' : 'Edit Values'}</button>
 			<button type="button" class={btn} style={green} disabled={!canLive} onclick={startLive} title="The arm does not move until a value changes; then only that servo moves">Live</button>
 		{/if}
