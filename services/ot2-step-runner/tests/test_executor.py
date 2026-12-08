@@ -207,6 +207,30 @@ class TestWholeRuns(unittest.TestCase):
         # Lifts the arm may overlap stay full Z homes
         self.assertEqual([c for c in cmds if c[2] == 'ot2.c1.next.lift'][0][0], 'home')
 
+    def test_safe_height_below_y_floor_lifts_fully(self):
+        # The park leaves the tip over the tube (y ~ 300): a floor above it makes the scan lift a full Z home.
+        p = programs.build(carts=1, lift_mode='safeHeight', safe_min_y=350.0)
+        self.h = h = Harness(p, barcodes=['C1'])
+        self.assertEqual(h.run(), 'completed', h.states())
+        cmds = h.commands()
+        self.assertEqual([c for c in cmds if c[2] == 'ot2.c1.scan.lift'][0][0], 'home')
+        notes = [e for e in h.events('note') if e.get('stepId') == 'ot2.c1.scan.lift']
+        self.assertTrue(any('Y Floor' in str(e.get('detail') or e.get('text') or e) for e in notes), notes)
+
+    def test_safe_height_move_below_y_floor_homes_first(self):
+        # The lift is above the floor (tube, y ~ 300) but the scan point (y 140) is below it: a Z home before the move.
+        p = programs.build(carts=1, lift_mode='safeHeight', safe_min_y=200.0)
+        self.h = h = Harness(p, barcodes=['C1'])
+        self.assertEqual(h.run(), 'completed', h.states())
+        scan = [c[0] for c in h.commands() if c[2] in ('ot2.c1.scan.lift', 'ot2.c1.scan.move')]
+        self.assertEqual(scan, ['moveToCoordinates', 'home', 'moveToCoordinates'])
+
+    def test_safe_height_without_y_floor_lifts_fully(self):
+        p = programs.build(carts=1, lift_mode='safeHeight', safe_min_y=None)
+        self.h = h = Harness(p, barcodes=['C1'])
+        self.assertEqual(h.run(), 'completed', h.states())
+        self.assertEqual([c for c in h.commands() if c[2] == 'ot2.c1.scan.lift'][0][0], 'home')
+
     def test_lift_to_z_right_after_home_sends_nothing(self):
         p = programs.build(carts=1)
         start = p['tracks']['ot2']

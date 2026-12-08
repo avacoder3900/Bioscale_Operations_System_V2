@@ -268,6 +268,8 @@ def validate(program):
         _point(z.get('max'), 'zones', 'max')
     if not _num(program.get('liftedZ')):
         raise ProgramError('liftedZ must be a number')
+    if 'safeTravelMinY' in program and not _num(program.get('safeTravelMinY')):
+        raise ProgramError('safeTravelMinY must be a number')
 
     runner = program['runner']
     la = runner.get('lookahead')

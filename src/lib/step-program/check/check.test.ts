@@ -244,6 +244,17 @@ describe('motion', () => {
 		get(p, 'ot2.c1.scan.lift', 'lift').toZ = 120;
 		expectError(p, 'safe-height', 'ot2.c1.scan.lift', /below 139\.75/); // the scan zone's top (the scan tip end, 129.75) + 10
 	});
+	it('safe-height: the Y floor (tip calibrator Y) holds the lift and the move after it', () => {
+		const ok = base({ liftMode: 'safeHeight' });
+		expect(ok.safeTravelMinY).toBeTypeOf('number');
+		expect(checkProgram(ok, CTX).errors.filter((e) => e.rule === 'safe-height')).toEqual([]);
+		const p = base({ liftMode: 'safeHeight' });
+		p.safeTravelMinY = 250; // above the scan point (y 244 in the vectors)
+		expectError(p, 'safe-height', 'ot2.c1.scan.move', /below the safe travel Y floor 250/);
+		const q = base({ liftMode: 'safeHeight' });
+		delete q.safeTravelMinY;
+		expectError(q, 'safe-height', 'ot2.c1.scan.lift', /needs a Y floor/);
+	});
 	it('safe-height: a safe lift while the arm may move', () => {
 		const p = base();
 		get(p, 'ot2.c1.fill.b3.lift', 'lift').toZ = 140; // the withdraw follows filled:1 right after this lift

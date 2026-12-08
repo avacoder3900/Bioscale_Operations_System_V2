@@ -206,9 +206,7 @@ export const actions: Actions = {
 			try {
 				await saveStepRunOptions(user, {
 					cartCheck: field(d, 'stepCartCheck'),
-					cartCheckMaxAgeS: field(d, 'stepCartCheckMaxAgeS'),
-					touchTipSpeed: d.has('stepTouchTipSpeed') ? field(d, 'stepTouchTipSpeed') : undefined,
-					touchTipRadius: d.has('stepTouchTipRadius') ? field(d, 'stepTouchTipRadius') : undefined
+					cartCheckMaxAgeS: field(d, 'stepCartCheckMaxAgeS')
 				});
 			} catch (err) {
 				return stepFail(err);

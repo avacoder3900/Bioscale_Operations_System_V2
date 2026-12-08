@@ -242,22 +242,30 @@ describe('compileStepProgram', () => {
 
 describe('Step run options and the Run card start', () => {
 	it('defaults to Pre-fetched, validates, saves only a change and audits it', async () => {
-		expect(await getStepRunOptions()).toEqual({ cartCheck: 'prefetched', cartCheckMaxAgeS: 1800, touchTipSpeed: 60, touchTipRadius: 1 });
+		expect(await getStepRunOptions()).toEqual({ cartCheck: 'prefetched', cartCheckMaxAgeS: 1800, touchTipSpeed: 60, touchTipRadius: 1, liftMode: 'home', safeTravelZ: 140 });
 		expect(() => cleanStepRunOptions({ cartCheck: 'maybe' })).toThrow('Cart Check Must Be Live Or Pre-fetched');
 		expect(() => cleanStepRunOptions({ cartCheck: 'prefetched', cartCheckMaxAgeS: '5' })).toThrow('Snapshot Max Age');
 		expect(() => cleanStepRunOptions({ touchTipSpeed: '81' })).toThrow('Touch Tip Speed Must Be 1 To 80 mm/s');
 		expect(() => cleanStepRunOptions({ touchTipRadius: '2' })).toThrow('Touch Tip Radius Must Be 0.1 To 1');
+		expect(() => cleanStepRunOptions({ liftMode: 'up' })).toThrow('Lift Mode Must Be Home Or Safe Height');
+		expect(() => cleanStepRunOptions({ liftMode: 'safeHeight', safeTravelZ: '120' })).toThrow('Safe Travel Z Must Be 130 To 149 mm');
+		expect(() => cleanStepRunOptions({ liftMode: 'safeHeight', safeTravelZ: '150' })).toThrow('Safe Travel Z Must Be 130 To 149 mm');
 		await saveStepRunOptions(USER, { cartCheck: 'prefetched', cartCheckMaxAgeS: '1800' });
 		expect(M.AuditLog.all().filter((a) => a.action === 'step_program.run_options')).toHaveLength(0);
 		await saveStepRunOptions(USER, { cartCheck: 'live', cartCheckMaxAgeS: '600' });
-		expect(await getStepRunOptions()).toEqual({ cartCheck: 'live', cartCheckMaxAgeS: 600, touchTipSpeed: 60, touchTipRadius: 1 });
+		expect(await getStepRunOptions()).toEqual({ cartCheck: 'live', cartCheckMaxAgeS: 600, touchTipSpeed: 60, touchTipRadius: 1, liftMode: 'home', safeTravelZ: 140 });
 		expect(M.AuditLog.all().filter((a) => a.action === 'step_program.run_options')).toHaveLength(1);
 		await saveStepRunOptions(USER, { cartCheck: 'live', cartCheckMaxAgeS: '600', touchTipSpeed: '40', touchTipRadius: '0.8' });
-		expect(await getStepRunOptions()).toEqual({ cartCheck: 'live', cartCheckMaxAgeS: 600, touchTipSpeed: 40, touchTipRadius: 0.8 });
+		expect(await getStepRunOptions()).toEqual({ cartCheck: 'live', cartCheckMaxAgeS: 600, touchTipSpeed: 40, touchTipRadius: 0.8, liftMode: 'home', safeTravelZ: 140 });
 		// A form without the Touch Tip fields keeps the saved values.
 		await saveStepRunOptions(USER, { cartCheck: 'live', cartCheckMaxAgeS: '600' });
 		expect(await getStepRunOptions()).toMatchObject({ touchTipSpeed: 40, touchTipRadius: 0.8 });
 		expect(M.AuditLog.all().filter((a) => a.action === 'step_program.run_options')).toHaveLength(2);
+		await saveStepRunOptions(USER, { cartCheck: 'live', cartCheckMaxAgeS: '600', liftMode: 'safeHeight', safeTravelZ: '145' });
+		expect(await getStepRunOptions()).toMatchObject({ liftMode: 'safeHeight', safeTravelZ: 145, touchTipSpeed: 40 });
+		// A form without the Lift fields keeps them too.
+		await saveStepRunOptions(USER, { cartCheck: 'live', cartCheckMaxAgeS: '600' });
+		expect(await getStepRunOptions()).toMatchObject({ liftMode: 'safeHeight', safeTravelZ: 145 });
 	});
 	it('refuses outside Step Program mode and for more than 24 carts, compiling nothing', async () => {
 		const start = (carts: number) => startStepRunFromSetup(USER, { robotId: 'robot-b14', carts, tiprackRefilled: false });
@@ -284,6 +292,15 @@ describe('Step run options and the Run card start', () => {
 		const run = await startStepRunFromSetup(USER, { robotId: 'robot-b14', carts: 2, tiprackRefilled: true });
 		expect(run).toMatchObject({ status: 'queued', fluid: 'wax', programName: '2 Carts' });
 		expect(M.StepProgramRun.all()[0].tiprackRefilled).toBe(true);
+	});
+	it('compiles Safe Height with its travel Z when Lift Mode is saved as Safe Height', async () => {
+		stepMode();
+		freshRunner();
+		await saveStepRunOptions(USER, { cartCheck: 'prefetched', cartCheckMaxAgeS: '1800', liftMode: 'safeHeight', safeTravelZ: '142' });
+		vi.mocked(compileArmWaxLine).mockReturnValue(tinyProgram());
+		vi.mocked(checkProgram).mockReturnValue(OK_CHECK);
+		await startStepRunFromSetup(USER, { robotId: 'robot-b14', carts: 1, tiprackRefilled: false });
+		expect(M.StepProgram.all()[0].options).toMatchObject({ liftMode: 'safeHeight', safeTravelZ: 142 });
 	});
 });
 
