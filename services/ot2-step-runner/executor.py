@@ -337,15 +337,15 @@ class Executor(object):
         until the probe confirms the tip; a run paused at No Tip Detected wakes and retries at
         once, otherwise the probe retries instead of pausing when it finds no tip."""
         if not self.tip_wells or well not in self.tip_wells:
-            self.note('runner', None, 'Try Again Refused: No Slot %s' % well)
-            self._emit_run_state(self.state, 'Try Again Refused: No Slot %s' % well)
+            self.note('runner', None, 'Grab Tip Refused: No Slot %s' % well)
+            self._emit_run_state(self.state, 'Grab Tip Refused: No Slot %s' % well)
             return
         if not self.tip_unverified:
-            self.note('runner', None, 'Try Again Refused: Tip Already Checked')
-            self._emit_run_state(self.state, 'Try Again Refused: Tip Already Checked')
+            self.note('runner', None, 'Grab Tip Refused: Tip Already Checked')
+            self._emit_run_state(self.state, 'Grab Tip Refused: Tip Already Checked')
             return
         self.pending_retry = well
-        self.note('runner', None, 'Try Again At %s' % well)
+        self.note('runner', None, 'Grab Tip From %s' % well)
         if self.control.state == 'paused' and self.control.reason == 'No Tip Detected':
             r = self.control.resume()
             if isinstance(r, str):
@@ -1201,7 +1201,7 @@ class Executor(object):
         self.set_var('ot2', sid, 'adjust', self.adjust)
         self.tip_unverified = False
         if self.pending_retry is not None:
-            self.note('ot2', sid, 'Try Again Not Needed: Tip Found')
+            self.note('ot2', sid, 'Grab Tip Not Needed: Tip Found')
             self.pending_retry = None
 
     # ── barcode and cart check ───────────────────────────────────────────

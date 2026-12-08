@@ -516,7 +516,7 @@ class TestControl(unittest.TestCase):
         # The rack counts down the columns: C4 is index 26, so the next tip is D4 (27).
         self.assertEqual(h.events('tips')[1]['detail'], {'used': ['C4'], 'nextTipIndex': 27})
         notes = [e['detail']['text'] for e in h.events('note')]
-        self.assertIn('Try Again At C4', notes)
+        self.assertIn('Grab Tip From C4', notes)
         self.assertIn('Trying Again At C4', notes)
 
     def test_try_again_at_before_the_probe_skips_the_pause(self):
@@ -541,7 +541,7 @@ class TestControl(unittest.TestCase):
         h.executor.handle_control({'seq': 1, 'action': 'retryTip:C4'})
         release.set()
         self.assertEqual(h.wait(), 'completed', h.states())
-        self.assertIn('Try Again Refused: Tip Already Checked', [e['detail']['text'] for e in h.events('note')])
+        self.assertIn('Grab Tip Refused: Tip Already Checked', [e['detail']['text'] for e in h.events('note')])
         self.assertEqual(len([c for c in h.commands() if c[0] == 'pickUpTip']), 1)
 
     def test_try_again_refused_for_a_slot_not_in_the_rack(self):
@@ -550,7 +550,7 @@ class TestControl(unittest.TestCase):
         h.start()
         wait_until(lambda: ('paused', 'No Tip Detected') in h.states(), what='no tip pause')
         h.executor.handle_control({'seq': 1, 'action': 'retryTip:Z9'})
-        self.assertIn('Try Again Refused: No Slot Z9', [e['detail']['text'] for e in h.events('note')])
+        self.assertIn('Grab Tip Refused: No Slot Z9', [e['detail']['text'] for e in h.events('note')])
         self.assertEqual(h.executor.state, 'paused')
         h.executor.handle_control({'seq': 2, 'action': 'resume'})
         self.assertEqual(h.wait(), 'completed', h.states())
