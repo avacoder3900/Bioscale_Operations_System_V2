@@ -2,7 +2,7 @@
 	/**
 	 * Run tab ▸ the Step Program run (STEP-PROGRAM-1 §10, reworked 2026-12-07).
 	 * The Run card's own controls start it; this shows the run and, while it runs,
-	 * Pause / Resume / Stop (GET /api/robot-arm/step-runs/:id every second). The
+	 * Pause / Resume / Try Again At / Stop (GET /api/robot-arm/step-runs/:id every second). The
 	 * runner on the OT-2 drives the run; this page never paces it.
 	 */
 	import { deserialize } from '$app/forms';
@@ -83,6 +83,15 @@
 		}
 	}
 
+	// Try Again At (2026-12-08): the OT-2 missed its tip; the runner picks up at this slot instead and probes again.
+	const TIP_WELLS = Array.from({ length: 96 }, (_, i) => `${'ABCDEFGH'[i % 8]}${Math.floor(i / 8) + 1}`);
+	let retryWell = $state('A1');
+	async function retryTip() {
+		if (!run || busy) return;
+		const v = await post('retryTipStepRun', { runId: run._id, well: retryWell });
+		if (v) run = v;
+	}
+
 	async function control(action: 'pause' | 'resume' | 'stop') {
 		if (!run || busy) return;
 		if (action === 'stop' && !confirm('Stop This Step Program Run?')) return;
@@ -92,13 +101,12 @@
 	}
 
 	const when = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString() : '—');
-	const link = (v: boolean | null) => (v === null ? '—' : v ? 'Up' : 'Down');
-	const linkCls = (v: boolean | null) => (v === null ? '' : v ? 'text-green-300' : 'text-red-300');
 	const pending = $derived(run?.control && !run.control.acked ? run.control.action : null);
 	// runs.ts RUNNER_SILENT_MS: a runner silent this long gets its run ended in BIMS by another Stop.
 	const RUNNER_SILENT_MS = 5 * 60_000;
 	const runnerSilent = $derived(!!run && Date.now() - new Date(run.lastEventAt ?? run.startedAt).getTime() > RUNNER_SILENT_MS);
 	const CONTROL_SENT: Record<string, string> = { pause: 'Pause Sent', resume: 'Resume Sent', stop: 'Stop Sent' };
+	const sentText = (a: string) => (a.startsWith('retryTip:') ? `Try Again At ${a.slice(9)} Sent` : (CONTROL_SENT[a] ?? ''));
 	const statusCls = (s: StepRunView['status']) =>
 		s === 'completed'
 			? 'bg-green-900/30 text-green-300'
@@ -116,7 +124,7 @@
 		<div class="flex flex-wrap items-center justify-between gap-3">
 			<h3 class="text-[length:var(--step-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Run</h3>
 			<div class="flex items-center gap-4">
-				{#if pending}<span class="text-[length:var(--step-detail)] font-semibold text-amber-300">{CONTROL_SENT[pending]}</span>{/if}
+				{#if pending}<span class="text-[length:var(--step-detail)] font-semibold text-amber-300">{sentText(pending)}</span>{/if}
 				{#if run.status === 'paused'}
 					<button type="button" onclick={() => void control('resume')} disabled={busy || pending === 'resume' || pending === 'stop'}
 						class="{mainBtn} border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25">Resume</button>
@@ -124,6 +132,13 @@
 					<button type="button" onclick={() => void control('pause')} disabled={busy || run.status === 'queued' || run.status === 'stopping' || pending === 'pause' || pending === 'stop'}
 						class="{mainBtn} border-amber-500/60 bg-amber-900/15 text-amber-300 hover:bg-amber-900/25">Pause</button>
 				{/if}
+				<span class="flex items-center gap-2">
+					<button type="button" onclick={() => void retryTip()} disabled={busy || (run.status !== 'running' && run.status !== 'paused') || pending === 'stop' || (!!pending && pending.startsWith('retryTip:'))}
+						class="{mainBtn} border-[var(--color-tron-cyan)]/60 text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/15">Try Again At</button>
+					<select bind:value={retryWell} disabled={busy} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-2 font-mono text-[length:var(--step-main-button)]" style="color: var(--color-tron-text)">
+						{#each TIP_WELLS as w (w)}<option value={w}>{w}</option>{/each}
+					</select>
+				</span>
 				<button type="button" onclick={() => void control('stop')} disabled={busy || ((run.status === 'stopping' || pending === 'stop') && !runnerSilent)}
 					class="{mainBtn} border-red-500 bg-red-600 text-white hover:bg-red-500">Stop</button>
 			</div>
@@ -151,11 +166,6 @@
 		</div>
 
 		<div class="flex flex-wrap gap-x-6 gap-y-1 text-[length:var(--step-detail)]" style="color: var(--color-tron-text-secondary)">
-			<span>Arm Link <span class={linkCls(run.links.arm)}>{link(run.links.arm)}</span></span>
-			<span>BIMS Link <span class={linkCls(run.links.bims)}>{link(run.links.bims)}</span></span>
-			<span>Last Event {when(run.lastEventAt)}</span>
-			<span>Events {run.eventCount}</span>
-			{#if run.waxRunId}<span>Wax Run <span class="font-mono">…{run.waxRunId.slice(-8)}</span></span>{/if}
 			{#if pollError}<span class="text-red-300">{pollError}</span>{/if}
 		</div>
 
