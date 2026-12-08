@@ -81,6 +81,7 @@ class FakeRobot(object):
         self.taken_over_after = None  # after this many commands, current_run reads another id
         self.gates = {}               # (commandType, nth) -> (reached Event, release Event)
         self._seen = {}
+        self.on_move = None           # called with each moveToCoordinates target (the calibrator fake follows the tip)
 
     def gate(self, command_type, nth=1):
         """Hold the nth command of a type until released: (reached, release)."""
@@ -201,6 +202,8 @@ class FakeRobot(object):
             pos = self._position(ct, params)
             if pos is not None:
                 cmd['result'] = {'position': pos}
+            if ct == 'moveToCoordinates' and self.on_move:
+                self.on_move(params['coordinates'])
         self.commands.append(cmd)
         if query.get('waitUntilComplete') != 'true':
             queued = dict(cmd)
@@ -423,24 +426,74 @@ class OfflineGate(object):
 # ── calibrator serial ────────────────────────────────────────────────────────
 
 class FakeSerial(object):
-    """The calibrator: 'C' → 'x:y' line; after 'X'/'Y' it answers that byte
-    on the k-th read (k = steps; None = never)."""
+    """The calibrator: 'C' → 'x:y' line. Its X / Y limit switches sit where the
+    .py's k-th 0.1 mm step of that sweep reaches (probes [(xSteps, ySteps)],
+    None = never): the switch is closed with the tip at or past that point.
+    moved(coords) follows the tip (the robot fake / the test Ops call it).
 
-    def __init__(self, baseline=(0.0, 0.0), probes=None, baseline_ok=True):
+    'X' arms the X switch (a new probe, unless it re-arms an X sweep that has
+    already tripped); 'Y' arms the Y switch (its sweep starts here, unless it
+    re-arms a Y sweep that has already tripped). An armed switch that is closed
+    sends its byte once (read() then returns it) and disarms.
+    bounce: extra copies of the byte it sends on each trip (left in the input
+    buffer until reset_input_buffer). release_mm: a closed switch opens only
+    once the tip has backed off this far past its closing point, or has left
+    the sweep line (more than 0.5 mm off it in the other axis).
+    """
+
+    def __init__(self, baseline=(0.0, 0.0), probes=None, baseline_ok=True, bounce=0, release_mm=0.0):
         self.baseline = baseline
         self.baseline_ok = baseline_ok   # False: the discovery 'C' answers, the run's baseline 'C' does not
         self._c_count = 0
         self.probes = list(probes or [])   # [(xSteps, ySteps)]
+        self.bounce = bounce
+        self.release_mm = release_mm
         self.timeout = 0.5
         self.is_open = True
         self._line = b''
         self._armed = None
-        self._left = None
+        self._buf = []
         self._probe_i = -1
+        self._tripped = set()        # switches that answered in the current probe (a later write re-arms them)
+        self._start = {}             # axis byte -> sweep start (x or y) of the current probe
+        self._line_at = {}           # axis byte -> the sweep line's other coordinate (y for X, x for Y)
+        self._closed = {b'X': False, b'Y': False}
+        self.pos = None
         self.writes = []
+        self.trips = 0
+
+    def _plane(self, axis):
+        steps = None
+        if 0 <= self._probe_i < len(self.probes):
+            steps = self.probes[self._probe_i][0 if axis == b'X' else 1]
+        if steps is None or axis not in self._start:
+            return None
+        from probe import shift_at
+        return self._start[axis] - shift_at(steps)
+
+    def _coord(self, axis):
+        return None if self.pos is None else float(self.pos['x' if axis == b'X' else 'y'])
+
+    def _update(self, axis):
+        plane, at = self._plane(axis), self._coord(axis)
+        line = self._line_at.get(axis)
+        other = None if self.pos is None else self.pos['y' if axis == b'X' else 'x']
+        if plane is None or at is None or line is None or abs(other - line) > 0.5:
+            # off the sweep line (the way in, over the middle): not touching the lever
+            self._closed[axis] = False
+        elif at <= plane + 1e-9:
+            self._closed[axis] = True
+        elif at > plane + self.release_mm + 1e-9:
+            self._closed[axis] = False
+
+    def moved(self, coords):
+        self.pos = {'x': float(coords['x']), 'y': float(coords['y']), 'z': float(coords['z'])}
+        for axis in (b'X', b'Y'):
+            self._update(axis)
 
     def reset_input_buffer(self):
         self._line = b''
+        self._buf = []
 
     def write(self, data):
         self.writes.append(data)
@@ -449,12 +502,18 @@ class FakeSerial(object):
             ok = self.baseline_ok or self._c_count == 1
             self._line = ('%s:%s\n' % self.baseline).encode() if ok else b'garbage\n'
         elif data == b'X':
-            self._probe_i += 1
-            xs = self.probes[self._probe_i][0] if self._probe_i < len(self.probes) else None
-            self._armed, self._left = b'X', xs
+            if b'X' not in self._tripped or b'Y' in self._start:
+                self._probe_i += 1
+                self._tripped = set()
+                self._start = {b'X': self._coord(b'X')} if self.pos is not None else {}
+                self._line_at = {b'X': self.pos['y']} if self.pos is not None else {}
+                self._closed = {b'X': False, b'Y': False}
+            self._armed = b'X'
         elif data == b'Y':
-            ys = self.probes[self._probe_i][1] if 0 <= self._probe_i < len(self.probes) else None
-            self._armed, self._left = b'Y', ys
+            if b'Y' not in self._tripped:
+                self._start[b'Y'] = self._coord(b'Y')
+                self._line_at[b'Y'] = None if self.pos is None else self.pos['x']
+            self._armed = b'Y'
 
     def flush(self):
         pass
@@ -464,12 +523,13 @@ class FakeSerial(object):
         return line
 
     def read(self, n=1):
-        if self._armed is None or self._left is None:
-            return b''
-        self._left -= 1
-        if self._left <= 0:
+        if self._armed is not None and self._closed.get(self._armed):
             b, self._armed = self._armed, None
-            return b
+            self.trips += 1
+            self._tripped.add(b)
+            self._buf.extend([b] * (1 + self.bounce))
+        if self._buf:
+            return self._buf.pop(0)
         return b''
 
     def close(self):

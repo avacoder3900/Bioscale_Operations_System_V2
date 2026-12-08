@@ -140,6 +140,23 @@ export function normalizeRecording(f: GoldenFixture): Cmd[] {
 }
 
 /** Probe micro-moves (speed 5) are compared as a count and an end position (§6.7). */
+/**
+ * The recorded .py rises to z + 20 over the calibrator before its closing lift;
+ * the Step Program runner goes straight to the lift (a Z-only home from the same
+ * x/y, 2026-12-08). Drops that rise from a recording: a 20 mm/s straight move
+ * 20 mm up from the 20 mm/s move before it, at the same x/y.
+ */
+export function dropProbeRise(cmds: Cmd[]): Cmd[] {
+	return cmds.filter((c, i) => {
+		const prev = cmds[i - 1];
+		if (c.commandType !== 'moveToCoordinates' || prev?.commandType !== 'moveToCoordinates') return true;
+		if (c.params.speed !== 20 || prev.params.speed !== 20) return true;
+		const a = prev.params.coordinates;
+		const b = c.params.coordinates;
+		return !(Math.abs(a.x - b.x) < 1e-9 && Math.abs(a.y - b.y) < 1e-9 && Math.abs(b.z - a.z - 20) < 1e-9);
+	});
+}
+
 export function collapseProbeSweeps(cmds: Cmd[]): Cmd[] {
 	const out: Cmd[] = [];
 	for (const c of cmds) {
@@ -185,7 +202,8 @@ export function mismatch(e: Cmd, r: Cmd): string | null {
 			if ((a.speed === undefined) !== (b.speed === undefined) || (a.speed !== undefined && !near(a.speed, b.speed, UL))) return bad('speed');
 			return null;
 		case 'probeSweep':
-			return a.count === b.count && pointNear(a.end, b.end) ? null : bad('count / end');
+			// The runner searches coarse to fine (fewer moves): the sweep must end on the same trip point.
+			return pointNear(a.end, b.end) ? null : bad('end');
 		case 'moveToWell':
 			return a.wellName === b.wellName && locNear(a.wellLocation, b.wellLocation) ? null : bad('location');
 		case 'aspirate':

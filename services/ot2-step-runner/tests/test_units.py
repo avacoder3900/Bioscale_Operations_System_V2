@@ -25,6 +25,7 @@ import scanner  # noqa: E402
 import tube_model  # noqa: E402
 from calibrator import Calibrator, parse_baseline  # noqa: E402
 from http_util import LinkError  # noqa: E402
+import probe as probe_mod  # noqa: E402
 from probe import ProbeRejected, calibrate_tip, probe_once  # noqa: E402
 from tips import TipTracker  # noqa: E402
 from watchdog import ArmWatchdog  # noqa: E402
@@ -282,16 +283,19 @@ class TestTipTracker(unittest.TestCase):
 
 
 class Ops(object):
-    def __init__(self, fail_pause=False):
+    def __init__(self, fail_pause=False, ser=None):
         self.log = []
         self.tip = True
         self.pauses = []
+        self.ser = ser
 
     def lift(self):
         self.log.append(('lift',))
 
     def move(self, x, y, z, direct, speed):
         self.log.append(('move', x, y, z, direct, speed))
+        if self.ser is not None:
+            self.ser.moved({'x': x, 'y': y, 'z': z})
 
     def pause(self, reason):
         self.pauses.append(reason)
@@ -323,53 +327,173 @@ def py_shift_after(k):
     return shift
 
 
+def with_ser(probes, **kw):
+    ser = fakes.FakeSerial(probes=probes, **kw)
+    return Ops(ser=ser), ser
+
+
+def fine_only_sweep(ops, ser, byte, at, reenter):
+    """The .py's own sweep (0.1 mm steps, a read after each, LAST_READ reads): the reference."""
+    n = 0
+    while n < probe_mod.LAST_READ:
+        n += 1
+        ops.move(*at(n))
+        if probe_mod._tripped(ser, byte):
+            return n
+    return None
+
+
+def sweeps(ops):
+    return [m for m in ops.log if m[0] == 'move' and m[5] == probe_mod.STEP_SPEED]
+
+
 class TestProbe(unittest.TestCase):
     def test_probe_once_moves_and_adjust(self):
-        ops = Ops()
-        ser = fakes.FakeSerial(probes=[(12, 15)])
+        ops, ser = with_ser([(12, 15)])
         adj, ok, why = probe_once(ops, ser, 125.181, 173.247, 34.491, (0.4, -0.2), 4.0)
         self.assertTrue(ok, why)
         self.assertEqual(adj, {'x': round(0.4 - py_shift_after(12), 1), 'y': round(-0.2 - py_shift_after(15), 1)})
         moves = [m for m in ops.log if m[0] == 'move']
         self.assertEqual(ops.log[0], ('lift',))
         self.assertEqual(moves[0], ('move', 125.181, 173.247, 34.491, False, None))
-        self.assertEqual(moves[1][1:], (125.181 - 0.6, 173.247 - 6.5, 34.491, True, 20))
-        xs = moves[2:14]
-        self.assertEqual(len(xs), 12)
+        x0 = 125.181 - 0.6
+        self.assertEqual(moves[1][1:], (x0, 173.247 - 6.5, 34.491, True, 20))
+        # X: coarse 10, 20 (trips), back to 10, fine 11 and 12 (trips): the .py's own coordinates
+        xs = moves[2:7]
         self.assertTrue(all(m[4] is True and m[5] == 5 for m in xs))
-        self.assertAlmostEqual(xs[0][1], 125.181 - 0.6 - 0.1)
-        self.assertEqual(moves[14][1:], (125.181 + 8.829, 173.247 - 7.5, 34.491, True, 20))
-        self.assertEqual(len(moves[15:30]), 15)
-        self.assertEqual(moves[-2][1:], (127.181, 174.247, 34.491, True, 20))
-        self.assertEqual(moves[-1][1:], (127.181, 174.247, 54.491, True, 20))
-        self.assertEqual(ops.log[-1], ('lift',))
-        self.assertEqual(ser.writes, [b'X', b'Y'])
+        self.assertEqual([m[1] for m in xs], [x0 - py_shift_after(n - 1) for n in (10, 20, 10, 11, 12)])
+        self.assertEqual(moves[7][1:], (125.181 + 8.829, 173.247 - 7.5, 34.491, True, 20))
+        # Y: coarse 10, 20 (trips), back to 10, fine 11..15
+        ys = moves[8:16]
+        self.assertEqual([m[2] for m in ys], [173.247 - 7.5 - py_shift_after(n - 1) for n in (10, 20, 10, 11, 12, 13, 14, 15)])
+        self.assertEqual(len(moves), 17)
+        # off the switches, then one Z-only home: no rise to z_cal + 20 first
+        self.assertEqual(moves[-1][1:], (127.181, 174.247, 34.491, True, 20))
+        self.assertEqual(ops.log[-2:], [moves[-1], ('lift',)])
+        self.assertEqual(ser.writes, [b'X', b'X', b'Y', b'Y'])
+
+    def test_same_adjust_as_the_fine_only_search(self):
+        """Every trip point in range, both baselines' signs, bounce and a sticky switch:
+        the coarse-to-fine search reports exactly what the .py's 0.1 mm search reports."""
+        for k in list(range(1, 50)) + [50, None]:
+            for base in ((0.4, -0.2), (-4.5, 1.2), (0.05, 0.15)):
+                for kw in ({}, {'bounce': 2}, {'release_mm': 0.35}, {'release_mm': 1.2, 'bounce': 1}):
+                    ops, ser = with_ser([(k, k)], **kw)
+                    got = probe_once(ops, ser, 59.0, 204.0, 26.0, base, 9.0)
+                    real = probe_mod.sweep
+                    try:
+                        probe_mod.sweep = fine_only_sweep
+                        ref_ops, ref_ser = with_ser([(k, k)], **kw)
+                        want = probe_once(ref_ops, ref_ser, 59.0, 204.0, 26.0, base, 9.0)
+                    finally:
+                        probe_mod.sweep = real
+                    self.assertEqual(got, want, 'k=%s base=%s %s' % (k, base, kw))
+                    # every sweep move is on the .py's grid and never past its last step
+                    for m in sweeps(ops):
+                        self.assertTrue(59.0 - 0.6 - py_shift_after(48) - 1e-9 <= m[1] <= 59.0 + 8.829 + 1e-9)
+                        self.assertTrue(m[2] >= 204.0 - 7.5 - py_shift_after(48) - 1e-9)
+
+    def test_move_counts_b07_case(self):
+        """B07 run 2TLNEYG9TCQsC18SOjrEi: X tripped on read 22, Y on read 25 (adjust -6.8, -1.4 from baseline -4.5, 1.2)."""
+        ops, ser = with_ser([(22, 25)])
+        adj, ok, why = probe_once(ops, ser, 59.0, 204.0, 26.0, (-4.5, 1.2), 9.0)
+        self.assertEqual(adj, {'x': -6.8, 'y': -1.4})
+        # X: 10, 20, 30 | back 20 | 21, 22   Y: 10, 20, 30 | back 20 | 21..25
+        self.assertEqual(len(sweeps(ops)), 6 + 9)
+        self.assertEqual(ops.log.count(('lift',)), 2)
+        self.assertEqual(len([m for m in ops.log if m[0] == 'move']), 1 + 1 + 15 + 1 + 1)
+        # The .py: 22 + 25 steps, 3 moves around them, 2 exit moves, 2 lifts
+        ref_ops, ref_ser = with_ser([(22, 25)])
+        real = probe_mod.sweep
+        try:
+            probe_mod.sweep = fine_only_sweep
+            self.assertEqual(probe_once(ref_ops, ref_ser, 59.0, 204.0, 26.0, (-4.5, 1.2), 9.0)[0], adj)
+        finally:
+            probe_mod.sweep = real
+        self.assertEqual(len(sweeps(ref_ops)), 47)
+
+    def test_first_coarse_step_trips(self):
+        ops, ser = with_ser([(3, 7)])
+        adj, ok, why = probe_once(ops, ser, 125.0, 173.0, 34.0, (0, 0), 4.0)
+        self.assertTrue(ok, why)
+        self.assertEqual(adj, {'x': round(-py_shift_after(3), 1), 'y': round(-py_shift_after(7), 1)})
+        xs = [m[1] for m in sweeps(ops)][:5]
+        x0 = 125.0 - 0.6
+        # coarse 10 trips, back to the start point itself, then the .py's walk 1, 2, 3
+        self.assertEqual(xs, [x0 - py_shift_after(9), x0, x0 - 0.1, x0 - py_shift_after(1), x0 - py_shift_after(2)])
+
+    def test_trip_on_first_fine_step_is_checked_once_more(self):
+        """Read 21 trips: the fine search trips on its first step after backing off to 20, so it
+        backs off to 10 and searches again, to make sure the switch had opened."""
+        ops, ser = with_ser([(21, 1)])
+        adj, ok, why = probe_once(ops, ser, 125.0, 173.0, 34.0, (0, 0), 4.0)
+        self.assertEqual(adj['x'], round(-py_shift_after(21), 1))
+        x0 = 125.0 - 0.6
+        steps = [round((x0 - m[1]) * 10) for m in sweeps(ops) if m[2] == 173.0 - 6.5]
+        self.assertEqual(steps, [10, 20, 30, 20, 21, 10] + list(range(11, 22)))
+
+    def test_sticky_switch_still_reports_the_true_trip(self):
+        # The switch opens only 1.2 mm behind where it closed: backing off 1.0 mm leaves it closed.
+        ops, ser = with_ser([(25, 25)], release_mm=1.2)
+        adj, ok, why = probe_once(ops, ser, 125.0, 173.0, 34.0, (0, 0), 4.0)
+        self.assertTrue(ok, why)
+        self.assertEqual(adj, {'x': round(-py_shift_after(25), 1), 'y': round(-py_shift_after(25), 1)})
+
+    def test_bounce_bytes_are_dropped_on_rearm(self):
+        ops, ser = with_ser([(25, 25)], bounce=3)
+        adj, ok, why = probe_once(ops, ser, 125.0, 173.0, 34.0, (0, 0), 4.0)
+        self.assertEqual(adj, {'x': round(-py_shift_after(25), 1), 'y': round(-py_shift_after(25), 1)})
+        self.assertEqual(len(sweeps(ops)), 2 * (3 + 1 + 5))
+
+    def test_trip_beyond_the_last_coarse_step(self):
+        ops, ser = with_ser([(47, 1)])
+        adj, ok, why = probe_once(ops, ser, 125.0, 173.0, 34.0, (0, 0), 9.0)
+        self.assertEqual(adj['x'], round(-py_shift_after(47), 1))
+        x0 = 125.0 - 0.6
+        steps = [round((x0 - m[1]) * 10) for m in sweeps(ops) if m[2] == 173.0 - 6.5]
+        self.assertEqual(steps, [10, 20, 30, 40, 41, 42, 43, 44, 45, 46, 47])
 
     def test_x_never_reached(self):
-        ops = Ops()
-        adj, ok, why = probe_once(ops, fakes.FakeSerial(probes=[(None, 3)]), 125.0, 173.0, 34.0, (0, 0), 4.0)
+        ops, ser = with_ser([(None, 3)])
+        adj, ok, why = probe_once(ops, ser, 125.0, 173.0, 34.0, (0, 0), 4.0)
         self.assertFalse(ok)
         self.assertEqual(why, 'X limit switch not reached within 5mm')
-        xs = [m for m in ops.log if m[0] == 'move' and m[5] == 5]
-        # moves until shift > 5 (float accumulation as the .py): no Y sweep
-        n = 0
-        shift = 0.1
-        while True:
-            n += 1
-            shift += 0.1
-            if shift > 5:
-                break
-        self.assertEqual(len(xs), n)
-        self.assertEqual(adj['x'], round(0 - shift, 1))
+        x0 = 125.0 - 0.6
+        # coarse 10..40, then 0.1 mm to the .py's last read (49); never past it; no Y sweep
+        steps = [round((x0 - m[1]) * 10) for m in sweeps(ops)]
+        self.assertEqual(steps, [10, 20, 30, 40] + list(range(41, 50)))
+        # the .py's adjust for a miss: its shift ran on to 5.1
+        self.assertEqual(adj['x'], round(0 - py_shift_after(50), 1))
+
+    def test_read_49_is_the_last_read(self):
+        ops, ser = with_ser([(49, 1)])
+        self.assertTrue(probe_once(ops, ser, 125.0, 173.0, 34.0, (0, 0), 9.0)[1])
+        ops, ser = with_ser([(50, 1)])
+        self.assertEqual(probe_once(ops, ser, 125.0, 173.0, 34.0, (0, 0), 9.0)[2], 'X limit switch not reached within 5mm')
 
     def test_exceeds_max_adjust(self):
-        adj, ok, why = probe_once(Ops(), fakes.FakeSerial(probes=[(45, 2)]), 125.0, 173.0, 34.0, (0, 0), 4.0)
+        ops, ser = with_ser([(45, 2)])
+        adj, ok, why = probe_once(ops, ser, 125.0, 173.0, 34.0, (0, 0), 4.0)
         self.assertFalse(ok)
         self.assertIn('exceeds max_tip_adjust', why)
+        self.assertEqual(adj['x'], -4.6)
+
+    def test_serial_write_fails_on_rearm(self):
+        ops, ser = with_ser([(25, 25)])
+        writes = []
+
+        def write(data):
+            writes.append(data)
+            if len(writes) >= 2:
+                raise IOError('gone')
+            fakes.FakeSerial.write(ser, data)
+        ser.write = write
+        adj, ok, why = probe_once(ops, ser, 125.0, 173.0, 34.0, (0, 0), 4.0)
+        self.assertEqual((ok, why), (False, 'serial write failed (X)'))
 
     def test_no_tip_pause_then_ok(self):
-        ops = Ops()
-        adj = calibrate_tip(ops, fakes.FakeSerial(probes=[(None, None), (10, 10)]), STEP, (0, 0))
+        ops, ser = with_ser([(None, None), (10, 10)])
+        adj = calibrate_tip(ops, ser, STEP, (0, 0))
         self.assertEqual(ops.pauses, ['No Tip Detected'])
         hover = [m for m in ops.log if m[0] == 'move' and m[3] == 34.491 + 60]
         self.assertEqual(hover, [('move', 127.181, 174.247, 34.491 + 60, False, 20)])
@@ -377,23 +501,24 @@ class TestProbe(unittest.TestCase):
         self.assertNotIn(('drop',), ops.log)
 
     def test_reject_then_fresh_tip(self):
-        ops = Ops()
-        adj = calibrate_tip(ops, fakes.FakeSerial(probes=[(45, 2), (10, 11)]), STEP, (0, 0))
+        ops, ser = with_ser([(45, 2), (10, 11)])
+        adj = calibrate_tip(ops, ser, STEP, (0, 0))
         i = ops.log.index(('drop',))
         self.assertEqual(ops.log[i - 1], ('lift',))
         self.assertEqual(ops.log[i + 1:i + 3], [('lift',), ('pick',)])
         self.assertEqual(adj['y'], round(0 - py_shift_after(11), 1))
 
     def test_rejected_twice_fails_with_py_message(self):
+        ops, ser = with_ser([(45, 2), (46, 2)])
         with self.assertRaises(ProbeRejected) as cm:
-            calibrate_tip(Ops(), fakes.FakeSerial(probes=[(45, 2), (46, 2)]), STEP, (0, 0))
+            calibrate_tip(ops, ser, STEP, (0, 0))
         self.assertIn('Tip calibration REJECTED twice', str(cm.exception))
 
     def test_no_retry_when_disabled(self):
         step = dict(STEP, retryWithFreshTip=False)
-        ops = Ops()
+        ops, ser = with_ser([(45, 2)])
         with self.assertRaises(ProbeRejected):
-            calibrate_tip(ops, fakes.FakeSerial(probes=[(45, 2)]), step, (0, 0))
+            calibrate_tip(ops, ser, step, (0, 0))
         self.assertNotIn(('pick',), ops.log)
 
     def test_disabled_probe(self):

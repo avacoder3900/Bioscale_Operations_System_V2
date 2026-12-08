@@ -69,7 +69,7 @@ robot's.
 | `blowOut` | `blowout` at the well top (wax only, skipped when the tip is empty) |
 | `touchTip` | `touchTip {…, top offset z=vOffset, radius 1, speed 60}` |
 | `park` | `moveToWell` top −`park_depth(sourceVolume, loaded, remainder)` |
-| `probeTip` | the `.py`'s `_probe_once`: lift, planned move to the calibrator, X and Y sweeps, exit moves, lift |
+| `probeTip` | the `.py`'s `_probe_once`: lift, planned move to the calibrator, X and Y sweeps (1.0 mm steps to the trip, back off 1.0 mm, 0.1 mm steps: the `.py`'s result in fewer moves), off the switches, lift (no rise to z + 20 first) |
 
 Every aspirate and park depth comes from the tube ledger, the `.py`'s own bookkeeping: `sourceVolume` drops by
 every cart dispense, wax or dry; `loaded` is the last aspirate's volume, cleared by a filled cart, a blow-out and a
