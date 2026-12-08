@@ -16,6 +16,7 @@ import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { resolveLabwareDefinition } from '$lib/server/services/deck-calibration/resolve';
 import { getRackOffset, rackSlotFor, isZero, rackLineOf, type RackLine } from '$lib/server/services/deck-calibration/rack-offsets';
 import { profileForTiprack, recordStudioTipPickup } from './tip-cursor';
+import { pinnedDefinition } from './arm-line-pins';
 import type { MaintenanceRecord, LabwareOffsetArg } from '$lib/opentrons/ot2-protocol';
 
 export type Line = 'queue' | 'tailnet';
@@ -43,7 +44,9 @@ export async function resolveLabwareForRobot(
 	})) as { doc: any; uri: string };
 	const labwareNamespace: string = def.definition?.namespace ?? def.namespace;
 	const labwareVersion = Number(def.definition?.version ?? def.version ?? 1);
-	const out = { definition: def.definition, labwareNamespace, labwareVersion };
+	// ARM-LINE-PIN (2026-12-08): on a robot's arm line its frozen copy wins over the shared row.
+	const pin = opts.robotId && rackLineOf(opts.rackLine) === 'arm' ? await pinnedDefinition(String(opts.robotId), loadName) : null;
+	const out = { definition: pin ? pin.definition : def.definition, labwareNamespace, labwareVersion };
 
 	const rackSlot = rackSlotFor(loadName);
 	if (!rackSlot || !opts.robotId || opts.slot == null || String(opts.slot) !== rackSlot) return out;

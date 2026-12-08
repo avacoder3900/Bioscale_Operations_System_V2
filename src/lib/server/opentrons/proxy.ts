@@ -75,6 +75,7 @@ export const currentRequester = (): string | null => requesterStore.getStore() ?
 
 const BRIDGE_POLL_MS = 100;
 import { BRIDGE_TIMEOUT_MS, bridgeTtlMs } from './bridge-timing';
+import { armLinePins, applyPinsToDefs, isArmStageProtocol } from './arm-line-pins';
 
 /**
  * Relay one HTTP request through the command queue and wait for the daemon's
@@ -467,6 +468,15 @@ export async function assembleProtocolUpload(robot: any, fileName: string, sourc
 		// nothing parsed — better a fat bundle than a protocol with no custom labware.
 		if (narrow) console.warn(`[opentrons] ${fileName}: no load_labware calls parsed; bundling full library`);
 		defs = await LabwareDefinition.find().select('fileName loadName namespace version definition').lean() as any[];
+	}
+
+	// ARM-LINE-PIN (2026-12-08): an arm-stage .py on a robot with pins bundles that robot's frozen racks.
+	if (robot?._id && isArmStageProtocol(text)) {
+		const pins = await armLinePins(String(robot._id));
+		if (pins.size) {
+			defs = applyPinsToDefs(defs, pins);
+			console.log(`[opentrons] ${fileName}: arm-line pins for ${[...pins.keys()].filter((n) => defs.some((d) => d.loadName === n)).join(', ') || 'none of its racks'}`);
+		}
 	}
 
 	const labware = defs.map((d) => {

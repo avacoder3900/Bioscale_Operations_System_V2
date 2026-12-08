@@ -24,8 +24,11 @@
 	const kind = $derived(data.kind as 'deck' | 'tube' | 'tip' | 'calibrator');
 	const labwareOptions = $derived(kind === 'tube' ? tubeRacks : kind === 'tip' ? tipRacks : decks);
 	const robots = $derived(data.robots as { _id: string; name: string; robotSide: string | null; isActive: boolean }[]);
-	const wells = $derived(data.wells as Well[]);
-	const dim = $derived(data.dimensions as { x: number; y: number; z: number });
+	// ARM-LINE-PIN (2026-12-08): the selected robot's frozen copy of this rack, when it has one; its runs use the same.
+	type Pinned = { wells: Well[]; dimensions: { x: number; y: number; z: number }; pinnedAt: string | null };
+	const pinned = $derived.by((): Pinned | null => ((data.pinnedByRobot ?? {}) as Record<string, Pinned>)[selectedRobotId] ?? null);
+	const wells = $derived.by(() => pinned?.wells ?? (data.wells as Well[]));
+	const dim = $derived.by(() => pinned?.dimensions ?? (data.dimensions as { x: number; y: number; z: number }));
 	const wellByName = $derived(new Map(wells.map((w) => [w.name, w] as const)));
 
 	// ── Pickers ───────────────────────────────────────────────────────────────

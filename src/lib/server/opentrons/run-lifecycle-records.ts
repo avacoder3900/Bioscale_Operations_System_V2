@@ -869,7 +869,7 @@ export async function startPrepare(
 	}
 	const processType = K[kind].processType;
 	const current = await currentProtocolEntry(ctx.robotId, processType);
-	const expectedWells = await loadExpectedWells();
+	const expectedWells = await loadExpectedWells({ robotId: ctx.robotId, processType });
 	let runTimeParameterValues: Record<string, unknown> | null = null;
 	let createArgs: Record<string, unknown> | undefined;
 	// S5: the run-level offsets a DILUENT start sends (the LPC rows for the
