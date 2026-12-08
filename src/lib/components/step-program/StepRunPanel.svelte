@@ -2,7 +2,7 @@
 	/**
 	 * Run tab ▸ the Step Program run (STEP-PROGRAM-1 §10, reworked 2026-12-07).
 	 * The Run card's own controls start it; this shows the run and, while it runs,
-	 * Pause / Resume / Try Again At / Stop (GET /api/robot-arm/step-runs/:id every second). The
+	 * Pause / Resume / Grab Tip From / Stop (GET /api/robot-arm/step-runs/:id every second). The
 	 * runner on the OT-2 drives the run; this page never paces it.
 	 */
 	import { deserialize } from '$app/forms';
@@ -83,7 +83,7 @@
 		}
 	}
 
-	// Try Again At (2026-12-08): the OT-2 missed its tip; the runner picks up at this slot instead and probes again.
+	// Grab Tip From (2026-12-08, was Try Again At): the OT-2 missed its tip; the runner picks up at this slot instead and probes again.
 	const TIP_WELLS = Array.from({ length: 96 }, (_, i) => `${'ABCDEFGH'[i % 8]}${Math.floor(i / 8) + 1}`);
 	let retryWell = $state('A1');
 	async function retryTip() {
@@ -106,7 +106,7 @@
 	const RUNNER_SILENT_MS = 5 * 60_000;
 	const runnerSilent = $derived(!!run && Date.now() - new Date(run.lastEventAt ?? run.startedAt).getTime() > RUNNER_SILENT_MS);
 	const CONTROL_SENT: Record<string, string> = { pause: 'Pause Sent', resume: 'Resume Sent', stop: 'Stop Sent' };
-	const sentText = (a: string) => (a.startsWith('retryTip:') ? `Try Again At ${a.slice(9)} Sent` : (CONTROL_SENT[a] ?? ''));
+	const sentText = (a: string) => (a.startsWith('retryTip:') ? `Grab Tip From ${a.slice(9)} Sent` : (CONTROL_SENT[a] ?? ''));
 	const statusCls = (s: StepRunView['status']) =>
 		s === 'completed'
 			? 'bg-green-900/30 text-green-300'
@@ -127,15 +127,15 @@
 				{#if pending}<span class="text-[length:var(--step-detail)] font-semibold text-amber-300">{sentText(pending)}</span>{/if}
 				{#if run.status === 'paused'}
 					<button type="button" onclick={() => void control('resume')} disabled={busy || pending === 'resume' || pending === 'stop'}
-						class="{mainBtn} border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25">Resume</button>
+						class="{mainBtn} border-[var(--color-tron-cyan)]/60 text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/15">Resume</button>
 				{:else}
 					<button type="button" onclick={() => void control('pause')} disabled={busy || run.status === 'queued' || run.status === 'stopping' || pending === 'pause' || pending === 'stop'}
 						class="{mainBtn} border-amber-500/60 bg-amber-900/15 text-amber-300 hover:bg-amber-900/25">Pause</button>
 				{/if}
-				<span class="flex items-center gap-2">
+				<span class="flex items-stretch overflow-hidden rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15">
 					<button type="button" onclick={() => void retryTip()} disabled={busy || (run.status !== 'running' && run.status !== 'paused') || pending === 'stop' || (!!pending && pending.startsWith('retryTip:'))}
-						class="{mainBtn} border-[var(--color-tron-cyan)]/60 text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/15">Try Again At</button>
-					<select bind:value={retryWell} disabled={busy} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-2 font-mono text-[length:var(--step-main-button)]" style="color: var(--color-tron-text)">
+						class="px-4 py-2 text-[length:var(--step-main-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/15 disabled:opacity-40">Grab Tip From:</button>
+					<select bind:value={retryWell} disabled={busy} aria-label="Tip Slot" class="border-0 border-l border-[var(--color-tron-cyan)]/60 bg-[var(--color-tron-cyan)]/10 px-2 py-2 font-mono font-bold text-[length:var(--step-main-button)] text-[var(--color-tron-cyan)] focus:outline-none">
 						{#each TIP_WELLS as w (w)}<option value={w}>{w}</option>{/each}
 					</select>
 				</span>
