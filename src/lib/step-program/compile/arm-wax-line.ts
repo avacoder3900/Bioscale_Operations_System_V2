@@ -81,7 +81,7 @@ import {
 } from './constants';
 import { canonicalJson, hash8 } from './hash';
 import { labwareBox, tipLength, tipWells, wellDeckPoints } from './labware';
-import { fillHoles, planBatches, sourceVolume, type Batch, type FillHole } from './plan';
+import { fillHoles, planTrips, sourceVolume, type Batch, type FillHole } from './plan';
 import type { CompileContext, CompileInputs } from './index';
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -203,9 +203,11 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 
 	// targets / fill_rows / plan_batches / source_volume
 	const holes = fillHoles(cart, inputs.channels, inputs.gateVolumes);
-	const batches = planBatches(holes, remainder);
+	const rowsPerTrip = options.rowsPerTrip ?? 1;
+	if (rowsPerTrip !== 1 && rowsPerTrip !== 2) throw new Error('Rows Per Trip Must Be 1 Or 2');
+	const batches = planTrips(holes, remainder, rowsPerTrip);
 	const startVolume = sourceVolume(carts, holes);
-	const firstBatchAspirate = batches[0].volume + remainder;
+	const firstBatchAspirate = batches[0].volume + batches[0].remainder;
 
 	// Labware as the robot resolves it.
 	const tube = wellDeckPoints(inputs.tuberack.definition, TUBERACK_SLOT, tubeOffset, WAX_WELL);
@@ -371,7 +373,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 				const ritual = settle(bp, group);
 				if (ritual.length) out.push(lift(`${bp}.settle.lift`, group, true), ...ritual);
 			}
-			else out.push(...aspirateBatch(bp, batch.volume + remainder, group));
+			else out.push(...aspirateBatch(bp, batch.volume + batch.remainder, group));
 			out.push(...dispenseBatch(bp, batch, i, group));
 			const last = bi + 1 === batches.length;
 			// leave(): straight up. The last batch's lift is followed by 'filled', so it must stay a full home.

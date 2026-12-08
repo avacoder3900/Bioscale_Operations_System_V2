@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { compileArmWaxLine, COMPILER_VERSION, type CompileInputs } from './index';
-import { channelRows, fillHoles, planBatches } from './plan';
+import { channelRows, fillHoles, planBatches, planTrips } from './plan';
 import { FAKE_ARM } from './test-support/golden';
 import { LIFTED_Z_MM } from './constants';
 import type { CompileOptions, IfDecisionStep, LiftStep, PlayArmStep, Step, StepProgram } from '../types';
@@ -108,6 +108,23 @@ describe('plan (the .py planning)', () => {
 		expect(rows.map((x) => x.holes.length)).toEqual([4, 4, 4]); // 8.4 µL ≤ 8.5: one trip per row
 		expect(() => planBatches(holes, 18)).toThrow(/Needs More Than 2 µL/);
 	});
+
+	it('planTrips 2: two whole rows share a trip and hold back what is left of 20 µL; split rows never pair', () => {
+		const rows = fillHoles(inputs().cart, { c: true, b: true, a: true }, { g1: 1.8, g2: 2.2, g3: 2.2, g4: 2.2 });
+		const t = planTrips(rows, 11.5, 2);
+		expect(t.map((x) => x.holes.length)).toEqual([8, 4]); // X+W, then V
+		expect(t[0].volume).toBeCloseTo(16.8, 9);
+		expect(t[0].remainder).toBe(3.2);
+		expect(t[1].remainder).toBe(11.5);
+		expect(t[0].volume + t[0].remainder).toBeCloseTo(20, 9);
+		expect(planTrips(rows, 11.5, 1)).toEqual(planBatches(rows, 11.5));
+		// Rows of 3 µL × 4 = 12 µL never fit two to a trip (24 µL); rows split over trips never pair either.
+		const big = fillHoles(inputs().cart, { c: true, b: true, a: true }, { g1: 3, g2: 3, g3: 3, g4: 3 });
+		expect(planTrips(big, 11.5, 2)).toEqual(planBatches(big, 11.5));
+		// Two rows that would leave under 3 µL in the tip stay one per trip.
+		const tight = fillHoles(inputs().cart, { c: true, b: true, a: true }, { g1: 2.2, g2: 2.2, g3: 2.2, g4: 2.2 });
+		expect(planTrips(tight, 10, 2)).toEqual(planBatches(tight, 10)); // 8.8 µL rows fit one per trip; two leave 2.4 µL < 3
+	});
 });
 
 describe('every compiled program passes the safety check with zero errors', () => {
@@ -193,6 +210,24 @@ describe('compileArmWaxLine', () => {
 		const asp = p.tracks.ot2.find((s) => s.id === 'ot2.start.park.aspirate')!;
 		expect(asp).toMatchObject({ volume: 6.4 + 11.5, flowRate: 7.56, well: 'A3', depth: 'tubeModel', draw: true });
 		expect(p.tracks.ot2.find((s) => s.type === 'probeTip')).toMatchObject({ calibrator: { x: 59, y: 204, z: 26 }, maxAdjust: 10, retryWithFreshTip: true, enabled: true });
+	});
+
+	it('rowsPerTrip 2: two trips a cart (X+W, then V), a safe lift + arrive between the rows, aspirates sized per trip', () => {
+		const gates = { g1: 1.8, g2: 2.2, g3: 2.2, g4: 2.2 };
+		const p = compile({ gateVolumes: gates, channels: { c: true, b: true, a: true } }, { carts: 2, liftMode: 'safeHeight', safeTravelZ: 140, rowsPerTrip: 2 });
+		const fill = (p.tracks.ot2.find((s) => s.id === 'ot2.c1.decide') as IfDecisionStep).fill;
+		const asp = flat(p.tracks.ot2).filter((s) => s.type === 'aspirate').map((s) => [s.id, Math.round((s as { volume: number }).volume * 1000) / 1000]);
+		expect(asp).toEqual([
+			['ot2.start.park.aspirate', 20], // the first trip: 16.8 + 3.2
+			['ot2.c1.fill.b2.aspirate', 19.9], // row V: 8.4 + 11.5
+			['ot2.c1.fill.park.aspirate', 20], // cart 2's first trip
+			['ot2.c2.fill.b2.aspirate', 19.9]
+		]);
+		const b1 = fill.filter((s) => s.id.startsWith('ot2.c1.fill.b1.')).map((s) => s.id.replace('ot2.c1.fill.b1.', ''));
+		// Row W starts with a safe lift and a planned arrive, like a batch's first hole.
+		expect(b1.slice(b1.indexOf('h4.dispense') + 1, b1.indexOf('h5.down'))).toEqual(['h5.lift', 'h5.arrive', 'h5.delay-arriveSettle']);
+		expect((fill.find((s) => s.id === 'ot2.c1.fill.b1.h5.lift') as LiftStep).toZ).toBe(140);
+		expect(fill.some((s) => s.id.startsWith('ot2.c1.fill.b3'))).toBe(false);
 	});
 
 	it('a cart: scan at the nozzle height minus the tip length, then a fill that arrives, hops and dispenses at 0.325×', () => {
