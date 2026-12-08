@@ -135,11 +135,18 @@ class Robot(object):
     def _post_command(self, command_type, params, wait):
         q = '?waitUntilComplete=true&timeout=%d' % COMMAND_TIMEOUT_MS if wait else '?waitUntilComplete=false'
         body = {'data': {'commandType': command_type, 'params': params, 'intent': 'setup'}}
+        sent_wall, t0 = time.time(), time.monotonic()
         r = self._req('POST', '/maintenance_runs/%s/commands%s' % (self.run_id, q), body,
                       timeout=(COMMAND_TIMEOUT_MS / 1000.0 + 10.0) if wait else 30.0)
+        # When this runner sent it and had the reply (0.3.10): the robot's own
+        # completedAt vs replyAt shows a slow robot server; replyAt vs the event's
+        # at shows a slow runner.
+        client = {'sentAt': _iso_wall(sent_wall), 'replyAt': _iso_wall(time.time()),
+                  'httpMs': int(round((time.monotonic() - t0) * 1000))}
         if not r.ok:
             raise CommandFailed(command_type, error_text(r, 'robot returned %d' % r.status))
-        cmd = (r.json or {}).get('data') or {}
+        cmd = dict((r.json or {}).get('data') or {})
+        cmd[CLIENT_KEY] = client
         return cmd
 
     def get_command(self, command_id):
@@ -154,7 +161,10 @@ class Robot(object):
             if not cmd.get('id'):
                 raise RobotError('Robot command has no id')
             self._sleep(poll_s)
-            cmd = self.get_command(cmd['id'])
+            client = cmd.get(CLIENT_KEY)
+            cmd = dict(self.get_command(cmd['id']))
+            if client:
+                cmd[CLIENT_KEY] = dict(client, replyAt=_iso_wall(time.time()), polled=True)
         return cmd
 
     @staticmethod
@@ -174,6 +184,14 @@ class Robot(object):
     def enqueue(self, command_type, params):
         """Send without waiting (lookahead). The caller waits later."""
         return self._post_command(command_type, params, False)
+
+
+CLIENT_KEY = '_client'
+
+
+def _iso_wall(t):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(t, timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
 
 def duration_ms(cmd):

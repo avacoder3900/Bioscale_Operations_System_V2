@@ -12,6 +12,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from stallwatch import WATCH, TimedLock
+
 BATCH_MAX = 200
 BACKOFF_S = (1.0, 2.0, 4.0, 8.0, 15.0, 30.0)
 TERMINAL_STATES = ('completed', 'stopped', 'failed')
@@ -37,7 +39,8 @@ class Journal(object):
         self.dir = directory
         self.run_id = str(run_id)
         self._clock = clock
-        self._lock = threading.Lock()
+        # Timed (0.3.10): a slow wait or hold is reported with who held it and where.
+        self._lock = TimedLock('journal')
         os.makedirs(directory, exist_ok=True)
         base = 'journal-%s' % safe_run_id(run_id)
         self.path = os.path.join(directory, base + '.jsonl')
@@ -311,9 +314,11 @@ class Uploader(threading.Thread):
             batch = j.pending(BATCH_MAX)
             if not batch:
                 continue
+            t_post = time.monotonic()
             try:
                 answer = self.bims.events(j.run_id, batch)
             except Exception as e:
+                WATCH.slow('Upload Events To BIMS Failed', time.monotonic() - t_post, events=len(batch), error=str(e)[:200])
                 status = getattr(e, 'status', None)
                 if status in PERMANENT_STATUSES:
                     self._log('journal %s refused by BIMS (%s: %s): parked' % (j.path, status, e))
@@ -326,6 +331,7 @@ class Uploader(threading.Thread):
                 self._backoff[id(j)] = (fails, now + BACKOFF_S[min(fails - 1, len(BACKOFF_S) - 1)])
                 self._set_link(False)
                 continue
+            WATCH.slow('Upload Events To BIMS', time.monotonic() - t_post, events=len(batch))
             self._backoff.pop(id(j), None)
             self._set_link(True)
             j.mark_uploaded(batch[-1]['seq'])

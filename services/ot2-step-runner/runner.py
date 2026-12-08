@@ -30,6 +30,7 @@ from executor import RUNNER_VERSION, Executor  # noqa: E402
 from http_util import LinkError  # noqa: E402
 from robot import Robot  # noqa: E402
 from scanner import BridgeScanner, read_env_file  # noqa: E402
+from stallwatch import WATCH  # noqa: E402
 from tips import TipTracker  # noqa: E402
 from watchdog import ArmWatchdog  # noqa: E402
 
@@ -125,8 +126,17 @@ class Runner(object):
 
     def _heartbeat_loop(self):
         while not self._stop.is_set():
+            ex = self.executor
+            if ex is None and WATCH.pending_count():
+                WATCH.drain()  # no run to write them into: journalctl already has them
             try:
-                res = self.bims.heartbeat(self.heartbeat_body())
+                with WATCH.expect('Build Heartbeat', 1.0):
+                    body = self.heartbeat_body()
+                t_post = time.monotonic()
+                try:
+                    res = self.bims.heartbeat(body)
+                finally:
+                    WATCH.slow('Heartbeat To BIMS', time.monotonic() - t_post)
                 ex = self.executor
                 if ex is not None and isinstance(res, dict) and res.get('cartRefresh'):
                     ex.apply_cart_refresh(res['cartRefresh'])
@@ -235,6 +245,9 @@ def main(argv=None):
         log.error('missing in .env: %s', ', '.join(missing))
         return 2
     os.makedirs(cfg['JOURNAL_DIR'], exist_ok=True)
+    # Stall logging (0.3.10): reports go to journalctl at once and into the run journal.
+    WATCH.set_log(lambda m: log.warning(m))
+    WATCH.start()
     runner = Runner(cfg)
 
     def on_term(signum, frame):

@@ -23,9 +23,10 @@ from arm import ArmError, ArmNotReady
 from bims import BimsError
 from http_util import LinkError
 from probe import ProbeRejected, calibrate_tip
-from robot import CommandFailed, RobotError, duration_ms
+from robot import CLIENT_KEY, CommandFailed, RobotError, duration_ms
+from stallwatch import WATCH
 
-RUNNER_VERSION = 'ot2-step-runner/0.3.9'
+RUNNER_VERSION = 'ot2-step-runner/0.3.10'
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's
@@ -42,6 +43,17 @@ UNKNOWN = 'unknown'   # gantry position never read yet: treated as possibly in t
 GO_TO_RATE_HZ = 30
 GO_TO_STEPS_PER_S = 300.0
 GO_TO_MIN_S, GO_TO_MAX_S, GO_TO_HOLD_S = 1.5, 8.0, 0.5
+
+
+def _ms_between(a, b):
+    """b - a in ms for two ISO times, or None."""
+    if not a or not b:
+        return None
+    try:
+        from robot import _iso
+        return int(round((_iso(b) - _iso(a)) * 1000))
+    except Exception:
+        return None
 
 
 def go_to_pose_frames(start, target):
@@ -204,6 +216,7 @@ class Executor(object):
         self._control_lock = threading.Lock()
         self._live = threading.Lock()
         self._vars = threading.Lock()
+        self._drain_lock = threading.Lock()
         self.signals = {}
         self.vars = {}
         self.ids = {}
@@ -248,10 +261,26 @@ class Executor(object):
     # ── events ───────────────────────────────────────────────────────────
     def emit(self, track, step_id, kind, ok=True, detail=None, error=None, duration_ms=None):
         try:
-            return self.journal.append(track, step_id, kind, ok, detail, error, duration_ms)
+            ev = self.journal.append(track, step_id, kind, ok, detail, error, duration_ms)
         except Exception as e:  # the journal never stops motion
             self._log('journal append failed: %s' % e)
             return None
+        if WATCH.pending_count():
+            self.write_stall_reports()
+        return ev
+
+    def write_stall_reports(self):
+        """Stall reports (stallwatch) into the journal as notes; one thread at a time."""
+        if not self._drain_lock.acquire(False):
+            return
+        try:
+            for rep in WATCH.drain():
+                try:
+                    self.journal.append('runner', None, 'note', True, {'text': rep.get('text', 'Runner Stall'), 'stall': rep})
+                except Exception as e:
+                    self._log('journal append failed: %s' % e)
+        finally:
+            self._drain_lock.release()
 
     def _emit_run_state(self, state, reason, ok=True, error=None):
         self.state = state
@@ -777,12 +806,26 @@ class Executor(object):
 
     def _setup_command(self, command_type, params):
         cmd = self.robot.command(command_type, params)
-        self._emit_command('runner', None, cmd, command_type, params)
+        with WATCH.expect('Record Robot Reply %s' % command_type, 1.0):
+            self._emit_command('runner', None, cmd, command_type, params)
         return cmd
 
     def _emit_command(self, track, step_id, cmd, command_type, params):
+        cmd = dict(cmd)
+        client = cmd.pop(CLIENT_KEY, None)
         detail = {'commandType': command_type, 'params': params, 'status': cmd.get('status'),
                   'robotCommandId': cmd.get('id'), 'command': cmd}
+        if client:
+            # 0.3.10: sentAt / replyAt on this runner's clock (the robot shares it).
+            detail['client'] = client
+            lag = _ms_between(cmd.get('completedAt'), client.get('replyAt'))
+            # Only when the clocks agree: the robot finished after this runner sent it.
+            sent_to_done = _ms_between(client.get('sentAt'), cmd.get('completedAt'))
+            if lag is not None and sent_to_done is not None and sent_to_done >= -1000:
+                client['replyLagMs'] = lag
+                if lag >= 1000:
+                    WATCH.report('slow_reply', 'Robot Replied Late To %s' % command_type, lag / 1000.0,
+                                 robotCommandId=cmd.get('id'), completedAt=cmd.get('completedAt'), client=client)
         self.emit(track, step_id, 'robot_command', cmd.get('status') != 'failed', detail,
                   ((cmd.get('error') or {}).get('detail') if cmd.get('status') == 'failed' else None), duration_ms(cmd))
 
@@ -936,8 +979,9 @@ class Executor(object):
                 with self._live:
                     self.inflight = []
                 raise
-            self._emit_command(track, step_id, cmd, command_type, params)
-            self._arrived(cmd, target)
+            with WATCH.expect('Record Robot Reply %s' % command_type, 1.0):
+                self._emit_command(track, step_id, cmd, command_type, params)
+                self._arrived(cmd, target)
             return cmd
         cmd = self.robot.enqueue(command_type, params)
         self.pending.append((cmd, command_type, params, step_id, target))
@@ -951,6 +995,10 @@ class Executor(object):
             return
         pending, self.pending = self.pending, []
         last = self.robot.wait_command(pending[-1][0])
+        with WATCH.expect('Record Robot Replies', 1.0 + 0.5 * len(pending)):
+            self._record_flushed(pending, last, track)
+
+    def _record_flushed(self, pending, last, track):
         failed = None
         for i, (cmd, ct, params, sid, target) in enumerate(pending):
             final = last if i == len(pending) - 1 else (cmd if cmd.get('status') in ('succeeded', 'failed') else self.robot.get_command(cmd['id']))

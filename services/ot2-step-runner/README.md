@@ -75,6 +75,25 @@ Every aspirate and park depth comes from the tube ledger, the `.py`'s own bookke
 every cart dispense, wax or dry; `loaded` is the last aspirate's volume, cleared by a filled cart, a blow-out and a
 drop tip. The collision guard covers the stage, the calibrator and the scan position.
 
+## Stall Logging
+
+Since 0.3.10 (`stallwatch.py`). Anything stuck shows up in two places:
+
+- `journalctl -u ot2-step-runner`, as soon as it happens: a `Runner Stall In Progress` line with
+  every thread's position, then a `Runner Stall` line when it ends.
+- The run journal (and BIMS), as a `note` whose `detail.stall` holds the same report.
+
+What is reported:
+
+- Journal lock wait or hold of 0.5 s or more: who waited, who held it and in which function.
+- Robot reply recorded more than 1 s after it arrived (`Record Robot Reply <command>`).
+- Robot replied 1 s or more after the command finished (`slow_reply`).
+- BIMS upload or heartbeat taking 3 s or more (`slow_call`).
+- The whole runner frozen for 1 s or more (`process_freeze`).
+
+A stall of 1 s or more also captures the SD card, memory, load and power state mid-stall.
+Every `robot_command` event carries `detail.client`: `sentAt`, `replyAt`, `httpMs` and `replyLagMs`.
+
 ## Tests
 
 ```sh
