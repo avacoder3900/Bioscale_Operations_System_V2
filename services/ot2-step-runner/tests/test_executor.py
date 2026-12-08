@@ -714,7 +714,7 @@ class TestRefusalsAndFailures(unittest.TestCase):
         self.refused(h, 'Arm Torque Off')
 
     def test_leftover_tip_cleared_before_any_step(self):
-        """0.3.4: home, trash 40 mm above the rim, eject with the plunger homed, then the program's own Home."""
+        """0.3.4: home, trash 40 mm above the rim, eject (0.3.12: no plunger home), then the program's own first step."""
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
         self.assertEqual(h.run(), 'completed', h.states())
         types = [c[0] for c in h.commands(step_ids=False)]
@@ -730,8 +730,8 @@ class TestRefusalsAndFailures(unittest.TestCase):
                  if e['detail']['commandType'] in ('moveToAddressableAreaForDropTip', 'dropTipInPlace')][:2]
         self.assertEqual(clear[0]['params']['offset'], {'x': 0.0, 'y': 0.0, 'z': 40.0})
         self.assertIs(clear[0]['params']['alternateDropLocation'], False)
-        self.assertIs(clear[1]['params']['homeAfter'], True)
-        self.assertIn('Clearing Any Tip Left On', [e['detail']['text'] for e in h.events('note')])
+        self.assertIs(clear[1]['params']['homeAfter'], False)   # 0.3.12: no plunger home after the eject
+        self.assertIn('Clearing Any Tip Left On: No Robot State', [e['detail']['text'] for e in h.events('note')])
         # Nothing on the arm moved before the tip was cleared.
         self.assertEqual(h.arm_fake.plays[0], 'sp-abcd1234-arm.grab1')
 

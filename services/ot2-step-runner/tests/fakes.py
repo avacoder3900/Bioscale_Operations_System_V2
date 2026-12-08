@@ -21,6 +21,9 @@ import deck  # noqa: E402
 from http_util import HttpResponse, LinkError  # noqa: E402
 
 ROBOT_URL = 'http://robot.test:31950'
+HOME_POS = {'x': 418.0, 'y': 353.0, 'z': 218.0}
+RUN_GONE = {'errors': [{'id': 'MaintenanceRunNotFound', 'title': 'Maintenance Run Not Found',
+                        'detail': 'Maintenance run not found', 'errorCode': '4000'}]}
 ARM_URL = 'http://169.254.42.1:8000'
 BRIDGE_URL = 'http://127.0.0.1:31960'
 BIMS_URL = 'http://bims.test'
@@ -81,6 +84,14 @@ class FakeRobot(object):
         self.taken_over_after = None  # after this many commands, current_run reads another id
         self.gates = {}               # (commandType, nth) -> (reached Event, release Event)
         self._seen = {}
+        # 0.3.12: the gantry (savePosition), motors, and whether the robot was homed since boot
+        self.homed = True
+        self.gantry = dict(HOME_POS)
+        self.motors = {a: True for a in ('x', 'y', 'z', 'a', 'b', 'c')}
+        self.motors_status = 200
+
+    def taken(self):
+        return self.taken_over_after is not None and self.run_id and len(self.commands) >= self.taken_over_after
 
     def gate(self, command_type, nth=1):
         """Hold the nth command of a type until released: (reached, release)."""
@@ -127,11 +138,17 @@ class FakeRobot(object):
             if path == '/instruments' and method == 'GET':
                 return _resp(200, {'data': list(self.instruments)})
             if path == '/runs' and method == 'GET':
-                return _resp(200, {'data': list(self.protocol_runs)})
+                runs = list(self.protocol_runs)
+                if query.get('pageLength'):
+                    runs = runs[-int(query['pageLength']):]
+                return _resp(200, {'data': runs})
+            if path == '/motors/engaged' and method == 'GET':
+                if self.motors_status != 200:
+                    return _resp(self.motors_status, {'message': 'error'})
+                return _resp(200, {k: {'enabled': v} for k, v in self.motors.items()})
             if path == '/maintenance_runs/current_run':
                 rid = self.foreign_run or self.run_id
-                if (self.taken_over_after is not None and self.run_id
-                        and len(self.commands) >= self.taken_over_after):
+                if self.taken():
                     rid = 'someone-else'
                 return _resp(200, {'data': {'id': rid}}) if rid else _resp(404, {'errors': [{'detail': 'no run'}]})
             if path == '/maintenance_runs' and method == 'POST':
@@ -156,8 +173,8 @@ class FakeRobot(object):
                         self.foreign_commands[-1]['status'] = 'succeeded'
                         cmds[-1]['status'] = 'succeeded'
                     return _resp(200, {'data': cmds})
-                if rid != self.run_id:
-                    return _resp(404, {'errors': [{'detail': 'run not found'}]})
+                if rid != self.run_id or self.taken():
+                    return _resp(404, RUN_GONE)
                 if parts[2] == 'labware_definitions':
                     d = body['data']
                     self.definitions[deck.definition_uri(d)] = d
@@ -187,6 +204,19 @@ class FakeRobot(object):
         if self.fail_on.get(ct) == self.counts[ct]:
             cmd['status'] = 'failed'
             cmd['error'] = {'errorType': 'FakeError', 'detail': 'fake failure of %s' % ct}
+        elif ct == 'savePosition':
+            if not self.homed:
+                cmd['status'] = 'failed'
+                cmd['error'] = {'errorType': 'MustHomeError', 'detail': 'Current position of pipette is invalid; please home motors.'}
+            else:
+                cmd['result'] = {'positionId': 'pos-%d' % (n + 1), 'position': dict(self.gantry)}
+        elif ct == 'home':
+            self.homed = True
+            axes = params.get('axes')
+            if not axes:
+                self.gantry = dict(HOME_POS)
+            else:
+                self.gantry['z'] = HOME_POS['z']
         elif ct == 'loadPipette':
             cmd['result'] = {'pipetteId': 'pip-real-1' if params.get('mount') != 'left' else 'pip-real-left'}
         elif ct == 'loadLabware':
@@ -201,6 +231,7 @@ class FakeRobot(object):
             pos = self._position(ct, params)
             if pos is not None:
                 cmd['result'] = {'position': pos}
+                self.gantry = dict(pos)
         self.commands.append(cmd)
         if query.get('waitUntilComplete') != 'true':
             queued = dict(cmd)

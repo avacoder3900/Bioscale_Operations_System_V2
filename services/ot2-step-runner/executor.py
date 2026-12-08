@@ -16,14 +16,16 @@ import threading
 import time
 
 import cart_check
+import robot_state
 import deck
 import program as prog
 import tube_model
 from arm import ArmError, ArmNotReady
 from bims import BimsError
 from http_util import LinkError
+from journal import now_iso as journal_now
 from probe import ProbeRejected, calibrate_tip
-from robot import CLIENT_KEY, CommandFailed, RobotError, duration_ms
+from robot import CLIENT_KEY, CommandFailed, RobotError, RunGone, duration_ms
 from stallwatch import WATCH
 
 RUNNER_VERSION = 'ot2-step-runner/0.3.11'
@@ -192,10 +194,11 @@ class Control(object):
 
 class Executor(object):
     def __init__(self, assignment, robot, arm, journal, bims=None, scanner=None, calibrator=None, tracker_factory=None,
-                 watchdog_factory=None, log=None, config=None):
+                 watchdog_factory=None, log=None, config=None, state_path=None):
         """assignment: the RunnerAssignment dict. arm: ArmClient whose on_call
         this executor sets. tracker_factory(total) -> TipTracker.
-        config: {'delay_scale', 'control_poll', 'wait_poll_s'} (tests)."""
+        config: {'delay_scale', 'control_poll', 'wait_poll_s'} (tests).
+        state_path: the robot-state file (robot_state.py); None = always home and clear."""
         self.assignment = assignment
         self.run_id = str(assignment.get('runId'))
         self.robot = robot
@@ -257,6 +260,15 @@ class Executor(object):
         # The heartbeat thread refreshes the list (0.3.1); _check_cart reads it under this lock.
         self._snapshot_lock = threading.Lock()
         self._filled_barcodes = set()
+        # 0.3.12 Home only when needed (robot_state.py).
+        self.state_path = state_path
+        self.last_state = None         # the state file as setup read it
+        self.home_skipped = False      # setup skipped the full home and the tip clear
+        self._probe_rechecked = False  # the first probe after a skipped home was compared
+        self.tip_dropped = False       # the last tip this run had was ejected
+        self.started_at = None         # when our maintenance run was created
+        self.robot_used = False        # preflight ended someone else's maintenance run
+        self.end_position = None       # savePosition at a completed run's end
 
     # ── events ───────────────────────────────────────────────────────────
     def emit(self, track, step_id, kind, ok=True, detail=None, error=None, duration_ms=None):
@@ -524,6 +536,8 @@ class Executor(object):
         if self.watchdog is not None:
             self.watchdog.stop()
         self._done.set()
+        if end_state == 'completed':
+            self.end_position = self._read_position('runner')
         self._teardown_robot_run()
         self._close_calibrator()
         return self._finish(end_state, reason, error)
@@ -537,6 +551,7 @@ class Executor(object):
 
     def _finish(self, state, reason, error=None):
         self._done.set()
+        self._save_robot_state(state, reason)
         ok = state == 'completed' or state == 'stopped'
         self._emit_run_state(state, reason, ok, error or (reason if state == 'failed' else None))
         try:
@@ -636,6 +651,7 @@ class Executor(object):
             run_id, (' (Last: %s %s)' % (tail['commandType'], tail['completedAt'] or tail['status'])) if tail else '')
         self.emit('runner', None, 'note', True, {'text': text, 'endedRunId': run_id, 'lastCommands': last,
                                                  'waitedS': round(time.monotonic() - t0, 2)})
+        self.robot_used = True  # 0.3.12: someone else had the robot: setup homes
         self.robot.delete_maintenance_run(run_id)
         if self.robot.current_maintenance_run():
             raise Refused('Robot Busy')
@@ -663,6 +679,7 @@ class Executor(object):
 
         self._setup_check()
         self.robot_run_id = self.robot.create_maintenance_run()
+        self.started_at = journal_now()
         # Journaled at once: after an unclean exit journal.recover deletes it,
         # or every later run is refused Robot Busy.
         self.emit('runner', None, 'note', True, {'text': 'Maintenance Run Created', 'robotRunId': self.robot_run_id})
@@ -677,18 +694,6 @@ class Executor(object):
         self.ids['pipette'] = (cmd.get('result') or {}).get('pipetteId')
         if not self.ids['pipette']:
             raise Refused('Pipette Not Loaded')
-        # 0.3.7: the pipette on the other mount too, only so the tip clear can eject it.
-        other = 'left' if pip['mount'] == 'right' else 'right'
-        try:
-            others = [i for i in self.robot.instruments() if i['mount'] == other]
-        except Exception as e:
-            others = []
-            self.note('runner', None, 'Other Mount Unreadable: %s' % e)
-        if others:
-            cmd = self._setup_command('loadPipette', {'pipetteName': others[0]['name'], 'mount': other})
-            self.ids['other_pipette'] = (cmd.get('result') or {}).get('pipetteId')
-            if not self.ids['other_pipette']:
-                raise Refused('Other Pipette Not Loaded')
         for role in ('tiprack', 'tuberack'):
             lw = prog.labware(p, role)
             d = lw['definition']
@@ -699,8 +704,17 @@ class Executor(object):
             if not self.ids[role]:
                 raise Refused('Labware Not Loaded')
 
-        # 0.3.3: before any step, clear a tip an earlier run or a hand may have left on.
-        self._clear_leftover_tip()
+        # 0.3.12: home and clear only when needed; else 0.3.3: before any step, clear a tip an
+        # earlier run or a hand may have left on.
+        why = self._home_decision()
+        if why is None:
+            self.home_skipped = True
+            self.tip_dropped = True
+            self.note('runner', None, 'Home Skipped: Robot Untouched Since Last Run')
+            self.note('runner', None, 'Tip Clear Skipped: Last Run Dropped Its Tip, Robot Untouched')
+        else:
+            self._load_other_pipette()
+            self._clear_leftover_tip(why)
         # 0.3.5: then, with the OT-2 high over the trash, bring the arm to the first play's start pose.
         if self.arm_to_start:
             self._setup_check()
@@ -720,35 +734,105 @@ class Executor(object):
         self.set_var('runner', None, 'sourceVolume', self.source_volume)
         self.set_var('runner', None, 'holding', 0.0)
 
-    def _clear_leftover_tip(self):
-        """The OT-2 has no tip sensor, so this always runs, tip or not (an eject with no tip
+    def _home_decision(self):
+        """0.3.12: None when the full home and the tip clear can be skipped (robot_state.decide),
+        else the Title Case reason to do both. Only after our maintenance run exists and the
+        pipette is loaded: the position is read with savePosition in our own run."""
+        self._setup_check()
+        self.last_state = robot_state.load(self.state_path) if self.state_path else None
+        pip = self.program['setup']['pipette']
+        try:
+            why, pos = robot_state.decide(self.last_state, {'name': pip['name'], 'mount': pip['mount']}, self.robot_used,
+                                          self.robot.latest_protocol_run, self.robot.motors_engaged,
+                                          lambda: self._read_position('runner', strict=True))
+        except Exception as e:
+            why, pos = 'Robot State Unreadable: %s' % e, None
+        if why is None:
+            with self._live:
+                self.pos = dict(pos)
+        return why
+
+    def _read_position(self, track, strict=False):
+        """The gantry position from the engine's savePosition in our run (fails when the robot
+        must home). strict: raise on failure, else None."""
+        try:
+            if not self.robot_run_id or 'pipette' not in self.ids:
+                raise RobotError('No Maintenance Run')
+            cmd = self.robot.command('savePosition', {'pipetteId': self._pid()})
+            self._emit_command(track, None, cmd, 'savePosition', {'pipetteId': self._pid()})
+            pos = (cmd.get('result') or {}).get('position')
+            if not isinstance(pos, dict):
+                raise RobotError('No Position')
+            return {a: float(pos[a]) for a in ('x', 'y', 'z')}
+        except Exception as e:
+            if isinstance(e, CommandFailed) and e.command:
+                self._emit_command(track, None, e.command, 'savePosition', {'pipetteId': self._pid()})
+            if strict:
+                raise
+            self.note(track, None, 'Position Not Read: %s' % e)
+            return None
+
+    def _save_robot_state(self, end_state, reason):
+        """0.3.12: at every run end, outside the journal lock."""
+        if not self.state_path:
+            return
+        pip = ((self.program or {}).get('setup') or {}).get('pipette') or {}
+        clean = end_state == 'completed' and self.tip_dropped and not self.has_tip
+        state = {'runId': self.run_id, 'startedAt': self.started_at, 'endedAt': journal_now(), 'endState': end_state,
+                 'reason': reason, 'clean': bool(clean), 'tipDropped': bool(self.tip_dropped and not self.has_tip),
+                 'position': self.end_position if clean else None, 'probeAdjust': self.adjust,
+                 'pipette': {'name': pip.get('name'), 'mount': pip.get('mount')}}
+        if not robot_state.save(self.state_path, state):
+            self._log('robot state not written: %s' % self.state_path)
+
+    def _load_other_pipette(self):
+        """0.3.7: the pipette on the other mount too, only so the tip clear can eject it."""
+        pip = self.program['setup']['pipette']
+        other = 'left' if pip['mount'] == 'right' else 'right'
+        try:
+            others = [i for i in self.robot.instruments() if i['mount'] == other]
+        except Exception as e:
+            others = []
+            self.note('runner', None, 'Other Mount Unreadable: %s' % e)
+        if others:
+            cmd = self._setup_command('loadPipette', {'pipetteName': others[0]['name'], 'mount': other})
+            self.ids['other_pipette'] = (cmd.get('result') or {}).get('pipetteId')
+            if not self.ids['other_pipette']:
+                raise Refused('Other Pipette Not Loaded')
+
+    def _clear_leftover_tip(self, why=None):
+        """The OT-2 has no tip sensor, so when it runs it runs tip or not (an eject with no tip
         does nothing). Same moves as BIMS's dropTipInTrash(unknownTip): home first so the
         travel starts high, stop 40 mm above the trash rim so an unmodelled tip clears the
-        bin, eject with the plunger homed after. No home after it (0.3.4): the gantry is already
+        bin, eject. 0.3.12: no plunger home after the eject (the engine's aspirate prepares the
+        plunger), and skipped altogether when the last run ended clean (_home_decision).
+        No home after it (0.3.4): the gantry is already
         high over the trash and every program starts with its own Home step. A failure ends the run as
         Setup Failed before the arm or the program moves."""
         up = {'x': 0.0, 'y': 0.0, 'z': float('inf')}
         self._setup_check()
-        self.note('runner', None, 'Clearing Any Tip Left On')
+        self.note('runner', None, 'Homing: %s' % why if why else 'Homing')
+        self.note('runner', None, 'Clearing Any Tip Left On: %s' % why if why else 'Clearing Any Tip Left On')
         self.send(None, 'home', {}, up, track='runner')
         self._setup_check()
         self.send(None, 'moveToAddressableAreaForDropTip',
                   {'pipetteId': self._pid(), 'addressableAreaName': 'fixedTrash', 'offset': {'x': 0.0, 'y': 0.0, 'z': 40.0},
                    'forceDirect': False, 'alternateDropLocation': False, 'ignoreTipConfiguration': True}, TRASH, track='runner')
-        self.send(None, 'dropTipInPlace', {'pipetteId': self._pid(), 'homeAfter': True}, None, track='runner')
+        self.send(None, 'dropTipInPlace', {'pipetteId': self._pid(), 'homeAfter': False}, None, track='runner')
         other = self.ids.get('other_pipette')
         if other:
             # 0.3.7: the other mount's eject right after, with no move between: it sits 34 mm
             # beside, over the same bin, raised. If the robot refuses it there, bring that
             # pipette over the trash itself and eject again.
             try:
-                self.send(None, 'dropTipInPlace', {'pipetteId': other, 'homeAfter': True}, None, track='runner')
+                self.send(None, 'dropTipInPlace', {'pipetteId': other, 'homeAfter': False}, None, track='runner')
             except CommandFailed:
                 self.note('runner', None, 'Other Mount Eject Refused In Place: Moving It Over The Trash')
                 self.send(None, 'moveToAddressableAreaForDropTip',
                           {'pipetteId': other, 'addressableAreaName': 'fixedTrash', 'offset': {'x': 0.0, 'y': 0.0, 'z': 40.0},
                            'forceDirect': False, 'alternateDropLocation': False, 'ignoreTipConfiguration': True}, TRASH, track='runner')
-                self.send(None, 'dropTipInPlace', {'pipetteId': other, 'homeAfter': True}, None, track='runner')
+                self.send(None, 'dropTipInPlace', {'pipetteId': other, 'homeAfter': False}, None, track='runner')
+        self.tip_dropped = True
         self.has_tip = False
         self.holding = 0.0
         self.loaded = 0.0
@@ -805,7 +889,10 @@ class Executor(object):
         self.note('runner', None, 'Arm At Start Pose')
 
     def _setup_command(self, command_type, params):
-        cmd = self.robot.command(command_type, params)
+        try:
+            cmd = self.robot.command(command_type, params)
+        except RunGone as e:
+            self._taken_over(e)
         with WATCH.expect('Record Robot Reply %s' % command_type, 1.0):
             self._emit_command('runner', None, cmd, command_type, params)
         return cmd
@@ -919,8 +1006,8 @@ class Executor(object):
         if t in ('dispense', 'dispenseToWell') and step.get('draw'):
             if float(step['volume']) > self.holding + EPS:
                 raise RunFailed('Dispense More Than Held')
-        if track == 'ot2' and t in MOTION_TYPES:
-            self._still_ours()
+        # 0.3.12: no per-step GET current_run; a robot answer that our run is gone or not
+        # current (RunGone, on any command) ends the run as Robot Taken Over (_taken_over).
 
     def _still_ours(self):
         try:
@@ -930,6 +1017,15 @@ class Executor(object):
         if current != self.robot_run_id:
             self.robot_run_id = None  # not ours to delete or move
             raise RunFailed('Robot Taken Over')
+
+    def _taken_over(self, e):
+        """0.3.12: the robot answered a command with 'run gone / not current' (RunGone). Confirmed
+        with one GET current_run (_still_ours: Robot Taken Over, robot_run_id cleared); a robot that
+        still has our run current gets the original failure back."""
+        with self._live:
+            self.inflight = []
+        self._still_ours()
+        raise e
 
     def _in_zone(self, point):
         if point == UNKNOWN:
@@ -946,7 +1042,9 @@ class Executor(object):
         """Before an OT-2 command: refuse to enter / leave the stage or calibrator
         low while an arm play runs; then mark the target in flight."""
         with self._live:
-            if self.arm_busy and (self._in_zone(self.pos) or self._in_zone(target)):
+            # 0.3.12: with lookahead the move starts from the last queued target, not self.pos.
+            if self.arm_busy and (self._in_zone(self.pos) or any(self._in_zone(p) for p in self.inflight)
+                                  or self._in_zone(target)):
                 raise RunFailed('Collision Guard: Arm Moving')
             self.inflight.append(target)
 
@@ -969,6 +1067,8 @@ class Executor(object):
         if la <= 1 or track != 'ot2' or self._sync_only:
             try:
                 cmd = self.robot.command(command_type, params)
+            except RunGone as e:
+                self._taken_over(e)
             except CommandFailed as e:
                 if e.command:
                     self._emit_command(track, step_id, e.command, command_type, params)
@@ -983,7 +1083,16 @@ class Executor(object):
                 self._emit_command(track, step_id, cmd, command_type, params)
                 self._arrived(cmd, target)
             return cmd
-        cmd = self.robot.enqueue(command_type, params)
+        try:
+            cmd = self.robot.enqueue(command_type, params)
+        except RunGone as e:
+            self.pending = []
+            self._taken_over(e)
+        except Exception:
+            with self._live:
+                if self.inflight:
+                    self.inflight.pop()
+            raise
         self.pending.append((cmd, command_type, params, step_id, target))
         if len(self.pending) >= la:
             self.flush(track, step_id)
@@ -994,9 +1103,12 @@ class Executor(object):
         if not self.pending:
             return
         pending, self.pending = self.pending, []
-        last = self.robot.wait_command(pending[-1][0])
-        with WATCH.expect('Record Robot Replies', 1.0 + 0.5 * len(pending)):
-            self._record_flushed(pending, last, track)
+        try:
+            last = self.robot.wait_command(pending[-1][0])
+            with WATCH.expect('Record Robot Replies', 1.0 + 0.5 * len(pending)):
+                self._record_flushed(pending, last, track)
+        except RunGone as e:
+            self._taken_over(e)
 
     def _record_flushed(self, pending, last, track):
         failed = None
@@ -1079,7 +1191,9 @@ class Executor(object):
         self.send(step_id, 'moveToAddressableAreaForDropTip',
                   {'pipetteId': self._pid(), 'addressableAreaName': 'fixedTrash', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0},
                    'forceDirect': False, 'alternateDropLocation': True, 'ignoreTipConfiguration': True}, TRASH, track)
-        self.send(step_id, 'dropTipInPlace', {'pipetteId': self._pid()}, None, track)
+        # 0.3.12: no plunger home after the eject; the engine's aspirate prepares the plunger.
+        self.send(step_id, 'dropTipInPlace', {'pipetteId': self._pid(), 'homeAfter': False}, None, track)
+        self.tip_dropped = True
         self.has_tip = False
         self.holding = 0.0
         self.loaded = 0.0
@@ -1096,6 +1210,7 @@ class Executor(object):
                                          'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0}}},
                   self._well_target('tiprack', well, 'top', {'x': 0, 'y': 0, 'z': 0}))
         self.has_tip = True
+        self.tip_dropped = False
         self.holding = 0.0
         self.tip_unverified = True
         if tracked:
@@ -1186,7 +1301,7 @@ class Executor(object):
             v = float(step['vOffset'])
             params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
                       'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': v}},
-                      'radius': 1.0, 'speed': 60.0}
+                      'radius': float(step.get('radius', 1.0)), 'speed': float(step.get('speed', 60.0))}
             self.send(sid, 'touchTip', params, self._well_target('tuberack', step['well'], 'top', {'x': 0, 'y': 0, 'z': v}))
         elif t == 'probeTip':
             self._probe(step)
@@ -1251,6 +1366,24 @@ class Executor(object):
         if self.pending_retry is not None:
             self.note('ot2', sid, 'Grab Tip Not Needed: Tip Found')
             self.pending_retry = None
+        self._after_probe(step)
+
+    def _after_probe(self, step):
+        """0.3.12: the first probe after a skipped home is compared with the last clean run's
+        adjust. Off by more than PROBE_TOL_MM in x or y: the gantry may have lost its place, so
+        full home (the tip is empty here) and run the probe step once more."""
+        if not self.home_skipped or self._probe_rechecked or not step.get('enabled'):
+            return
+        self._probe_rechecked = True
+        off = robot_state.probe_off_mm(self.adjust, self.last_state)
+        if off is None or off <= robot_state.PROBE_TOL_MM:
+            return
+        sid = step['id']
+        self.note('ot2', sid, 'Probe Off By %.1f mm: Homing And Probing Again' % off)
+        self.flush('ot2', sid)
+        self.send(sid, 'home', {}, self._lift_target())
+        self.flush('ot2', sid)
+        self._probe(step)
 
     # ── barcode and cart check ───────────────────────────────────────────
     def _scan(self, step):

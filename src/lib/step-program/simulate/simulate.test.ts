@@ -281,7 +281,7 @@ describe('simulate', () => {
 		const r = simulate(prog(), scen());
 		expect(r.ot2.filter((c) => c.stepId === 'ot2.end.drop')).toEqual([
 			{ commandType: 'moveToAddressableAreaForDropTip', params: { pipetteId: 'pipette', addressableAreaName: 'fixedTrash', offset: { x: 0, y: 0, z: 0 }, forceDirect: false, alternateDropLocation: true, ignoreTipConfiguration: true }, stepId: 'ot2.end.drop' },
-			{ commandType: 'dropTipInPlace', params: { pipetteId: 'pipette' }, stepId: 'ot2.end.drop' }
+			{ commandType: 'dropTipInPlace', params: { pipetteId: 'pipette', homeAfter: false }, stepId: 'ot2.end.drop' }
 		]);
 	});
 

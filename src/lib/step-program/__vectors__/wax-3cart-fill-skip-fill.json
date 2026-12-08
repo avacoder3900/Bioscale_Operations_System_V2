@@ -7852,7 +7852,8 @@
 			{
 				"commandType": "dropTipInPlace",
 				"params": {
-					"pipetteId": "pipette"
+					"pipetteId": "pipette",
+					"homeAfter": false
 				},
 				"stepId": "ot2.end.drop"
 			},
