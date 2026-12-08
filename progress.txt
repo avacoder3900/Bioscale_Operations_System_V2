@@ -29448,3 +29448,12 @@ before each setup action, one summary row for the arm move. Runner tests 129 OK 
 test_stop_during_setup_starts_nothing_more). B07 executor.py swapped (.bak-0.3.5). BIMS's Run-tab Home leaves its
 maintenance run open, which the runner refuses as "Robot Busy": deleted the idle one (77ab8a54) at 23:01 with OK.
 Open: the tip clear ejects only the p20 (right); a tip on the p300 (left) is not cleared.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step runner 0.3.7: tip clear ejects both mounts
+================================================================================
+Alejandro asked the clear to eject both mounts at the same time (a tip had been left on the p300). The OT-2 runs one
+command at a time, so: one move (p20 over the trash), p20 eject, p300 eject, nothing between. robot.py instruments()
+(GET /instruments); setup loads the other mount's pipette; fallback moves it over the trash if the in-place eject is
+refused. Runner tests 132 OK (3 new). Installed on B07 14:44 UTC (robot.py + executor.py, .bak-0.3.6), BIMS sees 0.3.7
+idle. Not yet seen on hardware: whether the robot accepts the p300's in-place eject (fallback covers a refusal).
