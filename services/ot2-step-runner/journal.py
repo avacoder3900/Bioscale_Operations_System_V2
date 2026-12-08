@@ -41,6 +41,13 @@ class Journal(object):
         self._clock = clock
         # Timed (0.3.10): a slow wait or hold is reported with who held it and where.
         self._lock = TimedLock('journal')
+        # 0.3.11: disk waits never hold the journal lock, so a slow SD card can stall
+        # only the thread doing the write, never a track recording an event.
+        #   _state_lock  the upload-progress file (mark_uploaded's write + rename)
+        #   _sync_lock   fsync and close (an fsync never races a close)
+        self._state_lock = TimedLock('journal-state')
+        self._sync_lock = TimedLock('journal-sync')
+        self._closed = False
         os.makedirs(directory, exist_ok=True)
         base = 'journal-%s' % safe_run_id(run_id)
         self.path = os.path.join(directory, base + '.jsonl')
@@ -52,6 +59,7 @@ class Journal(object):
         # state file says so): a new event must never reuse an accepted seq.
         last = self.events[-1]['seq'] if self.events else 0
         self._next = max(last, self.uploaded) + 1
+        self._state_written = self.uploaded
         torn = self._ends_torn()
         self._f = open(self.path, 'a')
         if torn:
@@ -105,22 +113,29 @@ class Journal(object):
                 ev['detail'] = detail
             self._f.write(json.dumps(ev, separators=(',', ':'), default=str) + '\n')
             self._f.flush()
-            if kind == 'run_state':
-                try:
-                    os.fsync(self._f.fileno())
-                except Exception:
-                    pass
             self._next += 1
             self.events.append(ev)
-            return ev
+        if kind == 'run_state':
+            # Durable before this call returns, as before; other threads keep the journal meanwhile.
+            self._fsync()
+        return ev
+
+    def _fsync(self):
+        with self._sync_lock:
+            if self._closed:
+                return
+            try:
+                os.fsync(self._f.fileno())
+            except Exception:
+                pass
 
     def sync(self):
         with self._lock:
             try:
                 self._f.flush()
-                os.fsync(self._f.fileno())
             except Exception:
                 pass
+        self._fsync()
 
     def pending(self, limit=BATCH_MAX):
         with self._lock:
@@ -135,11 +150,22 @@ class Journal(object):
             if seq <= self.uploaded:
                 return
             self.uploaded = seq
+        self._write_state()
+
+    def _write_state(self):
+        """The upload-progress file, outside the journal lock (0.3.11): on 2026-12-08 a 7 s SD
+        stall here, under the journal lock, held a dispense's reply for 7 s."""
+        with self._state_lock:
+            with self._lock:
+                latest = self.uploaded
+            if latest == self._state_written:
+                return
             tmp = self.state_path + '.tmp'
             try:
                 with open(tmp, 'w') as f:
-                    json.dump({'runId': self.run_id, 'uploadedThrough': seq}, f)
+                    json.dump({'runId': self.run_id, 'uploadedThrough': latest}, f)
                 os.replace(tmp, self.state_path)
+                self._state_written = latest
             except Exception:
                 pass
 
@@ -169,11 +195,13 @@ class Journal(object):
 
     def close(self):
         self.sync()
-        with self._lock:
-            try:
-                self._f.close()
-            except Exception:
-                pass
+        with self._sync_lock:
+            with self._lock:
+                self._closed = True
+                try:
+                    self._f.close()
+                except Exception:
+                    pass
 
 
 def has_journal(directory, run_id):

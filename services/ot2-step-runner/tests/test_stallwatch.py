@@ -124,6 +124,68 @@ class TestWatch(unittest.TestCase):
         self.assertIn('at', snap)
 
 
+class TestSlowDiskNeverBlocksAppend(unittest.TestCase):
+    """0.3.11: the 2026-12-08 stall. The uploader's state-file save stuck on the SD card
+    must not hold up a track recording a robot reply."""
+
+    def setUp(self):
+        import tempfile
+        import journal as journal_mod
+        self.jm = journal_mod
+        self.tmp = tempfile.mkdtemp(prefix='journal-slowdisk-')
+        self.real_replace = journal_mod.os.replace
+
+    def tearDown(self):
+        import shutil
+        self.jm.os.replace = self.real_replace
+        WATCH.drain()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_append_returns_while_the_state_save_is_stuck(self):
+        j = self.jm.Journal(self.tmp, 'run-slow')
+        j.append('ot2', 's1', 'note', True, {'text': 'one'})
+        in_save = threading.Event()
+
+        def slow_replace(a, b):
+            in_save.set()
+            time.sleep(1.5)
+            return self.real_replace(a, b)
+        self.jm.os.replace = slow_replace
+        t = threading.Thread(target=j.mark_uploaded, args=(1,), name='journal-uploader')
+        t.start()
+        self.assertTrue(in_save.wait(2))
+        t0 = time.monotonic()
+        j.append('ot2', 's2', 'robot_command', True, {'commandType': 'dispenseInPlace'})
+        self.assertTrue(j.has_pending())
+        self.assertEqual(len(j.pending()), 1)
+        took = time.monotonic() - t0
+        self.assertLess(took, 0.3)
+        t.join()
+        self.jm.os.replace = self.real_replace
+        import json
+        with open(j.state_path) as f:
+            self.assertEqual(json.load(f)['uploadedThrough'], 1)
+        j.mark_uploaded(2)
+        with open(j.state_path) as f:
+            self.assertEqual(json.load(f)['uploadedThrough'], 2)
+        j.append('runner', None, 'run_state', True, {'state': 'completed'})
+        j.close()
+        j.close()
+        self.assertEqual(self.jm.Journal(self.tmp, 'run-slow').uploaded, 2)
+
+    def test_resend_after_reset_rewrites_the_state_file(self):
+        j = self.jm.Journal(self.tmp, 'run-again')
+        for i in range(3):
+            j.append('ot2', None, 'note', True, {'text': str(i)})
+        j.mark_uploaded(3)
+        j.uploaded = 0
+        j.mark_uploaded(2)
+        import json
+        with open(j.state_path) as f:
+            self.assertEqual(json.load(f)['uploadedThrough'], 2)
+        j.close()
+
+
 class TestRunJournal(unittest.TestCase):
     def tearDown(self):
         WATCH.drain()
