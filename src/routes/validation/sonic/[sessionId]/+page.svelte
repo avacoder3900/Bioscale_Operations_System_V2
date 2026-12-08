@@ -23,7 +23,7 @@
 		}
 	});
 
-	const THIRD_OCT = Array.from({ length: 22 }, (_, k) => 100 * 2 ** (k / 3));
+	const THIRD_OCT = Array.from({ length: 24 }, (_, k) => 100 * 2 ** (k / 3)); // 21 bands compressed, 23 lossless
 	const bandLabel = (q: number) => {
 		const c = Math.sqrt(THIRD_OCT[q] * THIRD_OCT[q + 1]);
 		return c >= 1000 ? `${(c / 1000).toFixed(1)}k` : `${Math.round(c)}`;
@@ -129,6 +129,7 @@
 				frameS={R.frameS}
 				audioSrc={R.audioSrc}
 				spectroUrl={R.spectroUrl}
+				spectroTopHz={R.spectroTopHz}
 				review={R.review}
 				suggested={R.suggested}
 				planTotalS={R.planTotalS}
@@ -163,6 +164,9 @@
 			<span>noise floor <b>{fmt(C.summary.noiseFloorDb)} dBFS</b></span>
 			<span>events <b>{C.events.length}</b></span>
 			<span>tones <b>{C.summary.tones.map((t: [number, number]) => t[0]).join(', ')} Hz</b></span>
+			{#if C.lossless != null}
+				<span class="rounded border px-2 py-0.5 text-xs {C.lossless ? 'border-[var(--color-tron-green,#39ff14)] text-[var(--color-tron-green,#39ff14)]' : 'border-[var(--color-tron-border)] tron-text-muted'}">{C.lossless ? 'Lossless' : 'Compressed'} · {Math.round((C.maxHz ?? 16_000) / 1000)} kHz</span>
+			{/if}
 		{:else if S.analysis?.error}
 			<span class="text-[var(--color-tron-red)]">Analysis failed: {S.analysis.error}</span>
 		{:else}

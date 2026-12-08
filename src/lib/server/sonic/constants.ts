@@ -3,7 +3,7 @@
  * prototype C:\Users\aleja\spu-audio\spu_audio.py so BIMS reproduces its numbers.
  * Bump ANALYSIS_VERSION whenever a change here alters stored fingerprints.
  */
-export const ANALYSIS_VERSION = 1;
+export const ANALYSIS_VERSION = 2; // 2 = lossless recordings analyzed to 20 kHz (compressed unchanged)
 
 export const SR = 48_000; // everything is analyzed mono at 48 kHz
 export const FRAME_S = 0.05; // loudness envelope frame (alignment)
@@ -12,7 +12,8 @@ export const WELCH_NPERSEG = 8192; // ~5.9 Hz resolution
 export const SPEC_NPERSEG = 8192;
 export const SPEC_HOP = 4096;
 export const MIN_FREQ = 50; // ignore mains hum / DC for peaks
-export const PSD_MAX_HZ = 16_000; // phone codecs cut above this; not stored
+export const PSD_MAX_HZ = 16_000; // compressed (AAC) recordings: phone codecs cut above this; not stored
+export const PSD_MAX_HZ_LOSSLESS = 20_000; // lossless (ALAC / PCM WAV): the measurement mic's rated range
 export const FREQ_LO = 100; // dominant-frequency search range (motor tones)
 export const FREQ_HI = 2000;
 
@@ -23,8 +24,14 @@ export const BANDS5: ReadonlyArray<readonly [number, number, string]> = [
 	[4000, 12000, '4k-12k'],
 	[12000, 24000, '>12k']
 ];
-/** 1/3-octave edges, 100 Hz – 12.7 kHz (21 bands). */
+/** 1/3-octave edges, 100 Hz – 12.7 kHz (21 bands): compressed recordings. */
 export const THIRD_OCT: readonly number[] = Array.from({ length: 22 }, (_, k) => 100 * 2 ** (k / 3));
+/**
+ * Lossless recordings: the same edges continued to 20.3 kHz (23 bands). The first
+ * 21 bands are identical to THIRD_OCT, so comparisons that mix lossless and
+ * compressed recordings use the bands every recording has.
+ */
+export const THIRD_OCT_LOSSLESS: readonly number[] = Array.from({ length: 24 }, (_, k) => 100 * 2 ** (k / 3));
 
 export const EVENT_RISE_DB = 6; // event = smoothed level this far above the noise floor
 export const EVENT_SMOOTH_S = 0.5;

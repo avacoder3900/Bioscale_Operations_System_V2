@@ -6,8 +6,9 @@
 
 	let { data } = $props();
 
-	const THIRD_OCT = Array.from({ length: 22 }, (_, k) => 100 * 2 ** (k / 3));
-	const bandCenters = THIRD_OCT.slice(0, -1).map((lo, i) => Math.sqrt(lo * THIRD_OCT[i + 1]));
+	// 1/3-octave centres: 21 bands (compressed) or 23 (all lossless); the chart takes as many as the rows have.
+	const THIRD_OCT = Array.from({ length: 24 }, (_, k) => 100 * 2 ** (k / 3));
+	const bandCenters = (n: number) => THIRD_OCT.slice(0, n).map((lo, i) => Math.sqrt(lo * THIRD_OCT[i + 1]));
 
 	// ── picker ────────────────────────────────────────────────────────────
 	// The picker mirrors the URL. Seed it for SSR, then re-seed whenever the load data changes:
@@ -572,9 +573,9 @@
 					{#each R.envelopes as e, k (e.name)}
 						<SonicChart
 							title={`${e.name} ${e.a}–${e.b}s`}
-							x={bandCenters}
+							x={bandCenters(e.specMu.length)}
 							xLog
-							xDomain={[bandCenters[0], bandCenters[bandCenters.length - 1]]}
+							xDomain={[bandCenters(e.specMu.length)[0], bandCenters(e.specMu.length)[e.specMu.length - 1]]}
 							height={260}
 							yLabel="relative dB"
 							band={{ mu: e.specMu, sd: e.specSd, k: data.envelopeK }}
