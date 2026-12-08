@@ -78,6 +78,15 @@ class Robot(object):
             raise RobotError('Robot Maintenance Run Unreadable')
         return ((r.json or {}).get('data') or {}).get('id')
 
+    def maintenance_run_commands(self, run_id, n=20):
+        """0.3.8: the last n commands of a maintenance run (the robot's newest page)."""
+        r = self._req('GET', '/maintenance_runs/%s/commands?pageLength=%d' % (run_id, n), timeout=5.0)
+        if r.status == 404:
+            return []
+        if not r.ok:
+            raise RobotError('Robot Maintenance Run Commands Unreadable')
+        return (r.json or {}).get('data') or []
+
     # ── the run ──────────────────────────────────────────────────────────
     def create_maintenance_run(self):
         """Preflight saw no maintenance run, so one that appears after a failed

@@ -25,7 +25,7 @@ from http_util import LinkError
 from probe import ProbeRejected, calibrate_tip
 from robot import CommandFailed, RobotError, duration_ms
 
-RUNNER_VERSION = 'ot2-step-runner/0.3.7'
+RUNNER_VERSION = 'ot2-step-runner/0.3.8'
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's
@@ -494,8 +494,9 @@ class Executor(object):
         try:
             if self.robot.active_protocol_run() is not None:
                 raise Refused('Protocol Run Active')
-            if self.robot.current_maintenance_run():
-                raise Refused('Robot Busy')
+            open_run = self.robot.current_maintenance_run()
+            if open_run:
+                self._end_open_run(open_run)
         except (LinkError, RobotError) as e:
             raise Refused('Robot Not Answering') if not isinstance(e, Refused) else e
         try:
@@ -536,6 +537,36 @@ class Executor(object):
         if prog.probe_enabled(p):
             if self.calibrator is None or not self.calibrator.find():
                 raise Refused('Calibrator Not Found')
+
+    def _end_open_run(self, run_id):
+        """0.3.8: Start owns the OT-2. A maintenance run someone left open (the Run tab's Home or
+        Jog, a calibration) is ended, not refused: the runner waits for a command still moving
+        the robot to finish (never ends a run mid-move), then deletes the run and opens its own,
+        so its racks and the arm line's offsets are loaded fresh every time. Still busy after
+        takeover_wait_s (default 30 s): refuse "Robot Busy: Command Running"."""
+        wait_s = float(self.config.get('takeover_wait_s', 30.0))
+        poll_s = float(self.config.get('takeover_poll_s', 0.5))
+        t0 = time.monotonic()
+        while True:
+            if self.control.stop_requested:
+                raise SetupStopped()
+            cmds = self.robot.maintenance_run_commands(run_id)
+            busy = [c for c in cmds if c.get('status') in ('running', 'queued')]
+            if not busy:
+                break
+            if time.monotonic() - t0 >= wait_s:
+                raise Refused('Robot Busy: Command Running')
+            time.sleep(poll_s)
+        last = [{'commandType': c.get('commandType'), 'status': c.get('status'), 'completedAt': c.get('completedAt')}
+                for c in cmds[-5:]]
+        tail = last[-1] if last else None
+        text = 'Ended Open Maintenance Run %s%s' % (
+            run_id, (' (Last: %s %s)' % (tail['commandType'], tail['completedAt'] or tail['status'])) if tail else '')
+        self.emit('runner', None, 'note', True, {'text': text, 'endedRunId': run_id, 'lastCommands': last,
+                                                 'waitedS': round(time.monotonic() - t0, 2)})
+        self.robot.delete_maintenance_run(run_id)
+        if self.robot.current_maintenance_run():
+            raise Refused('Robot Busy')
 
     # ── setup (§7.1.5) ───────────────────────────────────────────────────
     def _setup_check(self):

@@ -529,9 +529,35 @@ class TestRefusalsAndFailures(unittest.TestCase):
         h.executor.assignment['programJson'] = h.executor.assignment['programJson'].replace('"carts": 1', '"carts": 2')
         self.refused(h, 'Program Stamp Mismatch')
 
-    def test_robot_busy(self):
-        self.h = h = Harness(programs.build())
-        h.robot_fake.foreign_run = 'studio-run'
+    def _left_open(self, cmds, **kw):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'], config={'takeover_wait_s': 0.5, 'takeover_poll_s': 0.01})
+        h.robot_fake.foreign_run = 'bims-home-run'
+        h.robot_fake.foreign_commands = [{'commandType': t, 'status': st, 'completedAt': '2026-12-07T22:58:44Z'} for t, st in cmds]
+        for k, v in kw.items():
+            setattr(h.robot_fake, k, v)
+        return h
+
+    def test_idle_left_open_run_is_ended_and_the_run_goes_on(self):
+        """0.3.8: the Run tab's Home left its maintenance run open: Start ends it and opens its own."""
+        h = self._left_open([('loadPipette', 'succeeded'), ('home', 'succeeded'), ('savePosition', 'succeeded')])
+        self.assertEqual(h.run(), 'completed', h.states())
+        self.assertEqual(h.robot_fake.deleted[0], 'bims-home-run')
+        note = [e['detail'] for e in h.events('note') if (e.get('detail') or {}).get('endedRunId')][0]
+        self.assertEqual(note['text'], 'Ended Open Maintenance Run bims-home-run (Last: savePosition 2026-12-07T22:58:44Z)')
+        self.assertEqual([c['commandType'] for c in note['lastCommands']], ['loadPipette', 'home', 'savePosition'])
+
+    def test_left_open_run_mid_move_waits_for_the_command_then_ends_it(self):
+        h = self._left_open([('home', 'succeeded'), ('moveRelative', 'running')], foreign_busy_reads=3)
+        self.assertEqual(h.run(), 'completed', h.states())
+        self.assertEqual(h.robot_fake.deleted[0], 'bims-home-run')
+
+    def test_left_open_run_still_moving_refuses(self):
+        h = self._left_open([('moveRelative', 'running')], foreign_busy_forever=True)
+        self.refused(h, 'Robot Busy: Command Running')
+        self.assertNotIn('bims-home-run', h.robot_fake.deleted)
+
+    def test_left_open_run_that_will_not_end_refuses(self):
+        h = self._left_open([('home', 'succeeded')], foreign_undeletable=True)
         self.refused(h, 'Robot Busy')
 
     def test_protocol_run_active(self):

@@ -67,6 +67,10 @@ class FakeRobot(object):
         self.labware = {}           # labwareId -> {slot, uri, definition}
         self.protocol_runs = []
         self.foreign_run = None
+        self.foreign_commands = []        # 0.3.8: commands of the left-open run
+        self.foreign_busy_reads = 0       # reads before a running foreign command finishes
+        self.foreign_busy_forever = False
+        self.foreign_undeletable = False
         self.fail_on = {}           # commandType -> nth (1-based) to fail
         self.instruments = [{'mount': 'right', 'instrumentName': 'p20_single_gen2'}]   # 0.3.7: GET /instruments
         self.counts = {}
@@ -140,7 +144,18 @@ class FakeRobot(object):
                     self.deleted.append(rid)
                     if rid == self.run_id:
                         self.run_id = None
+                    if rid == self.foreign_run and not self.foreign_undeletable:
+                        self.foreign_run = None
                     return _resp(200, {})
+                if rid == self.foreign_run and len(parts) == 3 and parts[2] == 'commands' and method == 'GET':
+                    # 0.3.8: the left-open run's commands; a running one finishes after foreign_busy_reads reads
+                    cmds = [dict(c) for c in self.foreign_commands]
+                    if self.foreign_busy_reads > 0:
+                        self.foreign_busy_reads -= 1
+                    elif cmds and cmds[-1]['status'] == 'running' and not self.foreign_busy_forever:
+                        self.foreign_commands[-1]['status'] = 'succeeded'
+                        cmds[-1]['status'] = 'succeeded'
+                    return _resp(200, {'data': cmds})
                 if rid != self.run_id:
                     return _resp(404, {'errors': [{'detail': 'run not found'}]})
                 if parts[2] == 'labware_definitions':
