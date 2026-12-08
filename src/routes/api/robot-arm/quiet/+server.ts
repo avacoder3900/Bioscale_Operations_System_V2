@@ -6,7 +6,8 @@
  *
  * One read per part, every few seconds:
  *   armPi   GET /sessions/active on the Pi (any reply under 500 counts; no OT-2 involved).
- *   runner  the step runner's last check-in (step_program_runners.lastSeenAt; it checks in about every second).
+ *   runner  the step runner's last check-in (step_program_runners.lastSeenAt). It checks in every 10 s
+ *           (runner.py HEARTBEAT_S), so it is quiet once a check-in is 2 s overdue; quietMs counts from then.
  *           known false when this robot has no step runner.
  *   ot2     the robot's bridge heartbeat (getRobotsHealth): offline or hung is quiet.
  * The page decides when Recover shows (arm Pi or runner quiet 15 s; everything quiet always includes the Pi).
@@ -20,8 +21,10 @@ import { robotArmFetchRaw } from '$lib/server/robot-arm-client';
 
 export const config = { maxDuration: 20 };
 
-/** The runner checks in about every second; past this it is quiet. */
-const RUNNER_QUIET_MS = 5000;
+/** The runner checks in every 10 s (runner.py HEARTBEAT_S); 2 s late counts as quiet. */
+const RUNNER_BEAT_MS = 10_000;
+const RUNNER_GRACE_MS = 2_000;
+const RUNNER_QUIET_MS = RUNNER_BEAT_MS + RUNNER_GRACE_MS;
 
 async function armPi(): Promise<{ answering: boolean; detail: string | null }> {
 	try {
@@ -50,7 +53,8 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 	const runner = {
 		known: !!runnerDoc,
 		answering: runnerAge != null && runnerAge <= RUNNER_QUIET_MS,
-		quietMs: runnerAge != null && runnerAge > RUNNER_QUIET_MS ? runnerAge : 0,
+		// Time NOT answering: from the moment the overdue check-in should have come, not from the last one.
+		quietMs: runnerAge != null && runnerAge > RUNNER_QUIET_MS ? runnerAge - RUNNER_QUIET_MS : 0,
 		detail: runnerAge == null ? null : `Last check-in ${Math.round(runnerAge / 1000)} s ago`
 	};
 

@@ -56,9 +56,10 @@ describe('recover watch', () => {
 			runner: { known: true, answering: false, quietMs: 30_000, detail: null },
 			ot2: { answering: false, quietMs: 31_000, detail: null }
 		};
-		const w = stepRecoverWatch(newRecoverWatch(), r, 0);
+		let w = stepRecoverWatch(newRecoverWatch(), r, 0);
+		w = stepRecoverWatch(w, r, 15_000);
 		expect(w.shown).toBe(true);
-		expect(recoverLabel(w, 0)).toBe('Recover: Nothing Answering 31 s');
+		expect(recoverLabel(w, 15_000)).toBe('Recover: Nothing Answering 31 s');
 	});
 
 	it('stays until everything answers for 10 s', () => {
@@ -73,6 +74,14 @@ describe('recover watch', () => {
 		expect(w.shown).toBe(true);
 		w = stepRecoverWatch(w, ok(), 25_000);
 		expect(w.shown).toBe(false);
+	});
+
+	it('the label names only what has been quiet 15 s', () => {
+		let w = stepRecoverWatch(newRecoverWatch(), runnerQuiet(20_000), 0);
+		w = stepRecoverWatch(w, { ...runnerQuiet(23_000), armPi: { answering: false, detail: null } }, 3000);
+		expect(recoverLabel(w, 3000)).toBe('Recover: Runner Not Answering 23 s');
+		w = stepRecoverWatch(w, runnerQuiet(5000), 6000);
+		expect(recoverLabel(w, 6000)).toBe('Recover');
 	});
 
 	it('BIMS quiet after 15 s of failed reads, cleared by the next good read', () => {
