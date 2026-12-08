@@ -47,6 +47,7 @@ import {
 	inputsFromFixture,
 	normalizeRecording,
 	recordedProbe,
+	dropProbeRise,
 	type Cmd,
 	type GoldenFixture
 } from './test-support/golden';
@@ -153,7 +154,7 @@ describe('golden comparison against recorded loops', () => {
 				expect(extraLifts).toHaveLength(filled);
 				for (const l of extraLifts) expect(l).toMatch(/\(home \{"axes":\["rightZ"\]\}\)$/);
 				const expanded = collapseProbeSweeps(commands);
-				const recorded = collapseProbeSweeps(withoutStartHome(normalizeRecording(f)));
+				const recorded = collapseProbeSweeps(dropProbeRise(withoutStartHome(normalizeRecording(f))));
 				const { problems, lostAbsorbed } = compareCommands(expanded, recorded);
 				expect(problems).toEqual([]);
 				expect(lostAbsorbed).toEqual(EXPECTED_LOST[f.runId] ?? []);

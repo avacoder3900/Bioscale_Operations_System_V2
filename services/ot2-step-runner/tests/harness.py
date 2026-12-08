@@ -63,6 +63,7 @@ class Harness(object):
             with open(os.path.join(self.tmp, 'tip_tracker_testhost.json'), 'w') as f:
                 f.write('{"next_tip_index": %d, "hostname": "testhost"}' % tracker)
         self.serial = fakes.FakeSerial(baseline=baseline, probes=probes or [(12, 15)], baseline_ok=baseline_ok)
+        self.robot_fake.on_move = self.serial.moved
         self.robot = Robot(fakes.ROBOT_URL, http=self.router)
         self.arm = RecordingArm(fakes.ARM_URL, 'arm-key', http=self.router)
         self.bims = BimsClient(fakes.BIMS_URL, 'agent-key', 'ot2-b14-steprunner', http=self.router) if with_bims else None

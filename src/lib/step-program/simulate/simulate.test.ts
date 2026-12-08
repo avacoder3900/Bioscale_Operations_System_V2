@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { nominalScenario, simulate, startTipIndex, type SimScenario } from '.';
-import { noTipHoverOps, probeOnce, pyRound } from './probe';
+import { noTipHoverOps, probeOnce, pyRound, shiftAt } from './probe';
 import { guardedZoneAt, wellPoint, zoneAtXY } from './geometry';
 import { buildVectorProgram, REJECTED_PROBE, VECTOR_SPECS, type VectorProgramOptions } from '../__vectors__/build';
 import { startLedger, tubeDepthFor } from '../tube-model';
@@ -44,29 +44,55 @@ describe('pyRound = Python round(x, n)', () => {
 
 describe('probeOnce (_probe_once)', () => {
 	const micro = (ops: ReturnType<typeof probeOnce>['ops']) => ops.filter((o) => o.kind === 'move' && o.speed === 5);
-	it('X on read 18, Y on read 22: 18 + 22 micro-moves, adjust (-0.7, -1.5) like the .py', () => {
+	it('X on read 18, Y on read 22: coarse to fine, adjust (-0.7, -1.5) like the .py', () => {
 		const r = probeOnce(CAL, 4, { x: 1.2, y: 0.8 }, { xSteps: 18, ySteps: 22 });
 		expect(r.ok).toBe(true);
 		expect(r.adj).toEqual({ x: -0.7, y: -1.5 });
-		expect(micro(r.ops)).toHaveLength(40);
-		// lift, onto the calibrator (planned), X start, 18 steps, Y start, 22 steps, 2 exit moves, lift
-		expect(r.ops).toHaveLength(1 + 1 + 1 + 18 + 1 + 22 + 2 + 1);
+		// X: 10, 20 (trips), back to 10, 11..18. Y: 10, 20, 30 (trips), back to 20, 21, 22.
+		expect(micro(r.ops)).toHaveLength(11 + 6);
+		// lift, onto the calibrator (planned), X start, 11 X moves, Y start, 6 Y moves, off the switches, lift
+		expect(r.ops).toHaveLength(1 + 1 + 1 + 11 + 1 + 6 + 1 + 1);
 		expect(r.ops[1]).toEqual({ kind: 'move', to: { x: CAL.x, y: CAL.y, z: CAL.z }, forceDirect: false });
-		expect(r.ops[2]).toEqual({ kind: 'move', to: { x: CAL.x - 0.6, y: CAL.y - 6.5, z: CAL.z }, forceDirect: true, speed: 20 });
-		// first micro-move: x_pos - 0.1; the shift accumulates by float addition
-		expect(r.ops[3]).toEqual({ kind: 'move', to: { x: CAL.x - 0.6 - 0.1, y: CAL.y - 6.5, z: CAL.z }, forceDirect: true, speed: 5 });
-		expect(r.ops[4]).toEqual({ kind: 'move', to: { x: CAL.x - 0.6 - (0.1 + 0.1), y: CAL.y - 6.5, z: CAL.z }, forceDirect: true, speed: 5 });
-		expect(r.ops[21]).toEqual({ kind: 'move', to: { x: CAL.x + 8.829, y: CAL.y - 7.5, z: CAL.z }, forceDirect: true, speed: 20 });
-		expect(r.ops.at(-3)).toEqual({ kind: 'move', to: { x: CAL.x + 2.0, y: CAL.y + 1.0, z: CAL.z }, forceDirect: true, speed: 20 });
-		expect(r.ops.at(-2)).toEqual({ kind: 'move', to: { x: CAL.x + 2.0, y: CAL.y + 1.0, z: CAL.z + 20 }, forceDirect: true, speed: 20 });
+		const x0 = CAL.x - 0.6;
+		expect(r.ops[2]).toEqual({ kind: 'move', to: { x: x0, y: CAL.y - 6.5, z: CAL.z }, forceDirect: true, speed: 20 });
+		// every step is the .py's own double: the shift accumulates by float addition
+		expect(r.ops[3]).toEqual({ kind: 'move', to: { x: x0 - shiftAt(10), y: CAL.y - 6.5, z: CAL.z }, forceDirect: true, speed: 5 });
+		expect(r.ops[6]).toEqual({ kind: 'move', to: { x: x0 - (0.1 + 0.1 + 0.1 + 0.1 + 0.1 + 0.1 + 0.1 + 0.1 + 0.1 + 0.1 + 0.1), y: CAL.y - 6.5, z: CAL.z }, forceDirect: true, speed: 5 });
+		expect(r.ops[13]).toEqual({ kind: 'move', to: { x: x0 - shiftAt(18), y: CAL.y - 6.5, z: CAL.z }, forceDirect: true, speed: 5 });
+		expect(r.ops[14]).toEqual({ kind: 'move', to: { x: CAL.x + 8.829, y: CAL.y - 7.5, z: CAL.z }, forceDirect: true, speed: 20 });
+		expect(r.ops.at(-3)).toEqual({ kind: 'move', to: { x: CAL.x + 8.829, y: CAL.y - 7.5 - shiftAt(22), z: CAL.z }, forceDirect: true, speed: 5 });
+		// off the switches, then the lift straight up: no rise to z + 20
+		expect(r.ops.at(-2)).toEqual({ kind: 'move', to: { x: CAL.x + 2.0, y: CAL.y + 1.0, z: CAL.z }, forceDirect: true, speed: 20 });
 		expect(r.ops.at(-1)).toEqual({ kind: 'lift' });
 	});
-	it('X never answers: 50 steps (shift passes 5 mm), no Y sweep, rejected not reached', () => {
+	it('the switch closed on the first step from the start point: out the way it came in, then the .py walk', () => {
+		const r = probeOnce(CAL, 4, { x: 0, y: 0 }, { xSteps: 1, ySteps: 1 });
+		expect(r.adj).toEqual({ x: -0.2, y: -0.2 });
+		const x0 = CAL.x - 0.6;
+		const xs = r.ops.slice(3, 9).map((o) => (o.kind === 'move' ? o.to : null));
+		expect(xs).toEqual([
+			{ x: x0 - shiftAt(10), y: CAL.y - 6.5, z: CAL.z },
+			{ x: x0, y: CAL.y - 6.5, z: CAL.z },
+			{ x: x0 - 0.1, y: CAL.y - 6.5, z: CAL.z },
+			{ x: CAL.x, y: CAL.y, z: CAL.z },
+			{ x: x0, y: CAL.y - 6.5, z: CAL.z },
+			{ x: x0 - 0.1, y: CAL.y - 6.5, z: CAL.z }
+		]);
+	});
+	it('X never answers: coarse to step 40, fine to the last read 49, no Y sweep, rejected not reached', () => {
 		const r = probeOnce(CAL, 4, { x: 1.2, y: 0.8 }, { xSteps: null, ySteps: 5 });
 		expect(r.ok).toBe(false);
 		expect(r.why).toBe('X limit switch not reached within 5mm');
-		expect(micro(r.ops)).toHaveLength(50);
+		expect(micro(r.ops)).toHaveLength(4 + 9);
 		expect(r.adj).toEqual({ x: -3.9, y: 0 });
+	});
+	it('the same adjust as the .py for every trip point', () => {
+		for (const k of [...Array.from({ length: 50 }, (_, i) => i + 1), null]) {
+			const r = probeOnce(CAL, 9, { x: 0.45, y: -0.15 }, { xSteps: k, ySteps: k });
+			const py = (b: number) => pyRound(b - (k === null || k > 49 ? shiftAt(51) : shiftAt(k + 1)), 1);
+			expect(r.adj.x).toBe(py(0.45));
+			if (k !== null && k <= 49) expect(r.adj.y).toBe(py(-0.15));
+		}
 	});
 	it('read 49 is the last read; 50 never happens', () => {
 		expect(probeOnce(CAL, 9, { x: 0, y: 0 }, { xSteps: 49, ySteps: 1 }).ok).toBe(true);
