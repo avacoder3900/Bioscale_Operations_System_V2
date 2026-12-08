@@ -30,6 +30,7 @@ from executor import RUNNER_VERSION, Executor  # noqa: E402
 from http_util import LinkError  # noqa: E402
 from robot import Robot  # noqa: E402
 from scanner import BridgeScanner, read_env_file  # noqa: E402
+from stepactive import Keeper as StepActiveKeeper  # noqa: E402
 from stallwatch import WATCH  # noqa: E402
 from tips import TipTracker  # noqa: E402
 from watchdog import ArmWatchdog  # noqa: E402
@@ -176,7 +177,10 @@ class Runner(object):
         ex, j = self.make_executor(assignment)
         self.executor = ex
         try:
-            state = ex.run()
+            # The step-run signal (stepactive.py): the bridge and the arm Pi skip GET /runs while it is fresh.
+            with StepActiveKeeper(ex.run_id, ArmClient(ex.arm.base, ex.arm.key, http=self.http),
+                                  path=self.cfg.get('STEP_ACTIVE_FILE') or StepActiveKeeper.PATH, log=lambda m: log.info(m)):
+                state = ex.run()
             log.info('run %s ended: %s', ex.run_id, state)
         finally:
             self.executor = None
