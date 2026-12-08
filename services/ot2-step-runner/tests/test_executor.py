@@ -549,6 +549,43 @@ class TestRefusalsAndFailures(unittest.TestCase):
         h.arm_fake.down = True
         self.refused(h, 'Arm Not Answering')
 
+    def _two_mounts(self, **kw):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        h.robot_fake.instruments = [{'mount': 'left', 'instrumentName': 'p300_single_gen2'},
+                                    {'mount': 'right', 'instrumentName': 'p20_single_gen2'}]
+        for k, v in kw.items():
+            setattr(h.robot_fake, k, v)
+        return h
+
+    def test_tip_clear_ejects_both_mounts_back_to_back(self):
+        """0.3.7: one move over the trash, then the p20's eject and the p300's eject with nothing between."""
+        h = self._two_mounts()
+        self.assertEqual(h.run(), 'completed', h.states())
+        cmds = h.commands(step_ids=False)
+        loads = [c[1] for c in cmds if c[0] == 'loadPipette']
+        self.assertEqual(loads, [{'pipetteName': 'p20_single_gen2', 'mount': 'right'},
+                                 {'pipetteName': 'p300_single_gen2', 'mount': 'left'}])
+        i = [c[0] for c in cmds].index('moveToAddressableAreaForDropTip')
+        self.assertEqual([(c[0], c[1].get('pipetteId')) for c in cmds[i:i + 3]],
+                         [('moveToAddressableAreaForDropTip', 'pip-real-1'), ('dropTipInPlace', 'pip-real-1'),
+                          ('dropTipInPlace', 'pip-real-left')])
+        # The program itself never uses the other pipette.
+        self.assertFalse(any(c[1].get('pipetteId') == 'pip-real-left' for c in cmds[i + 3:]))
+
+    def test_other_mount_eject_refused_in_place_moves_it_over_the_trash(self):
+        h = self._two_mounts(fail_on={'dropTipInPlace': 2})
+        self.assertEqual(h.run(), 'completed', h.states())
+        cmds = [(c[0], c[1].get('pipetteId')) for c in h.commands(step_ids=False)]
+        i = cmds.index(('dropTipInPlace', 'pip-real-left'))
+        self.assertEqual(cmds[i:i + 3], [('dropTipInPlace', 'pip-real-left'), ('moveToAddressableAreaForDropTip', 'pip-real-left'),
+                                         ('dropTipInPlace', 'pip-real-left')])
+        self.assertIn('Other Mount Eject Refused In Place: Moving It Over The Trash', [e['detail']['text'] for e in h.events('note')])
+
+    def test_one_mount_only_clears_just_that_one(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        self.assertEqual(h.run(), 'completed', h.states())
+        self.assertEqual(len([c for c in h.commands(step_ids=False) if c[0] == 'loadPipette']), 1)
+
     def test_arm_off_start_pose_is_moved_there_after_tip_clear(self):
         """0.3.5: off the start pose at preflight: one smooth play to it, after the tip clear, then the run goes on."""
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])

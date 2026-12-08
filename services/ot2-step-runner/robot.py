@@ -58,6 +58,17 @@ class Robot(object):
                 return run
         return None
 
+    def instruments(self):
+        """0.3.7: the pipettes on the mounts, [{'mount', 'name'}] (GET /instruments)."""
+        r = self._req('GET', '/instruments', timeout=5.0)
+        if not r.ok:
+            raise RobotError('Robot Instruments Unreadable')
+        out = []
+        for i in (r.json or {}).get('data') or []:
+            if i.get('mount') in ('left', 'right') and i.get('instrumentName'):
+                out.append({'mount': i['mount'], 'name': i['instrumentName']})
+        return out
+
     def current_maintenance_run(self):
         """The id of the robot's maintenance run, or None."""
         r = self._req('GET', '/maintenance_runs/current_run')

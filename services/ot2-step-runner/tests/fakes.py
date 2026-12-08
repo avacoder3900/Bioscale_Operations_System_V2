@@ -68,6 +68,7 @@ class FakeRobot(object):
         self.protocol_runs = []
         self.foreign_run = None
         self.fail_on = {}           # commandType -> nth (1-based) to fail
+        self.instruments = [{'mount': 'right', 'instrumentName': 'p20_single_gen2'}]   # 0.3.7: GET /instruments
         self.counts = {}
         self.ids = itertools.count(1)
         self.deleted = []
@@ -119,6 +120,8 @@ class FakeRobot(object):
             assert headers.get('opentrons-version') == '*', 'opentrons-version header missing'
             if path == '/health':
                 return _resp(200, dict(self.health))
+            if path == '/instruments' and method == 'GET':
+                return _resp(200, {'data': list(self.instruments)})
             if path == '/runs' and method == 'GET':
                 return _resp(200, {'data': list(self.protocol_runs)})
             if path == '/maintenance_runs/current_run':
@@ -170,7 +173,7 @@ class FakeRobot(object):
             cmd['status'] = 'failed'
             cmd['error'] = {'errorType': 'FakeError', 'detail': 'fake failure of %s' % ct}
         elif ct == 'loadPipette':
-            cmd['result'] = {'pipetteId': 'pip-real-1'}
+            cmd['result'] = {'pipetteId': 'pip-real-1' if params.get('mount') != 'left' else 'pip-real-left'}
         elif ct == 'loadLabware':
             lid = 'lw-%s-real' % params['location']['slotName']
             uri = '%s/%s/%s' % (params['namespace'], params['loadName'], params['version'])

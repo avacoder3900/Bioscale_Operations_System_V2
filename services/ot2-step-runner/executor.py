@@ -25,7 +25,7 @@ from http_util import LinkError
 from probe import ProbeRejected, calibrate_tip
 from robot import CommandFailed, RobotError, duration_ms
 
-RUNNER_VERSION = 'ot2-step-runner/0.3.6'
+RUNNER_VERSION = 'ot2-step-runner/0.3.7'
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's
@@ -574,6 +574,18 @@ class Executor(object):
         self.ids['pipette'] = (cmd.get('result') or {}).get('pipetteId')
         if not self.ids['pipette']:
             raise Refused('Pipette Not Loaded')
+        # 0.3.7: the pipette on the other mount too, only so the tip clear can eject it.
+        other = 'left' if pip['mount'] == 'right' else 'right'
+        try:
+            others = [i for i in self.robot.instruments() if i['mount'] == other]
+        except Exception as e:
+            others = []
+            self.note('runner', None, 'Other Mount Unreadable: %s' % e)
+        if others:
+            cmd = self._setup_command('loadPipette', {'pipetteName': others[0]['name'], 'mount': other})
+            self.ids['other_pipette'] = (cmd.get('result') or {}).get('pipetteId')
+            if not self.ids['other_pipette']:
+                raise Refused('Other Pipette Not Loaded')
         for role in ('tiprack', 'tuberack'):
             lw = prog.labware(p, role)
             d = lw['definition']
@@ -621,6 +633,19 @@ class Executor(object):
                   {'pipetteId': self._pid(), 'addressableAreaName': 'fixedTrash', 'offset': {'x': 0.0, 'y': 0.0, 'z': 40.0},
                    'forceDirect': False, 'alternateDropLocation': False, 'ignoreTipConfiguration': True}, TRASH, track='runner')
         self.send(None, 'dropTipInPlace', {'pipetteId': self._pid(), 'homeAfter': True}, None, track='runner')
+        other = self.ids.get('other_pipette')
+        if other:
+            # 0.3.7: the other mount's eject right after, with no move between: it sits 34 mm
+            # beside, over the same bin, raised. If the robot refuses it there, bring that
+            # pipette over the trash itself and eject again.
+            try:
+                self.send(None, 'dropTipInPlace', {'pipetteId': other, 'homeAfter': True}, None, track='runner')
+            except CommandFailed:
+                self.note('runner', None, 'Other Mount Eject Refused In Place: Moving It Over The Trash')
+                self.send(None, 'moveToAddressableAreaForDropTip',
+                          {'pipetteId': other, 'addressableAreaName': 'fixedTrash', 'offset': {'x': 0.0, 'y': 0.0, 'z': 40.0},
+                           'forceDirect': False, 'alternateDropLocation': False, 'ignoreTipConfiguration': True}, TRASH, track='runner')
+                self.send(None, 'dropTipInPlace', {'pipetteId': other, 'homeAfter': True}, None, track='runner')
         self.has_tip = False
         self.holding = 0.0
         self.loaded = 0.0
