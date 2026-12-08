@@ -87,7 +87,7 @@ class FakeRobot(object):
         # 0.3.12: the gantry (savePosition), motors, and whether the robot was homed since boot
         self.homed = True
         self.gantry = dict(HOME_POS)
-        self.motors = {a: True for a in ('x', 'y', 'z', 'a', 'b', 'c')}
+        self.motors = {a: True for a in ('x', 'y', 'z_l', 'z_r', 'p_l', 'p_r')}  # B07's real names
         self.motors_status = 200
 
     def taken(self):

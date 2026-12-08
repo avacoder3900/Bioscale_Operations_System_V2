@@ -54,7 +54,7 @@ class TestHomeDecisionTable(unittest.TestCase):
                     raise RuntimeError('unreadable')
                 return value
             return f
-        motors = motors if motors is not None else {a: True for a in 'xyzabc'}
+        motors = motors if motors is not None else {a: True for a in ('x', 'y', 'z_l', 'z_r', 'p_l', 'p_r')}
         pos = pos if pos is not None else dict(CLEAN['position'])
         why, p = robot_state.decide(last, pipette, used, reader('runs', run), reader('motors', motors), reader('pos', pos))
         return why, calls
@@ -93,10 +93,10 @@ class TestHomeDecisionTable(unittest.TestCase):
         self.assertEqual(self.decide(raises=('runs',))[0], 'Protocol Runs Unreadable')
 
     def test_motors(self):
-        self.assertEqual(self.decide(motors={'x': True, 'y': False, 'z': True, 'a': True})[0], 'Motors Disengaged')
+        self.assertEqual(self.decide(motors={'x': True, 'y': False, 'z_l': True, 'z_r': True})[0], 'Motors Disengaged')
         self.assertEqual(self.decide(motors={'x': True, 'y': True, 'z': True})[0], 'Motors Disengaged')
         # plungers (b, c) do not matter
-        self.assertIsNone(self.decide(motors={'x': True, 'y': True, 'z': True, 'a': True, 'b': False, 'c': False})[0])
+        self.assertIsNone(self.decide(motors={'x': True, 'y': True, 'z_l': True, 'z_r': True, 'p_l': False, 'p_r': False})[0])
         self.assertEqual(self.decide(raises=('motors',)), ('Motors Unreadable', ['runs', 'motors']))
 
     def test_position(self):

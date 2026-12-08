@@ -14,7 +14,9 @@ STATE_FILE = 'ot2-step-runner-robot.json'
 POSITION_TOL_MM = 0.5
 PROBE_TOL_MM = 1.0
 # x/y gantry and the two Z mounts: a disengaged one may have been pushed by hand.
-GANTRY_MOTORS = ('x', 'y', 'z', 'a')
+# Names as B07's robot server reports them (GET /motors/engaged, checked 2026-12-08):
+# x, y, z_l, z_r (plungers p_l, p_r are not checked).
+GANTRY_MOTORS = ('x', 'y', 'z_l', 'z_r')
 
 
 def path_in(data_dir):
