@@ -29546,3 +29546,34 @@ passes; runner tests 152 OK. On B07 the same scenario: append took 0.6 ms while 
 Install 20:38 UTC while idle: journal.py / executor.py .bak-0.3.10 kept; BIMS shows ot2-step-runner/0.3.11 idle.
 The 0.3.10 stall logging still covers the new locks ('journal-state', 'journal-sync'), so a slow SD card now shows
 up as a "Held Journal-State Lock In _write_state" report without pausing the run.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step Program speed batch (runner 0.4.0 on B07; bridge/arm Pi/BIMS pending)
+================================================================================
+Alejandro asked for an audit of Experimental mode for stock-Opentrons habits that cost time (run 2TLNEYG9TCQsC18SOjrEi:
+280 s for 1 cart, 97 s of it homing), then approved a batch built by 4 parallel agents + 1 planning agent, merged in
+../Bioscale_V2-wt-speed-runner (feat/speed-runner) and fast-forwarded here (5201fb0f).
+- Runner (robot_state.py, executor.py, robot.py): full home + leftover-tip clear only when needed. The state file
+  $DATA_DIR/ot2-step-runner-robot.json is written at every run end. Home/clear when: no state, last run not clean or
+  kept its tip, pipette changed, someone's maintenance run ended at preflight, a protocol run since (GET /runs?pageLength=1),
+  motors x/y/z_l/z_r disengaged (B07's real names; the agent guessed z/a, fixed adcd9c18), savePosition fails or is
+  > 0.5 mm off. Probe adjust > 1 mm off the last clean run: home + probe again. Ejects homeAfter false everywhere.
+  Per-step _still_ours removed; 404 / 409 RunNotCurrent etc. on our run's commands -> confirm -> "Robot Taken Over"
+  (B07 answers 404 RunNotFound, checked). touchTip speed/radius from the step. Lookahead 3 audited (queued targets now
+  in the collision guard).
+- Probe (probe.py): 1 mm coarse then 0.1 mm fine on the same grid; 54 -> 21 commands on the B07 case (27 s -> ~16.5 s
+  est.). End rise dropped, Z home kept (it lifts out of the calibrator zone before Signal Calibrated). Watch: a coarse
+  step can push up to 1 mm past the switch (FINE_PER_COARSE 10; 5 = 0.5 mm steps if that is a concern).
+- Compiler/BIMS: no start Home step, finalHome default false, LOOKAHEAD_DEFAULT 3, touchTipSpeed (1-80 mm/s, default 60)
+  and touchTipRadius (fraction of the well radius 0.1-1, default 1) in Step Run Options + Run tab Setup fields; vectors
+  regenerated from the merged simulator.
+- Run-list polling (step runs only): runner stepactive.Keeper keeps /run/ot2-step-run-active fresh (5 s) and POSTs
+  /ot2/step-run to the arm Pi; bridge 1.7.1 engine_health skips GET /runs while the marker is < 15 s old (early branch,
+  identical otherwise; _read_current_protocol_run untouched); arm Pi ot2_link.Streamer skips its 3 s GET /runs while the
+  flag is on (guarded import).
+- Safe Height (item 6): plan only, waits for Alejandro. Travel tip-end 140 (scanner holder top measured at nozzle 112.4);
+  Y floor = the tip calibrator's lowest Y (192.5), per Alejandro.
+Tests: runner 217 OK, BIMS step-program vitest 348 OK, bridge 56 OK, arm Pi 19 OK, npm run check 14 (baseline).
+Installed: runner 0.4.0 on B07 at 21:42 UTC while idle (all 19 .py md5 match; backup
+/data/ot2-step-runner-0.3.11-backup.tar). NOT yet: the 5180 tree merge (Alejandro was jogging on it), bridge 1.7.1,
+arm Pi step_run.py/ot2_link.py (restart needs sudo). Old/new compiler and runner are compatible both ways.
