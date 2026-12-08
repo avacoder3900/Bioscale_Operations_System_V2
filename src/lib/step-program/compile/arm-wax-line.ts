@@ -622,6 +622,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 		},
 		zones,
 		liftedZ: LIFTED_Z_MM,
+		...(safeTravelZ !== null ? { safeTravelMinY: cal.y } : {}),
 		bounds: { min: { ...DECK_BOUNDS.min }, max: { ...DECK_BOUNDS.max } },
 		tracks: { ot2, arm },
 		safeStop,

@@ -29609,3 +29609,16 @@ Tests: runner 217 OK, BIMS step-program vitest 348 OK, bridge 56 OK, arm Pi 19 O
 Installed: runner 0.4.0 on B07 at 21:42 UTC while idle (all 19 .py md5 match; backup
 /data/ot2-step-runner-0.3.11-backup.tar). NOT yet: the 5180 tree merge (Alejandro was jogging on it), bridge 1.7.1,
 arm Pi step_run.py/ot2_link.py (restart needs sudo). Old/new compiler and runner are compatible both ways.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Speed batch installs finished (bridge 1.7.1 on B07, arm Pi step_run)
+================================================================================
+- 5180 tree (feat/arm-run-tweaks) merged feat/step-runner-arrival-log (f591e434); the other session's uncommitted
+  Run page edits restored on top (Setup action keeps their minutes-based Snapshot Max Age plus the new Touch Tip
+  Speed/Radius fields). Dev server restarted: login 200, client entry 200.
+- B07 bridge 1.7.1 installed 21:56 UTC while idle (no run current, no maintenance run). The live file matched master's
+  1.7.0 before; backup /data/ot2-bridge/ot2-bridge-1.7.0-backup.py; md5 c1214d75 matches the repo; service active.
+- arm-pi: ot2_link.py (Streamer skip) + new step_run.py copied to ~/robot-arm/src/server (backup
+  /tmp/ot2_link-backup.py; the Pi copy matched master before). robot-arm restarted with /sessions/active null and
+  Alejandro's OK. GET /ot2/step-run answers {"active":false}; /ot2/link still "cable" to B07. No installer rerun
+  (app.py already includes the ot2_link router). With no Step Program run the Pi and bridge still read /runs as before.

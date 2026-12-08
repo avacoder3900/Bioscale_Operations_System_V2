@@ -657,16 +657,37 @@ export interface StepRunOptions {
 	touchTipSpeed: number;
 	/** Fraction of the well radius. */
 	touchTipRadius: number;
+	/** 'home' = a Z home at every lift; 'safeHeight' = a straight rise to safeTravelZ where the arm cannot be moving. */
+	liftMode: 'home' | 'safeHeight';
+	/** Tip-end Z for Safe Height travel, mm. */
+	safeTravelZ: number;
 }
 
-export type StepRunOptionsInput = { cartCheck?: unknown; cartCheckMaxAgeS?: unknown; touchTipSpeed?: unknown; touchTipRadius?: unknown };
+export type StepRunOptionsInput = {
+	cartCheck?: unknown;
+	cartCheckMaxAgeS?: unknown;
+	touchTipSpeed?: unknown;
+	touchTipRadius?: unknown;
+	liftMode?: unknown;
+	safeTravelZ?: unknown;
+};
+
+/**
+ * Safe Travel Z, tip end (2026-12-08): 140 clears the scan point (129.75) by 10 mm and the scanner holder
+ * (nozzle 112.4) by about 66 mm; under the lifted height (150) the runner's collision guard still covers the stage.
+ */
+export const SAFE_TRAVEL_Z_DEFAULT = 140;
+export const SAFE_TRAVEL_Z_MIN = 130;
+export const SAFE_TRAVEL_Z_MAX = 149;
 
 // Pre-fetched is the default: it is what the experimental mode is testing (2026-12-07). Live stays an option.
 export const STEP_RUN_OPTIONS_DEFAULT: StepRunOptions = {
 	cartCheck: 'prefetched',
 	cartCheckMaxAgeS: CART_CHECK_MAX_AGE_DEFAULT_S,
 	touchTipSpeed: TOUCH_TIP_SPEED_MM_S,
-	touchTipRadius: TOUCH_TIP_RADIUS
+	touchTipRadius: TOUCH_TIP_RADIUS,
+	liftMode: 'home',
+	safeTravelZ: SAFE_TRAVEL_Z_DEFAULT
 };
 
 /** Untrusted form values → StepRunOptions, or a StepProgramError(400). */
@@ -677,7 +698,13 @@ export function cleanStepRunOptions(raw: StepRunOptionsInput): StepRunOptions {
 	if (!Number.isInteger(age) || age < CART_CHECK_MAX_AGE_MIN_S || age > CART_CHECK_MAX_AGE_MAX_S) {
 		throw new StepProgramError(400, `Snapshot Max Age Must Be ${CART_CHECK_MAX_AGE_MIN_S} To ${CART_CHECK_MAX_AGE_MAX_S} s`);
 	}
-	return { cartCheck, cartCheckMaxAgeS: age, ...cleanTouchTip(raw.touchTipSpeed, raw.touchTipRadius) };
+	const liftMode = raw.liftMode === 'safeHeight' ? 'safeHeight' : raw.liftMode === 'home' || raw.liftMode == null || raw.liftMode === '' ? 'home' : null;
+	if (!liftMode) throw new StepProgramError(400, 'Lift Mode Must Be Home Or Safe Height');
+	const safeTravelZ = raw.safeTravelZ == null || raw.safeTravelZ === '' ? SAFE_TRAVEL_Z_DEFAULT : Number(raw.safeTravelZ);
+	if (!Number.isFinite(safeTravelZ) || safeTravelZ < SAFE_TRAVEL_Z_MIN || safeTravelZ > SAFE_TRAVEL_Z_MAX) {
+		throw new StepProgramError(400, `Safe Travel Z Must Be ${SAFE_TRAVEL_Z_MIN} To ${SAFE_TRAVEL_Z_MAX} mm`);
+	}
+	return { cartCheck, cartCheckMaxAgeS: age, ...cleanTouchTip(raw.touchTipSpeed, raw.touchTipRadius), liftMode, safeTravelZ };
 }
 
 function optionsFrom(s: Doc | null): StepRunOptions {
@@ -695,13 +722,15 @@ export async function getStepRunOptions(): Promise<StepRunOptions> {
 	return optionsFrom((await ArmWaxFillSettings.findById('default').select('stepRunOptions').lean()) as Doc | null);
 }
 
-/** Saves the Run tab's Step Program settings. A Touch Tip field left out of the form keeps its saved value. */
+/** Saves the Run tab's Step Program settings. A Touch Tip or Lift field left out of the form keeps its saved value. */
 export async function saveStepRunOptions(user: User, raw: StepRunOptionsInput): Promise<StepRunOptions> {
 	const before = await getStepRunOptions();
 	const next = cleanStepRunOptions({
 		...raw,
 		touchTipSpeed: raw.touchTipSpeed === undefined ? before.touchTipSpeed : raw.touchTipSpeed,
-		touchTipRadius: raw.touchTipRadius === undefined ? before.touchTipRadius : raw.touchTipRadius
+		touchTipRadius: raw.touchTipRadius === undefined ? before.touchTipRadius : raw.touchTipRadius,
+		liftMode: raw.liftMode === undefined ? before.liftMode : raw.liftMode,
+		safeTravelZ: raw.safeTravelZ === undefined ? before.safeTravelZ : raw.safeTravelZ
 	});
 	if ((Object.keys(next) as (keyof StepRunOptions)[]).some((k) => before[k] !== next[k])) {
 		await ArmWaxFillSettings.updateOne({ _id: 'default' }, { $set: { stepRunOptions: next, updatedBy: opRef(user) } }, { upsert: true });
@@ -723,7 +752,8 @@ export async function startStepRunFromSetup(user: User, input: { robotId: string
 	const options: CompileOptions = {
 		carts,
 		fluid: 'wax',
-		liftMode: 'home',
+		liftMode: o.liftMode,
+		...(o.liftMode === 'safeHeight' ? { safeTravelZ: o.safeTravelZ } : {}),
 		finalHome: false,
 		chainGrab: true,
 		scanSource: 'ot2-scanner',

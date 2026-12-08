@@ -501,6 +501,12 @@ export interface StepProgram {
 	zones: ZoneBox[];
 	/** Z at or above which the gantry is "lifted" (the Z-home height, minus a margin). */
 	liftedZ: number;
+	/**
+	 * liftMode 'safeHeight' only: the lowest Y a Safe Travel lift, or a planned move that starts from one,
+	 * may reach. It is the tip calibrator's Y (Alejandro, 2026-12-08), so safe-height travel never heads toward the arm.
+	 * The checker refuses a program that breaks it; the runner does a full Z home instead.
+	 */
+	safeTravelMinY?: number;
 	/** Deck reach the checker enforces (from the OT-2 deck definition). */
 	bounds: { min: Point3; max: Point3 };
 	tracks: { ot2: Step[]; arm: Step[] };

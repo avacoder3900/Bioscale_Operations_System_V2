@@ -114,7 +114,11 @@ const armWaxFillSettingsSchema = new Schema(
 					/** Touch Tip Speed, mm/s (1–80). */
 					touchTipSpeed: { type: Number, default: 60 },
 					/** Touch Tip Radius, fraction of the well radius (0.1–1). */
-					touchTipRadius: { type: Number, default: 1 }
+					touchTipRadius: { type: Number, default: 1 },
+					/** Lift Mode: 'home' (Z home every lift) or 'safeHeight' (straight rise to safeTravelZ). */
+					liftMode: { type: String, enum: ['home', 'safeHeight'], default: 'home' },
+					/** Safe Travel Z, tip end, mm (130–149). */
+					safeTravelZ: { type: Number, default: 140 }
 				},
 				{ _id: false }
 			),

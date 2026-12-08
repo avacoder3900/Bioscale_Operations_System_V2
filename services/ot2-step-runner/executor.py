@@ -28,7 +28,7 @@ from probe import ProbeRejected, calibrate_tip
 from robot import CLIENT_KEY, CommandFailed, RobotError, RunGone, duration_ms
 from stallwatch import WATCH
 
-RUNNER_VERSION = 'ot2-step-runner/0.4.0'
+RUNNER_VERSION = 'ot2-step-runner/0.4.1'
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's
@@ -234,6 +234,7 @@ class Executor(object):
         self._done = threading.Event()
         # live robot state (spec §7.6)
         self.pos = UNKNOWN
+        self._at_safe = False   # set by a Safe Travel lift, cleared by the next move (_y_floor_guard)
         self.inflight = []
         self.arm_busy = False
         self.has_tip = False
@@ -1150,20 +1151,57 @@ class Executor(object):
         straight rise to toZ at the current x/y (full home when x/y unknown)."""
         mount = self.program['setup']['pipette']['mount']
         axis = 'rightZ' if mount == 'right' else 'leftZ'
+        self._at_safe = False
         if to_z is not None:
             self.flush(track, step_id)
             z = self.pos.get('z') if isinstance(self.pos, dict) else None
             if z is not None and z >= float(to_z):
                 # Already at or above the height (just homed): no move.
                 self.note(track, step_id, 'Already Above Lift Height')
+                self._at_safe = True
                 return None
+            floor = self._safe_min_y()
+            y_now = self.pos.get('y') if isinstance(self.pos, dict) else None
+            if floor is None:
+                self.note(track, step_id, 'Safe Height Has No Y Floor: Full Lift')
+                return self.send(step_id, 'home', {'axes': [axis]}, self._lift_target(), track)
+            if y_now is not None and float(y_now) < floor:
+                self.note(track, step_id, 'Below The Safe Height Y Floor: Full Lift')
+                return self.send(step_id, 'home', {'axes': [axis]}, self._lift_target(), track)
             if isinstance(self.pos, dict) and self.pos.get('x') is not None and self.pos.get('y') is not None:
                 target = {'x': float(self.pos['x']), 'y': float(self.pos['y']), 'z': float(to_z)}
+                self._at_safe = True
                 return self.send(step_id, 'moveToCoordinates',
                                  {'pipetteId': self._pid(), 'coordinates': dict(target), 'forceDirect': True}, target, track)
             # x/y unknown (never read since the start): the full lift is always safe.
             self.note(track, step_id, 'Lift To Z Unknown Position: Full Lift')
         return self.send(step_id, 'home', {'axes': [axis]}, self._lift_target(), track)
+
+    def _safe_min_y(self):
+        v = self.program.get('safeTravelMinY')
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    def _y_floor_guard(self, step_id, target, track):
+        """Safe Height only: the first planned move after a Safe Travel lift that would reach below
+        the Y floor (toward the arm) while the gantry is under liftedZ gets a full Z home first.
+        Other moves (the probe's, hops) are untouched."""
+        at_safe = getattr(self, '_at_safe', False)
+        self._at_safe = False
+        if not at_safe:
+            return
+        floor = self._safe_min_y()
+        if floor is None or not isinstance(target, dict) or target.get('y') is None:
+            return
+        if float(target['y']) >= floor:
+            return
+        self.flush(track, step_id)
+        z = self.pos.get('z') if isinstance(self.pos, dict) else None
+        if z is not None and z >= float(self.program['liftedZ']):
+            return
+        mount = self.program['setup']['pipette']['mount']
+        axis = 'rightZ' if mount == 'right' else 'leftZ'
+        self.note(track, step_id, 'Move Below The Safe Height Y Floor: Full Lift First')
+        self.send(step_id, 'home', {'axes': [axis]}, self._lift_target(), track)
 
     def _well_target(self, role, well, origin, offset):
         try:
@@ -1178,13 +1216,19 @@ class Executor(object):
         if speed is not None:
             params['speed'] = float(speed)
         params['forceDirect'] = False
-        return self.send(step_id, 'moveToWell', params, self._well_target(role, well, origin, offset), track)
+        target = self._well_target(role, well, origin, offset)
+        self._y_floor_guard(step_id, target, track)
+        return self.send(step_id, 'moveToWell', params, target, track)
 
     def _move_to(self, step_id, x, y, z, direct, speed):
         target = {'x': float(x), 'y': float(y), 'z': float(z)}
         params = {'pipetteId': self._pid(), 'coordinates': dict(target), 'forceDirect': bool(direct)}
         if speed is not None:
             params['speed'] = float(speed)
+        if direct:
+            self._at_safe = False
+        else:
+            self._y_floor_guard(step_id, target, 'ot2')
         return self.send(step_id, 'moveToCoordinates', params, target)
 
     def _drop_tip(self, step_id, track='ot2'):
