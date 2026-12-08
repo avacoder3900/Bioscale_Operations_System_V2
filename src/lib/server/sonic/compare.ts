@@ -124,8 +124,12 @@ export function alignOffset(refEnv: ArrayLike<number>, env: ArrayLike<number>): 
 /** Power-domain linear mix of two dB levels (overlap-weighted mean power, like re-binning the spectrogram). */
 const pmix = (a: number, b: number, f: number) => (f <= 0 ? a : f >= 1 ? b : db((1 - f) * 10 ** (a / 10) + f * 10 ** (b / 10)));
 
-/** Sample a stored per-bin series at file time u (power-linear for levels/bands, nearest for Hz). */
-function sampler(fp: Fingerprint) {
+/**
+ * Sample a stored per-bin series at file time u (power-linear for levels/bands, nearest for Hz).
+ * `nBands`: how many 1/3-octave bands to return (lossless fingerprints have 23, compressed 21;
+ * the first 21 are the same bands, so a mixed comparison uses those).
+ */
+function sampler(fp: Fingerprint, nBands = Infinity) {
 	const nb = fp.levelDb.length;
 	const pos = (u: number) => Math.min(Math.max(u / fp.binS - 0.5, 0), nb - 1);
 	return {
@@ -140,7 +144,7 @@ function sampler(fp: Fingerprint) {
 			const lo = Math.floor(j);
 			const hi = Math.min(lo + 1, nb - 1);
 			const f = j - lo;
-			return fp.bands[lo].map((v, k) => pmix(v, fp.bands[hi][k], f));
+			return fp.bands[lo].slice(0, nBands).map((v, k) => pmix(v, fp.bands[hi][k], f));
 		},
 		dom(u: number) {
 			const v = fp.domHz[Math.round(pos(u))];
@@ -230,8 +234,9 @@ export function compareFingerprints(items: CompareItem[], opts: CompareOptions =
 	const bnd: number[][][] = [];
 	const dom: number[][] = [];
 	const act: boolean[][] = [];
+	const nBands = Math.min(...items.map((it) => it.fp.bands[0]?.length ?? 0));
 	items.forEach((it, i) => {
-		const s = sampler(it.fp);
+		const s = sampler(it.fp, nBands);
 		const L = t.map((tk) => s.level(tk + offsets[i]));
 		const quiet = percentile(L, 20);
 		const A = L.map((v) => v > quiet + ACTIVE_RISE_DB);

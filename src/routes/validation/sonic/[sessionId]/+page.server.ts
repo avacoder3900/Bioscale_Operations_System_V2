@@ -66,7 +66,10 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			psdY,
 			events: fp.events,
 			summary: fp.summary,
-			durationS: fp.durationS
+			durationS: fp.durationS,
+			// null on fingerprints made before analysis v2 (codec not recorded then).
+			lossless: fp.lossless ?? null,
+			maxHz: fp.maxHz ?? 16_000
 		};
 	}
 
@@ -93,6 +96,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 		frameS: FRAME_S,
 		audioSrc: `/validation/sonic/${s._id}/audio`,
 		spectroUrl: p.spectrogram?.fileId ? `/validation/sonic/${s._id}/spectrogram.png?v=${p.spectrogram.fileId}` : null,
+		spectroTopHz: p.spectrogram?.topHz ?? 16_000,
 		review: rv
 			? {
 					status: rv.status as 'verified' | 'unusable',

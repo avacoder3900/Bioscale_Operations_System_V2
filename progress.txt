@@ -29442,3 +29442,29 @@ so the old pipette-mismatch warning is gone.
 - Includes 031c81ba (Cable/Wi-Fi chip updates every 3 s).
 - npm run check: 14 errors = baseline 14 (unrelated files). vitest robot-arm + opentrons: 42 files,
   521 tests pass. protocols/tests pass.
+
+================================================================================
+2026-12-08 — feat/sonic-lossless-analysis — Sonic analysis: lossless recordings to 20 kHz, compressed keep 16 kHz
+================================================================================
+Sonic validation recordings are now analyzed by codec. Lossless files (Apple Lossless from iPhone Voice
+Memos set to Lossless, PCM / float WAV) are analyzed to 20 kHz, the iMM-6C measurement mic's range.
+Compressed AAC files keep every limit they had, so their fingerprints come out exactly as before.
+
+- decode.ts: detectCodec() reads the M4A sample entry (alac / mp4a) or the WAV format tag; ADTS = AAC.
+  decodeRecording() returns codec + lossless. @audio/decode-aac 1.6 already decodes ALAC.
+- Fingerprint (features.ts): lossless = spectrum to 20 kHz (PSD_MAX_HZ_LOSSLESS) and 23 1/3-octave
+  bands to 20.3 kHz (THIRD_OCT_LOSSLESS); compressed = 16 kHz, 21 bands. Stores lossless + maxHz.
+  The first 21 bands and the shared spectrum are identical either way (tested).
+- Spectrogram: lossless gets 67 bands (64 + 3 on top, same spacing, top ≈ 21 kHz); meta stores topHz.
+- Mixed sets: compare.ts uses the bands every recording has (21 when any is compressed); window.ts
+  reference check trims spectrograms to the shared bands (firstBands). The tone check already used
+  the shared spectrum length.
+- Recording page: Lossless / Compressed chip with its range; spectrogram top label follows the file.
+  Compare page band axis follows the band count.
+- ANALYSIS_VERSION 2. Recordings already stored keep their v1 results until Re-analyze is pressed;
+  lossless ones then get the 20 kHz analysis.
+- Files: src/lib/server/sonic/{constants,decode,features,analyze,spectrogram,window,compare}.ts,
+  src/lib/server/sonic/lossless.test.ts (new), SonicReview.svelte, validation/sonic/[sessionId]
+  +page.server.ts / +page.svelte, validation/sonic/compare/+page.svelte.
+- npm run check: 14 errors = baseline 14 (unrelated files). vitest src/lib/server/sonic: 5 files,
+  42 pass (1 skipped, as before). Merged to master on request; Vercel build not watched.
