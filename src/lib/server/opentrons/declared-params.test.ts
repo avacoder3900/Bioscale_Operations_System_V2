@@ -17,7 +17,7 @@ describe('missingDeclaredParams', () => {
 		expect(missingDeclaredParams(py, null)).toHaveLength(3);
 	});
 	it('the stage protocols keep every RTP display name ≤ 30 and description ≤ 100 characters', () => {
-		for (const f of ['protocols/Wax_Filling_GEN7_ArmStage.py']) {
+		for (const f of ['protocols/Wax_Filling_GEN7_ArmStage.py', 'protocols/Reagent_Filling_GEN7_ArmStage.py']) {
 			const s = fs.readFileSync(f, 'utf8');
 			for (const m of s.matchAll(/(display_name|description)="([^"]*)"/g)) {
 				expect(m[2].length, `${f}: ${m[1]} "${m[2].slice(0, 40)}…"`).toBeLessThanOrEqual(m[1] === 'display_name' ? 30 : 100);

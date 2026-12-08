@@ -29393,6 +29393,12 @@ and start refuse 'dry' ("Only Real Wax Runs"). Compiler-internal dry path + dry 
 cleanup. Gates: npm run check 13 (baseline 13), vitest 857 OK across step-program/opentrons/robot-arm,
 runner 124 OK, protocols/tests 4 OK. Commit feb3750b, not pushed. On 5180 (other session's uncommitted
 colour edits restored; their badge/"Dry" edits are now part of feb3750b), server restarted.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/GURGqtgob4xifwd5U4Duxehyi4BY
+Source: branch master @ commit c683882a (fast-forward of feat/step-program-fast-toggle)
+Retrieve this exact code: git checkout master at commit c683882a
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: instant Run Mode toggle, Pre-fetched default + heartbeat cart-list refresh (B07 runner 0.3.1), rehearsal removed (real runs only).
+This log line is committed on master locally and rides with the next push (no extra Vercel build).
 
 ================================================================================
 2026-12-07 — feat/arm-link-chip-live — Cable/Wi-Fi chip updates every 3 s
@@ -29461,3 +29467,30 @@ idle. Not yet seen on hardware: whether the robot accepts the p300's in-place ej
 "Robot Busy": waits for a running command (30 s), logs the run's last commands, deletes it, opens its own. Alejandro
 rejected reusing the open run (its racks/offsets are someone else's). Runner tests 135 OK (4 new). B07 robot.py +
 executor.py swapped (.bak-0.3.7), BIMS sees 0.3.8 idle.
+
+================================================================================
+2026-12-07 — feat/arm-reagent-stage — Stage Calibration: Pipette Size p20 (wax) / p300 (reagent)
+================================================================================
+Robot Arm Stage Calibration gets a Pipette Size picker (p20 / p300) beside Pipette Mount. Both start
+unselected on every visit and are never saved. p20 teaches the wax holes; p300 teaches the reagent wells.
+Picking a size switches the tip rack, probe Z, calibrator, wells, Dry Fill and the protocol on the robot,
+so the old pipette-mismatch warning is gone.
+
+- Reagent mode copies the normal Opentrons reagent procedure: custom_2ml_24_tube_rack, tubes D3–D6
+  (beads → col 7, tracer → col 5, wash → col 3, elution → col 1), 19 µL per well, 200 µL Biotix tips,
+  p300 on the left, a fresh probed tip per reagent.
+- Reagent wells sit on the wax lattice (X1 = wax X2 + rotated hole offset) and rotate with the cart.
+  They have their own first well, depth and per-well corrections in a `reagent` block of the same
+  ArmWaxFillCalibration document, derived from the wax first hole until taught.
+- New protocol protocols/Reagent_Filling_GEN7_ArmStage.py, its own protocolType 'arm-reagent-filling',
+  library row processType 'other' (tag arm-reagent-stage), so the normal reagent fill and its re-sync never
+  see it. Simulated OK on opentrons 8.7.
+- Updating Protocol: picking a size uploads only when the robot lacks that protocol version (matched by
+  file sha256 + deployment), motion locked while it uploads. Once per version, never again after.
+- Files: protocols/Reagent_Filling_GEN7_ArmStage.py, protocols/tests/test_arm_reagent_stage.py,
+  src/lib/robot-arm/{stage-geometry,dry-fill-plan,reagent-dry-fill-plan}.ts (+ tests),
+  src/lib/server/arm-wax-fill.ts, src/lib/server/db/models/arm-wax-fill-calibration.ts,
+  src/lib/server/opentrons/declared-params.test.ts, calibrate/stage/+page.server.ts + +page.svelte.
+- Includes 031c81ba (Cable/Wi-Fi chip updates every 3 s).
+- npm run check: 14 errors = baseline 14 (unrelated files). vitest robot-arm + opentrons: 42 files,
+  521 tests pass. protocols/tests pass.
