@@ -208,17 +208,29 @@ describe('compileArmWaxLine', () => {
 			'planned 91.4', // V2 has dz +0.1
 			'direct 86.4',
 			'dispense V2 1.6@2.457',
+			'direct 91.4', // rise straight up over V2 (its own hole + 5), then hop across: Z never climbs while X/Y move
 			'direct 91.3',
 			'direct 86.3',
 			'dispense V4 1.6@2.457',
 			'direct 91.3',
+			'direct 91.3',
 			'direct 86.3',
 			'dispense V6 1.6@2.457',
+			'direct 91.3',
 			'direct 91.3',
 			'direct 86.3',
 			'dispense V8 1.6@2.457',
 			'lift'
 		]);
+		// Each rise is straight up over the hole just filled; each hop holds or drops Z.
+		const seq = fill.filter((s) => s.type === 'move') as { id: string; to: { x: number; y: number; z: number } }[];
+		for (let i = 1; i < seq.length; i++) {
+			if (seq[i].id.endsWith('.rise')) {
+				expect({ x: seq[i].to.x, y: seq[i].to.y }).toEqual({ x: seq[i - 1].to.x, y: seq[i - 1].to.y });
+				expect(seq[i + 1].id.endsWith('.hop')).toBe(true);
+				expect(seq[i + 1].to.z).toBeLessThanOrEqual(seq[i].to.z);
+			}
+		}
 		for (const s of fill.filter((s) => s.type === 'move')) expect(s).toMatchObject({ applyAdjust: true, zone: 'stage' });
 		expect(fill.filter((s) => s.type === 'delay').map((s) => s.id)).toContain('ot2.c1.fill.b1.h9.delay-arriveSettle');
 	});
