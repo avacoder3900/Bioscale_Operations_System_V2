@@ -5,6 +5,7 @@
  */
 import type { CompileOptions } from '$lib/step-program/types';
 import { CART_CHECK_MAX_AGE_DEFAULT_S, CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S } from '$lib/step-program/cart-check';
+import { LOOKAHEAD_DEFAULT } from '$lib/step-program/compile/constants';
 import type { StepEdit, StepStructureEdit } from '$lib/server/step-program/service';
 
 /** Reads one form field as a string, or null when absent. */
@@ -44,7 +45,8 @@ export function parseCompileForm(field: FieldReader): Parsed<{ robotId: string; 
 	}
 	const scanSource = field('scanSource');
 	if (scanSource !== 'ot2-scanner' && scanSource !== 'arm-chute') return bad('Scan Source Must Be OT-2 Scanner Or Arm Chute');
-	const lookahead = intIn(field('lookahead'), 1, 8);
+	const rawLookahead = field('lookahead');
+	const lookahead = rawLookahead == null || rawLookahead.trim() === '' ? LOOKAHEAD_DEFAULT : intIn(rawLookahead, 1, 8);
 	if (lookahead == null) return bad('Lookahead Must Be 1 To 8');
 	// §14.22 Cart Check: Live (or no field, as before) adds nothing to the options.
 	const cartCheck = field('cartCheck') ?? 'live';

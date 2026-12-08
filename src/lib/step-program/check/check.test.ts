@@ -96,7 +96,7 @@ describe('structure', () => {
 	});
 	it('structure.track-types: an arm play on the OT-2 track, a pick-up on the arm track', () => {
 		const p = base();
-		insertAfter(p, 'ot2.start.home', { ...get(p, 'arm.start.grab'), id: 'ot2.bad.play' });
+		insertAfter(p, 'ot2.start.lift', { ...get(p, 'arm.start.grab'), id: 'ot2.bad.play' });
 		insertAfter(p, 'arm.start.wait-calibrated', { id: 'arm.bad.tip', label: 'Pick Up Tip', type: 'pickUpTip', well: 'next' });
 		const r = expectError(p, 'structure.track-types', 'ot2.bad.play');
 		expect(r.errors.some((e) => e.rule === 'structure.track-types' && e.stepId === 'arm.bad.tip')).toBe(true);
@@ -223,9 +223,21 @@ describe('motion', () => {
 	});
 	it('lift-rule: no lift or home before the first move', () => {
 		const p = base();
-		remove(p, 'ot2.start.home');
 		remove(p, 'ot2.start.lift');
 		expectError(p, 'lift-rule', 'ot2.start.pick', /first move/);
+	});
+	it('no start home: the program starts with its lift and checks OK', () => {
+		const p = base();
+		expect(p.tracks.ot2[0].id).toBe('ot2.start.lift');
+		expect(checkProgram(p, { checkedAt: 'x' }).errors).toEqual([]);
+	});
+	it('structure.values: a touch tip speed or radius out of range', () => {
+		const p = base();
+		get(p, 'ot2.start.park.settle.touch', 'touchTip').speed = 90;
+		expectError(p, 'structure.values', 'ot2.start.park.settle.touch', /speed must be 1 to 80/);
+		const q = base();
+		get(q, 'ot2.start.park.settle.touch', 'touchTip').radius = 2;
+		expectError(q, 'structure.values', 'ot2.start.park.settle.touch', /radius must be 0\.1 to 1/);
 	});
 	it('safe-height: below the zone tops + 10', () => {
 		const p = base({ liftMode: 'safeHeight' });

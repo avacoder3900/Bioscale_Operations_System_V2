@@ -18,6 +18,7 @@
  */
 import type { ArmAnimationInput, CompileInputs } from '../compile';
 import { compileArmWaxLine } from '../compile';
+import { LOOKAHEAD_DEFAULT } from '../compile/constants';
 import { inputsFromFixture, recordedProbe, type GoldenFixture } from '../compile/test-support/golden';
 import newestFixture from '../__fixtures__/golden-2ed9b6e5-7500-4656-9559-baddd8f42c6a.json';
 import { simulate, type SimResult, type SimScenario } from '../simulate';
@@ -115,7 +116,7 @@ export function vectorOptions(o: VectorProgramOptions): CompileOptions {
 		finalHome: o.finalHome,
 		chainGrab: o.chainGrab,
 		scanSource: o.scanSource,
-		lookahead: 1
+		lookahead: LOOKAHEAD_DEFAULT
 	};
 }
 
@@ -144,7 +145,7 @@ const base: Omit<VectorProgramOptions, 'name' | 'carts'> = {
 	fluid: 'wax',
 	liftMode: 'home',
 	chainGrab: true,
-	finalHome: true,
+	finalHome: false,
 	scanSource: 'ot2-scanner'
 };
 
@@ -173,8 +174,8 @@ export const VECTOR_SPECS: Record<string, VectorSpec> = {
 		}
 	},
 	'dry-2cart': {
-		about: '2 carts, dry (the rehearsal: same moves, nothing drawn), arm-chute scanner, no chainGrab (the grab waits for clear).',
-		options: { ...base, name: 'Dry 2 Carts', carts: 2, fluid: 'dry', chainGrab: false, scanSource: 'arm-chute' },
+		about: '2 carts, dry (the rehearsal: same moves, nothing drawn), arm-chute scanner, no chainGrab (the grab waits for clear), final home on.',
+		options: { ...base, name: 'Dry 2 Carts', carts: 2, fluid: 'dry', chainGrab: false, scanSource: 'arm-chute', finalHome: true },
 		scenario: { decisions: { 1: 'fill', 2: 'fill' }, barcodes: { 1: UUID(1), 2: UUID(2) }, baseline: RECORDED_BASELINE, probes: [RECORDED_PROBE], trackerTipIndex: 0 }
 	},
 	'probe-retry': {

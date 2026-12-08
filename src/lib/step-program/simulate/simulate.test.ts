@@ -131,13 +131,12 @@ describe('geometry', () => {
 });
 
 describe('simulate', () => {
-	it('start-up: home, lift, pick-up at the start tip, the probe, the engine aspirate at the ledger depth', () => {
+	it('start-up: lift (no start home), pick-up at the start tip, the probe, the engine aspirate at the ledger depth', () => {
 		const x = prog({ tip: { firstTipIndex: 16, exact: false, refilled: false } });
 		const r = simulate(x, scen({ trackerTipIndex: 21 }));
 		expect(r.error).toBeNull();
-		const types = r.ot2.slice(0, 3).map((c) => [c.commandType, c.params]);
+		const types = r.ot2.slice(0, 2).map((c) => [c.commandType, c.params]);
 		expect(types).toEqual([
-			['home', {}],
 			['home', { axes: ['rightZ'] }],
 			['pickUpTip', { pipetteId: 'pipette', labwareId: 'tiprack', wellName: 'F3', wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: 0 } } }]
 		]);
@@ -260,7 +259,7 @@ describe('simulate', () => {
 		expect(r.ot2.filter((c) => c.commandType === 'pickUpTip').map((c) => c.params.wellName)).toEqual(['H12', 'A1']);
 	});
 
-	it('Safe Travel lift: moveToCoordinates straight up at the current x/y; nothing when already higher', () => {
+	it('Safe Travel lift: moveToCoordinates straight up at the current x/y; nothing when already higher; a Z home from an unknown position', () => {
 		const x = prog();
 		const lift = findStep(x.tracks.ot2, 'ot2.c1.scan.lift');
 		if (lift?.type !== 'lift') throw new Error('no lift');
@@ -268,6 +267,10 @@ describe('simulate', () => {
 		const first = findStep(x.tracks.ot2, 'ot2.start.lift');
 		if (first?.type !== 'lift') throw new Error('no lift');
 		first.toZ = 140;
+		// No start home in the program: the position is unknown, so the lift is a Z home.
+		expect(simulate(x, scen()).ot2.filter((c) => c.stepId === 'ot2.start.lift').map((c) => [c.commandType, c.params])).toEqual([['home', { axes: ['rightZ'] }]]);
+		// After a home the gantry is at the top: nothing.
+		x.tracks.ot2.unshift({ id: 'test.home', type: 'home', label: 'Home', group: 'Start-Up' });
 		const r = simulate(x, scen());
 		expect(r.ot2.filter((c) => c.stepId === 'ot2.start.lift')).toEqual([]);
 		// parked in the tube: the tube's x / y

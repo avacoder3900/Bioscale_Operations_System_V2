@@ -24,6 +24,7 @@ import {
 } from '../simulate/geometry';
 import { probeExtremes } from '../simulate/probe';
 import { CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S } from '../cart-check';
+import { TOUCH_TIP_RADIUS_MAX, TOUCH_TIP_RADIUS_MIN, TOUCH_TIP_SPEED_MAX_MM_S, TOUCH_TIP_SPEED_MIN_MM_S } from '../compile/constants';
 
 export interface WalkState {
 	pos: Point3 | null;
@@ -510,6 +511,12 @@ export class Ot2Walker {
 			}
 			case 'touchTip': {
 				this.needTip(id, st, 'Touch tip');
+				if (s.speed !== undefined && !(s.speed >= TOUCH_TIP_SPEED_MIN_MM_S && s.speed <= TOUCH_TIP_SPEED_MAX_MM_S)) {
+					this.report('structure.values', id, `Touch tip speed must be ${TOUCH_TIP_SPEED_MIN_MM_S} to ${TOUCH_TIP_SPEED_MAX_MM_S} mm/s`);
+				}
+				if (s.radius !== undefined && !(s.radius >= TOUCH_TIP_RADIUS_MIN && s.radius <= TOUCH_TIP_RADIUS_MAX)) {
+					this.report('structure.values', id, `Touch tip radius must be ${TOUCH_TIP_RADIUS_MIN} to ${TOUCH_TIP_RADIUS_MAX}`);
+				}
 				this.tubeOnly(id, s.well, 'Touch tip');
 				const to = this.well(id, s.labware, s.well, 'top', { x: 0, y: 0, z: s.vOffset });
 				if (to) this.checkWellDepth(id, s.labware, s.well, to, { x: 0, y: 0, z: s.vOffset });
