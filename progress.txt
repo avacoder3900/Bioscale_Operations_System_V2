@@ -2922,6 +2922,15 @@ Recover now shows only when something stops answering: the arm Pi or the step ru
 Stop during a run and on the robot bar otherwise; "BIMS Not Answering" replaces it when the page's own read
 fails. Shift-click force-restart removed. 5180 restarted for the new route.
 npm run check: 13 errors (baseline 13). No deployment.
+ARM-LINE-PIN: B07's robot arm workflow keeps its own frozen rack definitions (arm_line_labware_pins):
+20 uL tips, the p300's 200 uL tips, the dry-bath tube rack, copied from labware_definitions today. Step
+Program inputs, arm-line maintenance loads/jogs, the arm Studio rack tabs, the arm-stage .py upload
+(proxy.assembleProtocolUpload) and the run-start freshness check (loadExpectedWells with robot+process)
+use the pin; shared definition edits no longer move B07's arm line. Written by
+scripts/pin-arm-line-labware.ts --robot B07 --apply; ensure-indexes reports all ok. Also: Next Tip saves on
+pick (Set Next Tip removed); B07 arm-line 20 uL tip offset re-taught by Giovanni (0, 5, 0) -> (0.7, -1.8, 0)
+after an A1 miss (the commanded point matched the Python protocol exactly). 1057 vitest OK.
+npm run check: no new errors (this tree 14, 5180 tree 13). No deployment.
 
 ================================================================================
 2026-10-23 — feat/arm-vision-raw-frames — Arm camera panel: "full res" option, same drawn size, real pixels when zooming
