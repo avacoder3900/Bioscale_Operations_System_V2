@@ -28,7 +28,7 @@ from probe import ProbeRejected, calibrate_tip
 from robot import CLIENT_KEY, CommandFailed, RobotError, RunGone, duration_ms
 from stallwatch import WATCH
 
-RUNNER_VERSION = 'ot2-step-runner/0.3.11'
+RUNNER_VERSION = 'ot2-step-runner/0.4.0'
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's
