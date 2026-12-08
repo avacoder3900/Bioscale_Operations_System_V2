@@ -29520,3 +29520,92 @@ so the old pipette-mismatch warning is gone.
 - Includes 031c81ba (Cable/Wi-Fi chip updates every 3 s).
 - npm run check: 14 errors = baseline 14 (unrelated files). vitest robot-arm + opentrons: 42 files,
   521 tests pass. protocols/tests pass.
+
+2026-12-08 — feat/step-runner-arrival-log — B07 step-run pauses traced to the runner's journal lock (no code change)
+================================================================================
+Alejandro saw a pause after the second well (run 2TLNEYG9TCQsC18SOjrEi, Dispense X4). Investigation only:
+- Robot finished the dispense 17:59:07.72; robot server sent 201 at 07.845; nginx (/data/nginx-access.log) finished
+  sending it in second :07. The runner wrote the event at 14.675 and its next request came at 14.73. Robot server
+  answered /health and /runs normally the whole time: the stall was inside the runner, not the robot.
+- The runner's arm watchdog kept polling the arm Pi every 1.000 s through the stall (arm Pi journal, CST clock), so the
+  process was not frozen. The runner's 10 s heartbeat (it reads the journal under the same lock) ran at :07 and next at
+  :25 (18 s): also stuck. The event's "at" is taken after the journal lock is acquired, and no other event was written
+  in the gap: the run thread was waiting on journal._lock.
+- Scan of all 18 B07 journals (526 commands): median reply-to-record 79 ms, p99 229 ms, two stalls: 6.96 s (above)
+  and 5.46 s (run biqMamWIQibLoSzE5BFaC, 17:34:29-34, same signature).
+- Only lock holder doing disk I/O: Uploader -> Journal.mark_uploaded (tmp write + os.replace over the state file).
+  Idle probes on /data: fsync median 7.7 ms / max 263 ms; mark_uploaded pattern 239 saves max 10 ms. Not reproduced
+  idle; not a journald rotation (last 12-07 22:03). mmcblk0 lifetime avg write queue time ~1 s; 6 under-voltage
+  events since boot (none at the stalls; vcgencmd throttled=0x50000).
+- Side finding: the robot server logs PublisherNotifier tracebacks for deleted run 43d1657e on every command (since boot,
+  16 days); clears on a robot-server restart. Opentrons App on 192.168.1.105 closed at 18:07:02; frequent GET /runs is
+  ot2-bridge (localhost) plus the arm Pi (169.254.42.1, httpx).
+Proposed, not built: time journal-lock waits/holds in the runner and move mark_uploaded's file write out of the lock.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step runner 0.3.10: stall logging, installed on B07
+================================================================================
+Alejandro asked for as much logging as possible so a pause like 2TLNEYG9TCQsC18SOjrEi's names its own cause.
+New services/ot2-step-runner/stallwatch.py (9b2043ed):
+- TimedLock replaces the journal's lock: a wait or hold of 0.5 s or more is reported with the waiting thread, the
+  holder and the function each was in (the op is the caller's function name, e.g. append / mark_uploaded).
+- StallWatch thread ticks every 0.25 s: anything stuck 1 s gets its thread's stack, the lock holder's stack, every
+  thread's top frame and an SD/memory/load/power snapshot (mmcblk0 stat, meminfo Dirty/Writeback, loadavg,
+  get_throttled), logged to journalctl at once ("Runner Stall In Progress"); a late tick = process_freeze.
+- expect() sections: "Record Robot Reply <command>" (reply to journal, 1 s), "Record Robot Replies" (lookahead
+  flush), "Build Heartbeat". WATCH.slow(): BIMS event uploads and heartbeat POSTs taking 3 s or more.
+- Every robot_command event carries detail.client {sentAt, replyAt, httpMs, replyLagMs}; replyLagMs of 1 s or more
+  (robot finished but answered late) is reported, only when the robot's completedAt falls after sentAt (clocks agree).
+- Reports go into the run journal as 'note' events with detail.stall (BIMS keeps unknown detail; no BIMS change, so no
+  master deploy). When no run is active they only go to journalctl.
+Runner tests 150 OK (11 new in tests/test_stallwatch.py, run 4x for timing flakiness). On B07 a staged lock hold read
+"Waited For Journal Lock In append 1.4 s, held by journal-uploader in mark_uploaded" with live SD/mem/power data.
+Install: executor/robot/journal/runner .bak-0.3.9 kept, stallwatch.py added, service restarted 20:00 UTC while idle
+(current_run 404, journal fully uploaded); BIMS step_program_runners shows ot2-step-runner/0.3.10 idle.
+Not changed: the journal lock still covers mark_uploaded's file write (the likely fix, offered separately).
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step runner 0.3.11: disk waits never hold the journal lock (B07)
+================================================================================
+The fix for the 2TLNEYG9TCQsC18SOjrEi pause (d722d099). journal.py:
+- mark_uploaded sets self.uploaded under the journal lock, then _write_state writes the state file (tmp + os.replace)
+  under its own 'journal-state' TimedLock with the journal lock released; it writes the latest value, skips when
+  unchanged, and still rewrites after runner.py's resend reset (j.uploaded = 0).
+- append's run_state fsync and sync()'s fsync run after the journal lock is released, under a 'journal-sync' lock that
+  close() also takes (no fsync on a closed fd). The calling thread still waits for its own fsync as before.
+Test: TestSlowDiskNeverBlocksAppend (os.replace stuck 1.5 s): old journal.py append waited 1.50 s (fails), new
+passes; runner tests 152 OK. On B07 the same scenario: append took 0.6 ms while the save was stuck 1.5 s.
+Install 20:38 UTC while idle: journal.py / executor.py .bak-0.3.10 kept; BIMS shows ot2-step-runner/0.3.11 idle.
+The 0.3.10 stall logging still covers the new locks ('journal-state', 'journal-sync'), so a slow SD card now shows
+up as a "Held Journal-State Lock In _write_state" report without pausing the run.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step Program speed batch (runner 0.4.0 on B07; bridge/arm Pi/BIMS pending)
+================================================================================
+Alejandro asked for an audit of Experimental mode for stock-Opentrons habits that cost time (run 2TLNEYG9TCQsC18SOjrEi:
+280 s for 1 cart, 97 s of it homing), then approved a batch built by 4 parallel agents + 1 planning agent, merged in
+../Bioscale_V2-wt-speed-runner (feat/speed-runner) and fast-forwarded here (5201fb0f).
+- Runner (robot_state.py, executor.py, robot.py): full home + leftover-tip clear only when needed. The state file
+  $DATA_DIR/ot2-step-runner-robot.json is written at every run end. Home/clear when: no state, last run not clean or
+  kept its tip, pipette changed, someone's maintenance run ended at preflight, a protocol run since (GET /runs?pageLength=1),
+  motors x/y/z_l/z_r disengaged (B07's real names; the agent guessed z/a, fixed adcd9c18), savePosition fails or is
+  > 0.5 mm off. Probe adjust > 1 mm off the last clean run: home + probe again. Ejects homeAfter false everywhere.
+  Per-step _still_ours removed; 404 / 409 RunNotCurrent etc. on our run's commands -> confirm -> "Robot Taken Over"
+  (B07 answers 404 RunNotFound, checked). touchTip speed/radius from the step. Lookahead 3 audited (queued targets now
+  in the collision guard).
+- Probe (probe.py): 1 mm coarse then 0.1 mm fine on the same grid; 54 -> 21 commands on the B07 case (27 s -> ~16.5 s
+  est.). End rise dropped, Z home kept (it lifts out of the calibrator zone before Signal Calibrated). Watch: a coarse
+  step can push up to 1 mm past the switch (FINE_PER_COARSE 10; 5 = 0.5 mm steps if that is a concern).
+- Compiler/BIMS: no start Home step, finalHome default false, LOOKAHEAD_DEFAULT 3, touchTipSpeed (1-80 mm/s, default 60)
+  and touchTipRadius (fraction of the well radius 0.1-1, default 1) in Step Run Options + Run tab Setup fields; vectors
+  regenerated from the merged simulator.
+- Run-list polling (step runs only): runner stepactive.Keeper keeps /run/ot2-step-run-active fresh (5 s) and POSTs
+  /ot2/step-run to the arm Pi; bridge 1.7.1 engine_health skips GET /runs while the marker is < 15 s old (early branch,
+  identical otherwise; _read_current_protocol_run untouched); arm Pi ot2_link.Streamer skips its 3 s GET /runs while the
+  flag is on (guarded import).
+- Safe Height (item 6): plan only, waits for Alejandro. Travel tip-end 140 (scanner holder top measured at nozzle 112.4);
+  Y floor = the tip calibrator's lowest Y (192.5), per Alejandro.
+Tests: runner 217 OK, BIMS step-program vitest 348 OK, bridge 56 OK, arm Pi 19 OK, npm run check 14 (baseline).
+Installed: runner 0.4.0 on B07 at 21:42 UTC while idle (all 19 .py md5 match; backup
+/data/ot2-step-runner-0.3.11-backup.tar). NOT yet: the 5180 tree merge (Alejandro was jogging on it), bridge 1.7.1,
+arm Pi step_run.py/ot2_link.py (restart needs sudo). Old/new compiler and runner are compatible both ways.

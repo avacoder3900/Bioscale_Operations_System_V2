@@ -44,7 +44,7 @@ def states(h):
 
 EXPECTED_1CART_WAX = (
     ['home', 'home', 'pickUpTip']
-    + ['home'] + ['moveToCoordinates'] * 32 + ['home']          # probe: 12 X + 15 Y steps (scenario)
+    + ['home'] + ['moveToCoordinates'] * 17 + ['home']          # probe: X read 12 (coarse 10, 20, back 10, 11, 12), Y read 15 (10, 20, back 10, 11..15)
     + ['home', 'moveToWell', 'aspirate',                       # park_for(1): lift, tube top, the engine aspirate
        'moveToWell', 'touchTip', 'dispense', 'moveToWell']       # settle ritual, park
     + ['home', 'moveToCoordinates']                              # lift, scan position
@@ -184,7 +184,7 @@ class TestWholeRuns(unittest.TestCase):
         for ct in ('aspirate', 'aspirateInPlace', 'dispenseInPlace', 'dispense', 'blowout', 'touchTip', 'prepareToAspirate'):
             self.assertNotIn(ct, types)
         # Same moves: the aspirate point is still visited, the holes still dispensed "dry"
-        self.assertEqual(types.count('moveToCoordinates'), 32 + 2 + 2 * 8)
+        self.assertEqual(types.count('moveToCoordinates'), 17 + 2 + 2 * 8)
         self.assertEqual(h.var('holding'), 0.0)
 
     def test_safe_height(self):
@@ -273,7 +273,7 @@ class TestControl(unittest.TestCase):
 
     def test_pause_resume(self):
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
-        reached, release = h.robot_fake.gate('moveToCoordinates', 33)   # the scan move
+        reached, release = h.robot_fake.gate('moveToCoordinates', 18)   # the scan move
         h.start()
         self.assertTrue(reached.wait(10))
         h.executor.handle_control({'seq': 1, 'action': 'pause'})
@@ -377,7 +377,7 @@ class TestControl(unittest.TestCase):
         # BIMS acks a control only from a run_state carrying its controlSeq: a
         # Resume the runner refuses (or that changes nothing) must still answer.
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
-        reached, release = h.robot_fake.gate('moveToCoordinates', 33)
+        reached, release = h.robot_fake.gate('moveToCoordinates', 18)
         h.start()
         self.assertTrue(reached.wait(10))
         h.executor.handle_control({'seq': 1, 'action': 'resume'})   # not paused: no effect
@@ -523,12 +523,12 @@ class TestControl(unittest.TestCase):
         """Pressed while the probe is still looking: no No Tip Detected pause, the retry happens straight away."""
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
         h.serial.probes = [(None, None), (10, 10)]
-        reached, release = h.robot_fake.gate('pickUpTip', 1)
+        reached, release = h.robot_fake.gate('moveToCoordinates', 3)   # the probe's first sweep step
         h.start()
         self.assertTrue(reached.wait(10))
-        release.set()
-        wait_until(lambda: h.executor.tip_unverified, what='tip picked')
+        self.assertTrue(h.executor.tip_unverified)
         h.executor.handle_control({'seq': 1, 'action': 'retryTip:B2'})
+        release.set()
         self.assertEqual(h.wait(), 'completed', h.states())
         self.assertNotIn(('paused', 'No Tip Detected'), h.states())
         self.assertEqual([c[1]['wellName'] for c in h.commands() if c[0] == 'pickUpTip'][:2], ['A1', 'B2'])
@@ -714,7 +714,7 @@ class TestRefusalsAndFailures(unittest.TestCase):
         self.refused(h, 'Arm Torque Off')
 
     def test_leftover_tip_cleared_before_any_step(self):
-        """0.3.4: home, trash 40 mm above the rim, eject with the plunger homed, then the program's own Home."""
+        """0.3.4: home, trash 40 mm above the rim, eject (0.3.12: no plunger home), then the program's own first step."""
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
         self.assertEqual(h.run(), 'completed', h.states())
         types = [c[0] for c in h.commands(step_ids=False)]
@@ -730,8 +730,8 @@ class TestRefusalsAndFailures(unittest.TestCase):
                  if e['detail']['commandType'] in ('moveToAddressableAreaForDropTip', 'dropTipInPlace')][:2]
         self.assertEqual(clear[0]['params']['offset'], {'x': 0.0, 'y': 0.0, 'z': 40.0})
         self.assertIs(clear[0]['params']['alternateDropLocation'], False)
-        self.assertIs(clear[1]['params']['homeAfter'], True)
-        self.assertIn('Clearing Any Tip Left On', [e['detail']['text'] for e in h.events('note')])
+        self.assertIs(clear[1]['params']['homeAfter'], False)   # 0.3.12: no plunger home after the eject
+        self.assertIn('Clearing Any Tip Left On: No Robot State', [e['detail']['text'] for e in h.events('note')])
         # Nothing on the arm moved before the tip was cleared.
         self.assertEqual(h.arm_fake.plays[0], 'sp-abcd1234-arm.grab1')
 
@@ -831,7 +831,7 @@ class TestRefusalsAndFailures(unittest.TestCase):
             if s['type'] == 'waitFor':
                 s['timeoutS'] = 0.3
         self.h = h = Harness(p2, barcodes=['C1'])
-        reached, release = h.robot_fake.gate('moveToCoordinates', 33)   # the scan move
+        reached, release = h.robot_fake.gate('moveToCoordinates', 18)   # the scan move
         h.start()
         self.assertTrue(reached.wait(10))
         h.executor.handle_control({'seq': 1, 'action': 'pause'})

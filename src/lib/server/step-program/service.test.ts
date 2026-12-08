@@ -209,7 +209,7 @@ describe('compileStepProgram', () => {
 		expect(d.stamp).toBe(row.stamp);
 		expect(d.name).toBe('Two Carts');
 		expect(d.checkOk).toBe(true);
-		expect(d.options).toMatchObject({ carts: 2, fluid: 'wax', liftMode: 'home', lookahead: 1, finalHome: true });
+		expect(d.options).toMatchObject({ carts: 2, fluid: 'wax', liftMode: 'home', lookahead: 3, finalHome: false, touchTipSpeed: 60, touchTipRadius: 1 });
 		expect(M.AuditLog.all().map((a) => a.action)).toContain('step_program.compile');
 	});
 	it('a compiler or checker stub surfaces as 501; bad options as 400', async () => {
@@ -242,14 +242,22 @@ describe('compileStepProgram', () => {
 
 describe('Step run options and the Run card start', () => {
 	it('defaults to Pre-fetched, validates, saves only a change and audits it', async () => {
-		expect(await getStepRunOptions()).toEqual({ cartCheck: 'prefetched', cartCheckMaxAgeS: 1800 });
+		expect(await getStepRunOptions()).toEqual({ cartCheck: 'prefetched', cartCheckMaxAgeS: 1800, touchTipSpeed: 60, touchTipRadius: 1 });
 		expect(() => cleanStepRunOptions({ cartCheck: 'maybe' })).toThrow('Cart Check Must Be Live Or Pre-fetched');
 		expect(() => cleanStepRunOptions({ cartCheck: 'prefetched', cartCheckMaxAgeS: '5' })).toThrow('Snapshot Max Age');
+		expect(() => cleanStepRunOptions({ touchTipSpeed: '81' })).toThrow('Touch Tip Speed Must Be 1 To 80 mm/s');
+		expect(() => cleanStepRunOptions({ touchTipRadius: '2' })).toThrow('Touch Tip Radius Must Be 0.1 To 1');
 		await saveStepRunOptions(USER, { cartCheck: 'prefetched', cartCheckMaxAgeS: '1800' });
 		expect(M.AuditLog.all().filter((a) => a.action === 'step_program.run_options')).toHaveLength(0);
 		await saveStepRunOptions(USER, { cartCheck: 'live', cartCheckMaxAgeS: '600' });
-		expect(await getStepRunOptions()).toEqual({ cartCheck: 'live', cartCheckMaxAgeS: 600 });
+		expect(await getStepRunOptions()).toEqual({ cartCheck: 'live', cartCheckMaxAgeS: 600, touchTipSpeed: 60, touchTipRadius: 1 });
 		expect(M.AuditLog.all().filter((a) => a.action === 'step_program.run_options')).toHaveLength(1);
+		await saveStepRunOptions(USER, { cartCheck: 'live', cartCheckMaxAgeS: '600', touchTipSpeed: '40', touchTipRadius: '0.8' });
+		expect(await getStepRunOptions()).toEqual({ cartCheck: 'live', cartCheckMaxAgeS: 600, touchTipSpeed: 40, touchTipRadius: 0.8 });
+		// A form without the Touch Tip fields keeps the saved values.
+		await saveStepRunOptions(USER, { cartCheck: 'live', cartCheckMaxAgeS: '600' });
+		expect(await getStepRunOptions()).toMatchObject({ touchTipSpeed: 40, touchTipRadius: 0.8 });
+		expect(M.AuditLog.all().filter((a) => a.action === 'step_program.run_options')).toHaveLength(2);
 	});
 	it('refuses outside Step Program mode and for more than 24 carts, compiling nothing', async () => {
 		const start = (carts: number) => startStepRunFromSetup(USER, { robotId: 'robot-b14', carts, tiprackRefilled: false });
@@ -265,7 +273,7 @@ describe('Step run options and the Run card start', () => {
 		expect(await refusal(startStepRunFromSetup(USER, { robotId: 'robot-b14', carts: 3, tiprackRefilled: false }))).toBe('409 Check Failed: Cart Too Low');
 		const row = M.StepProgram.all()[0];
 		expect(row.archived).toBe(true);
-		expect(row.options).toMatchObject({ carts: 3, fluid: 'wax', liftMode: 'home', finalHome: true, chainGrab: true, scanSource: 'ot2-scanner', lookahead: 1, cartCheck: 'prefetched', cartCheckMaxAgeS: 1800 });
+		expect(row.options).toMatchObject({ carts: 3, fluid: 'wax', liftMode: 'home', finalHome: false, chainGrab: true, scanSource: 'ot2-scanner', lookahead: 3, cartCheck: 'prefetched', cartCheckMaxAgeS: 1800, touchTipSpeed: 60, touchTipRadius: 1 });
 		expect(M.StepProgramRun.all()).toHaveLength(0);
 	});
 	it('starts the compiled program', async () => {
@@ -857,6 +865,16 @@ describe('runnerHeartbeat: Pre-fetched cart list refresh', () => {
 });
 
 const piBasis = (rule = 'eligible') => ({ mode: 'prefetched', rule, snapshotTakenAt: '2026-12-04T12:00:00.000Z', snapshotAgeS: 12.3 });
+
+describe('Speed defaults (2026-12-08)', () => {
+	const base = { carts: 2, fluid: 'wax' };
+	it('no final home, lookahead 3, touch tip 60 mm/s radius 1; explicit values still win', () => {
+		expect(cleanCompileOptions(base)).toMatchObject({ finalHome: false, lookahead: 3, touchTipSpeed: 60, touchTipRadius: 1 });
+		expect(cleanCompileOptions({ ...base, finalHome: true, lookahead: 1, touchTipSpeed: '30', touchTipRadius: '0.5' })).toMatchObject({ finalHome: true, lookahead: 1, touchTipSpeed: 30, touchTipRadius: 0.5 });
+		expect(() => cleanCompileOptions({ ...base, touchTipSpeed: 0 })).toThrow('Touch Tip Speed Must Be 1 To 80 mm/s');
+		expect(() => cleanCompileOptions({ ...base, touchTipRadius: 5 })).toThrow('Touch Tip Radius Must Be 0.1 To 1');
+	});
+});
 
 describe('Cart Check option', () => {
 	const base = { carts: 2, fluid: 'wax' };

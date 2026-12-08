@@ -80,6 +80,15 @@ class ArmClient(object):
             return None
         return r.json if r.ok and isinstance(r.json, dict) else None
 
+    def step_run(self, run_id, active, ttl_s):
+        """stepactive.Keeper: tell the Pi a step run is (or no longer is) active, so its
+        command streamer stops reading the robot's run list. A Pi without the route
+        answers 404; the caller ignores that."""
+        r = self.call('POST', '/ot2/step-run', {'run_id': run_id, 'active': bool(active), 'ttl_s': ttl_s}, timeout=2.0)
+        if not r.ok:
+            raise ArmError('Step Run Signal Refused (HTTP %s)' % r.status)
+        return r.json
+
     # ── recordings ───────────────────────────────────────────────────────
     def restore_recording(self, name, jsonl, meta):
         r = self.call('POST', '/recordings/restore', {'name': name, 'jsonl': jsonl, 'meta': meta, 'replace': True},

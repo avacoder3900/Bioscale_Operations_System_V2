@@ -64,6 +64,12 @@ import {
 	SLOT_SIZE,
 	TIP_CAPACITY_UL,
 	TIPRACK_SLOT,
+	TOUCH_TIP_RADIUS,
+	TOUCH_TIP_RADIUS_MAX,
+	TOUCH_TIP_RADIUS_MIN,
+	TOUCH_TIP_SPEED_MAX_MM_S,
+	TOUCH_TIP_SPEED_MIN_MM_S,
+	TOUCH_TIP_SPEED_MM_S,
 	TOUCH_TIP_V_OFFSET_MM,
 	TRASH_SLOT,
 	TUBE_TABLE_2ML,
@@ -137,6 +143,10 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	// §14.22 Cart Check: only 'prefetched' changes the program; Live (or absent) compiles exactly as before.
 	if (options.cartCheck != null && options.cartCheck !== 'live' && options.cartCheck !== 'prefetched') throw new Error('Cart Check Must Be Live Or Pre-fetched');
 	const prefetch = options.cartCheck === 'prefetched' ? { maxAgeS: prefetchMaxAge(options.cartCheckMaxAgeS) } : null;
+	const touchTipSpeed = options.touchTipSpeed == null ? TOUCH_TIP_SPEED_MM_S : finite(options.touchTipSpeed, 'Touch Tip Speed');
+	inRange(touchTipSpeed, [TOUCH_TIP_SPEED_MIN_MM_S, TOUCH_TIP_SPEED_MAX_MM_S], 'Touch Tip Speed');
+	const touchTipRadius = options.touchTipRadius == null ? TOUCH_TIP_RADIUS : finite(options.touchTipRadius, 'Touch Tip Radius');
+	inRange(touchTipRadius, [TOUCH_TIP_RADIUS_MIN, TOUCH_TIP_RADIUS_MAX], 'Touch Tip Radius');
 	const metaOptions = liveOptionsAsBefore(options);
 	// §14.7: the protocol mode refuses to start a loop without a fail route, so does the compiler.
 	const fail = inputs.arm?.fail;
@@ -255,7 +265,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 						offset: { x: 0, y: 0, z: -SETTLE_BELOW_TOP_MM }
 					},
 					delay(`${prefix}.settle`, 'settle', group, 'Settle'),
-					{ id: id(`${prefix}.settle.touch`), type: 'touchTip', label: 'Touch Tip', group, labware: 'tuberack', well: WAX_WELL, vOffset: TOUCH_TIP_V_OFFSET_MM },
+					{ id: id(`${prefix}.settle.touch`), type: 'touchTip', label: 'Touch Tip', group, labware: 'tuberack', well: WAX_WELL, vOffset: TOUCH_TIP_V_OFFSET_MM, speed: touchTipSpeed, radius: touchTipRadius },
 					{
 						id: id(`${prefix}.settle.drip`),
 						type: 'dispenseToWell',
@@ -369,9 +379,10 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	// ── OT-2 track ───────────────────────────────────────────────────────────
 	const ot2: Step[] = [];
 	const S = 'Start-Up';
-	ot2.push({ id: id('ot2.start.home'), type: 'home', label: 'Home', group: S });
+	// No start home (2026-12-08): the runner homes in its setup only when something changed since
+	// the last clean run. The position is unknown here, so the first lift is a full Z home.
 	// pick_up_and_calibrate_tip(): lift → pick up → probe (the arm is waiting for 'calibrated').
-	ot2.push(lift('ot2.start.lift', S, true));
+	ot2.push(lift('ot2.start.lift', S, false));
 	ot2.push({ id: id('ot2.start.pick'), type: 'pickUpTip', label: 'Pick Up Tip', group: S, well: 'next' });
 	ot2.push({
 		id: id('ot2.start.probe'),

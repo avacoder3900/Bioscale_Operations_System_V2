@@ -24,7 +24,8 @@
  *    dispense / dispenseToWell / blowOut send nothing.
  *  - blowOut sends nothing when the tip holds nothing (the .py's `if holding`, §14.5).
  *  - dropTip: moveToAddressableAreaForDropTip with the params the recordings
- *    show (§14.3), then dropTipInPlace. touchTip: radius 1, speed 60 (§14.4).
+ *    show (§14.3), then dropTipInPlace with homeAfter false (no plunger home;
+ *    the engine's aspirate prepares the plunger). touchTip: step radius / speed, else radius 1, speed 60 (§14.4).
  *  - a Safe Travel lift (toZ) sends moveToCoordinates (current x/y, toZ,
  *    forceDirect) — nothing when the tip is already at or above toZ, and the
  *    full Z home when the position is unknown.
@@ -258,7 +259,7 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 			alternateDropLocation: true,
 			ignoreTipConfiguration: true
 		});
-		cmd(stepId, 'dropTipInPlace', { pipetteId: PIPETTE_ID });
+		cmd(stepId, 'dropTipInPlace', { pipetteId: PIPETTE_ID, homeAfter: false });
 		const t = plannedTime(OT2_TRASH_POINT) + SIM_SPEED.dropTipS;
 		setPos({ ...OT2_TRASH_POINT });
 		st.tip = false;
@@ -493,8 +494,8 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 					labwareId: LABWARE_ID[step.labware],
 					wellName: step.well,
 					wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: step.vOffset } },
-					radius: 1,
-					speed: 60
+					radius: step.radius ?? 1,
+					speed: step.speed ?? 60
 				});
 				const to = wellOr(step.labware, step.well, 'top', { x: 0, y: 0, z: step.vOffset });
 				const t = plannedTime(to) + SIM_SPEED.touchTipS;

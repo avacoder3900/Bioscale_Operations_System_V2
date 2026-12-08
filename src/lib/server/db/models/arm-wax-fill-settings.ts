@@ -110,7 +110,11 @@ const armWaxFillSettingsSchema = new Schema(
 			type: new Schema(
 				{
 					cartCheck: { type: String, enum: ['live', 'prefetched'], default: 'prefetched' },
-					cartCheckMaxAgeS: { type: Number, default: 1800 }
+					cartCheckMaxAgeS: { type: Number, default: 1800 },
+					/** Touch Tip Speed, mm/s (1–80). */
+					touchTipSpeed: { type: Number, default: 60 },
+					/** Touch Tip Radius, fraction of the well radius (0.1–1). */
+					touchTipRadius: { type: Number, default: 1 }
 				},
 				{ _id: false }
 			),

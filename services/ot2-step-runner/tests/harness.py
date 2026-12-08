@@ -39,7 +39,8 @@ class RecordingArm(ArmClient):
 
 class Harness(object):
     def __init__(self, program, decisions=None, barcodes=None, baseline=(0.0, 0.0), probes=None, tracker=None,
-                 refilled=False, config=None, baseline_ok=True, with_bims=True, uploader=False, snapshot=None):
+                 refilled=False, config=None, baseline_ok=True, with_bims=True, uploader=False, snapshot=None,
+                 state_path=None):
         self.tmp = tempfile.mkdtemp(prefix='steprunner-')
         self.program = program
         self.robot_fake = fakes.FakeRobot()
@@ -62,6 +63,7 @@ class Harness(object):
             with open(os.path.join(self.tmp, 'tip_tracker_testhost.json'), 'w') as f:
                 f.write('{"next_tip_index": %d, "hostname": "testhost"}' % tracker)
         self.serial = fakes.FakeSerial(baseline=baseline, probes=probes or [(12, 15)], baseline_ok=baseline_ok)
+        self.robot_fake.on_move = self.serial.moved
         self.robot = Robot(fakes.ROBOT_URL, http=self.router)
         self.arm = RecordingArm(fakes.ARM_URL, 'arm-key', http=self.router)
         self.bims = BimsClient(fakes.BIMS_URL, 'agent-key', 'ot2-b14-steprunner', http=self.router) if with_bims else None
@@ -82,7 +84,7 @@ class Harness(object):
             calibrator=self.calibrator,
             tracker_factory=lambda total: TipTracker(total, data_dir=self.tmp, hostname='testhost'),
             watchdog_factory=lambda *a: self.watchdog_factory(*a) if self.watchdog_factory else None,
-            config=cfg)
+            config=cfg, state_path=state_path)
         self.result = None
         self.thread = None
 

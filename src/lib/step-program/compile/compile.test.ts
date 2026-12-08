@@ -170,11 +170,12 @@ describe('compileArmWaxLine', () => {
 		expect(p.setup).toMatchObject({ maxPerAspiration: 20, tipCapacity: 21, firstTipIndex: 16, tipIndexExact: false, tiprackRefilled: false, tipsInRack: 96 });
 	});
 
-	it('Start-Up mirrors the .py: home, lift, pick up, probe, calibrated, then park_for(1)', () => {
+	it('Start-Up mirrors the .py less its start home: lift, pick up, probe, calibrated, then park_for(1)', () => {
 		const p = compile();
 		const start = p.tracks.ot2.filter((s) => s.group === 'Start-Up').map((s) => s.type + (s.type === 'signal' ? ':' + s.name : '') + (s.type === 'delay' ? ':' + s.seconds : ''));
+		expect(p.tracks.ot2[0]).toMatchObject({ id: 'ot2.start.lift', type: 'lift' });
+		expect(p.tracks.ot2.some((s) => s.id === 'ot2.start.home')).toBe(false);
 		expect(start).toEqual([
-			'home',
 			'lift',
 			'pickUpTip',
 			'probeTip',
@@ -295,6 +296,29 @@ describe('compileArmWaxLine', () => {
 		expect(p.safeStop.map((s) => s.type)).toEqual(['lift', 'moveToWell', 'blowOut', 'lift', 'dropTip', 'home']);
 	});
 
+	it('every touch tip carries the program speed and radius: 60 mm/s and 1 by default, else the options', () => {
+		const touches = (p: StepProgram) => {
+			const out: Step[] = [];
+			const visit = (steps: Step[]) => {
+				for (const s of steps) {
+					if (s.type === 'touchTip') out.push(s);
+					if (s.type === 'ifDecision') {
+						visit(s.fill);
+						visit(s.skip);
+					}
+				}
+			};
+			visit(p.tracks.ot2);
+			return out;
+		};
+		const dflt = touches(compile());
+		expect(dflt.length).toBeGreaterThan(1);
+		for (const t of dflt) expect(t).toMatchObject({ speed: 60, radius: 1 });
+		for (const t of touches(compile({}, { touchTipSpeed: 40, touchTipRadius: 0.8 }))) expect(t).toMatchObject({ speed: 40, radius: 0.8 });
+		expect(() => compile({}, { touchTipSpeed: 81 })).toThrow('Touch Tip Speed Must Be 1 To 80');
+		expect(() => compile({}, { touchTipRadius: 0.05 })).toThrow('Touch Tip Radius Must Be 0.1 To 1');
+	});
+
 	it('Dry fluid: the same moves, draw:false everywhere, no settle ritual, delays or blow-outs (the .py wax=False)', () => {
 		const p = compile({}, { fluid: 'dry' });
 		const steps = all(p);
@@ -333,13 +357,13 @@ describe('compileArmWaxLine', () => {
 			const raised = lifts(p).filter((l) => l.toZ !== undefined);
 			const full = lifts(p).filter((l) => l.toZ === undefined);
 			for (const l of raised) expect(l.toZ).toBe(140);
-			expect(raised.map((l) => l.id)).toContain('ot2.start.lift');
 			expect(raised.map((l) => l.id)).toContain('ot2.c2.scan.lift');
 			expect(raised.map((l) => l.id)).toContain('ot2.c2.fill.b1.h9.lift');
 			expect(raised.map((l) => l.id)).toContain('ot2.c2.skip.park.lift');
 			// Concurrent with the grab, the withdraw or the last play, or followed by 'filled':
 			expect(full.map((l) => l.id).sort()).toEqual(
-				['ot2.start.park.lift', 'ot2.c1.fill.b1.lift', 'ot2.c1.fill.park.lift', 'ot2.c2.fill.b1.lift', 'ot2.c2.fill.park.lift', 'ot2.c3.fill.b1.lift', 'ot2.c3.fill.park.lift', 'ot2.end.lift', 'ot2.end.lift-drop'].sort()
+				// ot2.start.lift: no home before it (2026-12-08), so the position is unknown and it lifts to Z home.
+				['ot2.start.lift', 'ot2.start.park.lift', 'ot2.c1.fill.b1.lift', 'ot2.c1.fill.park.lift', 'ot2.c2.fill.b1.lift', 'ot2.c2.fill.park.lift', 'ot2.c3.fill.b1.lift', 'ot2.c3.fill.park.lift', 'ot2.end.lift', 'ot2.end.lift-drop'].sort()
 			);
 			expect(p.safeStop.filter((s) => s.type === 'lift').every((l) => (l as LiftStep).toZ === undefined)).toBe(true);
 		});

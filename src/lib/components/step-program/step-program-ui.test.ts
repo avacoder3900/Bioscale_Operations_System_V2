@@ -51,6 +51,9 @@ describe('parseCompileForm', () => {
 		expect(parseCompileForm(reader({ ...BASE_FORM, carts: '25' })).ok).toBe(false);
 		expect(parseCompileForm(reader({ ...BASE_FORM, carts: '1.5' })).ok).toBe(false);
 		expect(parseCompileForm(reader({ ...BASE_FORM, lookahead: '9' })).ok).toBe(false);
+		const { lookahead: _l, ...noLookahead } = BASE_FORM;
+		const dflt = parseCompileForm(reader(noLookahead));
+		expect(dflt.ok && dflt.value.options.lookahead).toBe(3);
 		expect(parseCompileForm(reader({ ...BASE_FORM, fluid: 'water' })).ok).toBe(false);
 		expect(parseCompileForm(reader({ ...BASE_FORM, name: '  ' })).ok).toBe(false);
 		expect(parseCompileForm(reader({ ...BASE_FORM, scanSource: 'x' })).ok).toBe(false);

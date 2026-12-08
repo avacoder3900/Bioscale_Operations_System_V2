@@ -114,7 +114,7 @@ except ImportError:
 # read_scanner (trigger + read the scanner over serial, no maintenance run, no motion:
 # the protocol itself parks the gantry at the scan position) and write_file (the
 # instruction record /data/arm_loop.json the running protocol polls after each pause).
-VERSION = "ot2-bridge/1.7.0"  # 1.7.0: OPTIONAL barcode over the arm Pi's USB cable (ARM_PI_URLS; unset = off, behaves as 1.6.0); 1.6.0: non-blocking robot-server restart + 'restarting' in the heartbeat (B14 restart storm 2026-11-03); 1.5.0: scan_at_pause (the arm loop's scan read the moment the run pauses at the scan position); 1.4.0: read_scanner + write_file
+VERSION = "ot2-bridge/1.7.1"  # 1.7.1: the heartbeat skips GET /runs while a Step Program run is active (stepactive marker; otherwise unchanged); 1.7.0: OPTIONAL barcode over the arm Pi's USB cable (ARM_PI_URLS; unset = off, behaves as 1.6.0); 1.6.0: non-blocking robot-server restart + 'restarting' in the heartbeat (B14 restart storm 2026-11-03); 1.5.0: scan_at_pause (the arm loop's scan read the moment the run pauses at the scan position); 1.4.0: read_scanner + write_file
 
 # Waveshare GM-class trigger command (returns decoded payload over serial).
 # 0x7E 0x00 0x08 0x01 0x00 0x02 0x01 0xAB 0xCD
@@ -812,6 +812,8 @@ def engine_health() -> dict:
 
     Returns: {engineOk, protocolRun: status|None, maintenanceRun: status|None}.
     engineOk=False means the engine did not answer promptly = needs a restart."""
+    if step_run_active():
+        return _engine_health_during_step_run()
     out = {"engineOk": True, "protocolRun": None, "maintenanceRun": None}
     try:
         r = ot2_request("GET", "/runs", timeout=5)
@@ -838,6 +840,48 @@ def engine_health() -> dict:
     except Exception:
         out["engineOk"] = False
     out["restarting"] = restart_state()  # 1.6.0: BIMS shows "Restarting" instead of "Engine hung"
+    return out
+
+
+# 1.7.1 — Step Program runs (services/ot2-step-runner, same machine). While one
+# is active the runner rewrites this tmpfs marker every 5 s (stepactive.py) and
+# deletes it when the run ends. A step run holds a maintenance run, so no
+# protocol run can be running: the heartbeat skips GET /runs (~94 KB on B07)
+# and repeats the last protocolRun it read. Only a marker younger than
+# STEP_RUN_FRESH_S counts, so a runner that dies without deleting it stops the
+# skip within 15 s. No marker (every Protocol-mode heartbeat) = engine_health
+# exactly as in 1.7.0.
+STEP_RUN_MARKER = os.environ.get("STEP_RUN_MARKER", "/run/ot2-step-run-active")
+STEP_RUN_FRESH_S = 15.0
+
+
+def step_run_active(now: Optional[float] = None) -> bool:
+    """True while the step runner's marker is fresh. Same rule as stepactive.is_active."""
+    try:
+        age = (time.time() if now is None else now) - os.path.getmtime(STEP_RUN_MARKER)
+    except Exception:
+        return False
+    return -STEP_RUN_FRESH_S < age < STEP_RUN_FRESH_S
+
+
+def _engine_health_during_step_run() -> dict:
+    """engine_health() without GET /runs. protocolRun is the last value a real
+    read reported (None before any); the maintenance-run probe still runs, so
+    a hung engine still reads engineOk=False, and BIMS shows the step run's
+    maintenance run as 'Busy' exactly as before. stepRun=True marks the skip."""
+    prev = (_LAST_HEARTBEAT.get("metadata") or {}).get("engine") or {}
+    out = {"engineOk": True, "protocolRun": prev.get("protocolRun"), "maintenanceRun": None, "stepRun": True}
+    try:
+        r = ot2_request("GET", MAINT_CURRENT_RUN, timeout=5)
+        if r.status_code == 404:
+            out["maintenanceRun"] = None
+        elif r.status_code < 400:
+            out["maintenanceRun"] = ((r.json() or {}).get("data") or {}).get("status", "open")
+        else:
+            out["engineOk"] = False
+    except Exception:
+        out["engineOk"] = False
+    out["restarting"] = restart_state()
     return out
 
 

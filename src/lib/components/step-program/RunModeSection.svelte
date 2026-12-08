@@ -85,6 +85,16 @@
 				{:else}
 					<input type="hidden" name="stepCartCheckMaxAgeS" value={panel.options.cartCheckMaxAgeS} />
 				{/if}
+				<label class="flex items-center gap-2 text-[length:var(--runmode-field-label)]" style="color: var(--color-tron-text-secondary)">
+					Touch Tip Speed (mm/s)
+					<input name="stepTouchTipSpeed" type="number" min="1" max="80" step="any" value={panel.options.touchTipSpeed} required
+						class="w-20 font-mono {box}" style="color: var(--color-tron-text)" />
+				</label>
+				<label class="flex items-center gap-2 text-[length:var(--runmode-field-label)]" style="color: var(--color-tron-text-secondary)">
+					Touch Tip Radius
+					<input name="stepTouchTipRadius" type="number" min="0.1" max="1" step="any" value={panel.options.touchTipRadius} required
+						class="w-20 font-mono {box}" style="color: var(--color-tron-text)" />
+				</label>
 			</div>
 		{/if}
 	</fieldset>

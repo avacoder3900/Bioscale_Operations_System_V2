@@ -23,6 +23,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import journal as journal_mod  # noqa: E402
+import robot_state  # noqa: E402
 from arm import ArmClient  # noqa: E402
 from bims import BimsClient  # noqa: E402
 from calibrator import Calibrator  # noqa: E402
@@ -30,6 +31,8 @@ from executor import RUNNER_VERSION, Executor  # noqa: E402
 from http_util import LinkError  # noqa: E402
 from robot import Robot  # noqa: E402
 from scanner import BridgeScanner, read_env_file  # noqa: E402
+from stepactive import Keeper as StepActiveKeeper  # noqa: E402
+from stallwatch import WATCH  # noqa: E402
 from tips import TipTracker  # noqa: E402
 from watchdog import ArmWatchdog  # noqa: E402
 
@@ -125,8 +128,17 @@ class Runner(object):
 
     def _heartbeat_loop(self):
         while not self._stop.is_set():
+            ex = self.executor
+            if ex is None and WATCH.pending_count():
+                WATCH.drain()  # no run to write them into: journalctl already has them
             try:
-                res = self.bims.heartbeat(self.heartbeat_body())
+                with WATCH.expect('Build Heartbeat', 1.0):
+                    body = self.heartbeat_body()
+                t_post = time.monotonic()
+                try:
+                    res = self.bims.heartbeat(body)
+                finally:
+                    WATCH.slow('Heartbeat To BIMS', time.monotonic() - t_post)
                 ex = self.executor
                 if ex is not None and isinstance(res, dict) and res.get('cartRefresh'):
                     ex.apply_cart_refresh(res['cartRefresh'])
@@ -160,13 +172,17 @@ class Runner(object):
             calibrator=Calibrator(data_dir=data_dir, hostname=self.hostname, open_serial=self.serial_open,
                                   list_ports=self.list_ports, log=lambda m: log.info(m), bridge_env=cfg['BRIDGE_ENV']),
             tracker_factory=tracker, watchdog_factory=watchdog, log=lambda m: log.info(m),
+            state_path=robot_state.path_in(data_dir),
         ), j
 
     def run_assignment(self, assignment):
         ex, j = self.make_executor(assignment)
         self.executor = ex
         try:
-            state = ex.run()
+            # The step-run signal (stepactive.py): the bridge and the arm Pi skip GET /runs while it is fresh.
+            with StepActiveKeeper(ex.run_id, ArmClient(ex.arm.base, ex.arm.key, http=self.http),
+                                  path=self.cfg.get('STEP_ACTIVE_FILE') or StepActiveKeeper.PATH, log=lambda m: log.info(m)):
+                state = ex.run()
             log.info('run %s ended: %s', ex.run_id, state)
         finally:
             self.executor = None
@@ -235,6 +251,9 @@ def main(argv=None):
         log.error('missing in .env: %s', ', '.join(missing))
         return 2
     os.makedirs(cfg['JOURNAL_DIR'], exist_ok=True)
+    # Stall logging (0.3.10): reports go to journalctl at once and into the run journal.
+    WATCH.set_log(lambda m: log.warning(m))
+    WATCH.start()
     runner = Runner(cfg)
 
     def on_term(signum, frame):

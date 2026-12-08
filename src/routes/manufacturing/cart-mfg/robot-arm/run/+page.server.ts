@@ -204,7 +204,12 @@ export const actions: Actions = {
 		// Step Program mode's own settings: their fields are on the form only while Step Program is on.
 		if (d.has('stepCartCheck')) {
 			try {
-				await saveStepRunOptions(user, { cartCheck: field(d, 'stepCartCheck'), cartCheckMaxAgeS: field(d, 'stepCartCheckMaxAgeS') });
+				await saveStepRunOptions(user, {
+					cartCheck: field(d, 'stepCartCheck'),
+					cartCheckMaxAgeS: field(d, 'stepCartCheckMaxAgeS'),
+					touchTipSpeed: d.has('stepTouchTipSpeed') ? field(d, 'stepTouchTipSpeed') : undefined,
+					touchTipRadius: d.has('stepTouchTipRadius') ? field(d, 'stepTouchTipRadius') : undefined
+				});
 			} catch (err) {
 				return stepFail(err);
 			}

@@ -29,6 +29,15 @@ export const BLOWOUT_FLOW_UL_S = 7.56;
 /** pipette.touch_tip(v_offset=-2.3): the params the robot recorded for it (radius 1, speed 60 mm/s). */
 export const TOUCH_TIP_RADIUS = 1;
 export const TOUCH_TIP_SPEED_MM_S = 60;
+/** Touch Tip settings bounds (CompileOptions touchTipSpeed / touchTipRadius). The OT-2 refuses a touch_tip speed outside 1–80 mm/s. */
+export const TOUCH_TIP_SPEED_MIN_MM_S = 1;
+export const TOUCH_TIP_SPEED_MAX_MM_S = 80;
+/** radius is a fraction of the well's radius (1 = the wall); more than 1 drives the tip into the wall. */
+export const TOUCH_TIP_RADIUS_MIN = 0.1;
+export const TOUCH_TIP_RADIUS_MAX = 1;
+
+/** Runner lookahead (OT-2 commands queued ahead) when none is given: 3 since 2026-12-08 (was 1). Bounds 1–8. */
+export const LOOKAHEAD_DEFAULT = 3;
 
 // ── The .py's constants ──────────────────────────────────────────────────────
 

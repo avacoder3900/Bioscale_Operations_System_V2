@@ -909,5 +909,102 @@ class ArmPiScanTests(unittest.TestCase):
         self.assertIn("not paused at ARM AT_SCAN 3", res[0]["error"])
 
 
+class StepRunSkipTests(unittest.TestCase):
+    """1.7.1: while the step runner's marker is fresh the heartbeat skips GET /runs."""
+
+    class _R:
+        def __init__(self, status, body):
+            self.status_code = status
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    RUNS = {"links": {"current": {"href": "/runs/run-a"}},
+            "data": [{"id": "run-old", "status": "succeeded"}, {"id": "run-a", "status": "paused"}]}
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        self.calls = []
+        self.maint = (404, {})
+        self.real_request = bridge.ot2_request
+        self.real_marker = bridge.STEP_RUN_MARKER
+        self.real_last = dict(bridge._LAST_HEARTBEAT)
+        bridge.STEP_RUN_MARKER = os.path.join(self.tmp, "ot2-step-run-active")
+
+        def fake(method, path, body=None, timeout=None):
+            self.calls.append((method, path))
+            if path == "/runs":
+                return self._R(200, self.RUNS)
+            if path == bridge.MAINT_CURRENT_RUN:
+                return self._R(*self.maint)
+            raise AssertionError("unexpected " + path)
+        bridge.ot2_request = fake
+
+    def tearDown(self):
+        import shutil
+        bridge.ot2_request = self.real_request
+        bridge.STEP_RUN_MARKER = self.real_marker
+        bridge._LAST_HEARTBEAT.clear()
+        bridge._LAST_HEARTBEAT.update(self.real_last)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _marker(self, age_s=0.0):
+        with open(bridge.STEP_RUN_MARKER, "w") as f:
+            f.write("{}")
+        t = time.time() - age_s
+        os.utime(bridge.STEP_RUN_MARKER, (t, t))
+
+    def test_no_marker_reads_runs_as_before(self):
+        out = bridge.engine_health()
+        self.assertEqual(self.calls, [("GET", "/runs"), ("GET", bridge.MAINT_CURRENT_RUN)])
+        self.assertEqual(out, {"engineOk": True, "protocolRun": "paused", "maintenanceRun": None, "restarting": None})
+
+    def test_fresh_marker_skips_runs(self):
+        self._marker(age_s=3)
+        self.maint = (200, {"data": {"id": "m1", "status": "idle"}})
+        bridge._LAST_HEARTBEAT["metadata"] = {"engine": {"protocolRun": "stopped"}}
+        out = bridge.engine_health()
+        self.assertEqual(self.calls, [("GET", bridge.MAINT_CURRENT_RUN)])
+        self.assertEqual(out, {"engineOk": True, "protocolRun": "stopped", "maintenanceRun": "idle",
+                               "stepRun": True, "restarting": None})
+
+    def test_fresh_marker_before_any_heartbeat_reports_no_protocol_run(self):
+        self._marker()
+        bridge._LAST_HEARTBEAT["metadata"] = None
+        out = bridge.engine_health()
+        self.assertIsNone(out["protocolRun"])
+        self.assertNotIn(("GET", "/runs"), self.calls)
+
+    def test_hung_engine_still_reads_hung_during_a_step_run(self):
+        self._marker()
+        self.maint = (500, {})
+        self.assertFalse(bridge.engine_health()["engineOk"])
+
+    def test_stale_marker_reads_runs(self):
+        self._marker(age_s=16)  # a runner that died without deleting it
+        self.assertFalse(bridge.step_run_active())
+        bridge.engine_health()
+        self.assertIn(("GET", "/runs"), self.calls)
+
+    def test_future_marker_reads_runs(self):
+        self._marker(age_s=-3600)
+        self.assertFalse(bridge.step_run_active())
+
+    def test_freshness_window(self):
+        self._marker()
+        now = os.path.getmtime(bridge.STEP_RUN_MARKER)
+        self.assertTrue(bridge.step_run_active(now=now + 14.9))
+        self.assertFalse(bridge.step_run_active(now=now + 15.0))
+
+    def test_run_guards_still_read_runs_during_a_step_run(self):
+        # Restart / maintenance-run guards are rare and protect live runs: never skipped.
+        self._marker()
+        run = bridge._read_current_protocol_run()
+        self.assertEqual(run["id"], "run-a")
+        self.assertEqual(self.calls, [("GET", "/runs")])
+
+
 if __name__ == "__main__":
     unittest.main()
