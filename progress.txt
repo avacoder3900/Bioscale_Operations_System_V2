@@ -29457,3 +29457,7 @@ command at a time, so: one move (p20 over the trash), p20 eject, p300 eject, not
 (GET /instruments); setup loads the other mount's pipette; fallback moves it over the trash if the in-place eject is
 refused. Runner tests 132 OK (3 new). Installed on B07 14:44 UTC (robot.py + executor.py, .bak-0.3.6), BIMS sees 0.3.7
 idle. Not yet seen on hardware: whether the robot accepts the p300's in-place eject (fallback covers a refusal).
+0.3.8 (15:37 UTC, f1b100d6): Start ends a left-open maintenance run (Run-tab Home/Jog, calibration) instead of refusing
+"Robot Busy": waits for a running command (30 s), logs the run's last commands, deletes it, opens its own. Alejandro
+rejected reusing the open run (its racks/offsets are someone else's). Runner tests 135 OK (4 new). B07 robot.py +
+executor.py swapped (.bak-0.3.7), BIMS sees 0.3.8 idle.
