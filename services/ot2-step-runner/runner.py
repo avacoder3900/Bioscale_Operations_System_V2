@@ -23,6 +23,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import journal as journal_mod  # noqa: E402
+import robot_state  # noqa: E402
 from arm import ArmClient  # noqa: E402
 from bims import BimsClient  # noqa: E402
 from calibrator import Calibrator  # noqa: E402
@@ -170,6 +171,7 @@ class Runner(object):
             calibrator=Calibrator(data_dir=data_dir, hostname=self.hostname, open_serial=self.serial_open,
                                   list_ports=self.list_ports, log=lambda m: log.info(m), bridge_env=cfg['BRIDGE_ENV']),
             tracker_factory=tracker, watchdog_factory=watchdog, log=lambda m: log.info(m),
+            state_path=robot_state.path_in(data_dir),
         ), j
 
     def run_assignment(self, assignment):

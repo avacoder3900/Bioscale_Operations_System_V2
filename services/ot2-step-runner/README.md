@@ -18,6 +18,7 @@ Python 3.10, standard library plus `pyserial`. No pip installs.
 | `robot.py`, `arm.py`, `scanner.py`, `bims.py` | Robot server, arm Pi, bridge scan, BIMS clients |
 | `tips.py` | The tip tracker file shared with the protocol mode |
 | `journal.py` | Per-run event journal and uploader |
+| `robot_state.py` | What the last run left (`$DATA_DIR/ot2-step-runner-robot.json`): decides whether setup homes |
 | `watchdog.py` | Arm link watchdog and clock offset |
 
 ## Install
@@ -62,18 +63,27 @@ robot's.
 | `move` | `moveToCoordinates {pipetteId, coordinates (+adjust), forceDirect, speed?}` |
 | `moveToWell` | `moveToWell {pipetteId, labwareId, wellName, wellLocation{origin, offset}, speed?, forceDirect:false}` |
 | `pickUpTip` | `pickUpTip {…, wellLocation{origin:top, offset 0}}` |
-| `dropTip` | `moveToAddressableAreaForDropTip {fixedTrash, offset 0, forceDirect:false, alternateDropLocation:true, ignoreTipConfiguration:true}`, `dropTipInPlace` |
+| `dropTip` | `moveToAddressableAreaForDropTip {fixedTrash, offset 0, forceDirect:false, alternateDropLocation:true, ignoreTipConfiguration:true}`, `dropTipInPlace {homeAfter:false}` |
 | `aspirate` | the engine's `aspirate {pipetteId, labwareId, wellName, wellLocation{origin:top, offset z=−depth}, volume, flowRate}`; the engine prepares the plunger. Dry: `moveToWell` to the same location |
 | `dispense` | `dispenseInPlace` (wax only) |
 | `dispenseToWell` | `dispense` at the well location (wax only) |
 | `blowOut` | `blowout` at the well top (wax only, skipped when the tip is empty) |
-| `touchTip` | `touchTip {…, top offset z=vOffset, radius 1, speed 60}` |
+| `touchTip` | `touchTip {…, top offset z=vOffset, radius, speed}` (step values; default radius 1, speed 60) |
 | `park` | `moveToWell` top −`park_depth(sourceVolume, loaded, remainder)` |
 | `probeTip` | the `.py`'s `_probe_once`: lift, planned move to the calibrator, X and Y sweeps, exit moves, lift |
 
 Every aspirate and park depth comes from the tube ledger, the `.py`'s own bookkeeping: `sourceVolume` drops by
 every cart dispense, wax or dry; `loaded` is the last aspirate's volume, cleared by a filled cart, a blow-out and a
 drop tip. The collision guard covers the stage, the calibrator and the scan position.
+
+## Setup Home
+
+Setup homes all axes and clears any tip (both mounts, `homeAfter:false`) unless every check passes:
+the last run here completed with its tip dropped, the pipette is the same, no other maintenance run was
+open, no protocol run was created since (`GET /runs?pageLength=1`), the gantry motors are engaged
+(`GET /motors/engaged`), and `savePosition` reads within 0.5 mm of where the last run ended. Then both are
+skipped, with a note. The first probe after a skipped home is compared with the last run's adjust: more
+than 1 mm off in x or y means a full home and a second probe.
 
 ## Stall Logging
 

@@ -144,6 +144,11 @@ def _check_step(step, track, where, ids):
     elif t == 'touchTip':
         _need(step, 'well', 'str', where)
         _need(step, 'vOffset', 'num', where)
+        # 0.3.12: optional; the checker's bounds (compile/constants.ts). radius is a fraction of the well radius.
+        if 'speed' in step and not (_num(step['speed']) and 1 <= step['speed'] <= 80):
+            raise ProgramError('%s: touch tip speed must be 1 to 80 mm/s' % where)
+        if 'radius' in step and not (_num(step['radius']) and 0.1 <= step['radius'] <= 1):
+            raise ProgramError('%s: touch tip radius must be 0.1 to 1' % where)
     elif t == 'delay':
         if _need(step, 'seconds', 'num', where) < 0:
             raise ProgramError('%s: seconds must be >= 0' % where)
