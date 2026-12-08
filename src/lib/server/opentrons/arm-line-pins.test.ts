@@ -23,10 +23,10 @@ describe('arm-line pins', () => {
 			{ loadName: 'custom_2ml_24_tube_rack', fileName: 'tubes.json', definition: { wells: {} } }
 		];
 		const out = applyPinsToDefs(defs, new Map([['cosmasanddamian_96_tiprack_20ul', pin('cosmasanddamian_96_tiprack_20ul', 75.74)]]));
-		expect(out[0].definition.wells.A1.y).toBe(75.74);
-		expect(out[0].fileName).toBe('tips.json');
+		expect(out[0]!.definition.wells.A1.y).toBe(75.74);
+		expect(out[0]!.fileName).toBe('tips.json');
 		expect(out[1]).toBe(defs[1]);
-		expect(defs[0].definition.wells.A1.y).toBe(99);
+		expect(defs[0]!.definition.wells.A1.y).toBe(99);
 	});
 
 	it('no pins: the same array back', () => {
