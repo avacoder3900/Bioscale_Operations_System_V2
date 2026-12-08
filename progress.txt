@@ -29531,3 +29531,18 @@ Runner tests 150 OK (11 new in tests/test_stallwatch.py, run 4x for timing flaki
 Install: executor/robot/journal/runner .bak-0.3.9 kept, stallwatch.py added, service restarted 20:00 UTC while idle
 (current_run 404, journal fully uploaded); BIMS step_program_runners shows ot2-step-runner/0.3.10 idle.
 Not changed: the journal lock still covers mark_uploaded's file write (the likely fix, offered separately).
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step runner 0.3.11: disk waits never hold the journal lock (B07)
+================================================================================
+The fix for the 2TLNEYG9TCQsC18SOjrEi pause (d722d099). journal.py:
+- mark_uploaded sets self.uploaded under the journal lock, then _write_state writes the state file (tmp + os.replace)
+  under its own 'journal-state' TimedLock with the journal lock released; it writes the latest value, skips when
+  unchanged, and still rewrites after runner.py's resend reset (j.uploaded = 0).
+- append's run_state fsync and sync()'s fsync run after the journal lock is released, under a 'journal-sync' lock that
+  close() also takes (no fsync on a closed fd). The calling thread still waits for its own fsync as before.
+Test: TestSlowDiskNeverBlocksAppend (os.replace stuck 1.5 s): old journal.py append waited 1.50 s (fails), new
+passes; runner tests 152 OK. On B07 the same scenario: append took 0.6 ms while the save was stuck 1.5 s.
+Install 20:38 UTC while idle: journal.py / executor.py .bak-0.3.10 kept; BIMS shows ot2-step-runner/0.3.11 idle.
+The 0.3.10 stall logging still covers the new locks ('journal-state', 'journal-sync'), so a slow SD card now shows
+up as a "Held Journal-State Lock In _write_state" report without pausing the run.
