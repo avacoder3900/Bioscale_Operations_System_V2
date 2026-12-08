@@ -153,7 +153,8 @@ describe('golden comparison against recorded loops', () => {
 				const filled = Object.values(decisions).filter((d) => d === 'fill').length;
 				expect(extraLifts).toHaveLength(filled);
 				for (const l of extraLifts) expect(l).toMatch(/\(home \{"axes":\["rightZ"\]\}\)$/);
-				const expanded = collapseProbeSweeps(commands);
+				// The Step Program rises straight up before each hop (2026-12-08); the .py hops diagonally in one move.
+				const expanded = collapseProbeSweeps(commands.filter((c) => !c.from.endsWith('.rise')));
 				const recorded = collapseProbeSweeps(dropProbeRise(withoutStartHome(normalizeRecording(f))));
 				const { problems, lostAbsorbed } = compareCommands(expanded, recorded);
 				expect(problems).toEqual([]);

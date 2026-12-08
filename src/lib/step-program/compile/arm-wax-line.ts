@@ -326,6 +326,12 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 				out.push({ id: id(`${hp}.arrive`), type: 'move', label: `Arrive Over ${h.name}`, group, to: over, applyAdjust: true, direct: false, zone: 'stage' });
 				out.push(delay(hp, 'arriveSettle', group, 'Arrive Settle'));
 			} else {
+				// Rise straight up first, then hop across (Alejandro, 2026-12-08): Z never climbs while X/Y move,
+				// so the tip cannot drag up the hole wall on its way out. Same small height as the .py's hop
+				// (hole + prejump); the hop then holds or drops Z, never climbs.
+				const prev = batch.holes[idx - 1];
+				const riseZ = Math.max(prev.z + PREJUMP_MM, over.z);
+				out.push({ id: id(`${hp}.rise`), type: 'move', label: `Rise Over ${prev.name}`, group, to: { x: prev.x, y: prev.y, z: riseZ }, applyAdjust: true, direct: true, zone: 'stage' });
 				out.push({ id: id(`${hp}.hop`), type: 'move', label: `Hop To ${h.name}`, group, to: over, applyAdjust: true, direct: true, zone: 'stage' });
 			}
 			// well_z_depth = -dispense_depth + z_offset (z_offset = the BIMS global offset, 0 on every BIMS run).

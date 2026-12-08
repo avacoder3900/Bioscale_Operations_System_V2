@@ -29622,3 +29622,21 @@ arm Pi step_run.py/ot2_link.py (restart needs sudo). Old/new compiler and runner
   /tmp/ot2_link-backup.py; the Pi copy matched master before). robot-arm restarted with /sessions/active null and
   Alejandro's OK. GET /ot2/step-run answers {"active":false}; /ot2/link still "cable" to B07. No installer rerun
   (app.py already includes the ot2_link router). With no Step Program run the Pi and bridge still read /runs as before.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Safe Height test set up on B07 (runner 0.4.1), Touch Tip fields removed
+================================================================================
+- Safe Height Y floor: program.safeTravelMinY = the tip calibrator's Y (B07: 204, tip_calibrator_fixtures newest row).
+  Checker: a Safe Travel lift, or the planned/direct move after one, below it = 'safe-height' error; a toZ lift with no
+  floor = error. Runner 0.4.1: such a lift, or the first planned move after a safe lift heading below the floor, gets a
+  full Z home instead (note on the step); probe moves untouched. Installed on B07 22:29 UTC while idle
+  (backup /data/ot2-step-runner-0.4.0-backup.tar).
+- Lift Mode / Safe Travel Z (130–149, default Home / 140) live in stepRunOptions only, no UI (Alejandro: test it while
+  he watches, no new fields). Touch Tip Speed/Radius fields removed from Setup (Alejandro: no reason to change them in
+  the UI); fixed at 60 mm/s / 1, as before 0.4.0.
+- Set for the test: arm_wax_fill_settings.default.stepRunOptions liftMode 'safeHeight', safeTravelZ 140 (audit_log row).
+  Rollback: set liftMode 'home'.
+- Desk check, real B07 1-cart program: check OK, 8 lifts rise to 140 (scan, settle, h1, b1, h5, b2, h9, skip park),
+  6 stay Z homes (start, start park, last batch, fill park, end, end drop).
+- 5180 tree merged (other session's uncommitted Run page edits kept). Tests: runner 220 OK, BIMS step-program 344 OK,
+  npm run check 14 (baseline).
