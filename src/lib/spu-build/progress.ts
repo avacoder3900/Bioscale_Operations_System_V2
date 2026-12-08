@@ -45,7 +45,8 @@ export type WiLike = { sections: WiSection[] };
 export type BuildScanLike = { stepId: string; materialId: string; status?: string | null };
 export type BuildLike = {
 	status?: string | null;
-	completedSteps?: { stepId: string }[];
+	completedSteps?: { stepId: string; how?: string | null }[];
+	confirmations?: { sectionNumber: number }[];
 	scans?: BuildScanLike[];
 	answers?: { stepId: string; answer: string }[];
 	serials?: { stepId: string; field: string; serial: string }[];
@@ -253,6 +254,7 @@ export type StepNeed =
 	| { kind: 'serial'; fields: string[] } // DHR serial numbers still to type
 	| { kind: 'answer'; question: string } // its Yes/No question isn't answered
 	| { kind: 'procedure'; sectionId: string } // answered No: that procedure isn't confirmed yet
+	| { kind: 'finish' } // everything done; the operator's badge scan marks the step finished
 	| null;
 
 /**
@@ -265,14 +267,44 @@ export function stepNeed(step: WiStep, build: BuildLike, wi?: WiLike): StepNeed 
 	if (left.length) return { kind: 'parts', parts: left };
 	const serials = serialsLeft(step, build);
 	if (serials.length) return { kind: 'serial', fields: serials };
-	if (!step.branch) return null;
+	if (!step.branch) return finishNeed(step, build, wi);
 	const answer = answerFor(build, step._id);
 	if (!answer) return { kind: 'answer', question: step.branch.question };
 	if (answer === 'no' && wi) {
 		const proc = wi.sections.find((s) => s._id === step.branch!.noSectionId);
 		if (proc && !sectionConfirmed(proc, build)) return { kind: 'procedure', sectionId: proc._id! };
 	}
-	return null;
+	return finishNeed(step, build, wi);
+}
+
+/**
+ * Content done: a sub-assembly (or procedure) step still waits for the badge
+ * scan that marks it finished. Setup steps don't — the Setup block is simply
+ * confirmed as a whole, with no badges.
+ */
+function finishNeed(step: WiStep, build: BuildLike, wi?: WiLike): StepNeed {
+	if (wi && sectionOf(step, wi)?.type === 'setup') return null;
+	return doneStepIds(build).has(step._id) ? null : { kind: 'finish' };
+}
+
+/** The WI section a step belongs to. */
+export function sectionOf(step: WiStep, wi: WiLike): WiSection | null {
+	return wi.sections.find((s) => s.steps.some((st) => st._id === step._id)) ?? null;
+}
+
+/** The step material (a part) whose name matches a DHR field, e.g. "Linear Rail Assembly". */
+export function materialForField(step: WiStep, field: string): WiMaterial | null {
+	const f = field.trim().toLowerCase();
+	if (!f) return null;
+	return partsOf(step).find((m) => { const n = m.name.toLowerCase(); return n.includes(f) || f.includes(n); }) ?? null;
+}
+
+/** A serial can be typed as soon as its part is scanned (or, with no matching part on the step, once every part is). */
+export function serialReady(step: WiStep, build: BuildLike, field: string): boolean {
+	const scanned = scannedKeys(build);
+	const m = materialForField(step, field);
+	if (m) return scanned.has(scanKey(step._id, m._id));
+	return allPartsScanned(step, scanned);
 }
 
 export type PartHit =
@@ -299,8 +331,11 @@ export function findStepForPart(section: WiSection, build: BuildLike, part: Part
 
 /** A section is complete when the operator has confirmed it: every one of its steps is on completedSteps. */
 export function sectionConfirmed(section: WiSection, build: BuildLike): boolean {
-	const done = doneStepIds(build);
-	return section.steps.length > 0 && section.steps.every((st) => done.has(st._id));
+	if (!section.steps.length) return false;
+	if ((build.confirmations ?? []).some((c) => c.sectionNumber === section.number)) return true;
+	// Builds from before second-operator confirmation: "Confirm section" wrote every step as how 'section'.
+	const how = new Map((build.completedSteps ?? []).map((c) => [c.stepId, c.how ?? null]));
+	return section.steps.every((st) => how.has(st._id)) && section.steps.some((st) => how.get(st._id) === 'section');
 }
 
 /** Parts recorded / needed, for a section or the whole WI. */
