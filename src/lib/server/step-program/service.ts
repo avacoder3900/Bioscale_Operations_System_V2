@@ -245,11 +245,14 @@ export function cleanCompileOptions(raw: unknown): CompileOptions {
 		}
 	}
 	const touchTip = cleanTouchTip(o.touchTipSpeed, o.touchTipRadius);
+	const rowsPerTrip = o.rowsPerTrip == null || o.rowsPerTrip === '' ? 1 : Number(o.rowsPerTrip);
+	if (rowsPerTrip !== 1 && rowsPerTrip !== 2) bad('Rows Per Trip Must Be 1 Or 2');
 	return {
 		carts,
 		fluid,
 		liftMode,
 		...(safeTravelZ !== undefined ? { safeTravelZ } : {}),
+		...(rowsPerTrip === 2 ? { rowsPerTrip: 2 as const } : {}),
 		finalHome: bool(o.finalHome, false, 'Final Home'),
 		chainGrab: bool(o.chainGrab, true, 'Chain Grab'),
 		scanSource,
@@ -661,6 +664,8 @@ export interface StepRunOptions {
 	liftMode: 'home' | 'safeHeight';
 	/** Tip-end Z for Safe Height travel, mm. */
 	safeTravelZ: number;
+	/** Rows filled per trip to the wax tube: 2 = two rows share a trip (default since 2026-12-08), 1 = the .py's one. */
+	rowsPerTrip: 1 | 2;
 }
 
 export type StepRunOptionsInput = {
@@ -670,6 +675,7 @@ export type StepRunOptionsInput = {
 	touchTipRadius?: unknown;
 	liftMode?: unknown;
 	safeTravelZ?: unknown;
+	rowsPerTrip?: unknown;
 };
 
 /**
@@ -686,8 +692,10 @@ export const STEP_RUN_OPTIONS_DEFAULT: StepRunOptions = {
 	cartCheckMaxAgeS: CART_CHECK_MAX_AGE_DEFAULT_S,
 	touchTipSpeed: TOUCH_TIP_SPEED_MM_S,
 	touchTipRadius: TOUCH_TIP_RADIUS,
-	liftMode: 'home',
-	safeTravelZ: SAFE_TRAVEL_Z_DEFAULT
+	// Safe Height is the Experimental default (Alejandro, 2026-12-08, after the B07 test run).
+	liftMode: 'safeHeight',
+	safeTravelZ: SAFE_TRAVEL_Z_DEFAULT,
+	rowsPerTrip: 2
 };
 
 /** Untrusted form values → StepRunOptions, or a StepProgramError(400). */
@@ -698,13 +706,15 @@ export function cleanStepRunOptions(raw: StepRunOptionsInput): StepRunOptions {
 	if (!Number.isInteger(age) || age < CART_CHECK_MAX_AGE_MIN_S || age > CART_CHECK_MAX_AGE_MAX_S) {
 		throw new StepProgramError(400, `Snapshot Max Age Must Be ${CART_CHECK_MAX_AGE_MIN_S} To ${CART_CHECK_MAX_AGE_MAX_S} s`);
 	}
-	const liftMode = raw.liftMode === 'safeHeight' ? 'safeHeight' : raw.liftMode === 'home' || raw.liftMode == null || raw.liftMode === '' ? 'home' : null;
+	const liftMode = raw.liftMode === 'home' ? 'home' : raw.liftMode === 'safeHeight' || raw.liftMode == null || raw.liftMode === '' ? 'safeHeight' : null;
 	if (!liftMode) throw new StepProgramError(400, 'Lift Mode Must Be Home Or Safe Height');
 	const safeTravelZ = raw.safeTravelZ == null || raw.safeTravelZ === '' ? SAFE_TRAVEL_Z_DEFAULT : Number(raw.safeTravelZ);
 	if (!Number.isFinite(safeTravelZ) || safeTravelZ < SAFE_TRAVEL_Z_MIN || safeTravelZ > SAFE_TRAVEL_Z_MAX) {
 		throw new StepProgramError(400, `Safe Travel Z Must Be ${SAFE_TRAVEL_Z_MIN} To ${SAFE_TRAVEL_Z_MAX} mm`);
 	}
-	return { cartCheck, cartCheckMaxAgeS: age, ...cleanTouchTip(raw.touchTipSpeed, raw.touchTipRadius), liftMode, safeTravelZ };
+	const rowsPerTrip = raw.rowsPerTrip == null || raw.rowsPerTrip === '' ? 2 : Number(raw.rowsPerTrip);
+	if (rowsPerTrip !== 1 && rowsPerTrip !== 2) throw new StepProgramError(400, 'Rows Per Trip Must Be 1 Or 2');
+	return { cartCheck, cartCheckMaxAgeS: age, ...cleanTouchTip(raw.touchTipSpeed, raw.touchTipRadius), liftMode, safeTravelZ, rowsPerTrip };
 }
 
 function optionsFrom(s: Doc | null): StepRunOptions {
@@ -730,7 +740,8 @@ export async function saveStepRunOptions(user: User, raw: StepRunOptionsInput): 
 		touchTipSpeed: raw.touchTipSpeed === undefined ? before.touchTipSpeed : raw.touchTipSpeed,
 		touchTipRadius: raw.touchTipRadius === undefined ? before.touchTipRadius : raw.touchTipRadius,
 		liftMode: raw.liftMode === undefined ? before.liftMode : raw.liftMode,
-		safeTravelZ: raw.safeTravelZ === undefined ? before.safeTravelZ : raw.safeTravelZ
+		safeTravelZ: raw.safeTravelZ === undefined ? before.safeTravelZ : raw.safeTravelZ,
+		rowsPerTrip: raw.rowsPerTrip === undefined ? before.rowsPerTrip : raw.rowsPerTrip
 	});
 	if ((Object.keys(next) as (keyof StepRunOptions)[]).some((k) => before[k] !== next[k])) {
 		await ArmWaxFillSettings.updateOne({ _id: 'default' }, { $set: { stepRunOptions: next, updatedBy: opRef(user) } }, { upsert: true });
@@ -754,6 +765,7 @@ export async function startStepRunFromSetup(user: User, input: { robotId: string
 		fluid: 'wax',
 		liftMode: o.liftMode,
 		...(o.liftMode === 'safeHeight' ? { safeTravelZ: o.safeTravelZ } : {}),
+		rowsPerTrip: o.rowsPerTrip,
 		finalHome: false,
 		chainGrab: true,
 		scanSource: 'ot2-scanner',

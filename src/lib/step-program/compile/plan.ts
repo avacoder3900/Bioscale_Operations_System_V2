@@ -27,7 +27,15 @@ export interface Batch {
 	holes: FillHole[];
 	/** Sum of the holes' volumes (the .py's batch_volume). */
 	volume: number;
+	/** µL held back in the tip on this trip (aspirated on top of `volume`): the aspirate remainder, less on a two-row trip. */
+	remainder: number;
 }
+
+/**
+ * Two-row trips (Step Program, Alejandro 2026-12-08): the least a two-row trip may hold back in the tip.
+ * B07's rows are 8.4 µL, so two rows leave 20 − 16.8 = 3.2 µL; if two rows would leave less than this, one row per trip.
+ */
+export const MIN_TWO_ROW_REMAINDER_UL = 3;
 
 export interface Channels {
 	c: boolean;
@@ -106,10 +114,37 @@ export function planBatches(holes: FillHole[], aspirateRemainder: number): Batch
 		if (batchSize <= 0) {
 			throw new Error(`Hole ${holes[wi].name} Needs More Than ${available} µL Per Aspiration`);
 		}
-		batches.push({ holes: holes.slice(wi, wi + batchSize), volume: batchVolume });
+		batches.push({ holes: holes.slice(wi, wi + batchSize), volume: batchVolume, remainder: aspirateRemainder });
 		wi += batchSize;
 	}
 	return batches;
+}
+
+/** True when the batch is one whole row of `holes` (not a row split over trips). */
+function wholeRow(b: Batch, holes: FillHole[]): boolean {
+	const row = b.holes[0].row;
+	return b.holes.every((h) => h.row === row) && b.holes.length === holes.filter((h) => h.row === row).length;
+}
+
+/**
+ * rowsPerTrip 2 (Step Program only): two whole consecutive rows share one trip when they fit with at least
+ * MIN_TWO_ROW_REMAINDER_UL held back; that trip holds back min(remainder, 20 − both rows). Anything else stays
+ * one row per trip with the full remainder. rowsPerTrip 1 = planBatches (the .py).
+ */
+export function planTrips(holes: FillHole[], aspirateRemainder: number, rowsPerTrip: 1 | 2): Batch[] {
+	const rows = planBatches(holes, aspirateRemainder);
+	if (rowsPerTrip === 1) return rows;
+	const out: Batch[] = [];
+	for (let i = 0; i < rows.length; i++) {
+		const a = rows[i];
+		const b = rows[i + 1];
+		const volume = b ? a.volume + b.volume : 0;
+		if (b && wholeRow(a, holes) && wholeRow(b, holes) && volume + MIN_TWO_ROW_REMAINDER_UL <= MAX_PER_ASPIRATION_UL + 1e-9) {
+			out.push({ holes: [...a.holes, ...b.holes], volume, remainder: Math.min(aspirateRemainder, Math.round((MAX_PER_ASPIRATION_UL - volume) * 1000) / 1000) });
+			i += 1;
+		} else out.push(a);
+	}
+	return out;
 }
 
 /** cart_volume: the sum over the holes the run fills. */

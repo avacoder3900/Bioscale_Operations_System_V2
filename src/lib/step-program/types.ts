@@ -401,6 +401,11 @@ export interface CompileOptions {
 	/** 'home' = today's lift rule (Z home before every station move). 'safeHeight' = travel at safeTravelZ when the checker can prove the arm is clear (spec §6.6). */
 	liftMode: 'home' | 'safeHeight';
 	safeTravelZ?: number;
+	/**
+	 * Rows filled per trip to the wax tube (default 1 = the .py). 2 = two whole rows share a trip when they fit
+	 * with at least 3 µL held back (that trip holds back less than the aspirate remainder); a safe lift between them.
+	 */
+	rowsPerTrip?: 1 | 2;
 	/** Home all axes at the end (default no since 2026-12-08; the runner homes in its setup when needed). */
 	finalHome: boolean;
 	/** The arm's withdraw play also carries the next cart's grab (ArmWaxFillSettings.chainGrab). */
