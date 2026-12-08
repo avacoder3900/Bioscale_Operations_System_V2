@@ -29487,3 +29487,25 @@ idle. Not yet seen on hardware: whether the robot accepts the p300's in-place ej
 "Robot Busy": waits for a running command (30 s), logs the run's last commands, deletes it, opens its own. Alejandro
 rejected reusing the open run (its racks/offsets are someone else's). Runner tests 135 OK (4 new). B07 robot.py +
 executor.py swapped (.bak-0.3.7), BIMS sees 0.3.8 idle.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — B07 step-run pauses traced to the runner's journal lock (no code change)
+================================================================================
+Alejandro saw a pause after the second well (run 2TLNEYG9TCQsC18SOjrEi, Dispense X4). Investigation only:
+- Robot finished the dispense 17:59:07.72; robot server sent 201 at 07.845; nginx (/data/nginx-access.log) finished
+  sending it in second :07. The runner wrote the event at 14.675 and its next request came at 14.73. Robot server
+  answered /health and /runs normally the whole time: the stall was inside the runner, not the robot.
+- The runner's arm watchdog kept polling the arm Pi every 1.000 s through the stall (arm Pi journal, CST clock), so the
+  process was not frozen. The runner's 10 s heartbeat (it reads the journal under the same lock) ran at :07 and next at
+  :25 (18 s): also stuck. The event's "at" is taken after the journal lock is acquired, and no other event was written
+  in the gap: the run thread was waiting on journal._lock.
+- Scan of all 18 B07 journals (526 commands): median reply-to-record 79 ms, p99 229 ms, two stalls: 6.96 s (above)
+  and 5.46 s (run biqMamWIQibLoSzE5BFaC, 17:34:29-34, same signature).
+- Only lock holder doing disk I/O: Uploader -> Journal.mark_uploaded (tmp write + os.replace over the state file).
+  Idle probes on /data: fsync median 7.7 ms / max 263 ms; mark_uploaded pattern 239 saves max 10 ms. Not reproduced
+  idle; not a journald rotation (last 12-07 22:03). mmcblk0 lifetime avg write queue time ~1 s; 6 under-voltage
+  events since boot (none at the stalls; vcgencmd throttled=0x50000).
+- Side finding: the robot server logs PublisherNotifier tracebacks for deleted run 43d1657e on every command (since boot,
+  16 days); clears on a robot-server restart. Opentrons App on 192.168.1.105 closed at 18:07:02; frequent GET /runs is
+  ot2-bridge (localhost) plus the arm Pi (169.254.42.1, httpx).
+Proposed, not built: time journal-lock waits/holds in the runner and move mark_uploaded's file write out of the lock.
