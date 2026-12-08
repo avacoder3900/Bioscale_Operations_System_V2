@@ -390,6 +390,13 @@ describe('controls', () => {
 		expect(controlRefusal('running', 'pause', [])).toBeNull();
 		expect(controlRefusal('running', 'resume', [])).toBe('Run Not Paused');
 		expect(controlRefusal('paused', 'resume', [])).toBeNull();
+		// Try Again At (2026-12-08)
+		expect(controlRefusal('paused', 'retryTip:C4', [])).toBeNull();
+		expect(controlRefusal('running', 'retryTip:C4', [])).toBeNull();
+		expect(controlRefusal('queued', 'retryTip:C4', [])).toBe('Run Not Started');
+		expect(controlRefusal('stopping', 'retryTip:C4', [])).toBe('Run Not Running');
+		expect(controlRefusal('paused', 'retryTip:C4', [{ action: 'retryTip:B2', ackedAt: null }])).toBe('Try Again Already Sent');
+		expect(controlRefusal('paused', 'retryTip:C4', [{ action: 'stop', ackedAt: null }])).toBe('Stop Already Sent');
 		expect(controlRefusal('queued', 'pause', [])).toBe('Run Not Started');
 		expect(controlRefusal('running', 'pause', [{ action: 'pause', ackedAt: null }])).toBe('Pause Already Sent');
 		expect(controlRefusal('running', 'pause', [{ action: 'stop', ackedAt: null }])).toBe('Stop Already Sent');

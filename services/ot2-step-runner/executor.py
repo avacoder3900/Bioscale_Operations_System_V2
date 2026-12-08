@@ -25,7 +25,7 @@ from http_util import LinkError
 from probe import ProbeRejected, calibrate_tip
 from robot import CommandFailed, RobotError, duration_ms
 
-RUNNER_VERSION = 'ot2-step-runner/0.3.8'
+RUNNER_VERSION = 'ot2-step-runner/0.3.9'
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's
@@ -212,6 +212,8 @@ class Executor(object):
         self.track_of = {}
         self.recording_paths = {}
         self.arm_to_start = None   # 0.3.5: the start pose setup must bring the arm to
+        self.pending_retry = None  # 0.3.9: Try Again At <well>: the pick-up the probe will use instead of pausing
+        self.tip_unverified = False  # 0.3.9: a tip was picked up and the probe has not confirmed it yet
         self.baseline = None
         self._done = threading.Event()
         # live robot state (spec §7.6)
@@ -320,6 +322,8 @@ class Executor(object):
                 self._emit_run_state('stopping', 'Operator Stop')
             else:
                 self._emit_run_state(self.state, self.control.reason)
+        elif isinstance(action, str) and action.startswith('retryTip:'):
+            self._handle_retry(action.split(':', 1)[1].strip().upper())
         elif action == 'abort':
             # BIMS ended the run by Recover: stop with no motion (no Safe Stop).
             if self.control.abort(ABORT_REASON):
@@ -327,6 +331,45 @@ class Executor(object):
                 self._emit_run_state('stopping', ABORT_REASON)
             else:
                 self._emit_run_state(self.state, self.control.reason)
+
+    def _handle_retry(self, well):
+        """0.3.9 Try Again At <well> (the operator saw the pick-up miss). Taken from a pick-up
+        until the probe confirms the tip; a run paused at No Tip Detected wakes and retries at
+        once, otherwise the probe retries instead of pausing when it finds no tip."""
+        if not self.tip_wells or well not in self.tip_wells:
+            self.note('runner', None, 'Try Again Refused: No Slot %s' % well)
+            self._emit_run_state(self.state, 'Try Again Refused: No Slot %s' % well)
+            return
+        if not self.tip_unverified:
+            self.note('runner', None, 'Try Again Refused: Tip Already Checked')
+            self._emit_run_state(self.state, 'Try Again Refused: Tip Already Checked')
+            return
+        self.pending_retry = well
+        self.note('runner', None, 'Try Again At %s' % well)
+        if self.control.state == 'paused' and self.control.reason == 'No Tip Detected':
+            r = self.control.resume()
+            if isinstance(r, str):
+                self.note('runner', None, 'Resume Refused: %s' % r)
+                self._emit_run_state(self.state, 'Resume Refused: %s' % r)
+            elif not r:
+                self._emit_run_state(self.state, self.control.reason)
+        else:
+            self._emit_run_state(self.state, self.control.reason)
+
+    def _retry_pick(self, sid):
+        """Lift, clear the tip the robot thinks it holds (nothing is on), pick up at the chosen
+        slot. The tracker moves to that slot, so the next tip is the one after it."""
+        well, self.pending_retry = self.pending_retry, None
+        self.note('ot2', sid, 'Trying Again At %s' % well)
+        self.lift(sid)
+        if self.has_tip:
+            self._drop_tip(sid)
+            self.lift(sid)
+        if self.tracker is not None:
+            self.tracker.index = self.tip_wells.index(well)
+            self._pick_up(sid, 'next')
+        else:
+            self._pick_up(sid, well)
 
     def _resume_blocker(self):
         if self.watchdog is not None and self.watchdog.up is False:
@@ -1006,6 +1049,7 @@ class Executor(object):
                   self._well_target('tiprack', well, 'top', {'x': 0, 'y': 0, 'z': 0}))
         self.has_tip = True
         self.holding = 0.0
+        self.tip_unverified = True
         if tracked:
             self.tracker.consume()
             self.set_var('ot2', step_id, 'tipIndex', self.tracker.index)
@@ -1127,7 +1171,12 @@ class Executor(object):
 
             def pause(self, reason):
                 ex.flush('ot2', sid)
-                ex.control.hold(reason)
+                if ex.pending_retry is None:
+                    ex.control.hold(reason)
+                else:
+                    ex.control.checkpoint()
+                if ex.pending_retry is not None:
+                    ex._retry_pick(sid)  # 0.3.9 Try Again At: the probe then runs on the new tip
 
             def has_tip(self):
                 return ex.has_tip
@@ -1150,6 +1199,10 @@ class Executor(object):
             self._sync_only = False
         self.adjust = {'x': float(adj['x']), 'y': float(adj['y'])}
         self.set_var('ot2', sid, 'adjust', self.adjust)
+        self.tip_unverified = False
+        if self.pending_retry is not None:
+            self.note('ot2', sid, 'Try Again Not Needed: Tip Found')
+            self.pending_retry = None
 
     # ── barcode and cart check ───────────────────────────────────────────
     def _scan(self, step):

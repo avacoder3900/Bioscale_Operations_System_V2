@@ -16,7 +16,12 @@ const userRef = new Schema({ _id: String, username: String }, { _id: false });
 const controlSchema = new Schema(
 	{
 		seq: { type: Number, required: true },
-		action: { type: String, enum: ['pause', 'resume', 'stop', 'abort'], required: true },
+		// retryTip:<well> = Try Again At (2026-12-08)
+		action: {
+			type: String,
+			required: true,
+			validate: { validator: (v: string) => ['pause', 'resume', 'stop', 'abort'].includes(v) || /^retryTip:[A-H](?:[1-9]|1[0-2])$/.test(v), message: 'Unknown control action' }
+		},
 		by: { type: userRef, default: null },
 		at: { type: Date, required: true },
 		ackedAt: { type: Date, default: null }

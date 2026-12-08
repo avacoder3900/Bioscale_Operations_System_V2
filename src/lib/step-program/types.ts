@@ -540,7 +540,11 @@ export interface CheckIssue {
  * 'abort' is BIMS's own (Recover, spec §14.19), never an operator control: the
  * run is already ended in BIMS and the runner stops with no motion, no Safe Stop.
  */
-export type RunnerControlAction = 'pause' | 'resume' | 'stop' | 'abort';
+/** retryTip:<well> (2026-12-08): Try Again At, the pick-up missed; the well travels in the action text so the runner endpoints pass it through unchanged. */
+export type RunnerControlAction = 'pause' | 'resume' | 'stop' | 'abort' | `retryTip:${string}`;
+
+/** A tip rack well, A1 to H12. */
+export const TIP_WELL_RE = /^[A-H](?:[1-9]|1[0-2])$/;
 
 export type RunnerEventKind =
 	| 'run_state' // detail.state: preflight|running|paused|stopping|completed|stopped|failed

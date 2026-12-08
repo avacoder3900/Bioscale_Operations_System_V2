@@ -722,11 +722,17 @@ export function controlRefusal(status: string, action: RunnerControlAction, cont
 		if (pending.includes('resume')) return 'Resume Already Sent';
 		return null;
 	}
+	if (action.startsWith('retryTip:')) {
+		// Try Again At (2026-12-08): the runner takes it from a pick-up until the probe confirms the tip.
+		if (status !== 'running' && status !== 'paused') return 'Run Not Running';
+		if (pending.some((a) => a.startsWith('retryTip:'))) return 'Try Again Already Sent';
+		return null;
+	}
 	return 'Unknown Action';
 }
 
 export async function controlStepRun(user: User, runId: string, action: RunnerControlAction): Promise<StepRunView> {
-	if (action !== 'pause' && action !== 'resume' && action !== 'stop') throw new StepProgramError(400, 'Unknown Action');
+	if (action !== 'pause' && action !== 'resume' && action !== 'stop' && !/^retryTip:[A-H](?:[1-9]|1[0-2])$/.test(action)) throw new StepProgramError(400, 'Unknown Action');
 	await connectDB();
 	const run = (await StepProgramRun.findById(runId).select('-programJson').lean()) as Doc | null;
 	if (!run) throw new StepProgramError(404, 'Run Not Found');

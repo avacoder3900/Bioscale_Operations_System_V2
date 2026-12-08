@@ -71,6 +71,7 @@ import {
 	stepRunGuard
 } from '$lib/server/step-program/service';
 import type { RunnerControlAction } from '$lib/step-program/types';
+import { TIP_WELL_RE } from '$lib/step-program/types';
 import { parseRunMode } from '$lib/components/step-program/forms';
 import type { StepProgramPanelData } from '$lib/components/step-program/step-view';
 
@@ -628,5 +629,13 @@ export const actions: Actions = {
 	// Pause and Stop need only manufacturing:write, so anyone who can watch the line can halt it.
 	pauseStepRun: (ev) => controlStep(ev, 'pause'),
 	resumeStepRun: (ev) => controlStep(ev, 'resume'),
-	stopStepRun: (ev) => controlStep(ev, 'stop')
+	stopStepRun: (ev) => controlStep(ev, 'stop'),
+	// Try Again At <well> (2026-12-08): the OT-2 missed its tip; pick up at this slot instead.
+	retryTipStepRun: async (ev) => {
+		if (!ev.locals.user) redirect(302, '/login');
+		requirePermission(ev.locals.user, 'manufacturing:write');
+		const well = String((await ev.request.clone().formData()).get('well') ?? '').trim().toUpperCase();
+		if (!TIP_WELL_RE.test(well)) return fail(400, { error: 'Pick A Slot' });
+		return controlStep(ev, `retryTip:${well}`);
+	}
 };

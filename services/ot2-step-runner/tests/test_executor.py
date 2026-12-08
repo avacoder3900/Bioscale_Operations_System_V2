@@ -497,6 +497,64 @@ class TestControl(unittest.TestCase):
         self.assertEqual(h.wait(), 'completed', h.states())
         self.assertEqual(h.var('adjust'), {'x': -1.1, 'y': -1.1})
 
+    def test_try_again_at_while_paused_no_tip(self):
+        """0.3.9: paused at No Tip Detected, Try Again At C4: clear the phantom tip, pick up C4, probe again."""
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        h.serial.probes = [(None, None), (10, 10)]
+        h.start()
+        wait_until(lambda: ('paused', 'No Tip Detected') in h.states(), what='no tip pause')
+        h.executor.handle_control({'seq': 1, 'action': 'retryTip:C4'})
+        self.assertEqual(h.wait(), 'completed', h.states())
+        picks = [c[1]['wellName'] for c in h.commands() if c[0] == 'pickUpTip']
+        self.assertEqual(picks[:2], ['A1', 'C4'])
+        types = [c[0] for c in h.commands()]
+        i = types.index('pickUpTip', types.index('pickUpTip') + 1)
+        # The phantom tip is cleared over the trash before the new pick-up.
+        j = types.index('dropTipInPlace')
+        self.assertLess(j, i)
+        self.assertEqual(types[j - 1], 'moveToAddressableAreaForDropTip')
+        # The rack counts down the columns: C4 is index 26, so the next tip is D4 (27).
+        self.assertEqual(h.events('tips')[1]['detail'], {'used': ['C4'], 'nextTipIndex': 27})
+        notes = [e['detail']['text'] for e in h.events('note')]
+        self.assertIn('Try Again At C4', notes)
+        self.assertIn('Trying Again At C4', notes)
+
+    def test_try_again_at_before_the_probe_skips_the_pause(self):
+        """Pressed while the probe is still looking: no No Tip Detected pause, the retry happens straight away."""
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        h.serial.probes = [(None, None), (10, 10)]
+        reached, release = h.robot_fake.gate('pickUpTip', 1)
+        h.start()
+        self.assertTrue(reached.wait(10))
+        release.set()
+        wait_until(lambda: h.executor.tip_unverified, what='tip picked')
+        h.executor.handle_control({'seq': 1, 'action': 'retryTip:B2'})
+        self.assertEqual(h.wait(), 'completed', h.states())
+        self.assertNotIn(('paused', 'No Tip Detected'), h.states())
+        self.assertEqual([c[1]['wellName'] for c in h.commands() if c[0] == 'pickUpTip'][:2], ['A1', 'B2'])
+
+    def test_try_again_refused_after_the_tip_is_checked(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        reached, release = h.robot_fake.gate('dispenseInPlace', 1)
+        h.start()
+        self.assertTrue(reached.wait(10))
+        h.executor.handle_control({'seq': 1, 'action': 'retryTip:C4'})
+        release.set()
+        self.assertEqual(h.wait(), 'completed', h.states())
+        self.assertIn('Try Again Refused: Tip Already Checked', [e['detail']['text'] for e in h.events('note')])
+        self.assertEqual(len([c for c in h.commands() if c[0] == 'pickUpTip']), 1)
+
+    def test_try_again_refused_for_a_slot_not_in_the_rack(self):
+        self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
+        h.serial.probes = [(None, None), (10, 10)]
+        h.start()
+        wait_until(lambda: ('paused', 'No Tip Detected') in h.states(), what='no tip pause')
+        h.executor.handle_control({'seq': 1, 'action': 'retryTip:Z9'})
+        self.assertIn('Try Again Refused: No Slot Z9', [e['detail']['text'] for e in h.events('note')])
+        self.assertEqual(h.executor.state, 'paused')
+        h.executor.handle_control({'seq': 2, 'action': 'resume'})
+        self.assertEqual(h.wait(), 'completed', h.states())
+
     def test_baseline_unreadable_pause_then_zero(self):
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'], baseline_ok=False)
         h.start()
