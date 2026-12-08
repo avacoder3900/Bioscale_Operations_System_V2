@@ -267,19 +267,29 @@ export function stepNeed(step: WiStep, build: BuildLike, wi?: WiLike): StepNeed 
 	if (left.length) return { kind: 'parts', parts: left };
 	const serials = serialsLeft(step, build);
 	if (serials.length) return { kind: 'serial', fields: serials };
-	if (!step.branch) return finishNeed(step, build);
+	if (!step.branch) return finishNeed(step, build, wi);
 	const answer = answerFor(build, step._id);
 	if (!answer) return { kind: 'answer', question: step.branch.question };
 	if (answer === 'no' && wi) {
 		const proc = wi.sections.find((s) => s._id === step.branch!.noSectionId);
 		if (proc && !sectionConfirmed(proc, build)) return { kind: 'procedure', sectionId: proc._id! };
 	}
-	return finishNeed(step, build);
+	return finishNeed(step, build, wi);
 }
 
-/** Content done: the step still waits for the badge scan that marks it finished. */
-function finishNeed(step: WiStep, build: BuildLike): StepNeed {
+/**
+ * Content done: a sub-assembly (or procedure) step still waits for the badge
+ * scan that marks it finished. Setup steps don't — the Setup block is simply
+ * confirmed as a whole, with no badges.
+ */
+function finishNeed(step: WiStep, build: BuildLike, wi?: WiLike): StepNeed {
+	if (wi && sectionOf(step, wi)?.type === 'setup') return null;
 	return doneStepIds(build).has(step._id) ? null : { kind: 'finish' };
+}
+
+/** The WI section a step belongs to. */
+export function sectionOf(step: WiStep, wi: WiLike): WiSection | null {
+	return wi.sections.find((s) => s.steps.some((st) => st._id === step._id)) ?? null;
 }
 
 /** The step material (a part) whose name matches a DHR field, e.g. "Linear Rail Assembly". */

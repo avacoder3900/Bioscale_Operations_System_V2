@@ -29501,3 +29501,10 @@ Asked by Alejandro. Three changes to /spu/assembly-wi/build:
 3. Photos open in a floating lightbox (click to close / Esc) instead of a new tab.
 
 npm run check: 13 errors (all pre-existing). No mutation tests against the shared DB.
+
+Follow-up (same branch): Setup is exempt. Per Alejandro, badges are for the sub-assemblies
+only: finishNeed() returns null for steps in a type 'setup' section (sectionOf() added), so
+Setup steps never ask for a badge; completeSection() on Setup takes the plain "Confirm Setup
+Complete" button with no verifier and writes the steps as how 'section' (the older rule that
+sectionConfirmed() still honours); badgeOnStep() tells a badge scanned on Setup to use the
+button. Tests: 23 pass.

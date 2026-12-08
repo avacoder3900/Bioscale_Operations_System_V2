@@ -151,7 +151,8 @@ describe('findStepForPart', () => {
 		expect(sectionConfirmed(section, { ...finished, confirmations: [{ sectionNumber: section.number }] })).toBe(true);
 		// builds from before second-operator confirmation: "Confirm section" wrote every step as how 'section'
 		expect(sectionConfirmed(section, { completedSteps: [{ stepId: 's1a', how: 'section' }, { stepId: 's1b', how: 'section' }] })).toBe(true);
-		expect(currentStep(wi.sections[0], {})?._id).toBe('s0a'); // Setup: no parts, but each step still takes a badge scan
+		expect(currentStep(wi.sections[0], {}, wi)).toBeNull(); // Setup: no parts and no badge scans — confirmed as a whole
+		expect(currentStep(section, finished, wi)).toBeNull();
 	});
 
 	it('counts a scan still in flight as taken, so a double-fired scanner cannot claim twice', () => {

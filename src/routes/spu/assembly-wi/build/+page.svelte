@@ -1035,6 +1035,9 @@
 													Finish step {current.stepNumber} above before confirming {tabLabel(section)}.
 												{/if}
 											</p>
+										{:else if section.type === 'setup'}
+											<p class="text-sm text-[var(--color-tron-text)]">Confirm {tabLabel(section)} once every step above is done.</p>
+											<button type="submit" disabled={busy} class="min-h-12 rounded bg-green-500 px-5 font-semibold text-black hover:opacity-90 disabled:opacity-50">Confirm {tabLabel(section)} Complete</button>
 										{:else}
 											<div class="flex min-w-[18rem] flex-1 flex-col gap-1.5">
 												<label for="verifier" class="text-sm font-semibold text-[var(--color-tron-text)]">Every step in {tabLabel(section)} is finished. Scan a second operator's badge to confirm it.</label>

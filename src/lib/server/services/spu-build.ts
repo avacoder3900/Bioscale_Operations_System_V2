@@ -851,6 +851,7 @@ async function badgeOnStep(input: { buildId: string; sectionNumber: number; badg
 		return warn(`Step ${current.stepNumber} isn't ready to finish: ${whatStepNeeds(current, build, wi)}. Badge not recorded.`);
 	}
 	if (sectionConfirmed(section, build)) return warn(`${tabLabel(section)} is already confirmed. Badge not recorded.`);
+	if (section.type === 'setup') return warn(`${tabLabel(section)} needs no badge — use Confirm ${tabLabel(section)} Complete. Badge not recorded.`);
 	return completeSection({ buildId: input.buildId, sectionNumber: input.sectionNumber, verifierBadge: input.badge }, op);
 }
 
@@ -875,6 +876,24 @@ export async function completeSection(input: { buildId: string; sectionNumber: n
 	// Every step finished (parts scanned, serials typed, question answered, badge scanned).
 	const waiting = section.steps.find((st: WiStep) => stepNeed(st, build, wi) != null);
 	if (waiting) throw new BuildError(`${label} isn't finished: step ${waiting.stepNumber}, ${whatStepNeeds(waiting, build, wi)}.`);
+
+	// Setup has no badges: the operator's own confirmation marks every step done (how 'section').
+	if (section.type === 'setup') {
+		const now = new Date();
+		const done = doneStepIds(build);
+		const entries = section.steps
+			.filter((st: WiStep) => !done.has(st._id))
+			.map((st: WiStep) => ({ stepId: st._id, sectionNumber: section.number, stepNumber: st.stepNumber, how: 'section', operator: operatorDoc(op), completedAt: now }));
+		const r0 = await SpuBuild.updateOne(
+			{ _id: build._id, status: 'in_progress', 'completedSteps.stepId': { $nin: entries.map((e: any) => e.stepId) } },
+			{ $push: { completedSteps: { $each: entries } }, $set: { lastActivityAt: now, lastActivityBy: op.name } }
+		);
+		if (!r0.modifiedCount) return warn(`${label} was just confirmed on ${buildLabel(build)}.`);
+		await audit('UPDATE', build, op, { operation: 'spu_build_section_done', section: label, steps: section.steps.length });
+		const finished0 = await completeBuildIfDone(build, wi, op, now);
+		if (finished0) return { kind: 'ok', message: `${label} confirmed complete. ${buildLabel(build)} is complete — on to SPU Validation.`, completed: true, udi: build.udi ?? null, spuId: build.spuId ?? null };
+		return { kind: 'ok', message: `${label} confirmed complete on ${buildLabel(build)}.` };
+	}
 
 	// Confirmation is a second pair of eyes: a different operator's badge.
 	if (!input.verifierBadge?.trim()) throw new BuildError(`Scan a second operator's badge to confirm ${label}.`);
