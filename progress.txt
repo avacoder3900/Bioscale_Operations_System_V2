@@ -29622,3 +29622,18 @@ change); Protocol mode untouched. Real B07 program desk-checked: check OK. Tests
 OK, npm run check 14 (baseline). Merged into the 5180 tree.
 Safe Height test run -kdb6x75AoQH0MAy1zUr5 (2 carts, 22:32–22:37 UTC): Alejandro saw nothing wrong; lifts to 140 took
 0.41–0.85 s vs Z homes 1.9–2.8 s.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step Program: two rows per wax trip; Safe Height the Experimental default
+================================================================================
+Alejandro asked for two rows per trip (two trips a cart) with a safe rise between the rows, and Safe Height as the
+Experimental default. plan.ts planTrips(holes, remainder, rowsPerTrip): rowsPerTrip 2 pairs two whole consecutive
+rows when they fit with >= 3 uL held back (MIN_TWO_ROW_REMAINDER_UL); that trip holds back min(remainder, 20 - both
+rows), the other trips keep the remainder. Batch.remainder sizes each aspirate (first batch in the park too). The row
+change inside a trip is the existing batch-start path: lift (toZ 140 in Safe Height) + planned arrive + Arrive Settle.
+CompileOptions.rowsPerTrip (default 1 = the .py; golden unchanged). stepRunOptions liftMode default 'safeHeight',
+rowsPerTrip default 2 (schema + STEP_RUN_OPTIONS_DEFAULT), no UI; startStepRunFromSetup passes both.
+B07 desk check (2 carts): check OK; trips X+W (aspirate 20 = 16.8 + 3.2) then V (19.9 = 8.4 + 11.5); 3 -> 2 trips a
+cart (~20 s each measured on run -kdb6x75AoQH0MAy1zUr5). Rollback without code: stepRunOptions.rowsPerTrip 1.
+Tests: BIMS step-program + robot-arm 740 OK, runner 220 OK, npm run check 14 (baseline). Merged into the 5180 tree.
+No runner change. Protocol mode untouched.
