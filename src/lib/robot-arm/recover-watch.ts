@@ -53,10 +53,12 @@ export const bimsQuiet = (w: RecoverWatch, now: number): boolean => w.bimsQuietS
 export function recoverLabel(w: RecoverWatch, now: number): string {
 	const r = w.last;
 	if (!r) return 'Recover';
-	const quiet: { name: string; ms: number }[] = [];
-	if (!r.armPi.answering) quiet.push({ name: 'Arm Pi', ms: w.piQuietSince != null ? now - w.piQuietSince : 0 });
-	if (r.runner.known && !r.runner.answering) quiet.push({ name: 'Runner', ms: r.runner.quietMs });
-	if (!r.ot2.answering) quiet.push({ name: 'OT-2', ms: r.ot2.quietMs });
+	// Only what has been quiet 15 s or more is named (2026-12-08: no "Not Answering 6 s").
+	const all: { name: string; ms: number }[] = [];
+	if (!r.armPi.answering) all.push({ name: 'Arm Pi', ms: w.piQuietSince != null ? now - w.piQuietSince : 0 });
+	if (r.runner.known && !r.runner.answering) all.push({ name: 'Runner', ms: r.runner.quietMs });
+	if (!r.ot2.answering) all.push({ name: 'OT-2', ms: r.ot2.quietMs });
+	const quiet = all.filter((q) => q.ms >= QUIET_SHOW_MS);
 	if (!quiet.length) return 'Recover';
 	const names = quiet.length === 3 ? 'Nothing' : quiet.map((q) => q.name).join(' And ');
 	const s = Math.round(Math.max(...quiet.map((q) => q.ms)) / 1000);
