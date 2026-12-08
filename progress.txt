@@ -2916,6 +2916,11 @@ and the BIMS refusal ("Grab Tip Already Sent") use the same words. Runner 0.3.9 
 was restarted for the step-program-run model change. Cancel This Run removed from step runs on the Run tab
 (Stop does the same there; kept for leftover wax runs in Protocol mode). Files: StepRunPanel.svelte,
 step-program/service.ts (+test), ot2-step-runner/executor.py (+tests), run/+page.svelte (5180 tree).
+Recover now shows only when something stops answering: the arm Pi or the step runner quiet for 15 s
+(GET /api/robot-arm/quiet, $lib/robot-arm/recover-watch.ts + 9 tests). It names what went quiet
+("Recover: Runner Not Answering 42 s"), stays until the Pi, runner and OT-2 all answer for 10 s, sits beside
+Stop during a run and on the robot bar otherwise; "BIMS Not Answering" replaces it when the page's own read
+fails. Shift-click force-restart removed. 5180 restarted for the new route.
 npm run check: 13 errors (baseline 13). No deployment.
 
 ================================================================================

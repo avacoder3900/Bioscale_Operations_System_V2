@@ -13,6 +13,7 @@ import { requirePermission } from '$lib/server/permissions';
 import {
 	connectDB,
 	LabwareDefinition,
+	ArmLineLabwarePin,
 	OpentronsRobot,
 	OpentronProtocol,
 	TipCalibratorFixture,
@@ -272,6 +273,28 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		}));
 	}
 
+	// ARM-LINE-PIN (2026-12-08): a robot's frozen copy of this rack, by robot. The rack tabs move to and
+	// teach against the selected robot's pin when it has one, the same geometry its runs use.
+	const pinnedByRobot: Record<string, { wells: typeof wells; dimensions: typeof dimensions; pinnedAt: string | null }> = {};
+	if (armKind && selected) {
+		const pins = (await ArmLineLabwarePin.find({ loadName: selected }).lean()) as any[];
+		for (const p of pins) {
+			const wmap = p.definition?.wells ?? {};
+			const dim = p.definition?.dimensions ?? {};
+			pinnedByRobot[String(p.robotId)] = {
+				wells: Object.keys(wmap).map((name) => ({
+					name,
+					x: Number(wmap[name]?.x ?? 0),
+					y: Number(wmap[name]?.y ?? 0),
+					z: Number(wmap[name]?.z ?? 0),
+					depth: Number(wmap[name]?.depth ?? 0)
+				})),
+				dimensions: { x: Number(dim.xDimension ?? 0), y: Number(dim.yDimension ?? 0), z: Number(dim.zDimension ?? 0) },
+				pinnedAt: p.pinnedAt ? new Date(p.pinnedAt).toISOString() : null
+			};
+		}
+	}
+
 	// Per-robot calibration: all global offsets + tip-calibrator fixtures (client picks by robot).
 	// Includes the per-robot undo history (newest first) so the wizard can show the
 	// previous value and offer one-click revert without a second round-trip.
@@ -406,6 +429,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		slot,
 		wells: JSON.parse(JSON.stringify(wells)),
 		dimensions,
+		pinnedByRobot: JSON.parse(JSON.stringify(pinnedByRobot)),
 		editedWells,
 		history: JSON.parse(JSON.stringify(history)),
 		calibrators: JSON.parse(JSON.stringify(calibrators)),
