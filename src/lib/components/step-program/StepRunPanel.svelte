@@ -7,11 +7,12 @@
 	 */
 	import { deserialize } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
-	import { untrack } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import type { StepRunView } from '$lib/server/step-program/service';
 	import { STEP_RUN_STATUS_LABEL, isTerminalStepRun, type StepProgramPanelData } from './step-view';
 
-	let { panel, robotId }: { panel: StepProgramPanelData; robotId: string | null } = $props();
+	// recover: the page's Recover button, shown beside Stop only when something stops answering (2026-12-08).
+	let { panel, robotId, recover }: { panel: StepProgramPanelData; robotId: string | null; recover?: Snippet } = $props();
 
 	let run = $state<StepRunView | null>(null);
 	$effect(() => {
@@ -141,6 +142,7 @@
 				</span>
 				<button type="button" onclick={() => void control('stop')} disabled={busy || ((run.status === 'stopping' || pending === 'stop') && !runnerSilent)}
 					class="{mainBtn} border-red-500 bg-red-600 text-white hover:bg-red-500">Stop</button>
+				{@render recover?.()}
 			</div>
 		</div>
 	{/if}
