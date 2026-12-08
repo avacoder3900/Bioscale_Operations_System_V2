@@ -29509,3 +29509,25 @@ Alejandro saw a pause after the second well (run 2TLNEYG9TCQsC18SOjrEi, Dispense
   16 days); clears on a robot-server restart. Opentrons App on 192.168.1.105 closed at 18:07:02; frequent GET /runs is
   ot2-bridge (localhost) plus the arm Pi (169.254.42.1, httpx).
 Proposed, not built: time journal-lock waits/holds in the runner and move mark_uploaded's file write out of the lock.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step runner 0.3.10: stall logging, installed on B07
+================================================================================
+Alejandro asked for as much logging as possible so a pause like 2TLNEYG9TCQsC18SOjrEi's names its own cause.
+New services/ot2-step-runner/stallwatch.py (9b2043ed):
+- TimedLock replaces the journal's lock: a wait or hold of 0.5 s or more is reported with the waiting thread, the
+  holder and the function each was in (the op is the caller's function name, e.g. append / mark_uploaded).
+- StallWatch thread ticks every 0.25 s: anything stuck 1 s gets its thread's stack, the lock holder's stack, every
+  thread's top frame and an SD/memory/load/power snapshot (mmcblk0 stat, meminfo Dirty/Writeback, loadavg,
+  get_throttled), logged to journalctl at once ("Runner Stall In Progress"); a late tick = process_freeze.
+- expect() sections: "Record Robot Reply <command>" (reply to journal, 1 s), "Record Robot Replies" (lookahead
+  flush), "Build Heartbeat". WATCH.slow(): BIMS event uploads and heartbeat POSTs taking 3 s or more.
+- Every robot_command event carries detail.client {sentAt, replyAt, httpMs, replyLagMs}; replyLagMs of 1 s or more
+  (robot finished but answered late) is reported, only when the robot's completedAt falls after sentAt (clocks agree).
+- Reports go into the run journal as 'note' events with detail.stall (BIMS keeps unknown detail; no BIMS change, so no
+  master deploy). When no run is active they only go to journalctl.
+Runner tests 150 OK (11 new in tests/test_stallwatch.py, run 4x for timing flakiness). On B07 a staged lock hold read
+"Waited For Journal Lock In append 1.4 s, held by journal-uploader in mark_uploaded" with live SD/mem/power data.
+Install: executor/robot/journal/runner .bak-0.3.9 kept, stallwatch.py added, service restarted 20:00 UTC while idle
+(current_run 404, journal fully uploaded); BIMS step_program_runners shows ot2-step-runner/0.3.10 idle.
+Not changed: the journal lock still covers mark_uploaded's file write (the likely fix, offered separately).
