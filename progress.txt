@@ -29468,3 +29468,36 @@ Compressed AAC files keep every limit they had, so their fingerprints come out e
   +page.server.ts / +page.svelte, validation/sonic/compare/+page.svelte.
 - npm run check: 14 errors = baseline 14 (unrelated files). vitest src/lib/server/sonic: 5 files,
   42 pass (1 skipped, as before). Merged to master on request; Vercel build not watched.
+
+================================================================================
+2026-12-08 — feat/build-badge-steps — Build SPUs: badge scan finishes each step, second operator's badge confirms each sub-assembly; serial asked right after its part; photo lightbox
+================================================================================
+Asked by Alejandro. Three changes to /spu/assembly-wi/build:
+
+1. Serial right after the part. serialReady(step, build, field) ($lib/spu-build/progress.ts):
+   a DHR serial box appears as soon as the step material whose name matches the field (e.g.
+   Linear Rail Assembly PT-SPU-028) is scanned — other parts of the step can still be pending.
+   recordSerial uses the same rule server-side (materialForField moved into progress.ts and
+   shared). focusScan() puts the cursor in a ready serial box before the part-scan box.
+
+2. Badge to finish each step; second badge to confirm the section. stepNeed() now returns
+   { kind: 'finish' } once parts, serials and the Yes/No question are done and the step is not
+   on completedSteps, so currentStep/out-of-order gating waits for it. New finishStep()
+   (service + page action; completedSteps.how 'badge', operator = badge holder) — the step box
+   stays open after the last part with the label "Scan your badge to finish step N", and
+   handleScan routes any BDG-… code to badgeOnStep(): current step needing 'finish' → finish
+   it; no current step and section unconfirmed → completeSection with that badge as verifier.
+   completeSection now requires verifierBadge (a different user than the operator at the gate,
+   and not the only person who finished the section's steps), records build.confirmations
+   { sectionNumber, confirmedBy, verifiedBy, at } (new schema) and no longer writes steps itself.
+   sectionConfirmed() = a confirmation for the section, or (older builds) every step written
+   with how 'section'. completeBuildIfDone also requires every required section confirmed.
+   reopenSection / changeAnswer / changeSerial also pull the section's confirmation. UI: step
+   pill "Scan Badge To Finish" / "Finished", "Finished by X · time" on the step, confirm panel
+   is a badge box ("Scan a second operator's badge to confirm …"), verifier shown on confirmed
+   sections. applyResult() handles the SPU Validation hand-off for any form that completes the
+   build. Unit tests updated for the new rule + rail-serial test (23 pass).
+
+3. Photos open in a floating lightbox (click to close / Esc) instead of a new tab.
+
+npm run check: 13 errors (all pre-existing). No mutation tests against the shared DB.

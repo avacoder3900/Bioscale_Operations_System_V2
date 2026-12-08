@@ -21,6 +21,8 @@
 		sectionConfirmed,
 		serialFor,
 		serialsLeft,
+		serialReady,
+		materialForField,
 		stepTitle,
 		tabLabel,
 		toolsOf,
@@ -54,6 +56,8 @@
 	let stepScan = $state('');
 	let stepInput = $state<HTMLInputElement | null>(null);
 	let confirmPanel = $state<HTMLElement | null>(null);
+	let verifierInput = $state<HTMLInputElement | null>(null);
+	let lightbox = $state<{ url: string; caption: string } | null>(null);
 	// Scans that arrive while the last one is still saving run next, in order, instead of being dropped.
 	const queued: string[] = [];
 	// The operator lives in page state, so the gate must not submit before the
@@ -106,7 +110,12 @@
 	// The step whose parts are scanned now (parts go in step by step), and whether this section is confirmed.
 	const current = $derived<any | null>(active && section ? currentStep(section, active, wiLike) : null);
 	const confirmed = $derived(Boolean(active && section && sectionConfirmed(section, active)));
-	const sectionRec = $derived<any | null>(section ? (section.steps.map((st: any) => doneFor.get(st._id)).find(Boolean) ?? null) : null);
+	const sectionRec = $derived.by<any | null>(() => {
+		if (!section) return null;
+		const c = (active?.confirmations ?? []).find((x: any) => x.sectionNumber === section.number);
+		if (c) return { operator: c.confirmedBy, verifier: c.verifiedBy, completedAt: c.at };
+		return section.steps.map((st: any) => doneFor.get(st._id)).find(Boolean) ?? null;
+	});
 	const sectionPartsLeft = $derived(active && section ? partsProgress([section], active).total - partsProgress([section], active).scanned : 0);
 
 	// Every recorded or undone scan across the builds on the board, newest event first.
@@ -154,10 +163,24 @@
 	 */
 	async function focusScan(mode: 'stay' | 'next' = 'stay') {
 		await tick();
-		if (view === 'build' && canAct && current && stepInput) {
-			stepInput.focus({ preventScroll: true });
-			if (mode === 'next') stepInput.closest('article')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-			return;
+		if (view === 'build' && canAct) {
+			// a serial number whose part is already scanned wants typing before anything else
+			const serialBox = document.querySelector<HTMLInputElement>('input[data-serial-ready]');
+			if (serialBox) {
+				serialBox.focus({ preventScroll: true });
+				if (mode === 'next') serialBox.closest('article')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+				return;
+			}
+			if (current && stepInput) {
+				stepInput.focus({ preventScroll: true });
+				if (mode === 'next') stepInput.closest('article')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+				return;
+			}
+			if (!current && !confirmed && verifierInput) {
+				verifierInput.focus({ preventScroll: true });
+				if (mode === 'next') confirmPanel?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+				return;
+			}
 		}
 		scanInput?.focus({ preventScroll: view === 'build' });
 		if (mode === 'next' && view === 'build' && canAct && !confirmed) confirmPanel?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -210,6 +233,11 @@
 		if (result.type === 'success') msg = { kind: result.data?.kind === 'warn' ? 'warn' : 'ok', text: result.data?.message ?? 'Done.' };
 		else if (result.type === 'failure') msg = { kind: 'warn', text: result.data?.error ?? 'That did not work.' };
 		else if (result.type === 'error') msg = { kind: 'warn', text: 'Something went wrong. Reload the page and check Inventory deductions before scanning again.' };
+		if (result.type === 'success' && result.data?.completed) {
+			// Build finished: the SPU now needs validating, so land on SPU Validation with it in view.
+			const udi = (result.data?.udi as string | null | undefined) ?? '';
+			void goto(udi ? `/validation?spu=${encodeURIComponent(udi)}` : '/validation');
+		}
 	}
 
 	// ── forms ─────────────────────────────────────────────────────────────────
@@ -320,12 +348,7 @@
 			await update({ reset: false });
 			busy = false;
 			applyResult(result);
-			if (result.type === 'success' && result.data?.completed) {
-				// Build finished: the SPU now needs validating, so land on SPU Validation with it in view.
-				const udi = (result.data?.udi as string | null | undefined) ?? '';
-				await goto(udi ? `/validation?spu=${encodeURIComponent(udi)}` : '/validation');
-				return;
-			}
+			if (result.type === 'success' && result.data?.completed) return; // applyResult is taking us to SPU Validation
 			if (result.type === 'success' && active && result.data?.kind === 'ok') {
 				// a procedure sends you back to its question; otherwise on to the next section still to do
 				let target = result.data?.openSection as number | undefined;
@@ -739,6 +762,8 @@
 							{@const parts = partsOf(step)}
 							{@const left = parts.filter((m) => !scanFor.has(scanKey(step._id, m._id))).length}
 							{@const isCurrent = canAct && current?._id === step._id}
+							{@const need = isCurrent ? stepNeed(step, active, wiLike) : null}
+							{@const finishedRec = doneFor.get(step._id)}
 							{@const tools = toolList(step)}
 							<article class="rounded-lg border bg-[var(--color-tron-surface)] px-5 py-4 {isCurrent ? 'border-[var(--color-tron-cyan)] ring-1 ring-[var(--color-tron-cyan)]/40' : 'border-[var(--color-tron-border)]'}">
 								<div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-2">
@@ -746,8 +771,9 @@
 									<div class="flex items-center gap-2">
 										{#if step.requiresEsd}<span class="rounded-full border border-red-500/40 bg-red-900/20 px-2.5 py-0.5 text-xs font-semibold text-red-300">ESD</span>{/if}
 										{#each step.dhrFields ?? [] as f}<span class="rounded-full border border-[var(--color-tron-border)] px-2.5 py-0.5 text-xs font-semibold {serialFor(active, step._id, f) ? 'text-green-300' : 'text-[var(--color-tron-text-secondary)]'}">DHR: {f} S/N</span>{/each}
-										<span class="rounded-full border px-2.5 py-0.5 text-xs font-semibold {confirmed || (parts.length && !left) ? toneClass.done : isCurrent ? toneClass.active : toneClass.idle}">
-											{confirmed ? 'Done' : !left && serialsLeft(step, active).length ? (isCurrent ? 'Enter Serial Number' : `${serialsLeft(step, active).length} serial number${serialsLeft(step, active).length === 1 ? '' : 's'} to enter`) : step.branch && !left ? (answerFor(active, step._id) ? `Answered ${answerFor(active, step._id) === 'yes' ? 'Yes' : 'No'}` : isCurrent ? 'Answer Now' : 'Question') : !parts.length ? 'No parts to scan' : !left ? 'Parts scanned' : isCurrent ? `Scan now · ${left} of ${parts.length} left` : `${left} part${left === 1 ? '' : 's'} to scan`}
+										{#if finishedRec}<span class="text-xs text-[var(--color-tron-text-secondary)]">Finished by {finishedRec.operator?.name} · {fmt(finishedRec.completedAt)}</span>{/if}
+										<span class="rounded-full border px-2.5 py-0.5 text-xs font-semibold {confirmed || finishedRec || (parts.length && !left) ? toneClass.done : isCurrent ? toneClass.active : toneClass.idle}">
+											{finishedRec ? (confirmed ? 'Done' : 'Finished') : need?.kind === 'finish' ? 'Scan Badge To Finish' : !left && serialsLeft(step, active).length ? (isCurrent ? 'Enter Serial Number' : `${serialsLeft(step, active).length} serial number${serialsLeft(step, active).length === 1 ? '' : 's'} to enter`) : step.branch && !left ? (answerFor(active, step._id) ? `Answered ${answerFor(active, step._id) === 'yes' ? 'Yes' : 'No'}` : isCurrent ? 'Answer Now' : 'Question') : !parts.length ? 'No parts to scan' : !left ? 'Parts scanned' : isCurrent ? `Scan now · ${left} of ${parts.length} left` : `${left} part${left === 1 ? '' : 's'} to scan`}
 										</span>
 									</div>
 								</div>
@@ -759,9 +785,9 @@
 											<div class="grid grid-cols-2 gap-2 lg:col-span-2">
 												{#each step.images as im, i (im._id)}
 													<figure>
-														<a href={im.url} target="_blank" rel="noopener" class="block overflow-hidden rounded border border-[var(--color-tron-border)] bg-black/30">
+														<button type="button" onclick={() => (lightbox = { url: im.url, caption: im.caption || im.alt || `Step ${step.stepNumber} photo ${i + 1}` })} class="block w-full overflow-hidden rounded border border-[var(--color-tron-border)] bg-black/30 hover:border-[var(--color-tron-cyan)]/60">
 															<img src={im.url} alt={im.alt || im.caption || `Step ${step.stepNumber} photo ${i + 1}`} loading="lazy" class="h-32 w-full object-contain" />
-														</a>
+														</button>
 														{#if im.caption}<figcaption class="mt-1 text-sm font-bold text-[var(--color-tron-text)]">{im.caption}</figcaption>{/if}
 													</figure>
 												{/each}
@@ -844,21 +870,21 @@
 									</div>
 								{/if}
 
-								{#if isCurrent && left}
-									<!-- the one place to scan right now: this step's part bags -->
+								{#if isCurrent && (left || need?.kind === 'finish')}
+									<!-- the one place to scan right now: this step's part bags, then the badge that finishes it -->
 									<form method="POST" action="?/scan" use:enhance={stepScanEnhance} class="mt-3 rounded border border-[var(--color-tron-cyan)]/50 bg-[var(--color-tron-cyan)]/5 px-4 py-3">
 										{@render who()}
 										<input type="hidden" name="buildId" value={active._id} />
 										<input type="hidden" name="sectionNumber" value={section.number} />
 										<div class="flex flex-wrap items-end gap-3">
 											<div class="flex min-w-[16rem] flex-1 flex-col gap-1.5">
-												<label for="stepscan" class="text-sm font-semibold text-[var(--color-tron-text)]">Scan the barcode on each part's bag for step {step.stepNumber}</label>
+												<label for="stepscan" class="text-sm font-semibold text-[var(--color-tron-text)]">{need?.kind === 'finish' ? `Scan your badge to finish step ${step.stepNumber}` : `Scan the barcode on each part's bag for step ${step.stepNumber}`}</label>
 												<input
 													id="stepscan"
 													name="code"
 													type="text"
 													autocomplete="off"
-													placeholder="{left} part{left === 1 ? '' : 's'} left in this step"
+													placeholder={need?.kind === 'finish' ? 'Badge' : `${left} part${left === 1 ? '' : 's'} left in this step`}
 													bind:value={stepScan}
 													bind:this={stepInput}
 													class="min-h-12 w-full rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg)] px-4 font-mono text-lg text-[var(--color-tron-text)] focus:border-[var(--color-tron-cyan)] focus:outline-none"
@@ -875,7 +901,7 @@
 
 								{#if (step.dhrFields ?? []).length}
 									{@const pendingFields = serialsLeft(step, active)}
-									<div class="mt-3 rounded border px-4 py-3 {isCurrent && !left && pendingFields.length ? 'border-[var(--color-tron-cyan)]/50 bg-[var(--color-tron-cyan)]/5' : 'border-[var(--color-tron-border)] bg-[var(--color-tron-bg)]'}">
+									<div class="mt-3 rounded border px-4 py-3 {isCurrent && pendingFields.some((f: string) => serialReady(step, active, f)) ? 'border-[var(--color-tron-cyan)]/50 bg-[var(--color-tron-cyan)]/5' : 'border-[var(--color-tron-border)] bg-[var(--color-tron-bg)]'}">
 										<p class="font-semibold text-[var(--color-tron-text)]">Serial Numbers For The DHR</p>
 										{#each step.dhrFields ?? [] as f (f)}
 											{@const rec = (active.serials ?? []).find((x: any) => x.stepId === step._id && x.field === f)}
@@ -899,7 +925,7 @@
 														<div class="flex flex-wrap gap-2"><button type="submit" disabled={busy || !reasonOk} class="min-h-11 rounded bg-amber-400 px-4 font-semibold text-black hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">Clear Serial Number</button>{@render keepButton('Keep It')}</div>
 													</form>
 												{/if}
-											{:else if isCurrent && !left}
+											{:else if isCurrent && serialReady(step, active, f)}
 												<form method="POST" action="?/recordSerial" use:enhance={actionEnhance} class="mt-2 flex flex-wrap items-end gap-2">
 													{@render who()}
 													<input type="hidden" name="buildId" value={active._id} />
@@ -907,12 +933,12 @@
 													<input type="hidden" name="stepId" value={step._id} />
 													<input type="hidden" name="field" value={f} />
 													<label class="flex min-w-[16rem] flex-1 flex-col gap-1 text-sm font-semibold text-[var(--color-tron-text)]">{f} Serial Number
-														<input name="serial" type="text" autocomplete="off" required maxlength="64" class="min-h-12 w-full rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg)] px-4 font-mono text-lg text-[var(--color-tron-text)] focus:border-[var(--color-tron-cyan)] focus:outline-none" />
+														<input name="serial" type="text" autocomplete="off" required maxlength="64" data-serial-ready="1" class="min-h-12 w-full rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg)] px-4 font-mono text-lg text-[var(--color-tron-text)] focus:border-[var(--color-tron-cyan)] focus:outline-none" />
 													</label>
 													<button type="submit" disabled={busy} class="min-h-12 rounded bg-[var(--color-tron-cyan)] px-5 font-semibold text-black hover:opacity-90 disabled:opacity-50">Record</button>
 												</form>
 											{:else}
-												<p class="mt-2 text-sm text-[var(--color-tron-text-secondary)]">{f}: not entered yet{#if left} · scan the parts first{/if}</p>
+												<p class="mt-2 text-sm text-[var(--color-tron-text-secondary)]">{f}: not entered yet{#if !serialReady(step, active, f)} · scan {materialForField(step, f)?.name ?? 'its part'} first{/if}</p>
 											{/if}
 										{/each}
 									</div>
@@ -975,7 +1001,7 @@
 							<section bind:this={confirmPanel} class="rounded-lg border px-5 py-4 {confirmed ? 'border-green-500/40 bg-green-900/10' : 'border-[var(--color-tron-border)] bg-[var(--color-tron-surface)]'}">
 								{#if confirmed}
 									<div class="flex flex-wrap items-center justify-between gap-3">
-										<p class="font-semibold text-green-300">{tabLabel(section)} confirmed complete{sectionRec ? ` by ${sectionRec.operator?.name} · ${fmt(sectionRec.completedAt)}` : ''}.</p>
+										<p class="font-semibold text-green-300">{tabLabel(section)} confirmed complete{sectionRec ? ` by ${sectionRec.operator?.name}${sectionRec.verifier ? `, verified by ${sectionRec.verifier?.name}` : ''} · ${fmt(sectionRec.completedAt)}` : ''}.</p>
 										{#if canCorrect && !isCorrecting('section', section._id)}
 											<button type="button" onclick={() => startCorrection('section', section._id)} class="min-h-11 rounded border border-[var(--color-tron-border)] px-3 text-sm text-[var(--color-tron-text-secondary)] hover:border-amber-500/60 hover:text-amber-300">Reopen {tabLabel(section)}</button>
 										{/if}
@@ -997,20 +1023,26 @@
 										</form>
 									{/if}
 								{:else if canAct}
-									<form method="POST" action="?/completeSection" use:enhance={sectionEnhance} class="flex flex-wrap items-center justify-between gap-3">
+									<form method="POST" action="?/completeSection" use:enhance={sectionEnhance} class="flex flex-wrap items-end justify-between gap-3">
 										{@render who()}
 										<input type="hidden" name="buildId" value={active._id} />
 										<input type="hidden" name="sectionNumber" value={section.number} />
-										<p class="text-sm text-[var(--color-tron-text)]">
-											{#if current && sectionPartsLeft}
-												Scan every part above to finish {tabLabel(section)}: {sectionPartsLeft} left, starting with step {current.stepNumber}.
-											{:else if current}
-												Finish step {current.stepNumber} above before confirming {tabLabel(section)}.
-											{:else}
-												{partsProgress([section], active).total ? `Every part for ${tabLabel(section)} is scanned. ` : ''}Confirm {tabLabel(section)} once every step above is done.
-											{/if}
-										</p>
-										<button type="submit" disabled={busy || Boolean(current)} class="min-h-12 rounded bg-green-500 px-5 font-semibold text-black hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40">Confirm {tabLabel(section)} complete</button>
+										{#if current}
+											<p class="text-sm text-[var(--color-tron-text)]">
+												{#if sectionPartsLeft}
+													Scan every part above to finish {tabLabel(section)}: {sectionPartsLeft} left, starting with step {current.stepNumber}.
+												{:else}
+													Finish step {current.stepNumber} above before confirming {tabLabel(section)}.
+												{/if}
+											</p>
+										{:else}
+											<div class="flex min-w-[18rem] flex-1 flex-col gap-1.5">
+												<label for="verifier" class="text-sm font-semibold text-[var(--color-tron-text)]">Every step in {tabLabel(section)} is finished. Scan a second operator's badge to confirm it.</label>
+												<input id="verifier" name="verifierBadge" type="text" autocomplete="off" placeholder="Second Operator's Badge" bind:this={verifierInput} class="min-h-12 w-full rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg)] px-4 font-mono text-lg text-[var(--color-tron-text)] focus:border-[var(--color-tron-cyan)] focus:outline-none" />
+											</div>
+											<!-- Never disabled: a disabled submit button also blocks Enter in the field, which drops scans. -->
+											<button type="submit" class="min-h-12 rounded bg-green-500 px-5 font-semibold text-black hover:opacity-90">{busy ? 'Confirming…' : `Confirm ${tabLabel(section)} Complete`}</button>
+										{/if}
 									</form>
 									{#if msg && !current && !msgTop}
 										<p role="status" class="mt-3 rounded border px-4 py-2.5 text-sm font-medium {msgClass(msg)}">{msg.text}</p>
@@ -1055,6 +1087,15 @@
 		{/if}
 	{/if}
 </div>
+
+{#if lightbox}
+	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4" role="dialog" aria-modal="true" tabindex="-1" onclick={() => (lightbox = null)} onkeydown={(e) => { if (e.key === 'Escape') lightbox = null; }}>
+		<figure class="max-h-full max-w-5xl">
+			<img src={lightbox.url} alt={lightbox.caption} class="max-h-[85vh] w-auto rounded object-contain" />
+			<figcaption class="mt-2 text-center text-base font-bold text-white">{lightbox.caption} <span class="ml-2 text-sm font-normal text-white/60">(click to close)</span></figcaption>
+		</figure>
+	</div>
+{/if}
 
 <style>
 	.wi-prose :global(p) { margin: 0 0 0.5rem; }

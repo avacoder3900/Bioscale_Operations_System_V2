@@ -13,6 +13,7 @@ import {
 	handleScan,
 	loadBoard,
 	completeSection,
+	finishStep,
 	partScanOptions,
 	recordWithoutScan,
 	recordSerial,
@@ -203,6 +204,18 @@ export const actions: Actions = {
 		return respond(async () => answerQuestion({ buildId, sectionNumber, stepId, answer: str(form.get('answer')) }, await operatorFrom(form, locals)));
 	},
 
+	// The operator's badge scan that marks a step finished (its parts, serials and question are done).
+	finishStep: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const form = await request.formData();
+		const buildId = str(form.get('buildId'));
+		const sectionNumber = num(form.get('sectionNumber'));
+		const stepId = str(form.get('stepId'));
+		if (!buildId || sectionNumber == null || !stepId) return fail(400, { error: 'Step reference missing. Reload the page.' });
+		return respond(async () => finishStep({ buildId, sectionNumber, stepId, badge: str(form.get('finishBadge')) }, await operatorFrom(form, locals)));
+	},
+
 	recordSerial: async ({ request, locals }) => {
 		requirePermission(locals.user, 'spu:write');
 		await connectDB();
@@ -244,7 +257,7 @@ export const actions: Actions = {
 		const buildId = str(form.get('buildId'));
 		const sectionNumber = num(form.get('sectionNumber'));
 		if (!buildId || sectionNumber == null) return fail(400, { error: 'Section reference missing. Reload the page.' });
-		return respond(async () => completeSection({ buildId, sectionNumber }, await operatorFrom(form, locals)));
+		return respond(async () => completeSection({ buildId, sectionNumber, verifierBadge: str(form.get('verifierBadge')) }, await operatorFrom(form, locals)));
 	},
 
 	// ── corrections ──
