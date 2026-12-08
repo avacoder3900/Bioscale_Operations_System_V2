@@ -29508,3 +29508,16 @@ Setup steps never ask for a badge; completeSection() on Setup takes the plain "C
 Complete" button with no verifier and writes the steps as how 'section' (the older rule that
 sectionConfirmed() still honours); badgeOnStep() tells a badge scanned on Setup to use the
 button. Tests: 23 pass.
+
+================================================================================
+2026-12-08 — master — production deployment: PR #156 (badge-finished steps, second-operator confirmation, serial after part, photo lightbox)
+================================================================================
+PR #156 (feat/build-badge-steps → master) merged at 2026-12-08 21:29 UTC.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 5e9903d6
+Retrieve this exact code: git checkout master at commit 5e9903d6
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Build SPUs — sub-assembly steps close on a badge scan, sections
+  confirm on a second operator's badge (Setup exempt), DHR serial asked as soon as its part is
+  scanned, step photos in a lightbox.
