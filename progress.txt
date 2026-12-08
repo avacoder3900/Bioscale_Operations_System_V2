@@ -29608,3 +29608,17 @@ arm Pi step_run.py/ot2_link.py (restart needs sudo). Old/new compiler and runner
   6 stay Z homes (start, start park, last batch, fill park, end, end drop).
 - 5180 tree merged (other session's uncommitted Run page edits kept). Tests: runner 220 OK, BIMS step-program 344 OK,
   npm run check 14 (baseline).
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step Program: rise straight up before each hop between holes
+================================================================================
+Alejandro: the .py's low hop between holes of one row is diagonal (climbs 7 mm while moving 6 mm) and sometimes
+touches the cartridge. Step Program now rises straight up over the hole just filled (hole + prejump, the same small
+height; max of the two holes' heights) and then hops across at that height; the hop never climbs. compile
+arm-wax-line.ts (`hN.rise` move, direct, applyAdjust), compile.test.ts sequence + rise/hop assertions, golden.test.ts
+ignores the .rise steps when comparing with the .py recordings, vectors regenerated. Cost: one short extra command per
+hop, ~0.3 s x 9 = ~2.7 s per cart (hops measured 0.33–0.37 s on run -kdb6x75AoQH0MAy1zUr5). BIMS-side only (no runner
+change); Protocol mode untouched. Real B07 program desk-checked: check OK. Tests: BIMS step-program 344 OK, runner 220
+OK, npm run check 14 (baseline). Merged into the 5180 tree.
+Safe Height test run -kdb6x75AoQH0MAy1zUr5 (2 carts, 22:32–22:37 UTC): Alejandro saw nothing wrong; lifts to 140 took
+0.41–0.85 s vs Z homes 1.9–2.8 s.
