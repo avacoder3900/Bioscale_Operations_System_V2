@@ -1,6 +1,7 @@
 /**
  * Fine spectrogram for the SONIC workflow (step 6): a Fourier transform every
- * 50 ms, power-summed into 64 log-spaced bands from 50 Hz to 16 kHz. Fine enough
+ * 50 ms, power-summed into 64 log-spaced bands from 50 Hz to 16 kHz (lossless
+ * recordings: 67 bands, the same spacing continued to 21 kHz). Fine enough
  * to put an abnormal click or squeal at a specific moment (the fingerprint's
  * 0.5 s × 1/3-octave grid is too coarse for that).
  *
@@ -19,12 +20,18 @@ export const SPECTRO_FRAME_S = SPECTRO_HOP / SR;
 export const SPECTRO_BANDS = 64;
 export const SPECTRO_F_LO = 50;
 export const SPECTRO_F_HI = 16_000;
+/**
+ * Lossless recordings: three more bands on top, same spacing (top ≈ 21 kHz, past
+ * the 20 kHz the measurement mic covers). Bands 0–63 are identical either way, so
+ * lossless and compressed spectrograms compare band for band over 0–63.
+ */
+export const SPECTRO_BANDS_LOSSLESS = 67;
 export const DB_MIN = -130;
 export const DB_STEP = 0.5;
 
-/** Geometric band edges, SPECTRO_BANDS + 1 values. */
+/** Geometric band edges, SPECTRO_BANDS_LOSSLESS + 1 values (a compressed spectrogram uses the first 65). */
 export const SPECTRO_EDGES: readonly number[] = Array.from(
-	{ length: SPECTRO_BANDS + 1 },
+	{ length: SPECTRO_BANDS_LOSSLESS + 1 },
 	(_, k) => SPECTRO_F_LO * (SPECTRO_F_HI / SPECTRO_F_LO) ** (k / SPECTRO_BANDS)
 );
 
@@ -39,20 +46,21 @@ export interface Spectrogram {
 }
 
 /** STFT → per-frame, per-band level in dB (power in the band). */
-export function computeSpectrogram(x: Float32Array): Spectrogram {
+export function computeSpectrogram(x: Float32Array, opts: { lossless?: boolean } = {}): Spectrogram {
+	const nBands = opts.lossless ? SPECTRO_BANDS_LOSSLESS : SPECTRO_BANDS;
 	const n = SPECTRO_NFFT;
 	const win = hann(n);
 	let wp = 0;
 	for (let i = 0; i < n; i++) wp += win[i] * win[i];
 	const df = SR / n;
 	const frames = x.length >= n ? Math.floor((x.length - n) / SPECTRO_HOP) + 1 : 0;
-	const out = new Float32Array(frames * SPECTRO_BANDS);
+	const out = new Float32Array(frames * nBands);
 	const re = new Float64Array(n);
 	const im = new Float64Array(n);
 	// Which FFT bin range feeds each band (at least one bin per band).
 	const binLo: number[] = [];
 	const binHi: number[] = [];
-	for (let b = 0; b < SPECTRO_BANDS; b++) {
+	for (let b = 0; b < nBands; b++) {
 		const lo = Math.max(1, Math.floor(SPECTRO_EDGES[b] / df));
 		const hi = Math.max(lo, Math.min(n / 2, Math.ceil(SPECTRO_EDGES[b + 1] / df) - 1));
 		binLo.push(lo);
@@ -69,13 +77,13 @@ export function computeSpectrogram(x: Float32Array): Spectrogram {
 			im[i] = 0;
 		}
 		fft(re, im);
-		for (let b = 0; b < SPECTRO_BANDS; b++) {
+		for (let b = 0; b < nBands; b++) {
 			let p = 0;
 			for (let k = binLo[b]; k <= binHi[b]; k++) p += (re[k] * re[k] + im[k] * im[k]) * scale;
-			out[f * SPECTRO_BANDS + b] = 10 * Math.log10(p * df + 1e-20);
+			out[f * nBands + b] = 10 * Math.log10(p * df + 1e-20);
 		}
 	}
-	return { frames, bands: SPECTRO_BANDS, frameS: SPECTRO_FRAME_S, t0: n / 2 / SR, db: out };
+	return { frames, bands: nBands, frameS: SPECTRO_FRAME_S, t0: n / 2 / SR, db: out };
 }
 
 /** One byte per value: round((dB − DB_MIN) / DB_STEP), clamped to 0..255. */
@@ -86,6 +94,17 @@ export function encodeSpectrogram(s: Spectrogram): Uint8Array {
 		out[i] = v < 0 ? 0 : v > 255 ? 255 : v;
 	}
 	return out;
+}
+
+/** Top frequency (Hz) of a spectrogram with `bands` bands. */
+export const spectroTopHz = (bands: number) => Math.round(SPECTRO_EDGES[Math.min(bands, SPECTRO_BANDS_LOSSLESS)]);
+
+/** The first `n` bands of `s` (to compare spectrograms with different band counts). */
+export function firstBands(s: Spectrogram, n: number): Spectrogram {
+	if (n >= s.bands) return s;
+	const db = new Float32Array(s.frames * n);
+	for (let f = 0; f < s.frames; f++) db.set(s.db.subarray(f * s.bands, f * s.bands + n), f * n);
+	return { ...s, bands: n, db };
 }
 
 export function decodeSpectrogram(bytes: Uint8Array, meta: { frames: number; bands: number; frameS: number; t0: number }): Spectrogram {

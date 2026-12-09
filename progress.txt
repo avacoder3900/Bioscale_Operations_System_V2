@@ -29419,6 +29419,12 @@ and start refuse 'dry' ("Only Real Wax Runs"). Compiler-internal dry path + dry 
 cleanup. Gates: npm run check 13 (baseline 13), vitest 857 OK across step-program/opentrons/robot-arm,
 runner 124 OK, protocols/tests 4 OK. Commit feb3750b, not pushed. On 5180 (other session's uncommitted
 colour edits restored; their badge/"Dry" edits are now part of feb3750b), server restarted.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/GURGqtgob4xifwd5U4Duxehyi4BY
+Source: branch master @ commit c683882a (fast-forward of feat/step-program-fast-toggle)
+Retrieve this exact code: git checkout master at commit c683882a
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: instant Run Mode toggle, Pre-fetched default + heartbeat cart-list refresh (B07 runner 0.3.1), rehearsal removed (real runs only).
+This log line is committed on master locally and rides with the next push (no extra Vercel build).
 
 ================================================================================
 2026-12-07 — feat/arm-link-chip-live — Cable/Wi-Fi chip updates every 3 s
@@ -29440,8 +29446,7 @@ ot2-arm-link tests 4/4. Not merged.
 
 ================================================================================
 2026-12-07 — feat/step-runner-arrival-log — Step runner 0.3.2 logs every arm arrival
-================================================================================
-Before the first Step Program test Alejandro asked for the one log gap to be filled: the runner checked the
+=========================================================================Before the first Step Program test Alejandro asked for the one log gap to be filled: the runner checked the
 arm's end pose after every play but logged only pass/"Arm Did Not Arrive", with no servo positions.
 services/ot2-step-runner/arm.py keeps the whole read on last_arrival; executor.py _log_arrival() emits one
 note per check (track arm, text "Arm Arrived  S1 +3 ... Tolerance 150" / "Arm Missed ...", detail: servos
@@ -29660,3 +29665,158 @@ Arm Pi: after its reboot B07's Realtek cable adapter came up as a virtual CD (0b
 usb_modeswitch (Realtek message) -> eth1 back, /ot2/link cable; made permanent with
 /etc/usb_modeswitch.d/0bda:804f + /etc/udev/rules.d/41-ot2-cable-modeswitch.rules (sudo, user-permitted).
 npm run check: 14 errors (baseline) on each branch per agents.
+=======
+2026-12-07 — feat/arm-reagent-stage — Stage Calibration: Pipette Size p20 (wax) / p300 (reagent)
+================================================================================
+Robot Arm Stage Calibration gets a Pipette Size picker (p20 / p300) beside Pipette Mount. Both start
+unselected on every visit and are never saved. p20 teaches the wax holes; p300 teaches the reagent wells.
+Picking a size switches the tip rack, probe Z, calibrator, wells, Dry Fill and the protocol on the robot,
+so the old pipette-mismatch warning is gone.
+
+- Reagent mode copies the normal Opentrons reagent procedure: custom_2ml_24_tube_rack, tubes D3–D6
+  (beads → col 7, tracer → col 5, wash → col 3, elution → col 1), 19 µL per well, 200 µL Biotix tips,
+  p300 on the left, a fresh probed tip per reagent.
+- Reagent wells sit on the wax lattice (X1 = wax X2 + rotated hole offset) and rotate with the cart.
+  They have their own first well, depth and per-well corrections in a `reagent` block of the same
+  ArmWaxFillCalibration document, derived from the wax first hole until taught.
+- New protocol protocols/Reagent_Filling_GEN7_ArmStage.py, its own protocolType 'arm-reagent-filling',
+  library row processType 'other' (tag arm-reagent-stage), so the normal reagent fill and its re-sync never
+  see it. Simulated OK on opentrons 8.7.
+- Updating Protocol: picking a size uploads only when the robot lacks that protocol version (matched by
+  file sha256 + deployment), motion locked while it uploads. Once per version, never again after.
+- Files: protocols/Reagent_Filling_GEN7_ArmStage.py, protocols/tests/test_arm_reagent_stage.py,
+  src/lib/robot-arm/{stage-geometry,dry-fill-plan,reagent-dry-fill-plan}.ts (+ tests),
+  src/lib/server/arm-wax-fill.ts, src/lib/server/db/models/arm-wax-fill-calibration.ts,
+  src/lib/server/opentrons/declared-params.test.ts, calibrate/stage/+page.server.ts + +page.svelte.
+- Includes 031c81ba (Cable/Wi-Fi chip updates every 3 s).
+- npm run check: 14 errors = baseline 14 (unrelated files). vitest robot-arm + opentrons: 42 files,
+  521 tests pass. protocols/tests pass.
+
+================================================================================
+2026-12-08 — feat/sonic-lossless-analysis — Sonic analysis: lossless recordings to 20 kHz, compressed keep 16 kHz
+================================================================================
+Sonic validation recordings are now analyzed by codec. Lossless files (Apple Lossless from iPhone Voice
+Memos set to Lossless, PCM / float WAV) are analyzed to 20 kHz, the iMM-6C measurement mic's range.
+Compressed AAC files keep every limit they had, so their fingerprints come out exactly as before.
+
+- decode.ts: detectCodec() reads the M4A sample entry (alac / mp4a) or the WAV format tag; ADTS = AAC.
+  decodeRecording() returns codec + lossless. @audio/decode-aac 1.6 already decodes ALAC.
+- Fingerprint (features.ts): lossless = spectrum to 20 kHz (PSD_MAX_HZ_LOSSLESS) and 23 1/3-octave
+  bands to 20.3 kHz (THIRD_OCT_LOSSLESS); compressed = 16 kHz, 21 bands. Stores lossless + maxHz.
+  The first 21 bands and the shared spectrum are identical either way (tested).
+- Spectrogram: lossless gets 67 bands (64 + 3 on top, same spacing, top ≈ 21 kHz); meta stores topHz.
+- Mixed sets: compare.ts uses the bands every recording has (21 when any is compressed); window.ts
+  reference check trims spectrograms to the shared bands (firstBands). The tone check already used
+  the shared spectrum length.
+- Recording page: Lossless / Compressed chip with its range; spectrogram top label follows the file.
+  Compare page band axis follows the band count.
+- ANALYSIS_VERSION 2. Recordings already stored keep their v1 results until Re-analyze is pressed;
+  lossless ones then get the 20 kHz analysis.
+- Files: src/lib/server/sonic/{constants,decode,features,analyze,spectrogram,window,compare}.ts,
+  src/lib/server/sonic/lossless.test.ts (new), SonicReview.svelte, validation/sonic/[sessionId]
+  +page.server.ts / +page.svelte, validation/sonic/compare/+page.svelte.
+- npm run check: 14 errors = baseline 14 (unrelated files). vitest src/lib/server/sonic: 5 files,
+  42 pass (1 skipped, as before). Merged to master on request; Vercel build not watched.
+
+================================================================================
+2026-12-08 — feat/build-badge-steps — Build SPUs: badge scan finishes each step, second operator's badge confirms each sub-assembly; serial asked right after its part; photo lightbox
+================================================================================
+Asked by Alejandro. Three changes to /spu/assembly-wi/build:
+
+1. Serial right after the part. serialReady(step, build, field) ($lib/spu-build/progress.ts):
+   a DHR serial box appears as soon as the step material whose name matches the field (e.g.
+   Linear Rail Assembly PT-SPU-028) is scanned — other parts of the step can still be pending.
+   recordSerial uses the same rule server-side (materialForField moved into progress.ts and
+   shared). focusScan() puts the cursor in a ready serial box before the part-scan box.
+
+2. Badge to finish each step; second badge to confirm the section. stepNeed() now returns
+   { kind: 'finish' } once parts, serials and the Yes/No question are done and the step is not
+   on completedSteps, so currentStep/out-of-order gating waits for it. New finishStep()
+   (service + page action; completedSteps.how 'badge', operator = badge holder) — the step box
+   stays open after the last part with the label "Scan your badge to finish step N", and
+   handleScan routes any BDG-… code to badgeOnStep(): current step needing 'finish' → finish
+   it; no current step and section unconfirmed → completeSection with that badge as verifier.
+   completeSection now requires verifierBadge (a different user than the operator at the gate,
+   and not the only person who finished the section's steps), records build.confirmations
+   { sectionNumber, confirmedBy, verifiedBy, at } (new schema) and no longer writes steps itself.
+   sectionConfirmed() = a confirmation for the section, or (older builds) every step written
+   with how 'section'. completeBuildIfDone also requires every required section confirmed.
+   reopenSection / changeAnswer / changeSerial also pull the section's confirmation. UI: step
+   pill "Scan Badge To Finish" / "Finished", "Finished by X · time" on the step, confirm panel
+   is a badge box ("Scan a second operator's badge to confirm …"), verifier shown on confirmed
+   sections. applyResult() handles the SPU Validation hand-off for any form that completes the
+   build. Unit tests updated for the new rule + rail-serial test (23 pass).
+
+3. Photos open in a floating lightbox (click to close / Esc) instead of a new tab.
+
+npm run check: 13 errors (all pre-existing). No mutation tests against the shared DB.
+
+Follow-up (same branch): Setup is exempt. Per Alejandro, badges are for the sub-assemblies
+only: finishNeed() returns null for steps in a type 'setup' section (sectionOf() added), so
+Setup steps never ask for a badge; completeSection() on Setup takes the plain "Confirm Setup
+Complete" button with no verifier and writes the steps as how 'section' (the older rule that
+sectionConfirmed() still honours); badgeOnStep() tells a badge scanned on Setup to use the
+button. Tests: 23 pass.
+
+================================================================================
+2026-12-08 — master — production deployment: PR #156 (badge-finished steps, second-operator confirmation, serial after part, photo lightbox)
+================================================================================
+PR #156 (feat/build-badge-steps → master) merged at 2026-12-08 21:29 UTC.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 5e9903d6
+Retrieve this exact code: git checkout master at commit 5e9903d6
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Build SPUs — sub-assembly steps close on a badge scan, sections
+  confirm on a second operator's badge (Setup exempt), DHR serial asked as soon as its part is
+  scanned, step photos in a lightbox.
+
+================================================================================
+2026-12-09 — feat/sonic-overnight-remote — Unattended overnight Sonic recording: remote start + agent upload
+================================================================================
+Set up the overnight Sonic Fingerprint baseline (≥ 18 trusted SPUs × 3 runs, laptop + Dayton iMM-6C,
+nobody at the bench). Nobody can scan SONIC- at night, so runs are started remotely.
+
+- Remote start: POST /api/agent/validation/sonic/run {spu, note} checks get_state (idle) then calls
+  run_screen("2,1,A78C7989") — level 2 = assay motion, 1 rep, Sonic assay. GET ?spu= returns the device
+  mode (0 = idle). Every attempt → AuditLog (sonic_remote_run_requested / _failed) + SPU journal.
+  Note: level 2 waits for the heater, and on v108+ homes after each oscillation block, so these runs
+  are the SONIC moves plus those homes (not identical to barcode-started runs). Also creates the usual
+  level-2 screen session via the webhook.
+- Upload: PUT /api/agent/validation/sonic/upload?uploadId=&part= (≤ 4 MB parts, Vercel cap) into the
+  sonic_upload_parts collection; POST {uploadId, parts, size, sha256, spu, fileName, notes} joins,
+  checks size + SHA-256, stores (R2 via Worker, same as the page) + MongoDB copy, records the session
+  (via 'agent', assay SONIC), analyzes. Independent of SONIC_DIRECT_UPLOAD. Stale parts swept after 24 h.
+- Storage/session code moved unchanged from validation/sonic/+page.server.ts into
+  $lib/server/sonic/recording-store.ts so the page and the agent path share it.
+- Laptop script scripts/sonic-overnight/sonic_overnight.py (devices / check / run [--start-at] / upload):
+  WAV 48 kHz mono 16-bit streamed to disk, rounds interleave the SPUs, retries not-ready units 3×, keeps
+  every WAV locally, failed uploads queued for `upload`. start-overnight.ps1 launches it detached.
+  Run copy + venv (sounddevice, numpy): C:\Users\pewme\Documents\Brevitest\sonic-overnight.
+  Tested end to end against a local fake BIMS (busy→idle, refusal, multi-part checksum).
+- Files: src/lib/server/sonic/{remote-run,agent-upload,recording-store}.ts, agent-upload.test.ts,
+  src/routes/api/agent/validation/sonic/{run,upload}/+server.ts, validation/sonic/+page.server.ts,
+  scripts/sonic-overnight/*.
+- npm run check: 14 errors = baseline 14 (unrelated files). vitest src/lib/server/sonic: 6 files,
+  49 pass (1 skipped, as before). Merged to master on request (Alejandro, 2026-12-09).
+
+================================================================================
+2026-12-09 — feat/sonic-overnight-remote — Overnight Sonic: remote assay load + quiet-room check
+================================================================================
+Follow-up for tonight's unattended Sonic session (Alejandro: load the Sonic assay instead of skipping
+units without it; check the room is quiet first; test every online SPU instead of a list).
+
+- POST /api/agent/validation/sonic/assay {spu}: device load_assay("A78C7989") on an idle unit (device
+  downloads + CRC-checks the BCODE and caches it; a failed download never replaces the cached copy).
+  AuditLog sonic_assay_load_requested / _failed + journal. A run refused with -3 now requests a load
+  and is retryable. Firmware reference: load_assay(String) in brevitest-firmware.ino (returns 0 =
+  published, else the id length).
+- Laptop script: spus "auto" (every online SPU among the 32 released candidates); at start records a
+  2 min room baseline (ambient/baseline_start.wav) and loads the Sonic assay fresh onto every online
+  unit (3 tries each, then 60 s for the downloads); before every run listens 15 s and waits (up to
+  10 min, 1 min steps) while the room is louder than the baseline (+6 dB typical or +12 dB in the
+  loudest 10 %), then runs anyway and notes it on the session. Every listen is saved under ambient/.
+- Files: src/lib/server/sonic/remote-run.ts (+ remote-run.test.ts),
+  src/routes/api/agent/validation/sonic/assay/+server.ts, scripts/sonic-overnight/*.
+- npm run check: 14 errors = baseline 14. vitest src/lib/server/sonic: 7 files, 56 pass (1 skipped).
+  Script tested end to end against a local fake BIMS (normal + forced-noisy room).

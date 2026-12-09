@@ -29,7 +29,7 @@ const completedStepSchema = new Schema({
 	stepId: { type: String, required: true },
 	sectionNumber: { type: Number, default: null },
 	stepNumber: { type: Number, default: null },
-	how: { type: String, enum: ['scan', 'manual', 'section'], required: true }, // 'section' = the operator confirmed the whole section (scan/manual: older builds)
+	how: { type: String, enum: ['scan', 'manual', 'section', 'badge'], required: true }, // 'badge' = the operator's badge scan finished the step; // 'section' = the operator confirmed the whole section (scan/manual: older builds)
 	operator: { type: operatorSchema, required: true },
 	completedAt: { type: Date, default: Date.now }
 }, { _id: false });
@@ -99,6 +99,14 @@ const serialSchema = new Schema({
 	recordedAt: { type: Date, default: Date.now }
 }, { _id: false });
 
+// A section confirmed complete: the builder (confirmedBy) plus a second operator's badge (verifiedBy).
+const confirmationSchema = new Schema({
+	sectionNumber: { type: Number, required: true },
+	confirmedBy: { type: operatorSchema, required: true },
+	verifiedBy: { type: operatorSchema, required: true },
+	at: { type: Date, default: Date.now }
+}, { _id: false });
+
 const correctionSchema = new Schema({
 	_id: { type: String, default: () => generateId() },
 	kind: { type: String, enum: ['undo_scan', 'reopen_step', 'reopen_section', 'reopen_build', 'cancel_build', 'change_answer', 'change_serial'], required: true },
@@ -136,6 +144,7 @@ const spuBuildSchema = new Schema({
 	scans: { type: [scanSchema], default: [] },
 	answers: { type: [answerSchema], default: [] },
 	serials: { type: [serialSchema], default: [] },
+	confirmations: { type: [confirmationSchema], default: [] },
 	corrections: { type: [correctionSchema], default: [] },
 	spuId: { type: String, default: null },         // the Spu record created when the build started
 	udi: { type: String, default: null }            // that SPU's UDI (BT-M01-0000-0260) — the build's name

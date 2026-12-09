@@ -20,7 +20,7 @@ import { decodeRecording, NotAnalyzableError } from './decode';
 import { fingerprint, type Fingerprint } from './features';
 import { compareFingerprints } from './compare';
 import { putGridFile, readGridFile, RECORDING_BUCKET } from './archive';
-import { computeSpectrogram, encodeSpectrogram, SPECTRO_VERSION } from './spectrogram';
+import { computeSpectrogram, encodeSpectrogram, spectroTopHz, SPECTRO_VERSION } from './spectrogram';
 
 /** GridFS bucket for the fine spectrograms (derived data — recomputable from the recording). */
 export const SPECTRO_BUCKET = 'sonic_spectrograms';
@@ -100,16 +100,17 @@ export async function analyzeSession(sessionId: string, who: Who) {
 			? await readGridFile(RECORDING_BUCKET, raw.mongoCopy.fileId).catch(() => fetchRecording(raw.r2Key))
 			: await fetchRecording(raw.r2Key);
 		const dec = await decodeRecording(bytes, raw.fileName ?? '');
-		fp = fingerprint(dec.samples);
+		fp = fingerprint(dec.samples, { lossless: dec.lossless });
 		// Fine spectrogram (50 ms × 64 bands) for the SONIC window analysis, in GridFS.
-		const sp = computeSpectrogram(dec.samples);
+		const sp = computeSpectrogram(dec.samples, { lossless: dec.lossless });
 		const fileId = await putGridFile(SPECTRO_BUCKET, `${sessionId}.spectro`, encodeSpectrogram(sp), {
 			sessionId,
 			version: SPECTRO_VERSION,
 			frames: sp.frames,
-			bands: sp.bands
+			bands: sp.bands,
+			lossless: dec.lossless
 		});
-		spectro = { fileId, version: SPECTRO_VERSION, frames: sp.frames, bands: sp.bands, frameS: sp.frameS, t0: sp.t0 };
+		spectro = { fileId, version: SPECTRO_VERSION, frames: sp.frames, bands: sp.bands, frameS: sp.frameS, t0: sp.t0, topHz: spectroTopHz(sp.bands) };
 		analysis = {
 			version: ANALYSIS_VERSION,
 			analyzedAt: new Date(),
@@ -119,6 +120,9 @@ export async function analyzeSession(sessionId: string, who: Who) {
 			sourceRate: dec.sourceRate,
 			channels: dec.channels,
 			decoder: dec.decoder,
+			codec: dec.codec,
+			lossless: dec.lossless,
+			maxHz: fp.maxHz,
 			ms: Date.now() - started
 		};
 	} catch (err) {
@@ -146,6 +150,7 @@ export async function analyzeSession(sessionId: string, who: Who) {
 		ok: !!fp,
 		error: (analysis.error as string) ?? null,
 		durationS: fp?.durationS ?? null,
+		lossless: fp?.lossless ?? null,
 		events: fp?.events.length ?? null
 	});
 	return { ok: !!fp, error: (analysis.error as string) ?? null };

@@ -4,6 +4,7 @@ import { generateId } from '$lib/server/db/utils.js';
 import { getDeviceAssemblyWI, findSection, findStep, type Actor } from './device-assembly-wi';
 import { pullMaterialsForStep } from './device-assembly-wi-pulls';
 import { resolveBucketId } from './bucket-service';
+import { resolveBadge, badgeHolderCan, isBadgeCode, type BadgeHolder } from './badge-service';
 import {
 	answerFor,
 	currentStep,
@@ -21,6 +22,9 @@ import {
 	sectionConfirmed,
 	serialFor,
 	serialsLeft,
+	serialReady,
+	materialForField,
+	requiredSections,
 	sectionsUsingPart,
 	SLOT_HOLDING_STATUSES,
 	stepNeed,
@@ -311,12 +315,6 @@ function dhrMarker(stepId: string, field: string): string {
 	return `dhr:${stepId}:${field}`;
 }
 
-/** The step material whose name matches the DHR field (so the SPU part row carries a part number). */
-function materialForField(step: WiStep, field: string): WiMaterial | null {
-	const f = field.toLowerCase();
-	return (step.materials ?? []).find((m) => m.kind === 'part' && (m.name.toLowerCase().includes(f) || f.includes(m.name.toLowerCase()))) ?? null;
-}
-
 /** Mirror every recorded serial onto the SPU record's parts list (replace the dhr-marked rows). */
 async function syncSerialsToSpu(build: any, spuId: string | null | undefined) {
 	if (!build || !spuId) return;
@@ -358,8 +356,10 @@ export async function recordSerial(input: { buildId: string; sectionNumber: numb
 	if (serialFor(build, step._id, field)) return warn(`The ${field} serial number on step ${step.stepNumber} is already recorded. Use Change to replace it.`);
 	const current = currentStep(section, build, wi);
 	if (current && current._id !== step._id) throw new BuildError(`Finish step ${current.stepNumber} first: ${whatStepNeeds(current, build, wi)}.`);
-	const need = stepNeed(step, build, wi);
-	if (need?.kind === 'parts') throw new BuildError(`Scan step ${step.stepNumber}'s parts first (${need.parts.map(partLabel).join(', ')}), then enter the serial number.`);
+	if (!serialReady(step, build, field)) {
+		const part = materialForField(step, field);
+		throw new BuildError(part ? `Scan ${partLabel(part)} first, then enter its serial number.` : `Scan step ${step.stepNumber}'s parts first, then enter the serial number.`);
+	}
 
 	const m = materialForField(step, field);
 	const now = new Date();
@@ -397,7 +397,7 @@ export async function changeSerial(input: { buildId: string; stepId: string; fie
 	const r = await SpuBuild.updateOne(
 		{ _id: build._id, status: { $ne: 'cancelled' }, serials: { $elemMatch: { stepId: input.stepId, field: input.field } } },
 		{
-			$pull: { serials: { stepId: input.stepId, field: input.field }, completedSteps: { stepId: { $in: sectionStepIds } } },
+			$pull: { serials: { stepId: input.stepId, field: input.field }, completedSteps: { stepId: { $in: sectionStepIds } }, confirmations: { sectionNumber: rec.sectionNumber } },
 			$set: { lastActivityAt: now, lastActivityBy: op.name },
 			$push: { corrections: { _id: generateId(), kind: 'change_serial', stepId: input.stepId, sectionNumber: rec.sectionNumber, stepNumber: rec.stepNumber, summary: `Cleared the ${rec.field} serial number ${rec.serial} on ${where}`, reason, operator: operatorDoc(op), at: now } }
 		}
@@ -535,6 +535,12 @@ export async function handleScan(
 		}
 	}
 
+	// An operator badge: finishes the current step, or — once every step is finished — confirms the section as the second operator.
+	if (isBadgeCode(raw)) {
+		if (!input.buildId || input.sectionNumber == null) return warn(`${raw} is an operator badge. Open a build first, then scan it on the step you are finishing.`);
+		return badgeOnStep({ buildId: input.buildId, sectionNumber: input.sectionNumber, badge: raw }, op);
+	}
+
 	const lot = await findLot(raw);
 	if (lot) {
 		if (!input.buildId || input.sectionNumber == null) return warn(`Scan the bucket barcode first, so ${lot.part?.partNumber ?? lotName(lot)} is deducted against the right SPU. Nothing deducted.`);
@@ -640,6 +646,7 @@ function whatStepNeeds(step: WiStep, build: any, wi: any): string {
 	if (!need) return 'nothing';
 	if (need.kind === 'parts') return `scan ${need.parts.map(partLabel).join(', ')}`;
 	if (need.kind === 'serial') return `enter the ${need.fields.map((f) => `${f} serial number`).join(' and ')}`;
+	if (need.kind === 'finish') return 'scan a badge to finish it';
 	if (need.kind === 'answer') return `answer "${need.question}"`;
 	const proc = wi.sections.find((x: any) => x._id === need.sectionId);
 	return `finish ${proc ? tabLabel(proc) : 'its procedure'} and confirm it`;
@@ -787,7 +794,68 @@ async function applyPart(
  * button at the end of its steps, once every part in it is scanned. That marks
  * all of its steps complete; when every section is confirmed, the SPU is complete.
  */
-export async function completeSection(input: { buildId: string; sectionNumber: number }, op: BuildOperator): Promise<BuildOutcome & { openSection?: number; completed?: boolean; udi?: string | null; spuId?: string | null }> {
+// ── badge-finished steps and second-operator section confirmation ──────────
+//
+// Every step is closed by a badge scan (how 'badge') once its parts, serials
+// and question are done; a section is confirmed only when a DIFFERENT
+// operator's badge is scanned after its last step (build.confirmations).
+
+async function badgeOperator(code: string): Promise<{ holder: BadgeHolder; doc: { name: string; userId: string; username: string; badgeCode: string } }> {
+	const holder = await resolveBadge(code);
+	if (!badgeHolderCan(holder, 'spu:write')) throw new BuildError(`${holder.displayName} is not allowed to build SPUs.`);
+	return { holder, doc: { name: holder.displayName, userId: holder.user._id, username: holder.user.username, badgeCode: holder.code } };
+}
+
+export async function finishStep(input: { buildId: string; sectionNumber: number; stepId: string; badge: string }, op: BuildOperator): Promise<BuildOutcome & { next?: number | null }> {
+	if (!input.badge?.trim()) throw new BuildError('Scan your badge to finish the step.');
+	const { doc: by } = await badgeOperator(input.badge);
+	const build = await loadOpenBuild(input.buildId);
+	const wi = await requireWi();
+	const section = sectionOrThrow(wi, input.sectionNumber);
+	const step = findStep(section, { stepId: input.stepId }) as WiStep | null;
+	if (!step) throw new BuildError('That step is no longer in this section. Reload the page.');
+	if (doneStepIds(build).has(step._id)) return warn(`Step ${step.stepNumber} is already finished.`);
+	const current = currentStep(section, build, wi);
+	if (current && current._id !== step._id) throw new BuildError(`Finish step ${current.stepNumber} first: ${whatStepNeeds(current, build, wi)}.`);
+	const need = stepNeed(step, build, wi);
+	if (need && need.kind !== 'finish') throw new BuildError(`Step ${step.stepNumber} isn't done yet: ${whatStepNeeds(step, build, wi)}.`);
+
+	const now = new Date();
+	const r = await SpuBuild.updateOne(
+		{ _id: build._id, status: 'in_progress', 'completedSteps.stepId': { $ne: step._id } },
+		{
+			$push: { completedSteps: { stepId: step._id, sectionNumber: section.number, stepNumber: step.stepNumber, how: 'badge', operator: by, completedAt: now } },
+			$set: { lastActivityAt: now, lastActivityBy: by.name }
+		}
+	);
+	if (!r.modifiedCount) return warn(`Step ${step.stepNumber} was just finished at another station.`);
+	await audit('UPDATE', build, op, { operation: 'spu_build_step_done', step: `${tabLabel(section)} step ${step.stepNumber}`, by: by.name, badge: by.badgeCode });
+	const fresh = await SpuBuild.findById(build._id).select('scans answers serials completedSteps confirmations').lean() as any;
+	const next = fresh ? currentStep(section, fresh, wi) : null;
+	return {
+		kind: 'ok',
+		message: `Step ${step.stepNumber} finished by ${by.name}.${next ? ` Next: step ${next.stepNumber}.` : ` Every step in ${tabLabel(section)} is finished — scan a second operator's badge to confirm it.`}`,
+		next: next?.stepNumber ?? null
+	};
+}
+
+/** A badge scanned into a step's box: finishes the current step, or confirms the section once every step is finished. */
+async function badgeOnStep(input: { buildId: string; sectionNumber: number; badge: string }, op: BuildOperator): Promise<ScanOutcome> {
+	const build = await loadOpenBuild(input.buildId);
+	const wi = await requireWi();
+	const section = sectionOrThrow(wi, input.sectionNumber);
+	const current = currentStep(section, build, wi);
+	if (current) {
+		const need = stepNeed(current, build, wi);
+		if (need?.kind === 'finish') return finishStep({ buildId: input.buildId, sectionNumber: input.sectionNumber, stepId: current._id, badge: input.badge }, op);
+		return warn(`Step ${current.stepNumber} isn't ready to finish: ${whatStepNeeds(current, build, wi)}. Badge not recorded.`);
+	}
+	if (sectionConfirmed(section, build)) return warn(`${tabLabel(section)} is already confirmed. Badge not recorded.`);
+	if (section.type === 'setup') return warn(`${tabLabel(section)} needs no badge — use Confirm ${tabLabel(section)} Complete. Badge not recorded.`);
+	return completeSection({ buildId: input.buildId, sectionNumber: input.sectionNumber, verifierBadge: input.badge }, op);
+}
+
+export async function completeSection(input: { buildId: string; sectionNumber: number; verifierBadge?: string | null }, op: BuildOperator): Promise<BuildOutcome & { openSection?: number; completed?: boolean; udi?: string | null; spuId?: string | null }> {
 	const build = await loadOpenBuild(input.buildId);
 	const wi = await requireWi();
 	const section = sectionOrThrow(wi, input.sectionNumber);
@@ -805,25 +873,49 @@ export async function completeSection(input: { buildId: string; sectionNumber: n
 		const left = partsOf(unfinished).filter((m) => !recorded.has(scanKey(unfinished._id, m._id))).map(partLabel).join(', ');
 		throw new BuildError(`${label} isn't finished: step ${unfinished.stepNumber} still needs ${left}. Scan every part before confirming.`);
 	}
-	// Every Yes/No question answered, and after a No its procedure confirmed first.
-	const waiting = section.steps.find((st: WiStep) => {
-		const need = stepNeed(st, build, wi);
-		return need && need.kind !== 'parts';
-	});
+	// Every step finished (parts scanned, serials typed, question answered, badge scanned).
+	const waiting = section.steps.find((st: WiStep) => stepNeed(st, build, wi) != null);
 	if (waiting) throw new BuildError(`${label} isn't finished: step ${waiting.stepNumber}, ${whatStepNeeds(waiting, build, wi)}.`);
 
+	// Setup has no badges: the operator's own confirmation marks every step done (how 'section').
+	if (section.type === 'setup') {
+		const now = new Date();
+		const done = doneStepIds(build);
+		const entries = section.steps
+			.filter((st: WiStep) => !done.has(st._id))
+			.map((st: WiStep) => ({ stepId: st._id, sectionNumber: section.number, stepNumber: st.stepNumber, how: 'section', operator: operatorDoc(op), completedAt: now }));
+		const r0 = await SpuBuild.updateOne(
+			{ _id: build._id, status: 'in_progress', 'completedSteps.stepId': { $nin: entries.map((e: any) => e.stepId) } },
+			{ $push: { completedSteps: { $each: entries } }, $set: { lastActivityAt: now, lastActivityBy: op.name } }
+		);
+		if (!r0.modifiedCount) return warn(`${label} was just confirmed on ${buildLabel(build)}.`);
+		await audit('UPDATE', build, op, { operation: 'spu_build_section_done', section: label, steps: section.steps.length });
+		const finished0 = await completeBuildIfDone(build, wi, op, now);
+		if (finished0) return { kind: 'ok', message: `${label} confirmed complete. ${buildLabel(build)} is complete — on to SPU Validation.`, completed: true, udi: build.udi ?? null, spuId: build.spuId ?? null };
+		return { kind: 'ok', message: `${label} confirmed complete on ${buildLabel(build)}.` };
+	}
+
+	// Confirmation is a second pair of eyes: a different operator's badge.
+	if (!input.verifierBadge?.trim()) throw new BuildError(`Scan a second operator's badge to confirm ${label}.`);
+	const { holder, doc: verifier } = await badgeOperator(input.verifierBadge);
+	if (holder.user._id === op.user._id || (op.badgeCode && holder.code === op.badgeCode)) {
+		throw new BuildError(`${label} must be confirmed by a second operator — ${holder.displayName} is the one building. Ask someone else to scan their badge.`);
+	}
+	const finishers = new Set((build.completedSteps ?? []).filter((c: any) => section.steps.some((st: WiStep) => st._id === c.stepId)).map((c: any) => c.operator?.userId).filter(Boolean));
+	if (finishers.size === 1 && finishers.has(holder.user._id)) {
+		throw new BuildError(`${holder.displayName} finished every step in ${label}, so someone else has to confirm it.`);
+	}
+
 	const now = new Date();
-	const done = doneStepIds(build);
-	const entries = section.steps
-		.filter((st: WiStep) => !done.has(st._id))
-		.map((st: WiStep) => ({ stepId: st._id, sectionNumber: section.number, stepNumber: st.stepNumber, how: 'section', operator: operatorDoc(op), completedAt: now }));
 	const r = await SpuBuild.updateOne(
-		// none of these steps already on the list, so a double tap can't push them twice
-		{ _id: build._id, status: 'in_progress', 'completedSteps.stepId': { $nin: entries.map((e: any) => e.stepId) } },
-		{ $push: { completedSteps: { $each: entries } }, $set: { lastActivityAt: now, lastActivityBy: op.name } }
+		{ _id: build._id, status: 'in_progress', 'confirmations.sectionNumber': { $ne: section.number } },
+		{
+			$push: { confirmations: { sectionNumber: section.number, confirmedBy: operatorDoc(op), verifiedBy: verifier, at: now } },
+			$set: { lastActivityAt: now, lastActivityBy: op.name }
+		}
 	);
 	if (!r.modifiedCount) return warn(`${label} was just confirmed on ${buildLabel(build)}.`);
-	await audit('UPDATE', build, op, { operation: 'spu_build_section_done', section: label, steps: section.steps.length });
+	await audit('UPDATE', build, op, { operation: 'spu_build_section_done', section: label, steps: section.steps.length, verifiedBy: verifier.name, verifierBadge: verifier.badgeCode });
 	const finished = await completeBuildIfDone(build, wi, op, now);
 	// The last section closes the build: the page sends the operator straight on to SPU Validation.
 	if (finished) return { kind: 'ok', message: `${label} confirmed complete. ${buildLabel(build)} is complete — on to SPU Validation.`, completed: true, udi: build.udi ?? null, spuId: build.spuId ?? null };
@@ -901,7 +993,7 @@ export async function changeAnswer(input: { buildId: string; stepId: string; rea
 	const r = await SpuBuild.updateOne(
 		{ _id: build._id, status: { $ne: 'cancelled' }, 'answers.stepId': input.stepId },
 		{
-			$pull: { answers: { stepId: input.stepId }, completedSteps: { stepId: { $in: sectionStepIds } } },
+			$pull: { answers: { stepId: input.stepId }, completedSteps: { stepId: { $in: sectionStepIds } }, confirmations: { sectionNumber: rec.sectionNumber } },
 			$set: { lastActivityAt: now, lastActivityBy: op.name },
 			$push: { corrections: { _id: generateId(), kind: 'change_answer', stepId: input.stepId, sectionNumber: rec.sectionNumber, stepNumber: rec.stepNumber, summary: `Cleared the ${rec.answer === 'yes' ? 'Yes' : 'No'} answer on ${where}`, reason, operator: operatorDoc(op), at: now } }
 		}
@@ -916,9 +1008,10 @@ export async function changeAnswer(input: { buildId: string; stepId: string; rea
 }
 
 async function completeBuildIfDone(build: any, wi: any, op: BuildOperator, now: Date): Promise<boolean> {
-	const after = await SpuBuild.findById(build._id).select('completedSteps status answers serials').lean() as any;
+	const after = await SpuBuild.findById(build._id).select('completedSteps status answers serials confirmations').lean() as any;
 	const { done, total } = buildProgress(wi, after);
 	if (total === 0 || done < total) return false;
+	if (!requiredSections(wi, after).every((sec: any) => sectionConfirmed(sec, after))) return false;
 	const closed = await SpuBuild.updateOne({ _id: build._id, status: 'in_progress' }, { $set: { status: 'completed', completedAt: now } });
 	if (closed.modifiedCount) {
 		await audit('UPDATE', build, op, { operation: 'spu_build_complete', steps: total });
@@ -1141,14 +1234,14 @@ export async function reopenSection(input: { buildId: string; sectionNumber: num
 	const section = sectionOrThrow(wi, input.sectionNumber);
 	const label = tabLabel(section);
 	const ids: string[] = section.steps.map((st: WiStep) => st._id);
-	if (!(build.completedSteps ?? []).some((c: any) => ids.includes(c.stepId))) return warn(`${label} is not confirmed on ${buildLabel(build)}. Nothing changed.`);
+	if (!sectionConfirmed(section, build) && !(build.completedSteps ?? []).some((c: any) => ids.includes(c.stepId))) return warn(`${label} is not confirmed on ${buildLabel(build)}. Nothing changed.`);
 	await assertBucketFree(build);
 
 	const now = new Date();
 	const r = await SpuBuild.updateOne(
-		{ _id: build._id, status: { $ne: 'cancelled' }, 'completedSteps.stepId': { $in: ids } },
+		{ _id: build._id, status: { $ne: 'cancelled' }, $or: [{ 'completedSteps.stepId': { $in: ids } }, { 'confirmations.sectionNumber': section.number }] },
 		{
-			$pull: { completedSteps: { stepId: { $in: ids } } },
+			$pull: { completedSteps: { stepId: { $in: ids } }, confirmations: { sectionNumber: section.number } },
 			$set: { lastActivityAt: now, lastActivityBy: op.name },
 			$push: { corrections: { _id: generateId(), kind: 'reopen_section', sectionNumber: section.number, summary: `Reopened ${label}`, reason, operator: operatorDoc(op), at: now } }
 		}
