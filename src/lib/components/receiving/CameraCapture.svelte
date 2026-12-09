@@ -134,7 +134,7 @@
 			<!-- svelte-ignore a11y_media_has_caption -->
 			<video bind:this={video} playsinline muted class="max-h-full max-w-full rounded {ready && !shot ? '' : 'hidden'}"></video>
 			{#if shot}
-				<img src={shot.url} alt="Photo Just Taken" class="max-h-full max-w-full rounded border-2 border-[var(--color-tron-cyan)]" />
+				<img src={shot.url} alt="Paperwork Just Captured" class="max-h-full max-w-full rounded border-2 border-[var(--color-tron-cyan)]" />
 			{:else if errorText}
 				<p class="max-w-md text-center text-base text-red-300">{errorText}</p>
 			{:else if !ready}
