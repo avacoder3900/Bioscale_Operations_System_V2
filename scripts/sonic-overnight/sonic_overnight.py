@@ -50,7 +50,8 @@ PART_BYTES = 4 * 1024 * 1024  # BIMS takes parts up to 4 MB (Vercel caps bodies 
 DEFAULTS = {
     "bims": "https://bioscale-operations-system-mongodb.vercel.app",
     "envFile": "C:/Users/pewme/Documents/Brevitest/Repo/Bioscale_Operations_System_V2_master/.env",
-    "spus": [],
+    "spus": "auto",
+    "candidates": [],
     "runsPerSpu": 3,
     "micName": "",
     "sampleRate": 48000,
@@ -73,8 +74,25 @@ def load_config(path: Path) -> dict:
     cfg = dict(DEFAULTS)
     if path.exists():
         cfg.update(json.loads(path.read_text(encoding="utf-8")))
-    cfg["spus"] = [str(s).strip() for s in cfg["spus"] if str(s).strip()]
+    if cfg["spus"] != "auto":
+        cfg["spus"] = [str(s).strip() for s in cfg["spus"] if str(s).strip()]
+    cfg["candidates"] = [str(s).strip() for s in cfg["candidates"] if str(s).strip()]
     return cfg
+
+
+def discover(cfg: dict, bims: "Bims", say=print) -> list[str]:
+    """spus = "auto": every candidate that answers (online). Busy ones are kept; each run waits for idle."""
+    if cfg["spus"] != "auto":
+        return cfg["spus"]
+    online = []
+    for spu in cfg["candidates"]:
+        st = bims.state(spu)
+        if st.get("reachable"):
+            online.append(spu)
+            say(f"  {spu}: online, {'idle' if st.get('idle') else 'busy (mode %s)' % st.get('mode')}")
+        else:
+            say(f"  {spu}: offline ({st.get('error')})")
+    return online
 
 
 def agent_key(env_file: str) -> str:
@@ -389,9 +407,6 @@ def cmd_devices(cfg):
 
 def cmd_check(cfg, bims: Bims) -> bool:
     ok = True
-    if not cfg["spus"]:
-        print("No SPUs listed in the settings file (spus).")
-        ok = False
     try:
         dev, info = find_mic(cfg["micName"])
         rms, peak = level_test(dev, cfg["sampleRate"])
@@ -400,6 +415,12 @@ def cmd_check(cfg, bims: Bims) -> bool:
             print("  WARNING: the input clips; lower the Windows input level for this mic")
     except Exception as e:
         print(f"Mic: {e}")
+        ok = False
+    if cfg["spus"] == "auto":
+        print(f"\nChecking {len(cfg['candidates'])} candidate SPUs (online ones get tested):")
+        cfg["spus"] = discover(cfg, bims)
+    if not cfg["spus"]:
+        print("No SPUs to test.")
         ok = False
     print(f"\n{'SPU':10s} {'reachable':10s} {'idle':6s} detail")
     for spu in cfg["spus"]:
@@ -417,8 +438,6 @@ def cmd_run(cfg, bims: Bims, start_at: str | None):
     log = Log(out_dir)
     pending = out_dir / "pending-uploads.jsonl"
     keep_awake()
-    if not cfg["spus"]:
-        raise SystemExit("No SPUs listed in the settings file (spus).")
     if start_at:
         h, m = map(int, start_at.split(":"))
         now = dt.datetime.now()
@@ -428,6 +447,12 @@ def cmd_run(cfg, bims: Bims, start_at: str | None):
         log.say(f"Waiting until {at:%Y-%m-%d %H:%M} to start")
         while dt.datetime.now() < at:
             time.sleep(min(30, max(1, (at - dt.datetime.now()).total_seconds())))
+    if cfg["spus"] == "auto":
+        log.say(f"Finding online SPUs among {len(cfg['candidates'])} candidates")
+        cfg["spus"] = discover(cfg, bims, log.say)
+        if not cfg["spus"]:
+            log.say("No SPU is online. Nothing to record.")
+            return
     log.say(f"Session start: {len(cfg['spus'])} SPUs x {cfg['runsPerSpu']} rounds -> {out_dir}")
     log.event("session_start", config={k: v for k, v in cfg.items() if k != "envFile"})
 
