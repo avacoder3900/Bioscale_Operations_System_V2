@@ -29861,3 +29861,39 @@ Step Program Start button: "Dry" dropped from its label (Start A Run Of N Loops)
 Step Program Snapshot Max Age is typed in minutes (1 To 240 min); the Setup action converts to seconds
 (storage, compile options and the Pi stay in seconds). Files: RunModeSection.svelte, run/+page.server.ts.
 Run page: the SETUP & CALIBRATION '‹n› To Fix' chip lists what to fix on hover (title = readiness.blocking, one per line).
+
+================================================================================
+2026-12-09 — feat/experimental-local -> master — Experimental mode runs local-first; Mac floor helper
+================================================================================
+Combined feat/control-stream, feat/bridge-quiet (incl. bridge-scan-pause), feat/arm-pi-hold-logs, feat/runner-local
+(incl. end-of-run-logs) and feat/mac-helper, plus: Via Mac / Via Cloud sign beside the run status, run buttons shown only
+when they work (Preflight reads Starting), the Mac's Run page picks up a run started from any computer (helper watch,
+BIMS confirms the robot), helper passes the operator id, launchd uses nvm Node 20 from ~/bims-floor-helper.
+Gates on the merged result (with origin/master's 15 newer commits): 144 vitest files pass; npm run check 14 (baseline);
+runner 255, bridge 76, arm Pi 7 suites, floor helper 12 pass; no non-handler +server.ts exports; ensure-indexes: 193 ok.
+Not installed yet: arm Pi (outbox, storage route, floor forward), B07 (runner 0.6.0, bridge 1.7.3), Mac helper.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/HZRhZ9A3jpnMUciAV8AZ1cmnEQux
+Source: branch feat/experimental-local @ commit 7a46da8b (pushed as master)
+Retrieve this exact code: git checkout master at commit 7a46da8b
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Experimental mode local-first (logs at run end, local controls via the lab iMac).
+
+================================================================================
+2026-12-09 — feat/experimental-local — Floor installs: arm Pi outbox + forward, B07 runner 0.6.0 + bridge 1.7.3
+================================================================================
+Installed after the laptop run ended (B07 idle, arm /sessions/active null).
+Arm Pi: install_outbox.py applied (outbox.py added; barcode.py and app.py backed up as *.bak-pre-outbox).
+Arm Pi: install_floor_forward.sh adds the eth1:8790 -> 10.77.0.81:8790 DNAT; robot-arm restarted.
+Arm Pi checks: /system/storage answers (49.6 GB free, 0 held) and /servos returns 200.
+B07: /data/ot2-step-runner backed up to /data/ot2-step-runner.bak-pre-0.6.0, then runner 0.6.0 files copied in.
+B07: FLOOR_HELPER_URL and FLOOR_HELPER_KEY added to the runner .env.
+B07: bridge backed up as ot2-bridge.py.bak-20261209-v1.7.0, then 1.7.3 installed.
+B07: both services restarted; the logs show ot2-step-runner/0.6.0 and ot2-bridge/1.7.3 starting.
+Open: the Mac helper is not yet listening on 10.77.0.81:8790, so the runner falls back to the cloud path.
+Open: B07 logged a 2.0 s journal-state lock hold by the journal-uploader at 17:21 (pre-0.6.0 runner); watch for it on 0.6.0.
+Fix (same day): B07 -> Mac was refused because NetworkManager's shared-mode table (ip nm-shared-eth0)
+ends its forward chain with `oifname "eth0" reject`. Our own table's accept cannot override another table's reject.
+install_floor_forward.sh now also inserts one tagged accept (iifname eth1 -> 10.77.0.81 tcp 8790, ct status dnat) at the top of that chain.
+It re-adds the rule on every apply and the NM dispatcher hook; remove deletes it.
+Verified from B07: /runner/control gives 401 without the key and 400 "runId Required" with it.
+Mac helper installed by the Mac session (launchd com.bims.floor-helper, node 20, 127.0.0.1 + 10.77.0.81:8790).
