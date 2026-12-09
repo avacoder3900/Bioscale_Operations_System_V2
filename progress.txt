@@ -29850,3 +29850,9 @@ B07: bridge backed up as ot2-bridge.py.bak-20261209-v1.7.0, then 1.7.3 installed
 B07: both services restarted; the logs show ot2-step-runner/0.6.0 and ot2-bridge/1.7.3 starting.
 Open: the Mac helper is not yet listening on 10.77.0.81:8790, so the runner falls back to the cloud path.
 Open: B07 logged a 2.0 s journal-state lock hold by the journal-uploader at 17:21 (pre-0.6.0 runner); watch for it on 0.6.0.
+Fix (same day): B07 -> Mac was refused because NetworkManager's shared-mode table (ip nm-shared-eth0)
+ends its forward chain with `oifname "eth0" reject`. Our own table's accept cannot override another table's reject.
+install_floor_forward.sh now also inserts one tagged accept (iifname eth1 -> 10.77.0.81 tcp 8790, ct status dnat) at the top of that chain.
+It re-adds the rule on every apply and the NM dispatcher hook; remove deletes it.
+Verified from B07: /runner/control gives 401 without the key and 400 "runId Required" with it.
+Mac helper installed by the Mac session (launchd com.bims.floor-helper, node 20, 127.0.0.1 + 10.77.0.81:8790).

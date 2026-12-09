@@ -11,7 +11,8 @@
 #   sudo sh install_floor_forward.sh remove    delete the rules, the hook, the sysctl file; restore ip_forward
 #   sudo sh install_floor_forward.sh status    show the table
 #
-# Everything lives in its own nftables table (ip bims_floor_forward): other tables and rules are never touched.
+# The rules live in their own nftables table (ip bims_floor_forward). The one exception is a single tagged
+# accept at the top of NetworkManager's nm-shared-<OUT_IF> forward chain (see nm_shared_allow).
 # Overrides: FLOOR_IN_IF (eth1), FLOOR_OUT_IF (eth0), FLOOR_MAC_IP (10.77.0.81), FLOOR_PORT (8790).
 set -eu
 
@@ -60,7 +61,26 @@ table ip $TABLE {
 	}
 }
 EOF
+	nm_shared_allow
 	echo "floor forward: $IN_IF:$PORT -> $MAC_IP:$PORT via $OUT_IF"
+}
+
+# NetworkManager "shared" mode on $OUT_IF owns table ip nm-shared-$OUT_IF, whose forward chain ends in
+# `oifname "$OUT_IF" reject`. An accept in our table does not stop another table's reject, so the one
+# floor helper flow is accepted at the top of NetworkManager's chain too (tagged, re-added on every apply).
+NM_TABLE="nm-shared-$OUT_IF"
+NM_TAG="bims-floor-forward"
+nm_shared_drop_ours() {
+	"$NFT" -a list chain ip "$NM_TABLE" filter_forward 2>/dev/null \
+		| sed -n "s/.*comment \"$NM_TAG\".*# handle \([0-9]*\).*/\1/p" \
+		| while read -r h; do "$NFT" delete rule ip "$NM_TABLE" filter_forward handle "$h"; done
+}
+nm_shared_allow() {
+	"$NFT" list chain ip "$NM_TABLE" filter_forward >/dev/null 2>&1 || return 0
+	nm_shared_drop_ours
+	"$NFT" insert rule ip "$NM_TABLE" filter_forward iifname "$IN_IF" oifname "$OUT_IF" ip daddr "$MAC_IP" \
+		tcp dport "$PORT" ct status dnat accept comment "\"$NM_TAG\""
+	echo "floor forward: allowed through $NM_TABLE"
 }
 
 do_install() {
@@ -95,6 +115,7 @@ do_remove() {
 table ip $TABLE {}
 delete table ip $TABLE
 EOF
+	nm_shared_drop_ours
 	rm -f "$HOOK" "$SYSCTL"
 	if [ -f "$PREV" ]; then
 		sysctl -q -w net.ipv4.ip_forward="$(cat "$PREV")"
