@@ -30107,3 +30107,15 @@ calibration writes /data/last_tip_adjust_<host>.json; the stand-in uses the newe
 step runner's state. arm-wax-fill.ts loopRunForm sends param_skip_tip_cal_error (computeRunParameters
 reads only declared RTPs). protocols/tests/* pass (new test_skip_tip_cal.py). npm run check 14;
 914 unit tests pass. The new .py reaches B07 through Run tab Add To Library + Deploy To Robot.
+
+================================================================================
+2026-12-09 — feat/step-run-carts-panel — Step Run panel: Carts box of its own, six rows tall and scrolling
+================================================================================
+Asked (user): a dedicated, scrollable section for the Cart / Barcode / Decision / Outcome / Cart Check table, sized for 6 carts.
+New component StepRunCarts.svelte holds the table, taken out of the status box. Same columns and colours, "<n> of <carts> Filled" count, pinned header, max height 6 rows then scrolls.
+The current cart is parsed from current.ot2/arm stepId (ot2.c4.… / arm.c4.…); while the run is active it is outlined and kept in view. Long barcodes truncate, with the full value on hover.
+vitest components/step-program 50/50. npm run check: 16 errors (baseline).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/4jRX3Y3fourTiV6YB7448wL9WMC6
+Source: branch master @ commit b6d9c22f
+Retrieve this exact code: git checkout master at commit b6d9c22f
+What this deployment is for: Step Run panel Carts box (6 rows visible, scrolls, current cart highlighted)
