@@ -991,7 +991,7 @@ export async function runnerEvents(
 export async function runnerControl(deviceId: string, runId: string, afterSeq: number, waitMs: number): Promise<{ seq: number; action: RunnerControlAction } | null> {
 	return runner.runnerControl(deviceId, runId, afterSeq, waitMs);
 }
-export async function runnerHeartbeat(deviceId: string, body: unknown): Promise<{ ok: true; serverTime: string; cartRefresh?: runner.CartRefresh }> {
+export async function runnerHeartbeat(deviceId: string, body: unknown): ReturnType<typeof runner.runnerHeartbeat> {
 	return runner.runnerHeartbeat(deviceId, body);
 }
 export async function runnerCheckCart(deviceId: string, runId: string, cart: number, barcode: string): Promise<{ decision: 'fill' | 'skip'; reason: string | null }> {

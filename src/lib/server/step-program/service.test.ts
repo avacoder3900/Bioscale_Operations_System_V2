@@ -758,6 +758,110 @@ describe('runnerHeartbeat', () => {
 	});
 });
 
+// ── Runner 0.5.0: the journal uploads at the end; the heartbeat carries the run ───
+
+describe('runner 0.5.0: heartbeat-carried run state, journal at the end', () => {
+	const summary = (over: Record<string, unknown> = {}) => ({ runId: 'r1', state: 'running', reason: null, controlSeq: 0, seq: 2, current: { ot2: null, arm: null }, ...over });
+	const beat = (run: Record<string, unknown>, state = String(run.state)) => runnerHeartbeat(DEVICE, { deviceId: DEVICE, state, runId: 'r1', armLink: { up: true }, run });
+
+	it('the heartbeat moves the live status, answers controls, shows the current steps and carries the newest control', async () => {
+		seedRun({ status: 'queued', assignedAt: new Date() });
+		await beat(summary({ state: 'preflight', seq: 1 }));
+		expect(M.StepProgramRun.get('r1')!).toMatchObject({ status: 'preflight', stateSeq: 1, links: { bims: true } });
+		await beat(summary({ state: 'running', seq: 2, current: { ot2: { stepId: 'ot2.c1.move', label: 'Move To Scan', at: new Date().toISOString() }, arm: null } }));
+		const running = M.StepProgramRun.get('r1')!;
+		expect(running).toMatchObject({ status: 'running', stateSeq: 2 });
+		expect(running.current.ot2).toMatchObject({ stepId: 'ot2.c1.move', label: 'Move To Scan' });
+		expect(running.lastEventAt).toBeInstanceOf(Date);
+		expect(M.WaxFillingRun.get('w1')!.status).toBe('Running');
+		expect(M.RobotArmMove.all()).toHaveLength(0); // no Movement Log rows until the journal lands
+
+		await controlStepRun(USER, 'r1', 'pause');
+		const r = await beat(summary({ state: 'running', seq: 2 }));
+		expect(r.control).toEqual({ runId: 'r1', seq: 1, action: 'pause' });
+		expect((await getStepRun('r1'))!.control).toEqual({ seq: 1, action: 'pause', acked: false });
+		await beat(summary({ state: 'paused', reason: 'Operator Pause', controlSeq: 1, seq: 7 }));
+		const view = (await getStepRun('r1'))!;
+		expect(view.status).toBe('paused');
+		expect(view.control).toEqual({ seq: 1, action: 'pause', acked: true });
+		expect(M.AuditLog.all().filter((a: any) => a.action === 'step_program.run_state').map((a: any) => a.newData.state)).toEqual(['preflight', 'paused']);
+		// An older summary (a heartbeat that crossed a newer one) never moves it back.
+		await beat(summary({ state: 'running', seq: 5 }));
+		expect(M.StepProgramRun.get('r1')!.status).toBe('paused');
+	});
+
+	it('a terminal state on the heartbeat is never taken: the end and its effects wait for the whole journal', async () => {
+		seedRun({ status: 'running', stateSeq: 2 });
+		await beat(summary({ state: 'completed', seq: 20 }), 'completed');
+		expect(M.StepProgramRun.get('r1')!.status).toBe('running');
+		expect(M.StepProgramRun.get('r1')!.finalizedAt ?? null).toBeNull();
+		expect(h.finalize).toEqual([]);
+	});
+
+	it('the journal uploaded at the end replays without moving the status back, then ends and finalizes once', async () => {
+		seedRun({ status: 'queued' });
+		await beat(summary({ state: 'running', seq: 9 }));
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'run_state', { state: 'preflight' }), ev(2, 'run_state', { state: 'running' }), ev(7, 'run_state', { state: 'paused', controlSeq: 0 })] as any);
+		expect(M.StepProgramRun.get('r1')!).toMatchObject({ status: 'running', stateSeq: 9, eventCount: 3 });
+		await runnerEvents(DEVICE, 'r1', [
+			ev(9, 'run_state', { state: 'running' }),
+			ev(10, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }),
+			ev(11, 'cart', { cart: 1, outcome: 'filled' }),
+			ev(12, 'run_state', { state: 'completed' })
+		] as any);
+		expect(h.attach).toEqual([{ barcode: 'CART-A', waxRunId: 'w1' }]);
+		expect(M.StepProgramRun.get('r1')!.status).toBe('completed');
+		expect(h.finalize).toEqual([expect.objectContaining({ status: 'completed', filledBarcodes: ['CART-A'] })]);
+	});
+
+	it('a journal that lands after the lease expired is still accepted and finalized once, at the time the run ended', async () => {
+		const started = new Date(Date.now() - 3 * 3600_000);
+		const endAt = new Date(started.getTime() + 20 * 60_000);
+		seedRun({ status: 'running', startedAt: started, assignedAt: started, lastEventAt: new Date(started.getTime() + 15 * 60_000), stateSeq: 2 });
+		// The internet was down for hours: the lease ran out and someone else holds the arm now.
+		h.lease.holder = 'robot-arm:return-home';
+		// The runner comes back idle with the run's journal still to send: not lost.
+		await runnerHeartbeat(DEVICE, { deviceId: DEVICE, state: 'idle', runId: null, pendingRunIds: ['r1'] });
+		expect(M.StepProgramRun.get('r1')!.status).toBe('running');
+		const at = (seq: number) => new Date(endAt.getTime() - (20 - seq) * 1000).toISOString();
+		const late = (seq: number, kind: string, detail: Record<string, unknown>) => ({ ...ev(seq, kind, detail), at: at(seq) });
+		const first = await runnerEvents(DEVICE, 'r1', [late(3, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), late(4, 'cart', { cart: 1, outcome: 'filled' })] as any);
+		expect(first.accepted).toBe(2);
+		const last = [late(5, 'tips', { used: ['F1'], nextTipIndex: 6 }), late(20, 'run_state', { state: 'completed' })];
+		expect((await runnerEvents(DEVICE, 'r1', last as any)).accepted).toBe(2);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.status).toBe('completed');
+		expect(new Date(run.endedAt).toISOString()).toBe(endAt.toISOString());
+		expect(h.finalize).toEqual([expect.objectContaining({ status: 'completed', filledBarcodes: ['CART-A'] })]);
+		expect(h.lease.holder).toBe('robot-arm:return-home'); // never taken from its holder
+		// The same batch again (its answer was lost) and the next heartbeats: no second end.
+		expect((await runnerEvents(DEVICE, 'r1', last as any)).accepted).toBe(0);
+		await runnerHeartbeat(DEVICE, { deviceId: DEVICE, state: 'idle', runId: null, pendingRunIds: [] });
+		expect(h.finalize).toHaveLength(1);
+		expect(M.StepProgramRun.get('r1')!.status).toBe('completed');
+	});
+
+	it('a run BIMS ended while its runner was offline is not ended again when the journal lands', async () => {
+		const old = new Date(Date.now() - 10 * 60_000);
+		seedRun({ status: 'running', stateSeq: 2, lastEventAt: old });
+		M.StepProgramRunner.reset([{ _id: DEVICE, lastSeenAt: old }]);
+		const v = await controlStepRun(USER, 'r1', 'stop');
+		expect(v.status).toBe('stopped');
+		expect(h.finalize).toHaveLength(1);
+		await runnerEvents(DEVICE, 'r1', [ev(3, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(4, 'run_state', { state: 'completed' })] as any);
+		expect(M.StepProgramRun.get('r1')!.status).toBe('stopped');
+		expect(h.finalize).toHaveLength(1);
+		expect(h.attach).toEqual([]);
+	});
+
+	it('a runner uploading its journal at the end of a run is not idle: the run is never called lost', async () => {
+		seedRun({ status: 'running', assignedAt: new Date(Date.now() - 120_000), lastEventAt: new Date(Date.now() - 120_000) });
+		await runnerHeartbeat(DEVICE, { deviceId: DEVICE, state: 'uploading', runId: 'r1', pendingRunIds: ['r1'] });
+		expect(M.StepProgramRun.get('r1')!.status).toBe('running');
+		expect(M.StepProgramRunner.get(DEVICE)).toMatchObject({ state: 'uploading', runId: 'r1' });
+	});
+});
+
 // ── Recover and Cancel during a step run (spec §14.19, §14.20) ────────────────
 
 describe('recoverStepRun', () => {

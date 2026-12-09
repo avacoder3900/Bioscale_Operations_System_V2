@@ -43,6 +43,7 @@ Logs: `journalctl -u ot2-step-runner -f`.
 
 Each run writes `/data/ot2-step-runner/journal-<runId>.jsonl`, one event per line, never rewritten.
 `journal-<runId>.state.json` holds `uploadedThrough`, the last event BIMS accepted.
+Since 0.5.0 the journal uploads once the run has ended, so `uploadedThrough` stays 0 during a run.
 
 ```sh
 tail -f /data/ot2-step-runner/journal-<runId>.jsonl

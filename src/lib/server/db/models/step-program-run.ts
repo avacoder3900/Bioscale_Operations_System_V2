@@ -111,6 +111,8 @@ const stepProgramRunSchema = new Schema(
 			arm: { type: currentStepSchema, default: null }
 		},
 		lastEventSeq: { type: Number, default: 0 },
+		/** The journal seq of the run_state the live status came from (runner 0.5.0 heartbeat or event): an older one never replaces it. */
+		stateSeq: { type: Number, default: null },
 		/** The highest event seq whose effects landed (null on runs from before it: lastEventSeq stands in). */
 		appliedThroughSeq: { type: Number, default: null },
 		eventCount: { type: Number, default: 0 },
