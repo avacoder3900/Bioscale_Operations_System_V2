@@ -11,8 +11,8 @@
 	<string>com.bims.floor-helper</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/local/bin/node</string>
-		<string>/Users/brevitest/github/Bioscale_Operations_System_V2/services/floor-helper/server.mjs</string>
+		<string>/Users/brevitest/.nvm/versions/node/v20.20.2/bin/node</string>
+		<string>/Users/brevitest/bims-floor-helper/server.mjs</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>

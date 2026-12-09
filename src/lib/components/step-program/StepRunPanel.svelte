@@ -246,7 +246,10 @@
 				<span class="font-semibold">{run.carts} Cart{run.carts === 1 ? '' : 's'}</span>
 				· {run.robot.name} · {run.startedBy} {when(run.startedAt)}{#if run.endedAt} – {when(run.endedAt)}{/if}
 			</span>
-			<span class="rounded px-2 py-0.5 text-[length:var(--step-badge)] font-bold uppercase tracking-wider {statusCls(run.status)}">{STEP_RUN_STATUS_LABEL[run.status] ?? run.status}</span>
+			<span class="flex items-center gap-2">
+				<span class="rounded border px-2 py-0.5 text-[length:var(--step-badge)] font-bold uppercase tracking-wider {floorLive ? 'border-[var(--color-tron-cyan)] text-[var(--color-tron-cyan)]' : 'border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)]'}">{floorLive ? 'Via Mac' : 'Via Cloud'}</span>
+				<span class="rounded px-2 py-0.5 text-[length:var(--step-badge)] font-bold uppercase tracking-wider {statusCls(run.status)}">{STEP_RUN_STATUS_LABEL[run.status] ?? run.status}</span>
+			</span>
 		</div>
 		<div class="grid grid-cols-1 gap-2 sm:grid-cols-2 text-[length:var(--step-tile)]">
 			{#each [{ name: 'OT-2', cur: run.current.ot2 }, { name: 'Arm', cur: run.current.arm }] as t (t.name)}
