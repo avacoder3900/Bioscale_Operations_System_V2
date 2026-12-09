@@ -31,7 +31,7 @@ from probe import ProbeRejected, calibrate_tip
 from robot import CLIENT_KEY, CommandFailed, RobotError, RunGone, duration_ms
 from stallwatch import WATCH
 
-RUNNER_VERSION = 'ot2-step-runner/0.6.1'  # 0.6.1: Stop halts the OT-2 mid-move (halt.py, GPIO 18), no Safe Stop after; heartbeat carries floorLink (Mac Helper Off). Includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
+RUNNER_VERSION = 'ot2-step-runner/0.6.1'  # 0.6.1: Stop halts the OT-2 mid-move (halt.py, GPIO 18), then a full home and the Safe Stop; heartbeat carries floorLink (Mac Helper Off). Includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
 
 # 0.5.0 pre-run storage check (preflight, before any motion). The journal is written all
 # run long and uploaded at the end, so it must fit on the Pi even if the internet is down
@@ -328,7 +328,7 @@ class Executor(object):
         self._filled_barcodes = set()
         # 0.3.12 Home only when needed (robot_state.py).
         self.state_path = state_path
-        # 0.6.1 Stop halts the OT-2 at once (halt.py): no Safe Stop after it, the next run homes.
+        # 0.6.1 Stop halts the OT-2 at once (halt.py); a full home and the Safe Stop follow.
         self.halt_line = halt_line
         self.halted = False
         self.last_state = None         # the state file as setup read it
@@ -556,6 +556,14 @@ class Executor(object):
         self.emit('runner', None, 'note', True, {'text': 'Robot Halted: Operator Stop', 'haltMs': ms})
         return True
 
+    def _home_after_halt(self):
+        """0.6.1: after a halt the OT-2 knows no position and refuses every move until a full
+        home (Z first, then X/Y and the plungers; a plunger homes up, so wax stays in the tip)."""
+        if not self.robot_run_id:
+            return
+        self.note('runner', 'safe.rehome', 'Homing After Halt')
+        self.send('safe.rehome', 'home', {}, {'x': 0.0, 'y': 0.0, 'z': float('inf')}, track='runner')
+
     def _handle_retry(self, well):
         """0.3.9 Try Again At <well> (the operator saw the pick-up miss). Taken from a pick-up
         until the probe confirms the tip; a run paused at No Tip Detected wakes and retries at
@@ -672,10 +680,20 @@ class Executor(object):
             # (the tip clear's homes and eject, the arm to its start pose) leave the
             # robot high with the tip ejected or never reach the stage, so no Safe Stop.
             self._done.set()
+            error = None
+            if self.halted and not self.control.aborted:
+                # 0.6.1: halted during setup: no program step ran, so only a full home (the position
+                # is lost); the next run's tip clear takes any tip left on.
+                try:
+                    self._home_after_halt()
+                except Exception as e:
+                    error = 'Home After Halt Failed: %s' % self._reason(e)
             self._teardown_robot_run()
             self._close_calibrator()
             if self.control.aborted:
                 return self._finish('failed', self.control.failure or ABORT_REASON)
+            if error:
+                return self._finish('failed', self.control.stop_reason or 'Operator Stop', error)
             return self._finish('stopped', self.control.stop_reason or 'Operator Stop')
 
         if self.watchdog_factory is not None:
@@ -705,12 +723,11 @@ class Executor(object):
                 # Recover: the robot is left where it is; BIMS force-resets it.
                 end_state, reason = 'failed', self.control.failure or ABORT_REASON
                 self.note('runner', None, 'Safe Stop Skipped: Ended By Recover')
-            elif self.halted:
-                # 0.6.1: Stop halted the robot: nothing moves after it. The halt cut short the command
-                # in progress, so its failure is the Stop's, not the run's; the next run homes.
-                end_state, reason = 'stopped', self.control.stop_reason or 'Operator Stop'
-                self.note('runner', None, 'Safe Stop Skipped: Robot Halted')
             else:
+                if self.halted:
+                    # 0.6.1: Stop halted the robot; the command it cut short failed because of the Stop,
+                    # not the run. The Safe Stop follows, after a full home (the position is lost).
+                    end_state, reason = 'stopped', self.control.stop_reason or 'Operator Stop'
                 try:
                     self.safe_stop()
                 except SafeStopFailed as e:
@@ -1912,7 +1929,9 @@ class Executor(object):
         try:
             self.flush('runner', None)
         except Exception as e:
-            raise SafeStopFailed(self._reason(e))
+            if not self.halted:
+                raise SafeStopFailed(self._reason(e))
+            # 0.6.1: queued commands the halt failed
         try:
             current = self.robot.current_maintenance_run()
         except Exception as e:
@@ -1925,6 +1944,11 @@ class Executor(object):
         self._emit_run_state('stopping', 'Safe Stop')
         with self._live:
             self.arm_busy = False
+        if self.halted:
+            try:
+                self._home_after_halt()
+            except Exception as e:
+                raise SafeStopFailed('Home After Halt: %s' % self._reason(e))
         for s in steps:
             t = s['type']
             sid = s['id']

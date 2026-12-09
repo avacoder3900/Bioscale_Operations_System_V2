@@ -136,7 +136,7 @@ class TestStopHalts(unittest.TestCase):
         if getattr(self, 'h', None):
             self.h.cleanup()
 
-    def test_stop_mid_step_halts_and_nothing_moves_after(self):
+    def test_stop_mid_step_halts_then_homes_and_runs_the_safe_stop(self):
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
         reached, release = h.robot_fake.gate('dispenseInPlace', 2)
         h.executor.halt_line = FakeHalt(h.robot_fake, 'dispenseInPlace', 2)
@@ -148,11 +148,15 @@ class TestStopHalts(unittest.TestCase):
         self.assertEqual(h.wait(), 'stopped')
         self.assertEqual(h.executor.halt_line.pulses, 1)
         after = h.robot_fake.commands[n_before:]
-        # Only the command the halt cut short (and anything already queued) ran; no Safe Stop.
-        self.assertEqual([c for c in h.commands() if c[2].startswith('safe.')], [])
-        self.assertEqual(after[0]['status'], 'failed')
+        self.assertEqual(after[0]['status'], 'failed')           # the command the halt cut short
         self.assertIn('Robot Halted: Operator Stop', notes(h))
-        self.assertIn('Safe Stop Skipped: Robot Halted', notes(h))
+        # Then a full home (the position is lost) and the usual Safe Stop: wax blown out, tip in the trash.
+        safe = [(c[0], c[2]) for c in h.commands() if c[2].startswith('safe.')]
+        self.assertEqual(safe, [('home', 'safe.rehome'), ('home', 'safe.lift1'), ('moveToWell', 'safe.tube'),
+                                ('blowout', 'safe.blowout'), ('home', 'safe.lift2'),
+                                ('moveToAddressableAreaForDropTip', 'safe.drop'), ('dropTipInPlace', 'safe.drop'),
+                                ('home', 'safe.home')])
+        self.assertEqual(h.commands()[[c[2] for c in h.commands()].index('safe.rehome')][1], {})
         last = h.events('run_state')[-1]
         self.assertEqual((last['detail']['state'], last['ok']), ('stopped', True))
         self.assertEqual(last['detail'].get('reason'), 'Operator Stop')
@@ -167,9 +171,10 @@ class TestStopHalts(unittest.TestCase):
         h.executor.handle_control({'seq': 1, 'action': 'stop'})
         release.set()
         self.assertEqual(h.wait(), 'stopped')
-        types = [c['commandType'] for c in h.robot_fake.commands]
-        self.assertEqual(types[-1], 'home')
-        self.assertEqual(h.robot_fake.commands[-1]['status'], 'failed')
+        # The halted home failed; one full home follows (no program step ran, so no Safe Stop).
+        last2 = [(c['commandType'], c['status']) for c in h.robot_fake.commands[-2:]]
+        self.assertEqual(last2, [('home', 'failed'), ('home', 'succeeded')])
+        self.assertIn('Homing After Halt', notes(h))
         self.assertEqual(h.arm_fake.plays, [])
         self.assertEqual(states(h)[-1], 'stopped')
         self.assertNotIn('Setup Failed', ' '.join(str(e['detail'].get('reason')) for e in h.events('run_state')))
