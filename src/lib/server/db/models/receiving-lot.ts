@@ -58,6 +58,23 @@ const receivingLotSchema = new Schema({
 	disposedAt: Date,
 	disposedBy: { _id: String, username: String },
 	status: { type: String, enum: ['in_progress', 'accepted', 'rejected', 'returned', 'other'], default: 'in_progress' },
+	// ROG sessions: the PO line this lot came from (one line, one lot), the
+	// session it was received in, and where it was put away.
+	purchaseOrderId: String,
+	poLineNo: Number,
+	rogSessionId: String,
+	supplierId: String,
+	uom: String,
+	storageLocation: String,
+	// One entry per bag sticker scanned. Every bag of a lot carries the lot barcode.
+	bagScans: {
+		type: [{
+			_id: false,
+			scannedAt: Date,
+			scannedBy: { type: { _id: String, username: String }, _id: false }
+		}],
+		default: undefined
+	},
 	waxMelt: {
 		type: new Schema({
 			startedAt: Date,
@@ -76,6 +93,8 @@ receivingLotSchema.index({ bagBarcode: 1 }, { sparse: true });
 receivingLotSchema.index({ 'part._id': 1 });
 receivingLotSchema.index({ status: 1 });
 receivingLotSchema.index({ createdAt: -1 });
+receivingLotSchema.index({ rogSessionId: 1 }, { sparse: true });
+receivingLotSchema.index({ purchaseOrderId: 1, poLineNo: 1 }, { sparse: true });
 
 export const ReceivingLot = mongoose.models.ReceivingLot
 	|| mongoose.model('ReceivingLot', receivingLotSchema, 'receiving_lots');

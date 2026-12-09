@@ -1,0 +1,62 @@
+import mongoose, { Schema } from 'mongoose';
+import { generateId } from '../utils.js';
+
+/**
+ * A purchase order as received (ROG spec §5.2, §5.3). BIMS does not create POs;
+ * this record is built from the paperwork during a receiving session.
+ *
+ * One line produces one lot (rule R1). The lot is a `receiving_lots` document and
+ * `lines[].lotId` holds its `_id`.
+ */
+const userRef = { type: { _id: String, username: String }, _id: false };
+
+const poLineSchema = new Schema({
+	lineNo: { type: Number, required: true },
+	supplierPartNumber: String, // as printed on the paperwork
+	description: String,
+	partId: String, // PartDefinition._id, empty until the line is matched
+	partNumber: String,
+	partName: String,
+	qtyOrdered: { type: Number, default: 0 },
+	uom: { type: String, default: 'ea' },
+	unitsPerPack: { type: Number, default: 1 }, // inventory units in one `uom`
+	qtyReceived: Number,
+	lotId: String, // ReceivingLot._id, set when the lot is issued
+	status: { type: String, enum: ['expected', 'confirmed', 'lot_issued', 'rejected'], default: 'expected' },
+	confirmedAt: Date,
+	confirmedBy: userRef
+}, { _id: false });
+
+const poDocumentSchema = new Schema({
+	_id: { type: String, default: () => generateId() },
+	kind: { type: String, enum: ['po', 'packing_slip', 'coc', 'other'], default: 'other' },
+	lineNo: Number, // set when the document belongs to one line
+	r2Key: String,
+	fileUrl: String,
+	fileName: String,
+	uploadedAt: { type: Date, default: Date.now },
+	uploadedBy: userRef
+});
+
+const purchaseOrderSchema = new Schema({
+	_id: { type: String, default: () => generateId() },
+	poNumber: { type: String, required: true },
+	supplierId: String,
+	supplierName: String,
+	poBarcode: String, // sticker on the paperwork (rule R4)
+	documents: { type: [poDocumentSchema], default: [] },
+	extractedRaw: Schema.Types.Mixed, // raw extraction output, kept for traceability
+	lines: { type: [poLineSchema], default: [] },
+	rogSessionIds: { type: [String], default: [] },
+	status: { type: String, enum: ['open', 'received_partial', 'received_complete'], default: 'open' },
+	createdBy: userRef,
+	updatedBy: userRef
+}, { timestamps: true });
+
+purchaseOrderSchema.index({ poBarcode: 1 }, { unique: true, sparse: true });
+purchaseOrderSchema.index({ poNumber: 1 });
+purchaseOrderSchema.index({ rogSessionIds: 1 });
+purchaseOrderSchema.index({ supplierId: 1, createdAt: -1 });
+
+export const PurchaseOrder = mongoose.models.PurchaseOrder
+	|| mongoose.model('PurchaseOrder', purchaseOrderSchema, 'purchase_orders');

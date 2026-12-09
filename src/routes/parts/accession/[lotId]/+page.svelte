@@ -35,6 +35,40 @@
 		<span class="rounded-full border px-3 py-1 text-sm font-medium {statusClass(lot.status)}">{lot.status}</span>
 	</div>
 
+	{#if lot.purchaseOrderId}
+		<div class="bg-white rounded-lg shadow p-6">
+			<h2 class="text-lg font-semibold text-gray-900 mb-4">Receiving</h2>
+			<dl class="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+				<div>
+					<dt class="text-gray-500">Purchase Order</dt>
+					<dd class="mt-1">
+						<a href="/parts/receiving/po/{lot.purchaseOrderId}" class="font-mono text-blue-600 hover:text-blue-800">PO {lot.poReference || ''} Line {lot.poLineNo ?? ''}</a>
+					</dd>
+				</div>
+				<div>
+					<dt class="text-gray-500">Supplier</dt>
+					<dd class="mt-1 text-gray-900">{lot.supplier || '—'}</dd>
+				</div>
+				<div>
+					<dt class="text-gray-500">Receiving Session</dt>
+					<dd class="mt-1">
+						{#if lot.rogSessionId}
+							<a href="/parts/receiving/{lot.rogSessionId}" class="text-blue-600 hover:text-blue-800">Open Session</a>
+						{:else}—{/if}
+					</dd>
+				</div>
+				<div>
+					<dt class="text-gray-500">Storage Location</dt>
+					<dd class="mt-1 text-gray-900">{lot.storageLocation || '—'}</dd>
+				</div>
+				<div>
+					<dt class="text-gray-500">Bags Scanned</dt>
+					<dd class="mt-1 font-mono text-gray-900">{lot.bagScans?.length ?? 0}</dd>
+				</div>
+			</dl>
+		</div>
+	{/if}
+
 	<!-- Core info card -->
 	<div class="bg-white rounded-lg shadow p-6">
 		<h2 class="text-lg font-semibold text-gray-900 mb-4">Lot Details</h2>

@@ -1,0 +1,106 @@
+/**
+ * ROG session rules with no database in them, so they can be unit tested and
+ * shared by the server and the page.
+ */
+
+export type PoLineStatus = 'expected' | 'confirmed' | 'lot_issued' | 'rejected';
+
+export interface PoLineLike {
+	lineNo: number;
+	partId?: string | null;
+	qtyOrdered?: number | null;
+	qtyReceived?: number | null;
+	unitsPerPack?: number | null;
+	lotId?: string | null;
+	status?: PoLineStatus | null;
+}
+
+/** ROG-2026-0001 */
+export function formatSessionNumber(year: number, seq: number): string {
+	return `ROG-${year}-${String(seq).padStart(4, '0')}`;
+}
+
+/** The session number after `latest` (the highest one of `year`, or null). */
+export function nextSessionNumber(year: number, latest: string | null | undefined): string {
+	const m = latest ? /^ROG-(\d{4})-(\d+)$/.exec(latest) : null;
+	const seq = m && Number(m[1]) === year ? Number(m[2]) + 1 : 1;
+	return formatSessionNumber(year, seq);
+}
+
+/** A scanned code as BIMS stores it: trimmed, case kept. Empty when not a usable code. */
+export function normalizeCode(raw: unknown): string {
+	const code = String(raw ?? '').trim();
+	return /\s/.test(code) ? '' : code;
+}
+
+/** Supplier names compare lower-case with single spaces. */
+export function supplierKey(name: unknown): string {
+	return String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** Supplier part numbers compare upper-case with no spaces. */
+export function supplierPartKey(pn: unknown): string {
+	return String(pn ?? '').replace(/\s+/g, '').toUpperCase();
+}
+
+/** Received minus ordered, in the line's unit. Null until a quantity is confirmed. */
+export function lineVariance(line: PoLineLike): number | null {
+	if (line.qtyReceived == null) return null;
+	return Number(line.qtyReceived) - Number(line.qtyOrdered ?? 0);
+}
+
+/** What a line's lot holds, in inventory units. */
+export function lotQuantity(line: PoLineLike): number {
+	const perPack = Number(line.unitsPerPack ?? 1);
+	return Number(line.qtyReceived ?? 0) * (perPack > 0 ? perPack : 1);
+}
+
+/** Why a lot cannot be issued for this line yet, or null when it can. */
+export function lotIssueBlocker(line: PoLineLike): string | null {
+	if (line.lotId || line.status === 'lot_issued') return `Line ${line.lineNo} already has a lot`;
+	if (line.status === 'rejected') return `Line ${line.lineNo} was rejected`;
+	if (!line.partId) return `Line ${line.lineNo} is not matched to a BIMS part`;
+	if (line.status !== 'confirmed') return `Line ${line.lineNo} quantity is not confirmed`;
+	if (!(lotQuantity(line) > 0)) return `Line ${line.lineNo} received quantity is zero`;
+	return null;
+}
+
+/** PO status once a session closes: complete only when every line is fully in or rejected. */
+export function poReceiptStatus(lines: PoLineLike[]): 'open' | 'received_partial' | 'received_complete' {
+	if (lines.length === 0) return 'open';
+	const anyIssued = lines.some((l) => l.status === 'lot_issued');
+	if (!anyIssued && lines.every((l) => l.status === 'expected' || l.status === 'confirmed')) return 'open';
+	const complete = lines.every((l) =>
+		l.status === 'rejected'
+		|| (l.status === 'lot_issued' && Number(l.qtyReceived ?? 0) >= Number(l.qtyOrdered ?? 0)));
+	return complete ? 'received_complete' : 'received_partial';
+}
+
+export interface LotLike {
+	lotNumber?: string | null;
+	status?: string | null;
+	storageLocation?: string | null;
+}
+
+/** Everything that stops a session from closing. Empty means it may close. */
+export function closeBlockers(
+	pos: { poNumber: string; poBarcode?: string | null; lines: PoLineLike[] }[],
+	lots: LotLike[]
+): string[] {
+	const out: string[] = [];
+	if (pos.length === 0) out.push('The session has no purchase orders');
+	for (const po of pos) {
+		if (!po.poBarcode) out.push(`PO ${po.poNumber} has no PO barcode`);
+		for (const line of po.lines) {
+			if (line.status === 'confirmed' && !line.lotId) {
+				out.push(`PO ${po.poNumber} line ${line.lineNo} is confirmed but has no lot`);
+			}
+		}
+	}
+	for (const lot of lots) {
+		if (lot.status === 'in_progress' && !String(lot.storageLocation ?? '').trim()) {
+			out.push(`Lot ${lot.lotNumber ?? ''} has no storage location`.replace('  ', ' '));
+		}
+	}
+	return out;
+}

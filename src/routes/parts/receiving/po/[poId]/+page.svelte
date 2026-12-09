@@ -1,0 +1,112 @@
+<script lang="ts">
+	import { TronCard } from '$lib/components/ui';
+
+	let { data } = $props();
+	const po = $derived(data.po);
+
+	const kindLabel: Record<string, string> = { po: 'PO', packing_slip: 'Packing Slip', coc: 'COC', other: 'Other' };
+	const statusLabel: Record<string, string> = {
+		expected: 'Expected', confirmed: 'Confirmed', lot_issued: 'Lot Issued', rejected: 'Rejected',
+		open: 'Open', received_partial: 'Received Partial', received_complete: 'Received Complete',
+		in_progress: 'In Progress', accepted: 'Accepted', returned: 'Returned', other: 'Other'
+	};
+	const isImage = (name: string) => /\.(png|jpe?g|gif|webp|heic)$/i.test(name);
+</script>
+
+<svelte:head>
+	<title>PO {po.poNumber}</title>
+</svelte:head>
+
+<div class="mx-auto max-w-5xl space-y-4 px-3 py-4 sm:px-4 sm:py-6">
+	<div>
+		<a href="/parts/receiving" class="text-sm text-[var(--color-tron-cyan)] hover:underline">&larr; Receiving Sessions</a>
+		<h1 class="mt-1 font-mono text-xl font-bold text-[var(--color-tron-text)]">PO {po.poNumber}</h1>
+		<p class="text-sm text-[var(--color-tron-text)]">{po.supplierName}</p>
+		<p class="text-xs text-[var(--color-tron-text-secondary)]">
+			{statusLabel[po.status] ?? po.status}
+			{#if po.poBarcode} · PO Barcode <span class="font-mono">{po.poBarcode}</span>{/if}
+		</p>
+	</div>
+
+	<TronCard>
+		<h2 class="mb-3 text-sm font-semibold text-[var(--color-tron-text)]">Sessions</h2>
+		<div class="flex flex-wrap gap-2">
+			{#each po.sessions as s (s.id)}
+				<a href="/parts/receiving/{s.id}" class="rounded border border-[var(--color-tron-border)] px-3 py-2 font-mono text-sm text-[var(--color-tron-cyan)] hover:underline">
+					{s.sessionNumber}
+				</a>
+			{:else}
+				<span class="text-sm text-[var(--color-tron-text-secondary)]">No sessions</span>
+			{/each}
+		</div>
+	</TronCard>
+
+	<TronCard>
+		<h2 class="mb-3 text-sm font-semibold text-[var(--color-tron-text)]">Lines And Lots</h2>
+		<div class="overflow-x-auto">
+			<table class="w-full text-left text-sm">
+				<thead class="text-xs text-[var(--color-tron-text-secondary)]">
+					<tr>
+						<th class="py-2 pr-3">Line</th>
+						<th class="py-2 pr-3">Supplier P/N</th>
+						<th class="py-2 pr-3">Part</th>
+						<th class="py-2 pr-3">Ordered</th>
+						<th class="py-2 pr-3">Received</th>
+						<th class="py-2 pr-3">Variance</th>
+						<th class="py-2 pr-3">Lot</th>
+						<th class="py-2 pr-3">Location</th>
+						<th class="py-2 pr-3">Status</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each po.lines as line (line.lineNo)}
+						<tr class="border-t border-[var(--color-tron-border)]/40 align-top">
+							<td class="py-2 pr-3 font-mono text-[var(--color-tron-text)]">{line.lineNo}</td>
+							<td class="py-2 pr-3 font-mono text-[var(--color-tron-text)]">{line.supplierPartNumber}</td>
+							<td class="py-2 pr-3">
+								{#if line.partId}
+									<a href="/parts/{line.partId}" class="font-mono text-[var(--color-tron-cyan)] hover:underline">{line.partNumber}</a>
+									<div class="text-xs text-[var(--color-tron-text-secondary)]">{line.partName}</div>
+								{:else}
+									<span class="text-yellow-300">Part Not Matched</span>
+								{/if}
+							</td>
+							<td class="py-2 pr-3 font-mono text-[var(--color-tron-text)]">{line.qtyOrdered} {line.uom}</td>
+							<td class="py-2 pr-3 font-mono text-[var(--color-tron-text)]">{line.qtyReceived ?? ''}</td>
+							<td class="py-2 pr-3 font-mono {line.variance ? 'text-yellow-300' : 'text-[var(--color-tron-text)]'}">
+								{line.variance === null ? '' : line.variance > 0 ? `+${line.variance}` : line.variance}
+							</td>
+							<td class="py-2 pr-3">
+								{#if line.lot}
+									<a href="/parts/accession/{line.lot.id}" class="font-mono text-[var(--color-tron-cyan)] hover:underline">{line.lot.lotNumber}</a>
+									<div class="font-mono text-xs text-[var(--color-tron-text-secondary)]">{line.lot.lotBarcode} · {line.lot.bags} Bags</div>
+								{/if}
+							</td>
+							<td class="py-2 pr-3 text-[var(--color-tron-text)]">{line.lot?.storageLocation ?? ''}</td>
+							<td class="py-2 pr-3 text-[var(--color-tron-text-secondary)]">{statusLabel[line.lot?.status || line.status] ?? line.status}</td>
+						</tr>
+					{:else}
+						<tr><td colspan="9" class="py-2 text-[var(--color-tron-text-secondary)]">No lines</td></tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+	</TronCard>
+
+	<TronCard>
+		<h2 class="mb-3 text-sm font-semibold text-[var(--color-tron-text)]">Documents</h2>
+		<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+			{#each po.documents as d (d.id)}
+				<a href={d.fileUrl} target="_blank" rel="noopener" class="block rounded border border-[var(--color-tron-border)] p-2 hover:border-[var(--color-tron-cyan)]">
+					{#if isImage(d.fileName)}
+						<img src={d.fileUrl} alt={d.fileName} loading="lazy" class="mb-2 h-32 w-full rounded object-cover" />
+					{/if}
+					<div class="text-xs font-semibold text-[var(--color-tron-cyan)]">{kindLabel[d.kind]}{#if d.lineNo} · Line {d.lineNo}{/if}</div>
+					<div class="truncate text-xs text-[var(--color-tron-text-secondary)]">{d.fileName}</div>
+				</a>
+			{:else}
+				<span class="text-sm text-[var(--color-tron-text-secondary)]">No documents</span>
+			{/each}
+		</div>
+	</TronCard>
+</div>

@@ -29909,3 +29909,31 @@ What this deployment is for: green Step Program Start, Next Tip saves on pick, R
 Snapshot Max Age in minutes; arm Pi floor forward accepted through NetworkManager's shared table.
 Merged check: npm run check 13 errors (baseline 14); vitest unit 144 files pass. This log line is committed on
 master locally and rides with the next push.
+
+================================================================================
+2026-12-09 — feat/rog-receiving-sessions — ROG receiving sessions, Phase 1 foundation
+================================================================================
+First build of the ROG (Receiving of Goods) spec v0.1: sessions, purchase orders, one lot per PO line.
+Branch only; not merged to master.
+Lots stay in receiving_lots. New optional fields: purchaseOrderId, poLineNo, rogSessionId, supplierId, uom,
+storageLocation, bagScans. The existing ROG page, lot page, lot scan check and lot-remaining read them unchanged.
+New collections: rog_sessions (ROG-YYYY-NNNN), purchase_orders (lines and documents embedded), suppliers
+(learned supplier part number -> BIMS part map).
+Flow at /parts/receiving: Start Session, Add PO (number + supplier), scan the PO barcode, add lines, match the
+part, confirm quantity received (variance kept), scan a sticker to issue the lot, scan more bags of the same
+sticker, set a storage location, attach PO / packing slip / COC files (R2), Close Session.
+A lot is created in_progress when its barcode is scanned and is posted on close: status accepted, a receipt row
+in inventory_transactions carrying the lot barcode, part count raised, linked manufacturing material synced.
+The close is guarded per lot (only the in_progress -> accepted flip posts), so a repeated close cannot double count.
+One code resolves to one record: a sticker already used as a PO, lot or part label is refused.
+GET /api/rog/resolve?code= opens the PO, lot, part or session a scanned code belongs to.
+/parts/receiving/po/[poId] shows a PO's paperwork, lines and lots. The lot page gained a Receiving card.
+Indexes: the service builds its own on the first Start Session of each server process (createIndexes on the
+three new collections, two sparse createIndex calls on receiving_lots). No manual ensure-indexes run needed.
+Not built yet: PO photo extraction, receiving report PDF, MCP tools, corrections on a closed session,
+partial deliveries as a first-class flow, Phase 2 inspection. Storage location is free text.
+Files: src/lib/rog/rules.ts (+test), src/lib/server/services/rog.ts, models rog-session / purchase-order /
+supplier, receiving-lot.ts, routes parts/receiving/**, api/rog/resolve, components receiving/ScanBox.svelte and
+RogAddLineForm.svelte, PartsNav.svelte, parts/accession/[lotId]/+page.svelte.
+Checks: npm run check 14 errors (baseline 14, none in these files); vitest src/lib/rog 18 tests pass.
+Not exercised against a database: this workstation has no Mongo credentials.

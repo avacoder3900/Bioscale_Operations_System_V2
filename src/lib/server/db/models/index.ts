@@ -15,6 +15,9 @@ export { DiluentLot, nextDiluentLotNumber } from './diluent-lot.js';
 
 // Tier 2: Operational — Receiving & Inspection
 export { ReceivingLot } from './receiving-lot.js';
+export { RogSession } from './rog-session.js';
+export { PurchaseOrder } from './purchase-order.js';
+export { Supplier } from './supplier.js';
 export { InspectionResult } from './inspection-result.js';
 export { InspectionProcedureRevision } from './inspection-procedure-revision.js';
 export { ToolConfirmation } from './tool-confirmation.js';
