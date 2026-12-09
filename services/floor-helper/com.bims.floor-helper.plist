@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Floor helper (Floor Helper Contract v1): the Step Program Run page's local status and controls.
+	     Install (no admin password), see services/floor-helper/README.md:
+	     cp services/floor-helper/com.bims.floor-helper.plist ~/Library/LaunchAgents/
+	     check the node path and repo path below, then
+	     launchctl load -w ~/Library/LaunchAgents/com.bims.floor-helper.plist -->
+	<key>Label</key>
+	<string>com.bims.floor-helper</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/brevitest/.nvm/versions/node/v20.20.2/bin/node</string>
+		<string>/Users/brevitest/bims-floor-helper/server.mjs</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>/Users/brevitest/Library/Logs/bims-floor-helper.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/brevitest/Library/Logs/bims-floor-helper.log</string>
+</dict>
+</plist>

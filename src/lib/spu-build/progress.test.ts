@@ -13,6 +13,8 @@ import {
 	sectionConfirmed,
 	serialFor,
 	serialsLeft,
+	serialReady,
+	materialForField,
 	findStepForPart,
 	firstOpenSection,
 	liveScan,
@@ -120,7 +122,11 @@ describe('findStepForPart', () => {
 		const out = findStepForPart(section, partial, { partNumber: 'pt-spu-029' });
 		expect(out.kind === 'out-of-order' && [out.current._id, out.step._id]).toEqual(['s1a', 's1b']);
 
-		const full = { scans: ['m1', 'm2'].map((materialId) => ({ stepId: 's1a', materialId })) };
+		// every part in, but the step still waits for the badge scan that finishes it
+		const scannedOnly = { scans: ['m1', 'm2'].map((materialId) => ({ stepId: 's1a', materialId })) };
+		expect(currentStep(section, scannedOnly)?._id).toBe('s1a');
+		expect(stepNeed(section.steps[0], scannedOnly)).toEqual({ kind: 'finish' });
+		const full = { ...scannedOnly, completedSteps: [{ stepId: 's1a', how: 'badge' }] };
 		expect(currentStep(section, full)?._id).toBe('s1b');
 		const hit = findStepForPart(section, full, { partNumber: 'pt-spu-029' });
 		expect(hit.kind === 'found' && hit.material._id).toBe('m4');
@@ -133,12 +139,20 @@ describe('findStepForPart', () => {
 
 	it('says when every part in the section is in, and confirms sections from completed steps', () => {
 		const all = { scans: [['s1a', 'm1'], ['s1a', 'm2'], ['s1b', 'm4'], ['s1b', 'm5']].map(([stepId, materialId]) => ({ stepId, materialId })) };
-		expect(currentStep(section, all)).toBeNull();
-		expect(findStepForPart(section, all, { partDefinitionId: 'pd29' }).kind).toBe('section-scanned');
+		expect(currentStep(section, all)?._id).toBe('s1a'); // parts in; badge scans still to come
+		expect(findStepForPart(section, all, { partDefinitionId: 'pd29' }).kind).toBe('already-scanned');
+		const finished = { ...all, completedSteps: [{ stepId: 's1a', how: 'badge' }, { stepId: 's1b', how: 'badge' }] };
+		expect(currentStep(section, finished)).toBeNull();
+		expect(findStepForPart(section, finished, { partDefinitionId: 'pd29' }).kind).toBe('section-scanned');
 		expect(partsProgress(wi.sections, all)).toEqual({ scanned: 4, total: 4 });
 		expect(sectionConfirmed(section, all)).toBe(false);
-		expect(sectionConfirmed(section, { completedSteps: [{ stepId: 's1a' }, { stepId: 's1b' }] })).toBe(true);
-		expect(currentStep(wi.sections[0], {})).toBeNull(); // Setup: no parts to scan
+		// badge-finished steps alone do not confirm a section: a second operator's badge does
+		expect(sectionConfirmed(section, finished)).toBe(false);
+		expect(sectionConfirmed(section, { ...finished, confirmations: [{ sectionNumber: section.number }] })).toBe(true);
+		// builds from before second-operator confirmation: "Confirm section" wrote every step as how 'section'
+		expect(sectionConfirmed(section, { completedSteps: [{ stepId: 's1a', how: 'section' }, { stepId: 's1b', how: 'section' }] })).toBe(true);
+		expect(currentStep(wi.sections[0], {}, wi)).toBeNull(); // Setup: no parts and no badge scans — confirmed as a whole
+		expect(currentStep(section, finished, wi)).toBeNull();
 	});
 
 	it('counts a scan still in flight as taken, so a double-fired scanner cannot claim twice', () => {
@@ -217,7 +231,7 @@ describe('Yes/No questions and procedures', () => {
 	});
 
 	it('asks the question in order: it blocks later parts until answered', () => {
-		const b = { scans: [chain] };
+		const b = { scans: [chain], completedSteps: [{ stepId: 'h1', how: 'badge' }] };
 		expect(currentStep(sec, b, wiQ)?._id).toBe('h4');
 		expect(stepNeed(sec.steps[1], b, wiQ)).toEqual({ kind: 'answer', question: 'Is the heat shield already on the heater block?' });
 		const hit = findStepForPart(sec, b, { partNumber: 'PT-Z' }, wiQ);
@@ -225,21 +239,26 @@ describe('Yes/No questions and procedures', () => {
 	});
 
 	it('Yes: the step is done and the procedure is not needed', () => {
-		const b = { scans: [chain], answers: [{ stepId: 'h4', answer: 'yes' }] };
+		const b = { scans: [chain], answers: [{ stepId: 'h4', answer: 'yes' }], completedSteps: [{ stepId: 'h1', how: 'badge' }] };
 		expect(answerFor(b, 'h4')).toBe('yes');
-		expect(currentStep(sec, b, wiQ)?._id).toBe('h5');
+		expect(stepNeed(sec.steps[1], b, wiQ)).toEqual({ kind: 'finish' }); // answered: the badge scan closes it
+		expect(currentStep(sec, { ...b, completedSteps: [...b.completedSteps, { stepId: 'h4', how: 'badge' }] }, wiQ)?._id).toBe('h5');
 		expect(neededProcedureIds(wiQ, b).size).toBe(0);
 	});
 
 	it('No: the procedure is needed, and the step waits until it is confirmed', () => {
-		const b = { scans: [chain], answers: [{ stepId: 'h4', answer: 'no' }] };
+		const b = { scans: [chain], answers: [{ stepId: 'h4', answer: 'no' }], completedSteps: [{ stepId: 'h1', how: 'badge' }] };
 		expect(stepNeed(sec.steps[1], b, wiQ)).toEqual({ kind: 'procedure', sectionId: 'proc' });
 		expect(requiredSections(wiQ, b).map((s) => s._id)).toEqual(['sec2', 'proc']);
 		expect(buildProgress(wiQ, b).total).toBe(4);
 		expect(firstOpenSection(wiQ, b)?._id).toBe('sec2');
-		const done = { ...b, completedSteps: [{ stepId: 'c1' }] };
+		// the procedure counts once its step is badge-finished AND a second operator confirmed it
+		const procDone = { ...b, completedSteps: [...b.completedSteps, { stepId: 'c1', how: 'badge' }] };
+		expect(stepNeed(sec.steps[1], procDone, wiQ)).toEqual({ kind: 'procedure', sectionId: 'proc' });
+		const procConfirmed = { ...procDone, confirmations: [{ sectionNumber: 3 }] };
+		expect(stepNeed(sec.steps[1], procConfirmed, wiQ)).toEqual({ kind: 'finish' });
+		const done = { ...procConfirmed, completedSteps: [...procConfirmed.completedSteps, { stepId: 'h4', how: 'badge' }] };
 		expect(currentStep(sec, done, wiQ)?._id).toBe('h5');
-		expect(firstOpenSection(wiQ, { ...done, completedSteps: [{ stepId: 'c1' }, { stepId: 'h1' }, { stepId: 'h4' }, { stepId: 'h5' }] })?._id).toBe('proc');
 	});
 });
 
@@ -271,10 +290,30 @@ describe('DHR serial numbers', () => {
 	it('a recorded serial satisfies the step; a step with a question needs its serial before the answer', () => {
 		const b = { scans: [motor], serials: [{ stepId: 'm1', field: 'Stepper Motor', serial: 'SM-123' }] };
 		expect(serialFor(b, 'm1', 'Stepper Motor')).toBe('SM-123');
-		expect(stepNeed(sec.steps[0], b, wiS)).toBeNull();
-		expect(currentStep(sec, b, wiS)?._id).toBe('m2');
-		expect(stepNeed(sec.steps[1], b, wiS)).toEqual({ kind: 'serial', fields: ['Stage Board'] });
-		const withBoard = { ...b, serials: [...b.serials, { stepId: 'm2', field: 'Stage Board', serial: 'SB-9' }] };
+		expect(stepNeed(sec.steps[0], b, wiS)).toEqual({ kind: 'finish' });
+		const m1Done = { ...b, completedSteps: [{ stepId: 'm1', how: 'badge' }] };
+		expect(currentStep(sec, m1Done, wiS)?._id).toBe('m2');
+		expect(stepNeed(sec.steps[1], m1Done, wiS)).toEqual({ kind: 'serial', fields: ['Stage Board'] });
+		const withBoard = { ...m1Done, serials: [...b.serials, { stepId: 'm2', field: 'Stage Board', serial: 'SB-9' }] };
 		expect(stepNeed(sec.steps[1], withBoard, wiS)?.kind).toBe('answer');
+	});
+
+	it('asks for a serial as soon as its own part is scanned, even while other parts of the step remain', () => {
+		const rail: WiLike = {
+			sections: [{ _id: 'r', number: 1, type: 'subassembly', title: 'Rail', steps: [
+				{ _id: 'r1', stepNumber: 1, title: 'Linear Rail Assembly', dhrFields: ['Linear Rail Assembly'], materials: [
+					{ _id: 'lra', kind: 'part', partDefinitionId: 'pdl', partNumber: 'PT-SPU-028', name: 'Linear Rail Assembly' },
+					{ _id: 'scr', kind: 'part', partDefinitionId: 'pds', partNumber: 'PT-SPU-030', name: 'M3.12 x 12 mm - Torx Plastic Thread-Forming' }
+				] }
+			] }]
+		};
+		const step = rail.sections[0].steps[0];
+		expect(materialForField(step, 'Linear Rail Assembly')?._id).toBe('lra');
+		expect(serialReady(step, {}, 'Linear Rail Assembly')).toBe(false);
+		const railScanned = { scans: [{ stepId: 'r1', materialId: 'lra' }] };
+		expect(serialReady(step, railScanned, 'Linear Rail Assembly')).toBe(true); // the rail is in: ask now
+		expect(stepNeed(step, railScanned, rail)?.kind).toBe('parts'); // screws still to scan, in parallel
+		const all = { scans: [...railScanned.scans, { stepId: 'r1', materialId: 'scr' }] };
+		expect(stepNeed(step, all, rail)).toEqual({ kind: 'serial', fields: ['Linear Rail Assembly'] });
 	});
 });

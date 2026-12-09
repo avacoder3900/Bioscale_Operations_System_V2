@@ -20,6 +20,9 @@
  *   - §14.6: the lift between the scan position and the first settle of a filled cart
  *     (ot2.c<i>.fill.b1.settle.lift). The .py moves there without one; the step mode adds a
  *     full Z home because the lift rule wins. Exactly one per filled cart, then left out.
+ *   - the recording's first command, a full home: a Step Program has no start home (2026-12-08);
+ *     the runner homes in its setup only when something changed since the last clean run.
+ *     The program starts with its lift. The final home stays: these fixtures compile with finalHome on.
  *   - waitForDuration: the runner sleeps locally, so simulate() sends no robot command for a
  *     delay step. It is still compared: each simulated delay step stands in its place in the
  *     order as a waitForDuration of its seconds.
@@ -44,6 +47,7 @@ import {
 	inputsFromFixture,
 	normalizeRecording,
 	recordedProbe,
+	dropProbeRise,
 	type Cmd,
 	type GoldenFixture
 } from './test-support/golden';
@@ -111,6 +115,14 @@ function simulatedCommands(p: StepProgram, sim: SimResult): { commands: Cmd[]; e
 	return { commands, extraLifts };
 }
 
+/** The recording less its first command, the .py's start home (an allowed difference, see the header). */
+function withoutStartHome(cmds: Cmd[]): Cmd[] {
+	const [first, ...rest] = cmds;
+	expect(first?.commandType).toBe('home');
+	expect(first?.params?.axes).toBeUndefined();
+	return rest;
+}
+
 describe('golden comparison against recorded loops', () => {
 	it('has the fixtures', () => {
 		expect(fixtures.map((f) => f.runId.slice(0, 8)).sort()).toEqual(['2ed9b6e5', '435a399e', '63dfe4fd']);
@@ -141,8 +153,9 @@ describe('golden comparison against recorded loops', () => {
 				const filled = Object.values(decisions).filter((d) => d === 'fill').length;
 				expect(extraLifts).toHaveLength(filled);
 				for (const l of extraLifts) expect(l).toMatch(/\(home \{"axes":\["rightZ"\]\}\)$/);
-				const expanded = collapseProbeSweeps(commands);
-				const recorded = collapseProbeSweeps(normalizeRecording(f));
+				// The Step Program rises straight up before each hop (2026-12-08); the .py hops diagonally in one move.
+				const expanded = collapseProbeSweeps(commands.filter((c) => !c.from.endsWith('.rise')));
+				const recorded = collapseProbeSweeps(dropProbeRise(withoutStartHome(normalizeRecording(f))));
 				const { problems, lostAbsorbed } = compareCommands(expanded, recorded);
 				expect(problems).toEqual([]);
 				expect(lostAbsorbed).toEqual(EXPECTED_LOST[f.runId] ?? []);

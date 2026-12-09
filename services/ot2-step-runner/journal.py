@@ -3,6 +3,10 @@
 then uploaded to BIMS in batches of up to 200 with retry and backoff. What was
 accepted is kept in journal-<runId>.state.json {uploadedThrough}. A journal
 survives a reboot; pending uploads resume when the runner starts.
+
+0.5.0: a run's journal is uploaded once the run has ended, not while it runs
+(runner.py pauses the uploader for the run; what BIMS shows live rides the
+heartbeat). Journals left from earlier runs upload whenever no run is active.
 """
 import glob
 import json
@@ -11,6 +15,8 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
+
+from stallwatch import WATCH, TimedLock
 
 BATCH_MAX = 200
 BACKOFF_S = (1.0, 2.0, 4.0, 8.0, 15.0, 30.0)
@@ -37,7 +43,15 @@ class Journal(object):
         self.dir = directory
         self.run_id = str(run_id)
         self._clock = clock
-        self._lock = threading.Lock()
+        # Timed (0.3.10): a slow wait or hold is reported with who held it and where.
+        self._lock = TimedLock('journal')
+        # 0.3.11: disk waits never hold the journal lock, so a slow SD card can stall
+        # only the thread doing the write, never a track recording an event.
+        #   _state_lock  the upload-progress file (mark_uploaded's write + rename)
+        #   _sync_lock   fsync and close (an fsync never races a close)
+        self._state_lock = TimedLock('journal-state')
+        self._sync_lock = TimedLock('journal-sync')
+        self._closed = False
         os.makedirs(directory, exist_ok=True)
         base = 'journal-%s' % safe_run_id(run_id)
         self.path = os.path.join(directory, base + '.jsonl')
@@ -49,6 +63,7 @@ class Journal(object):
         # state file says so): a new event must never reuse an accepted seq.
         last = self.events[-1]['seq'] if self.events else 0
         self._next = max(last, self.uploaded) + 1
+        self._state_written = self.uploaded
         torn = self._ends_torn()
         self._f = open(self.path, 'a')
         if torn:
@@ -102,22 +117,29 @@ class Journal(object):
                 ev['detail'] = detail
             self._f.write(json.dumps(ev, separators=(',', ':'), default=str) + '\n')
             self._f.flush()
-            if kind == 'run_state':
-                try:
-                    os.fsync(self._f.fileno())
-                except Exception:
-                    pass
             self._next += 1
             self.events.append(ev)
-            return ev
+        if kind == 'run_state':
+            # Durable before this call returns, as before; other threads keep the journal meanwhile.
+            self._fsync()
+        return ev
+
+    def _fsync(self):
+        with self._sync_lock:
+            if self._closed:
+                return
+            try:
+                os.fsync(self._f.fileno())
+            except Exception:
+                pass
 
     def sync(self):
         with self._lock:
             try:
                 self._f.flush()
-                os.fsync(self._f.fileno())
             except Exception:
                 pass
+        self._fsync()
 
     def pending(self, limit=BATCH_MAX):
         with self._lock:
@@ -132,11 +154,22 @@ class Journal(object):
             if seq <= self.uploaded:
                 return
             self.uploaded = seq
+        self._write_state()
+
+    def _write_state(self):
+        """The upload-progress file, outside the journal lock (0.3.11): on 2026-12-08 a 7 s SD
+        stall here, under the journal lock, held a dispense's reply for 7 s."""
+        with self._state_lock:
+            with self._lock:
+                latest = self.uploaded
+            if latest == self._state_written:
+                return
             tmp = self.state_path + '.tmp'
             try:
                 with open(tmp, 'w') as f:
-                    json.dump({'runId': self.run_id, 'uploadedThrough': seq}, f)
+                    json.dump({'runId': self.run_id, 'uploadedThrough': latest}, f)
                 os.replace(tmp, self.state_path)
+                self._state_written = latest
             except Exception:
                 pass
 
@@ -166,11 +199,13 @@ class Journal(object):
 
     def close(self):
         self.sync()
-        with self._lock:
-            try:
-                self._f.close()
-            except Exception:
-                pass
+        with self._sync_lock:
+            with self._lock:
+                self._closed = True
+                try:
+                    self._f.close()
+                except Exception:
+                    pass
 
 
 def has_journal(directory, run_id):
@@ -255,6 +290,9 @@ class Uploader(threading.Thread):
         self._retry_at = 0.0
         self.bims_up = None
         self.parked = []
+        self._paused = False
+        self.abort = None
+        self.abort_grace_s = 0.0
 
     def add(self, journal, first=False):
         """first: the live run's journal, uploaded before any left from earlier."""
@@ -266,6 +304,20 @@ class Uploader(threading.Thread):
             else:
                 self._journals.append(journal)
             self._cond.notify_all()
+
+    def pause(self):
+        """0.5.0: no uploads while a run is active; its journal goes at the end."""
+        with self._cond:
+            self._paused = True
+
+    def resume(self):
+        with self._cond:
+            self._paused = False
+            self._cond.notify_all()
+
+    @property
+    def paused(self):
+        return self._paused
 
     def poke(self):
         with self._cond:
@@ -311,9 +363,11 @@ class Uploader(threading.Thread):
             batch = j.pending(BATCH_MAX)
             if not batch:
                 continue
+            t_post = time.monotonic()
             try:
                 answer = self.bims.events(j.run_id, batch)
             except Exception as e:
+                WATCH.slow('Upload Events To BIMS Failed', time.monotonic() - t_post, events=len(batch), error=str(e)[:200])
                 status = getattr(e, 'status', None)
                 if status in PERMANENT_STATUSES:
                     self._log('journal %s refused by BIMS (%s: %s): parked' % (j.path, status, e))
@@ -326,6 +380,7 @@ class Uploader(threading.Thread):
                 self._backoff[id(j)] = (fails, now + BACKOFF_S[min(fails - 1, len(BACKOFF_S) - 1)])
                 self._set_link(False)
                 continue
+            WATCH.slow('Upload Events To BIMS', time.monotonic() - t_post, events=len(batch))
             self._backoff.pop(id(j), None)
             self._set_link(True)
             j.mark_uploaded(batch[-1]['seq'])
@@ -349,8 +404,16 @@ class Uploader(threading.Thread):
         return not journal.has_pending()
 
     def flush(self, journal, timeout_s):
+        """Wait for the uploader thread to send all of `journal` (it retries with its backoff).
+        True when BIMS has all of it; False at the timeout or at stop(). Once `abort` (an
+        Event the runner sets at shutdown) is set, it waits at most abort_grace_s more."""
         deadline = self._clock() + timeout_s
-        while journal.has_pending() and self._clock() < deadline:
+        cut = False
+        while journal.has_pending() and self._clock() < deadline and not self._stop:
+            if not cut and self.abort is not None and self.abort.is_set():
+                cut = True
+                deadline = min(deadline, self._clock() + self.abort_grace_s)
+                continue
             self.poke()
             time.sleep(0.05)
         return not journal.has_pending()
@@ -367,7 +430,9 @@ class Uploader(threading.Thread):
             self._journals = keep
 
     def _ready(self):
-        """Seconds until some journal may be uploaded: 0 = now, None = nothing pending."""
+        """Seconds until some journal may be uploaded: 0 = now, None = nothing pending (or paused)."""
+        if self._paused:
+            return None
         now = self._clock()
         best = None
         for j in self._journals:

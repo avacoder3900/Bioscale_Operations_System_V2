@@ -24,6 +24,7 @@ import {
 } from '../simulate/geometry';
 import { probeExtremes } from '../simulate/probe';
 import { CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S } from '../cart-check';
+import { TOUCH_TIP_RADIUS_MAX, TOUCH_TIP_RADIUS_MIN, TOUCH_TIP_SPEED_MAX_MM_S, TOUCH_TIP_SPEED_MIN_MM_S } from '../compile/constants';
 
 export interface WalkState {
 	pos: Point3 | null;
@@ -249,6 +250,17 @@ export class Ot2Walker {
 		}
 	}
 
+	/** Safe Travel never goes below the program's Y floor (the tip calibrator's Y): that side is the arm's. */
+	private yFloor(stepId: string, where: Point3 | null, what: string) {
+		const floor = this.program.safeTravelMinY;
+		if (floor === undefined) {
+			this.report('safe-height', stepId, 'Safe travel needs a Y floor (safeTravelMinY)');
+			return;
+		}
+		if (!Number.isFinite(floor)) this.report('safe-height', stepId, 'Safe travel Y floor is not a number');
+		else if (where && where.y < floor - 1e-9) this.report('safe-height', stepId, `${what} at Y ${where.y.toFixed(2)} is below the safe travel Y floor ${floor}`);
+	}
+
 	/** A PLANNED move (the engine: up/over/down) to `to`. */
 	private planned(stepId: string, st: WalkState, to: Point3, zoneOverride?: string) {
 		this.settleHop(st);
@@ -261,7 +273,10 @@ export class Ot2Walker {
 			else if (zoneTo !== zoneNow) this.report('lift-rule', stepId, `Lift before moving from ${zoneNow} to ${zoneTo}`);
 			else if (zoneTo === 'stage' || zoneTo === 'calibrator') this.report('lift-rule', stepId, `Planned move low over the ${zoneTo}`);
 		}
-		if (st.lifted === 'safe' && this.recordFacts) this.facts.safeTravel.add(stepId);
+		if (st.lifted === 'safe') {
+			if (this.recordFacts) this.facts.safeTravel.add(stepId);
+			this.yFloor(stepId, to, 'Move from safe travel height');
+		}
 		this.markZone(stepId, from);
 		this.markZone(stepId, to);
 		st.pos = { ...to };
@@ -317,6 +332,7 @@ export class Ot2Walker {
 			this.report('lift-rule', stepId, `Direct move from ${zoneFrom} to ${zoneTo} below the lift height`);
 			st.stage = null;
 		}
+		if (st.lifted === 'safe' && dxy > 0.01 && to.z < lz) this.yFloor(stepId, to, 'Direct move at safe travel height');
 		st.pos = { ...to };
 		st.lifted = to.z >= lz ? 'top' : st.lifted === 'safe' && to.z >= from.z ? 'safe' : false;
 	}
@@ -362,6 +378,7 @@ export class Ot2Walker {
 					const need = maxZoneTop(p) + 10;
 					if (s.toZ < need - 1e-9) this.report('safe-height', id, `Safe travel Z ${s.toZ} is below ${need.toFixed(2)} (zone tops + 10 mm)`);
 					this.checkPoint(id, { ...st.pos, z: s.toZ });
+					this.yFloor(id, st.pos, 'Safe travel lift');
 					if (this.recordFacts) this.facts.safeTravel.add(id);
 					st.pos = { ...st.pos, z: Math.max(st.pos.z, s.toZ) };
 					st.lifted = st.pos.z >= p.liftedZ ? 'top' : 'safe';
@@ -510,6 +527,12 @@ export class Ot2Walker {
 			}
 			case 'touchTip': {
 				this.needTip(id, st, 'Touch tip');
+				if (s.speed !== undefined && !(s.speed >= TOUCH_TIP_SPEED_MIN_MM_S && s.speed <= TOUCH_TIP_SPEED_MAX_MM_S)) {
+					this.report('structure.values', id, `Touch tip speed must be ${TOUCH_TIP_SPEED_MIN_MM_S} to ${TOUCH_TIP_SPEED_MAX_MM_S} mm/s`);
+				}
+				if (s.radius !== undefined && !(s.radius >= TOUCH_TIP_RADIUS_MIN && s.radius <= TOUCH_TIP_RADIUS_MAX)) {
+					this.report('structure.values', id, `Touch tip radius must be ${TOUCH_TIP_RADIUS_MIN} to ${TOUCH_TIP_RADIUS_MAX}`);
+				}
 				this.tubeOnly(id, s.well, 'Touch tip');
 				const to = this.well(id, s.labware, s.well, 'top', { x: 0, y: 0, z: s.vOffset });
 				if (to) this.checkWellDepth(id, s.labware, s.well, to, { x: 0, y: 0, z: s.vOffset });

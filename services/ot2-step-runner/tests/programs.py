@@ -53,9 +53,13 @@ CAL = {'x': 125.181, 'y': 173.247, 'z': 34.491}
 
 class Builder(object):
     def __init__(self, carts=1, fluid='wax', chain=False, lift_mode='home', scan_source='ot2-scanner', extras=False,
-                 lookahead=1, offline='pause', probe=True, retry=True, gate=1.6, remainder=11.5, safe_z=125.0,
-                 delays=None, prefetch=None):
+                 lookahead=1, offline='pause', probe=True, retry=True, gate=1.6, remainder=11.5, safe_z=125.0, safe_min_y=0.0,
+                 delays=None, prefetch=None, start_home=True, final_home=True, touch=None):
         self.n = carts
+        # 0.3.12: the compiler (2026-12-08) drops the start Home and the final Home by default.
+        self.start_home = start_home
+        self.final_home = final_home
+        self.touch = dict(touch or {})   # touchTip {'radius', 'speed'}
         self.prefetch = prefetch
         self.wax = fluid == 'wax'
         self.fluid = fluid
@@ -70,6 +74,7 @@ class Builder(object):
         self.gate = gate
         self.remainder = remainder
         self.safe_z = safe_z
+        self.safe_min_y = safe_min_y   # safeTravelMinY (None = left out)
         self.delays = {'arriveSettle': 0.3, 'afterAspirate': 2.0, 'settle': 3.0}
         self.delays.update(delays or {})
         self.ids = set()
@@ -100,7 +105,7 @@ class Builder(object):
             return []
         return [self.tube_top(base + '.settle.top', -2.3), self.delay(base + '.settle', 'settle'),
                 {'id': self.sid(base + '.settle.touch'), 'type': 'touchTip', 'label': 'Touch Tip', 'labware': 'tuberack',
-                 'well': 'A3', 'vOffset': -2.3},
+                 'well': 'A3', 'vOffset': -2.3, **self.touch},
                 {'id': self.sid(base + '.settle.drip'), 'type': 'dispenseToWell', 'label': 'Drip Back', 'volume': 0.25,
                  'flowRate': 3.78, 'labware': 'tuberack', 'well': 'A3', 'origin': 'top',
                  'offset': {'x': 0, 'y': 0, 'z': 0}, 'draw': True}]
@@ -156,7 +161,7 @@ class Builder(object):
                 + self.park_for(base, i + 1, clear_of=i, load=False))
 
     def ot2(self):
-        steps = [{'id': self.sid('ot2.start.home'), 'type': 'home', 'label': 'Home'},
+        steps = ([{'id': self.sid('ot2.start.home'), 'type': 'home', 'label': 'Home'}] if self.start_home else []) + [
                  self.lift('ot2.start.lift'),
                  {'id': self.sid('ot2.start.pick'), 'type': 'pickUpTip', 'label': 'Pick Up Tip', 'well': 'next'},
                  {'id': self.sid('ot2.start.probe'), 'type': 'probeTip', 'label': 'Probe Tip', 'calibrator': dict(CAL),
@@ -182,9 +187,10 @@ class Builder(object):
         if self.wax:
             steps.append({'id': self.sid('ot2.end.blowout'), 'type': 'blowOut', 'label': 'Blow Out', 'labware': 'tuberack',
                           'well': 'A3', 'flowRate': 7.56, 'draw': True})
-        steps += [self.lift('ot2.end.lift2'), {'id': self.sid('ot2.end.drop'), 'type': 'dropTip', 'label': 'Drop Tip'},
-                  {'id': self.sid('ot2.end.home'), 'type': 'home', 'label': 'Home'},
-                  {'id': self.sid('ot2.end.done'), 'type': 'signal', 'label': 'Done', 'name': 'done'}]
+        steps += [self.lift('ot2.end.lift2'), {'id': self.sid('ot2.end.drop'), 'type': 'dropTip', 'label': 'Drop Tip'}]
+        if self.final_home:
+            steps.append({'id': self.sid('ot2.end.home'), 'type': 'home', 'label': 'Home'})
+        steps += [{'id': self.sid('ot2.end.done'), 'type': 'signal', 'label': 'Done', 'name': 'done'}]
         return steps
 
     def play(self, sid, kind, start, end, fires=False):
@@ -263,6 +269,7 @@ class Builder(object):
                 {'name': 'tiprack', 'min': {'x': 132.5, 'y': 271.5, 'z': 0}, 'max': {'x': 260, 'y': 357, 'z': 100}},
             ],
             'liftedZ': 150.0,
+            **({'safeTravelMinY': self.safe_min_y} if self.lift_mode == 'safeHeight' and self.safe_min_y is not None else {}),
             'bounds': {'min': {'x': 0, 'y': 0, 'z': 0}, 'max': {'x': 400, 'y': 400, 'z': 250}},
             'tracks': {'ot2': ot2, 'arm': arm},
             'safeStop': safe,

@@ -203,13 +203,17 @@ export interface BlowOutStep extends StepBase {
 	draw: boolean;
 }
 
-/** Touch tip (robot `touchTip`). The runner sends radius 1 and speed 60 mm/s, the protocol API 2.19 defaults the recordings show. */
+/** Touch tip (robot `touchTip`). Without speed / radius the runner sends 60 mm/s and 1, the protocol API 2.19 defaults the recordings show. */
 export interface TouchTipStep extends StepBase {
 	type: 'touchTip';
 	labware: 'tuberack';
 	well: string;
 	/** v_offset, mm (the .py uses -2.3). */
 	vOffset: number;
+	/** mm/s (CompileOptions.touchTipSpeed); absent in programs compiled before 2026-12-08. */
+	speed?: number;
+	/** Fraction of the well radius (CompileOptions.touchTipRadius); absent in programs compiled before 2026-12-08. */
+	radius?: number;
 }
 
 /** Wait (runner-local sleep; logged as a step). */
@@ -397,7 +401,12 @@ export interface CompileOptions {
 	/** 'home' = today's lift rule (Z home before every station move). 'safeHeight' = travel at safeTravelZ when the checker can prove the arm is clear (spec §6.6). */
 	liftMode: 'home' | 'safeHeight';
 	safeTravelZ?: number;
-	/** Home all axes at the end (today: yes). */
+	/**
+	 * Rows filled per trip to the wax tube (default 1 = the .py). 2 = two whole rows share a trip when they fit
+	 * with at least 3 µL held back (that trip holds back less than the aspirate remainder); a safe lift between them.
+	 */
+	rowsPerTrip?: 1 | 2;
+	/** Home all axes at the end (default no since 2026-12-08; the runner homes in its setup when needed). */
 	finalHome: boolean;
 	/** The arm's withdraw play also carries the next cart's grab (ArmWaxFillSettings.chainGrab). */
 	chainGrab: boolean;
@@ -413,6 +422,10 @@ export interface CompileOptions {
 	cartCheck?: 'live' | 'prefetched';
 	/** Pre-fetched only: snapshot age (s) after which the runner asks BIMS live again. */
 	cartCheckMaxAgeS?: number;
+	/** Touch tip speed, mm/s (1–80); absent = 60. */
+	touchTipSpeed?: number;
+	/** Touch tip radius, fraction of the well radius (0.1–1); absent = 1. */
+	touchTipRadius?: number;
 }
 
 // ── The program ─────────────────────────────────────────────────────────────
@@ -493,6 +506,12 @@ export interface StepProgram {
 	zones: ZoneBox[];
 	/** Z at or above which the gantry is "lifted" (the Z-home height, minus a margin). */
 	liftedZ: number;
+	/**
+	 * liftMode 'safeHeight' only: the lowest Y a Safe Travel lift, or a planned move that starts from one,
+	 * may reach. It is the tip calibrator's Y (Alejandro, 2026-12-08), so safe-height travel never heads toward the arm.
+	 * The checker refuses a program that breaks it; the runner does a full Z home instead.
+	 */
+	safeTravelMinY?: number;
 	/** Deck reach the checker enforces (from the OT-2 deck definition). */
 	bounds: { min: Point3; max: Point3 };
 	tracks: { ot2: Step[]; arm: Step[] };
@@ -503,7 +522,7 @@ export interface StepProgram {
 	 */
 	safeStop: Step[];
 	runner: {
-		/** OT-2 commands the runner may queue ahead of the one it waits on (spec §7.2). 1 = no lookahead. */
+		/** OT-2 commands the runner may queue ahead of the one it waits on (spec §7.2). 1 = no lookahead; default 3 since 2026-12-08. */
 		lookahead: number;
 		/** Arm Pi over the cable. */
 		armPiUrl: string; // 'http://169.254.42.1:8000'
@@ -540,7 +559,11 @@ export interface CheckIssue {
  * 'abort' is BIMS's own (Recover, spec §14.19), never an operator control: the
  * run is already ended in BIMS and the runner stops with no motion, no Safe Stop.
  */
-export type RunnerControlAction = 'pause' | 'resume' | 'stop' | 'abort';
+/** retryTip:<well> (2026-12-08): Try Again At, the pick-up missed; the well travels in the action text so the runner endpoints pass it through unchanged. */
+export type RunnerControlAction = 'pause' | 'resume' | 'stop' | 'abort' | `retryTip:${string}`;
+
+/** A tip rack well, A1 to H12. */
+export const TIP_WELL_RE = /^[A-H](?:[1-9]|1[0-2])$/;
 
 export type RunnerEventKind =
 	| 'run_state' // detail.state: preflight|running|paused|stopping|completed|stopped|failed
@@ -552,8 +575,8 @@ export type RunnerEventKind =
 	| 'var' // detail {name, value}
 	| 'cart' // detail {cart, barcode?, decision?, outcome?, reason?, basis?: CartDecisionBasis (Pre-fetched steps only)}
 	| 'tips' // detail {used:[wellNames], nextTipIndex}
-	| 'link' // detail {peer:'arm'|'bims', up:boolean, rttMs?}
-	| 'note';
+	| 'link' // detail {peer:'arm'|'bims'|'floor', up:boolean, rttMs?} ('floor': the lab floor helper, runner 0.6.0)
+	| 'note'; // detail {text}; runner 0.6.0: a floor helper control adds detail.control {source:'local', seq, action, by:{username, _id?}, at?, state}
 
 export interface RunnerEvent {
 	/** 1, 2, 3 … per run, never reused; BIMS dedupes on (runId, seq). */

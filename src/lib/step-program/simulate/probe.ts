@@ -2,9 +2,15 @@
  * The tip calibrator probe, expanded move by move (STEP-PROGRAM-1 §6.4) — a
  * port of _probe_once / _no_tip_prompt / the reject-retry rules of
  * pick_up_and_calibrate_tip(pick_up=False) in protocols/Wax_Filling_GEN7_ArmStage.py.
- * The serial reads are replaced by an outcome: on which read the X / Y limit
- * switch answers. The shift is accumulated with the same float additions as the
+ * The serial reads are replaced by an outcome: on which read of the .py's
+ * 0.1 mm walk the X / Y limit switch answers (the switch is closed from that
+ * step on). The shift is accumulated with the same float additions as the
  * .py (0.1 + 0.1 + …), so every coordinate is the same double the .py sends.
+ *
+ * Experimental mode searches faster than the .py (services/ot2-step-runner/
+ * probe.py, 2026-12-08), with the same result: 1.0 mm steps to the first
+ * trip, back off 1.0 mm, 0.1 mm steps to the trip point; and no rise to
+ * z + 20 before the closing lift (a Z-only home from the same x/y).
  */
 import type { Point3, ProbeTipStep } from '../types';
 
@@ -72,28 +78,70 @@ export function pyFloatStr(x: number): string {
 	return String(x);
 }
 
-/**
- * One sweep: from `start` move in −x (axis 'x') or −y (axis 'y') 0.1 mm per step
- * at 5 mm/s, reading after each step, up to 5 mm. Returns the moves, whether
- * the switch answered and the final shift (the .py's `shift` after the loop).
- */
-function sweep(start: Point3, axis: 'x' | 'y', answersOn: number | null): { ops: ProbeOp[]; reached: boolean; shift: number } {
-	const ops: ProbeOp[] = [];
-	let limitReached = false;
-	let shift = 0.1;
-	let reads = 0;
-	while (!limitReached) {
-		const to = axis === 'x' ? { x: start.x - shift, y: start.y, z: start.z } : { x: start.x, y: start.y - shift, z: start.z };
-		ops.push({ kind: 'move', to, forceDirect: true, speed: 5 });
-		shift += 0.1;
-		if (shift > 5) break;
-		reads += 1;
-		limitReached = answersOn !== null && reads >= answersOn;
-	}
-	return { ops, reached: limitReached, shift };
+/** 1.0 mm coarse steps = 10 of the .py's 0.1 mm steps. */
+export const FINE_PER_COARSE = 10;
+/** The .py reads after steps 1..49 (shift 0.1 .. 4.9); its step 50 is never read. */
+export const LAST_READ = 49;
+/** mm/s of every move against or away from a switch (the .py's sweep speed). */
+export const STEP_SPEED = 5;
+
+/** The .py's shift before its n-th step: 0.1 added n times by float addition (0 = the start point). */
+export function shiftAt(n: number): number {
+	let s = 0;
+	for (let i = 0; i < n; i++) s += 0.1;
+	return s;
 }
 
-/** _probe_once: lift, onto the calibrator, the X sweep, the Y sweep (only when X answered), the exit moves, lift. */
+/**
+ * One coarse-to-fine sweep, as probe.py's sweep(): coarse steps on the .py's
+ * steps 10, 20, 30, 40; after a coarse trip at c, back off to c − 10 and walk
+ * 0.1 mm steps; a trip on that walk's first step backs off one more coarse
+ * step (down to the start point), and from the start point it leaves the way
+ * it came in (reenter, at 20 mm/s) and walks from the start point as the .py.
+ * Returns the moves and the step whose read answered (null = never).
+ */
+function sweep(at: (n: number) => Point3, reenter: Point3[], answersOn: number | null): { ops: ProbeOp[]; hit: number | null } {
+	const ops: ProbeOp[] = [];
+	const closed = (n: number) => answersOn !== null && n >= answersOn;
+	const step = (n: number) => ops.push({ kind: 'move', to: at(n), forceDirect: true, speed: STEP_SPEED });
+	const fine = (from: number): number | null => {
+		let n = from;
+		while (n < LAST_READ) {
+			n += 1;
+			step(n);
+			if (closed(n)) return n;
+		}
+		return null;
+	};
+	let n = 0;
+	let trip: number | null = null;
+	for (let c = FINE_PER_COARSE; c <= LAST_READ; c += FINE_PER_COARSE) {
+		step(c);
+		if (closed(c)) {
+			trip = c;
+			break;
+		}
+		n = c;
+	}
+	if (trip === null) return { ops, hit: fine(n) };
+	let back = trip - FINE_PER_COARSE;
+	for (;;) {
+		step(back);
+		const hit = fine(back);
+		if (hit === null || hit > back + 1) return { ops, hit };
+		if (back === 0) break;
+		back = Math.max(back - FINE_PER_COARSE, 0);
+	}
+	for (const to of reenter) ops.push({ kind: 'move', to, forceDirect: true, speed: 20 });
+	return { ops, hit: fine(0) };
+}
+
+/** The .py's offset: baseline − its shift one step past the trip (5.1 when never reached). */
+function offsetFor(baseline: number, hit: number | null): number {
+	return pyRound(baseline - shiftAt((hit ?? LAST_READ + 1) + 1), 1);
+}
+
+/** _probe_once: lift, onto the calibrator, the X sweep, the Y sweep (only when X answered), off the switches, lift. */
 export function probeOnce(
 	cal: { x: number; y: number; z: number },
 	maxAdjust: number,
@@ -101,26 +149,24 @@ export function probeOnce(
 	outcome: ProbeOutcome
 ): ProbeOnceResult {
 	const ops: ProbeOp[] = [{ kind: 'lift' }, { kind: 'move', to: { x: cal.x, y: cal.y, z: cal.z }, forceDirect: false }];
-	let xPos = cal.x - 0.6;
-	let yPos = cal.y - 6.5;
-	ops.push({ kind: 'move', to: { x: xPos, y: yPos, z: cal.z }, forceDirect: true, speed: 20 });
-	const sx = sweep({ x: xPos, y: yPos, z: cal.z }, 'x', outcome.xSteps);
+	const xStart = { x: cal.x - 0.6, y: cal.y - 6.5, z: cal.z };
+	ops.push({ kind: 'move', to: xStart, forceDirect: true, speed: 20 });
+	const sx = sweep((n) => ({ x: xStart.x - shiftAt(n), y: xStart.y, z: cal.z }), [{ x: cal.x, y: cal.y, z: cal.z }, xStart], outcome.xSteps);
 	ops.push(...sx.ops);
-	const xOk = sx.reached;
-	const xOffset = pyRound(baseline.x - sx.shift, 1);
+	const xOk = sx.hit !== null;
+	const xOffset = offsetFor(baseline.x, sx.hit);
 	let yOffset = 0.0;
 	let yOk = false;
-	if (xOk) {
-		xPos = cal.x + 8.829;
-		yPos = cal.y - 7.5;
-		ops.push({ kind: 'move', to: { x: xPos, y: yPos, z: cal.z }, forceDirect: true, speed: 20 });
-		const sy = sweep({ x: xPos, y: yPos, z: cal.z }, 'y', outcome.ySteps);
+	if (sx.hit !== null) {
+		const xEnd = { x: xStart.x - shiftAt(sx.hit), y: xStart.y, z: cal.z };
+		const yStart = { x: cal.x + 8.829, y: cal.y - 7.5, z: cal.z };
+		ops.push({ kind: 'move', to: yStart, forceDirect: true, speed: 20 });
+		const sy = sweep((n) => ({ x: yStart.x, y: yStart.y - shiftAt(n), z: cal.z }), [xEnd, yStart], outcome.ySteps);
 		ops.push(...sy.ops);
-		yOk = sy.reached;
-		yOffset = pyRound(baseline.y - sy.shift, 1);
+		yOk = sy.hit !== null;
+		yOffset = offsetFor(baseline.y, sy.hit);
 	}
 	ops.push({ kind: 'move', to: { x: cal.x + 2.0, y: cal.y + 1.0, z: cal.z }, forceDirect: true, speed: 20 });
-	ops.push({ kind: 'move', to: { x: cal.x + 2.0, y: cal.y + 1.0, z: cal.z + 20 }, forceDirect: true, speed: 20 });
 	ops.push({ kind: 'lift' });
 	const adj = { x: xOffset, y: yOffset };
 	if (!xOk) return { ops, adj, ok: false, why: 'X limit switch not reached within 5mm' };
@@ -156,7 +202,6 @@ export function probeExtremes(step: ProbeTipStep): Point3[] {
 		{ x: c.x + 8.829, y: c.y - 7.5, z: c.z },
 		{ x: c.x + 8.829, y: c.y - 7.5 - 5.1, z: c.z },
 		{ x: c.x + 2.0, y: c.y + 1.0, z: c.z },
-		{ x: c.x + 2.0, y: c.y + 1.0, z: c.z + 20 },
 		{ x: c.x + 2.0, y: c.y + 1.0, z: c.z + 60 }
 	];
 }

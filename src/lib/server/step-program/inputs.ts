@@ -107,7 +107,7 @@ export async function resolveCompileInputs(robot: { _id: string; name?: string; 
 	// Hard-coded true today (calibration-rtps forces it): the cart is taught tip-neutral.
 	const useTipCalibration = cal['use_tip_calibration'] !== false;
 
-	// Racks: the stage .py's load names, the shared definitions, this robot's ARM-line offsets.
+	// Racks: the stage .py's load names, the definitions (this robot's arm-line pin, else the shared row), this robot's ARM-line offsets.
 	const loadNames = rackLoadNamesFor('wax', {}, STAGE_PY_DECLARED);
 	const tubeName = loadNames['10'];
 	const tipName = loadNames['11'];
@@ -119,7 +119,7 @@ export async function resolveCompileInputs(robot: { _id: string; name?: string; 
 	};
 	const definitionOf = async (loadName: string): Promise<unknown> => {
 		try {
-			return (await resolveLabwareForRobot(loadName)).definition;
+			return (await resolveLabwareForRobot(loadName, { robotId, rackLine: 'arm' })).definition; // ARM-LINE-PIN: this robot's frozen copy when it has one
 		} catch (e) {
 			return refuse(`Labware Definition Missing: ${loadName}`);
 		}
@@ -145,8 +145,8 @@ export async function resolveCompileInputs(robot: { _id: string; name?: string; 
 		calibrator: `tip_calibrator_fixtures (${fixture.source}) via calibrationRtpValues`,
 		useTipCalibration: 'calibrationRtpValues (always true)',
 		aspirateRemainder: 'Wax_Filling_GEN7_ArmStage.py aspirate_remainder default',
-		tiprack: `labware_definitions ${tipName} + arm_line_labware_offsets slot 11`,
-		tuberack: `labware_definitions ${tubeName} + arm_line_labware_offsets slot 10`,
+		tiprack: `arm_line_labware_pins (else labware_definitions) ${tipName} + arm_line_labware_offsets slot 11`,
+		tuberack: `arm_line_labware_pins (else labware_definitions) ${tubeName} + arm_line_labware_offsets slot 10`,
 		tip: 'bimsNextTipIndex (BIMS tip cursor)',
 		arm: 'arm_wax_fill_settings grab / withdraw / fail animations',
 		rateHz: `per animation: grab ${rateOf(grab)}; withdraw ${rateOf(withdraw)}${fail ? `; fail ${rateOf(fail)}` : ''}; arm.rateHz = the grab's`

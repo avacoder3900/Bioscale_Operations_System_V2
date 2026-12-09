@@ -2907,6 +2907,32 @@ UI-only, no server change. npm run check: 11-error baseline (0 new in deck-calib
 Reaches operators only after the stale prod alias is promoted to master.
 
 ================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Grab Tip From, runner 0.3.9 on B07
+================================================================================
+Grab Tip From: (was Try Again At) on the Step Program run panel: the button and its slot box share one
+filled cyan pill; Resume is now outline only, since a robot pick-up beats a hand-pushed tip. Runner notes
+and the BIMS refusal ("Grab Tip Already Sent") use the same words. Runner 0.3.9 installed on B07
+(executor.py only, backup executor.py.bak-0.3.8). Merged into feat/arm-run-tweaks for localhost:5180, which
+was restarted for the step-program-run model change. Cancel This Run removed from step runs on the Run tab
+(Stop does the same there; kept for leftover wax runs in Protocol mode). Files: StepRunPanel.svelte,
+step-program/service.ts (+test), ot2-step-runner/executor.py (+tests), run/+page.svelte (5180 tree).
+Recover now shows only when something stops answering: the arm Pi or the step runner quiet for 15 s
+(GET /api/robot-arm/quiet, $lib/robot-arm/recover-watch.ts + 9 tests). It names what went quiet
+("Recover: Runner Not Answering 42 s"), stays until the Pi, runner and OT-2 all answer for 10 s, sits beside
+Stop during a run and on the robot bar otherwise; "BIMS Not Answering" replaces it when the page's own read
+fails. Shift-click force-restart removed. 5180 restarted for the new route.
+npm run check: 13 errors (baseline 13). No deployment.
+ARM-LINE-PIN: B07's robot arm workflow keeps its own frozen rack definitions (arm_line_labware_pins):
+20 uL tips, the p300's 200 uL tips, the dry-bath tube rack, copied from labware_definitions today. Step
+Program inputs, arm-line maintenance loads/jogs, the arm Studio rack tabs, the arm-stage .py upload
+(proxy.assembleProtocolUpload) and the run-start freshness check (loadExpectedWells with robot+process)
+use the pin; shared definition edits no longer move B07's arm line. Written by
+scripts/pin-arm-line-labware.ts --robot B07 --apply; ensure-indexes reports all ok. Also: Next Tip saves on
+pick (Set Next Tip removed); B07 arm-line 20 uL tip offset re-taught by Giovanni (0, 5, 0) -> (0.7, -1.8, 0)
+after an A1 miss (the commanded point matched the Python protocol exactly). 1057 vitest OK.
+npm run check: no new errors (this tree 14, 5180 tree 13). No deployment.
+
+================================================================================
 2026-10-23 — feat/arm-vision-raw-frames — Arm camera panel: "full res" option, same drawn size, real pixels when zooming
 ================================================================================
 Alejandro asked whether the camera-settings values reach both the detector's image and the BIMS picture (yes:
@@ -29411,12 +29437,235 @@ carrier (cable.up false, error "no carrier", Pi has no cable IPv4), so the Pi fe
 (wlan0 → 192.168.1.59, B07). A physical link problem (cable, adapter or B07's USB-B side), not code.
 
 Change: ArmLinkChip.svelte re-reads GET /api/robot-arm/ot2-link?live=1&robot=<name> every 3 s while the
-tab is visible (no database read on that path). Latency = mean round trip of the Pi's robot calls over
-the active path in the last 10 s (from /ot2/calls), else the Pi's last health probe. ot2-arm-link.ts:
+tab is visible (no database read on that path). Latency = one GET /health through the Pi on the active path
+each read (x-ot2-ms, the Pi → robot time; the mean of recent robot calls read ~213 ms on the cable because
+/runs is slow on the robot), else the Pi's last probe. The Pi itself already re-checks the cable every 3 s
+while down, 15 s while up; the cable was back at 22:2x UTC. ot2-arm-link.ts:
 judgeLink() split out of armLinkFor(), ArmLinkView carries robotName. npm run check 14 errors (= baseline),
 ot2-arm-link tests 4/4. Not merged.
 
 ================================================================================
+2026-12-07 — feat/step-runner-arrival-log — Step runner 0.3.2 logs every arm arrival
+=========================================================================Before the first Step Program test Alejandro asked for the one log gap to be filled: the runner checked the
+arm's end pose after every play but logged only pass/"Arm Did Not Arrive", with no servo positions.
+services/ot2-step-runner/arm.py keeps the whole read on last_arrival; executor.py _log_arrival() emits one
+note per check (track arm, text "Arm Arrived  S1 +3 ... Tolerance 150" / "Arm Missed ...", detail: servos
+[{servo,target,position,delta,miss}], tolerance, worstDelta, endPose; ok false on a miss). The note kind is
+already accepted by production BIMS (unknown kinds are dropped), so no BIMS change. Runner tests 125 OK
+(new: test_arrival_logged_on_every_pass, miss assertions). Installed on B07 22:42 UTC (2 files, backups
+.bak-0.3.1, robot idle before, BIMS sees 0.3.2 idle); details in docs/hardware/B07-STEP-RUNNER-INSTALL-2026-12-04.md.
+Branch stacked on feat/arm-link-chip-live, put on 5180; not merged.
+
+================================================================================
+2026-12-07 — feat/step-runner-arrival-log — Step runner 0.3.3: torque on in place, leftover tip cleared at start
+================================================================================
+Alejandro's first start attempt (step run 9wuURvLajhbH3QLBfkI6M, 22:43 UTC) refused "Arm Torque Off"; he asked the
+runner to turn torque on itself, and to remove any tip before doing anything (a tip was on). arm.py hold() posts
+the Pi's /servos/hold (no jump; 404 = refuse, never a plain torque-on); preflight and the per-play precheck use it.
+executor.py _clear_leftover_tip() at setup after the labware loads: home, trash +40 mm, dropTipInPlace homeAfter,
+home, every run (no tip sensor), same moves as BIMS dropTipInTrash(unknownTip). Runner tests 127 OK (3 new, 1 gate
+count moved). Installed on B07 22:47 UTC, backups .bak-0.3.2; details in the B07 install doc. On 5180; not merged.
+0.3.4 (22:51 UTC, ab693ed3): Alejandro asked whether the clear needed two homes. It did not: the trailing home duplicated
+the program's own first Home step. Removed; the home before the trash move stays (unknown position, tip may be on).
+Runner tests 127 OK. B07 executor.py swapped (backup .bak-0.3.3), BIMS sees 0.3.4 idle.
+0.3.5 (22:55 UTC, 103af8ef): the next start (Wz-fSB-1t6DIYQbunplcT, 22:52) refused "Arm Not At Start Pose" (shoulder pan
+999 steps off, the rest within 53); Alejandro asked it to go there. Preflight now remembers the pose; setup, after the
+tip clear, plays a generated go-to-start recording (like BIMS Go To Pose, ~300 steps/s, 1.5-8 s, collision guard
+claimed) and re-reads the arm (>50 steps off still refuses). Runner tests 128 OK. B07 executor.py swapped (.bak-0.3.4).
+0.3.6 (23:00 UTC, 9ee4525f): first Stop (yuHuSCPDzRHwISSgOgjzo, 22:56): Stop pressed at :38 during the tip clear's
+18.4 s home; the runner heard it 7.4 s late (control poller only started after setup) and still did the trash
+move, the eject and the arm move to the start pose (16 s after Stop). Now: poller before preflight, a Stop check
+before each setup action, one summary row for the arm move. Runner tests 129 OK (new
+test_stop_during_setup_starts_nothing_more). B07 executor.py swapped (.bak-0.3.5). BIMS's Run-tab Home leaves its
+maintenance run open, which the runner refuses as "Robot Busy": deleted the idle one (77ab8a54) at 23:01 with OK.
+Open: the tip clear ejects only the p20 (right); a tip on the p300 (left) is not cleared.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step runner 0.3.7: tip clear ejects both mounts
+================================================================================
+Alejandro asked the clear to eject both mounts at the same time (a tip had been left on the p300). The OT-2 runs one
+command at a time, so: one move (p20 over the trash), p20 eject, p300 eject, nothing between. robot.py instruments()
+(GET /instruments); setup loads the other mount's pipette; fallback moves it over the trash if the in-place eject is
+refused. Runner tests 132 OK (3 new). Installed on B07 14:44 UTC (robot.py + executor.py, .bak-0.3.6), BIMS sees 0.3.7
+idle. Not yet seen on hardware: whether the robot accepts the p300's in-place eject (fallback covers a refusal).
+0.3.8 (15:37 UTC, f1b100d6): Start ends a left-open maintenance run (Run-tab Home/Jog, calibration) instead of refusing
+"Robot Busy": waits for a running command (30 s), logs the run's last commands, deletes it, opens its own. Alejandro
+rejected reusing the open run (its racks/offsets are someone else's). Runner tests 135 OK (4 new). B07 robot.py +
+executor.py swapped (.bak-0.3.7), BIMS sees 0.3.8 idle.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — B07 step-run pauses traced to the runner's journal lock (no code change)
+================================================================================
+Alejandro saw a pause after the second well (run 2TLNEYG9TCQsC18SOjrEi, Dispense X4). Investigation only:
+- Robot finished the dispense 17:59:07.72; robot server sent 201 at 07.845; nginx (/data/nginx-access.log) finished
+  sending it in second :07. The runner wrote the event at 14.675 and its next request came at 14.73. Robot server
+  answered /health and /runs normally the whole time: the stall was inside the runner, not the robot.
+- The runner's arm watchdog kept polling the arm Pi every 1.000 s through the stall (arm Pi journal, CST clock), so the
+  process was not frozen. The runner's 10 s heartbeat (it reads the journal under the same lock) ran at :07 and next at
+  :25 (18 s): also stuck. The event's "at" is taken after the journal lock is acquired, and no other event was written
+  in the gap: the run thread was waiting on journal._lock.
+- Scan of all 18 B07 journals (526 commands): median reply-to-record 79 ms, p99 229 ms, two stalls: 6.96 s (above)
+  and 5.46 s (run biqMamWIQibLoSzE5BFaC, 17:34:29-34, same signature).
+- Only lock holder doing disk I/O: Uploader -> Journal.mark_uploaded (tmp write + os.replace over the state file).
+  Idle probes on /data: fsync median 7.7 ms / max 263 ms; mark_uploaded pattern 239 saves max 10 ms. Not reproduced
+  idle; not a journald rotation (last 12-07 22:03). mmcblk0 lifetime avg write queue time ~1 s; 6 under-voltage
+  events since boot (none at the stalls; vcgencmd throttled=0x50000).
+- Side finding: the robot server logs PublisherNotifier tracebacks for deleted run 43d1657e on every command (since boot,
+  16 days); clears on a robot-server restart. Opentrons App on 192.168.1.105 closed at 18:07:02; frequent GET /runs is
+  ot2-bridge (localhost) plus the arm Pi (169.254.42.1, httpx).
+Proposed, not built: time journal-lock waits/holds in the runner and move mark_uploaded's file write out of the lock.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step runner 0.3.10: stall logging, installed on B07
+================================================================================
+Alejandro asked for as much logging as possible so a pause like 2TLNEYG9TCQsC18SOjrEi's names its own cause.
+New services/ot2-step-runner/stallwatch.py (9b2043ed):
+- TimedLock replaces the journal's lock: a wait or hold of 0.5 s or more is reported with the waiting thread, the
+  holder and the function each was in (the op is the caller's function name, e.g. append / mark_uploaded).
+- StallWatch thread ticks every 0.25 s: anything stuck 1 s gets its thread's stack, the lock holder's stack, every
+  thread's top frame and an SD/memory/load/power snapshot (mmcblk0 stat, meminfo Dirty/Writeback, loadavg,
+  get_throttled), logged to journalctl at once ("Runner Stall In Progress"); a late tick = process_freeze.
+- expect() sections: "Record Robot Reply <command>" (reply to journal, 1 s), "Record Robot Replies" (lookahead
+  flush), "Build Heartbeat". WATCH.slow(): BIMS event uploads and heartbeat POSTs taking 3 s or more.
+- Every robot_command event carries detail.client {sentAt, replyAt, httpMs, replyLagMs}; replyLagMs of 1 s or more
+  (robot finished but answered late) is reported, only when the robot's completedAt falls after sentAt (clocks agree).
+- Reports go into the run journal as 'note' events with detail.stall (BIMS keeps unknown detail; no BIMS change, so no
+  master deploy). When no run is active they only go to journalctl.
+Runner tests 150 OK (11 new in tests/test_stallwatch.py, run 4x for timing flakiness). On B07 a staged lock hold read
+"Waited For Journal Lock In append 1.4 s, held by journal-uploader in mark_uploaded" with live SD/mem/power data.
+Install: executor/robot/journal/runner .bak-0.3.9 kept, stallwatch.py added, service restarted 20:00 UTC while idle
+(current_run 404, journal fully uploaded); BIMS step_program_runners shows ot2-step-runner/0.3.10 idle.
+Not changed: the journal lock still covers mark_uploaded's file write (the likely fix, offered separately).
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step runner 0.3.11: disk waits never hold the journal lock (B07)
+================================================================================
+The fix for the 2TLNEYG9TCQsC18SOjrEi pause (d722d099). journal.py:
+- mark_uploaded sets self.uploaded under the journal lock, then _write_state writes the state file (tmp + os.replace)
+  under its own 'journal-state' TimedLock with the journal lock released; it writes the latest value, skips when
+  unchanged, and still rewrites after runner.py's resend reset (j.uploaded = 0).
+- append's run_state fsync and sync()'s fsync run after the journal lock is released, under a 'journal-sync' lock that
+  close() also takes (no fsync on a closed fd). The calling thread still waits for its own fsync as before.
+Test: TestSlowDiskNeverBlocksAppend (os.replace stuck 1.5 s): old journal.py append waited 1.50 s (fails), new
+passes; runner tests 152 OK. On B07 the same scenario: append took 0.6 ms while the save was stuck 1.5 s.
+Install 20:38 UTC while idle: journal.py / executor.py .bak-0.3.10 kept; BIMS shows ot2-step-runner/0.3.11 idle.
+The 0.3.10 stall logging still covers the new locks ('journal-state', 'journal-sync'), so a slow SD card now shows
+up as a "Held Journal-State Lock In _write_state" report without pausing the run.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step Program speed batch (runner 0.4.0 on B07; bridge/arm Pi/BIMS pending)
+================================================================================
+Alejandro asked for an audit of Experimental mode for stock-Opentrons habits that cost time (run 2TLNEYG9TCQsC18SOjrEi:
+280 s for 1 cart, 97 s of it homing), then approved a batch built by 4 parallel agents + 1 planning agent, merged in
+../Bioscale_V2-wt-speed-runner (feat/speed-runner) and fast-forwarded here (5201fb0f).
+- Runner (robot_state.py, executor.py, robot.py): full home + leftover-tip clear only when needed. The state file
+  $DATA_DIR/ot2-step-runner-robot.json is written at every run end. Home/clear when: no state, last run not clean or
+  kept its tip, pipette changed, someone's maintenance run ended at preflight, a protocol run since (GET /runs?pageLength=1),
+  motors x/y/z_l/z_r disengaged (B07's real names; the agent guessed z/a, fixed adcd9c18), savePosition fails or is
+  > 0.5 mm off. Probe adjust > 1 mm off the last clean run: home + probe again. Ejects homeAfter false everywhere.
+  Per-step _still_ours removed; 404 / 409 RunNotCurrent etc. on our run's commands -> confirm -> "Robot Taken Over"
+  (B07 answers 404 RunNotFound, checked). touchTip speed/radius from the step. Lookahead 3 audited (queued targets now
+  in the collision guard).
+- Probe (probe.py): 1 mm coarse then 0.1 mm fine on the same grid; 54 -> 21 commands on the B07 case (27 s -> ~16.5 s
+  est.). End rise dropped, Z home kept (it lifts out of the calibrator zone before Signal Calibrated). Watch: a coarse
+  step can push up to 1 mm past the switch (FINE_PER_COARSE 10; 5 = 0.5 mm steps if that is a concern).
+- Compiler/BIMS: no start Home step, finalHome default false, LOOKAHEAD_DEFAULT 3, touchTipSpeed (1-80 mm/s, default 60)
+  and touchTipRadius (fraction of the well radius 0.1-1, default 1) in Step Run Options + Run tab Setup fields; vectors
+  regenerated from the merged simulator.
+- Run-list polling (step runs only): runner stepactive.Keeper keeps /run/ot2-step-run-active fresh (5 s) and POSTs
+  /ot2/step-run to the arm Pi; bridge 1.7.1 engine_health skips GET /runs while the marker is < 15 s old (early branch,
+  identical otherwise; _read_current_protocol_run untouched); arm Pi ot2_link.Streamer skips its 3 s GET /runs while the
+  flag is on (guarded import).
+- Safe Height (item 6): plan only, waits for Alejandro. Travel tip-end 140 (scanner holder top measured at nozzle 112.4);
+  Y floor = the tip calibrator's lowest Y (192.5), per Alejandro.
+Tests: runner 217 OK, BIMS step-program vitest 348 OK, bridge 56 OK, arm Pi 19 OK, npm run check 14 (baseline).
+Installed: runner 0.4.0 on B07 at 21:42 UTC while idle (all 19 .py md5 match; backup
+/data/ot2-step-runner-0.3.11-backup.tar). NOT yet: the 5180 tree merge (Alejandro was jogging on it), bridge 1.7.1,
+arm Pi step_run.py/ot2_link.py (restart needs sudo). Old/new compiler and runner are compatible both ways.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Speed batch installs finished (bridge 1.7.1 on B07, arm Pi step_run)
+================================================================================
+- 5180 tree (feat/arm-run-tweaks) merged feat/step-runner-arrival-log (f591e434); the other session's uncommitted
+  Run page edits restored on top (Setup action keeps their minutes-based Snapshot Max Age plus the new Touch Tip
+  Speed/Radius fields). Dev server restarted: login 200, client entry 200.
+- B07 bridge 1.7.1 installed 21:56 UTC while idle (no run current, no maintenance run). The live file matched master's
+  1.7.0 before; backup /data/ot2-bridge/ot2-bridge-1.7.0-backup.py; md5 c1214d75 matches the repo; service active.
+- arm-pi: ot2_link.py (Streamer skip) + new step_run.py copied to ~/robot-arm/src/server (backup
+  /tmp/ot2_link-backup.py; the Pi copy matched master before). robot-arm restarted with /sessions/active null and
+  Alejandro's OK. GET /ot2/step-run answers {"active":false}; /ot2/link still "cable" to B07. No installer rerun
+  (app.py already includes the ot2_link router). With no Step Program run the Pi and bridge still read /runs as before.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Safe Height test set up on B07 (runner 0.4.1), Touch Tip fields removed
+================================================================================
+- Safe Height Y floor: program.safeTravelMinY = the tip calibrator's Y (B07: 204, tip_calibrator_fixtures newest row).
+  Checker: a Safe Travel lift, or the planned/direct move after one, below it = 'safe-height' error; a toZ lift with no
+  floor = error. Runner 0.4.1: such a lift, or the first planned move after a safe lift heading below the floor, gets a
+  full Z home instead (note on the step); probe moves untouched. Installed on B07 22:29 UTC while idle
+  (backup /data/ot2-step-runner-0.4.0-backup.tar).
+- Lift Mode / Safe Travel Z (130–149, default Home / 140) live in stepRunOptions only, no UI (Alejandro: test it while
+  he watches, no new fields). Touch Tip Speed/Radius fields removed from Setup (Alejandro: no reason to change them in
+  the UI); fixed at 60 mm/s / 1, as before 0.4.0.
+- Set for the test: arm_wax_fill_settings.default.stepRunOptions liftMode 'safeHeight', safeTravelZ 140 (audit_log row).
+  Rollback: set liftMode 'home'.
+- Desk check, real B07 1-cart program: check OK, 8 lifts rise to 140 (scan, settle, h1, b1, h5, b2, h9, skip park),
+  6 stay Z homes (start, start park, last batch, fill park, end, end drop).
+- 5180 tree merged (other session's uncommitted Run page edits kept). Tests: runner 220 OK, BIMS step-program 344 OK,
+  npm run check 14 (baseline).
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step Program: rise straight up before each hop between holes
+================================================================================
+Alejandro: the .py's low hop between holes of one row is diagonal (climbs 7 mm while moving 6 mm) and sometimes
+touches the cartridge. Step Program now rises straight up over the hole just filled (hole + prejump, the same small
+height; max of the two holes' heights) and then hops across at that height; the hop never climbs. compile
+arm-wax-line.ts (`hN.rise` move, direct, applyAdjust), compile.test.ts sequence + rise/hop assertions, golden.test.ts
+ignores the .rise steps when comparing with the .py recordings, vectors regenerated. Cost: one short extra command per
+hop, ~0.3 s x 9 = ~2.7 s per cart (hops measured 0.33–0.37 s on run -kdb6x75AoQH0MAy1zUr5). BIMS-side only (no runner
+change); Protocol mode untouched. Real B07 program desk-checked: check OK. Tests: BIMS step-program 344 OK, runner 220
+OK, npm run check 14 (baseline). Merged into the 5180 tree.
+Safe Height test run -kdb6x75AoQH0MAy1zUr5 (2 carts, 22:32–22:37 UTC): Alejandro saw nothing wrong; lifts to 140 took
+0.41–0.85 s vs Z homes 1.9–2.8 s.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step Program: two rows per wax trip; Safe Height the Experimental default
+================================================================================
+Alejandro asked for two rows per trip (two trips a cart) with a safe rise between the rows, and Safe Height as the
+Experimental default. plan.ts planTrips(holes, remainder, rowsPerTrip): rowsPerTrip 2 pairs two whole consecutive
+rows when they fit with >= 3 uL held back (MIN_TWO_ROW_REMAINDER_UL); that trip holds back min(remainder, 20 - both
+rows), the other trips keep the remainder. Batch.remainder sizes each aspirate (first batch in the park too). The row
+change inside a trip is the existing batch-start path: lift (toZ 140 in Safe Height) + planned arrive + Arrive Settle.
+CompileOptions.rowsPerTrip (default 1 = the .py; golden unchanged). stepRunOptions liftMode default 'safeHeight',
+rowsPerTrip default 2 (schema + STEP_RUN_OPTIONS_DEFAULT), no UI; startStepRunFromSetup passes both.
+B07 desk check (2 carts): check OK; trips X+W (aspirate 20 = 16.8 + 3.2) then V (19.9 = 8.4 + 11.5); 3 -> 2 trips a
+cart (~20 s each measured on run -kdb6x75AoQH0MAy1zUr5). Rollback without code: stepRunOptions.rowsPerTrip 1.
+Tests: BIMS step-program + robot-arm 740 OK, runner 220 OK, npm run check 14 (baseline). Merged into the 5180 tree.
+No runner change. Protocol mode untouched.
+
+================================================================================
+2026-12-09 — feat/step-runner-arrival-log (+ 4 branches) — Experimental mode: fewer cloud trips, Mac as local server
+================================================================================
+Audit (3 read-only agents + measurements): Protocol mode blocks on Vercel ~10x per cart (loop actions, arm
+motion lease + servo read + awaited Movement Log rows, OT-2 handshake via tunnel); Experimental mode blocks only on
+the live Check Cart fallback, but streamed ~700 events per 2 carts (~1/s), a 20 s control long-poll re-reading
+Mongo every 300 ms (~12,000 reads/h), a 10 s heartbeat, and B07's bridge kept its 0.5 s scanner-trigger poll.
+Decided with Alejandro: logs written during the run and sent at the end; storage check before each run; local
+Pause/Stop/Recover/Grab Tip via the lab iMac (iMac-28, 2017 i5, 16 GB, macOS 13.6.7, Node 20; holds no cloud key).
+Built (not pushed, not installed):
+- feat/control-stream 9a064c87: step-runner control + assignment long-polls wait on a change stream
+  (run-watch.ts); ~67 -> <=4 reads per 20 s call. Both pipelines opened against Atlas read-only: accepted.
+- feat/bridge-scan-pause 756a7882: bridge 1.7.2 skips the scanner-trigger poll while the runner's step-active
+  file is fresh (15 s cap); runner 0.4.2.
+- feat/arm-pi-hold-logs d4e6b551 + b404acf1: arm Pi outbox holds chute scans + webhook events (live Pi's
+  bims.send wrapped) during a step run, sends in order after; GET /system/storage; install_outbox.py md5-guarded.
+- feat/end-of-run-logs a91fc34a: runner 0.5.0 uploads the journal after the run; heartbeat carries run state;
+  late journals accepted after lease expiry; preflight storage checks (B07 + arm Pi). Follow-ups in progress.
+Arm Pi: after its reboot B07's Realtek cable adapter came up as a virtual CD (0bda:804f); switched with
+usb_modeswitch (Realtek message) -> eth1 back, /ot2/link cable; made permanent with
+/etc/usb_modeswitch.d/0bda:804f + /etc/udev/rules.d/41-ot2-cable-modeswitch.rules (sudo, user-permitted).
+npm run check: 14 errors (baseline) on each branch per agents.
+=======
 2026-12-07 — feat/arm-reagent-stage — Stage Calibration: Pipette Size p20 (wax) / p300 (reagent)
 ================================================================================
 Robot Arm Stage Calibration gets a Pipette Size picker (p20 / p300) beside Pipette Mount. Both start
@@ -29448,3 +29697,132 @@ Retrieve this exact code: git checkout master at commit 2e6a0184
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: Stage Calibration Pipette Size p20 (wax) / p300 (reagent) with the arm reagent stage protocol; Cable/Wi-Fi chip updates every 3 s.
 Merged check: npm run check 13 errors = master baseline 13. This log line is committed on master locally and rides with the next push (no extra Vercel build).
+
+================================================================================
+2026-12-08 — feat/sonic-lossless-analysis — Sonic analysis: lossless recordings to 20 kHz, compressed keep 16 kHz
+================================================================================
+Sonic validation recordings are now analyzed by codec. Lossless files (Apple Lossless from iPhone Voice
+Memos set to Lossless, PCM / float WAV) are analyzed to 20 kHz, the iMM-6C measurement mic's range.
+Compressed AAC files keep every limit they had, so their fingerprints come out exactly as before.
+
+- decode.ts: detectCodec() reads the M4A sample entry (alac / mp4a) or the WAV format tag; ADTS = AAC.
+  decodeRecording() returns codec + lossless. @audio/decode-aac 1.6 already decodes ALAC.
+- Fingerprint (features.ts): lossless = spectrum to 20 kHz (PSD_MAX_HZ_LOSSLESS) and 23 1/3-octave
+  bands to 20.3 kHz (THIRD_OCT_LOSSLESS); compressed = 16 kHz, 21 bands. Stores lossless + maxHz.
+  The first 21 bands and the shared spectrum are identical either way (tested).
+- Spectrogram: lossless gets 67 bands (64 + 3 on top, same spacing, top ≈ 21 kHz); meta stores topHz.
+- Mixed sets: compare.ts uses the bands every recording has (21 when any is compressed); window.ts
+  reference check trims spectrograms to the shared bands (firstBands). The tone check already used
+  the shared spectrum length.
+- Recording page: Lossless / Compressed chip with its range; spectrogram top label follows the file.
+  Compare page band axis follows the band count.
+- ANALYSIS_VERSION 2. Recordings already stored keep their v1 results until Re-analyze is pressed;
+  lossless ones then get the 20 kHz analysis.
+- Files: src/lib/server/sonic/{constants,decode,features,analyze,spectrogram,window,compare}.ts,
+  src/lib/server/sonic/lossless.test.ts (new), SonicReview.svelte, validation/sonic/[sessionId]
+  +page.server.ts / +page.svelte, validation/sonic/compare/+page.svelte.
+- npm run check: 14 errors = baseline 14 (unrelated files). vitest src/lib/server/sonic: 5 files,
+  42 pass (1 skipped, as before). Merged to master on request; Vercel build not watched.
+
+================================================================================
+2026-12-08 — feat/build-badge-steps — Build SPUs: badge scan finishes each step, second operator's badge confirms each sub-assembly; serial asked right after its part; photo lightbox
+================================================================================
+Asked by Alejandro. Three changes to /spu/assembly-wi/build:
+
+1. Serial right after the part. serialReady(step, build, field) ($lib/spu-build/progress.ts):
+   a DHR serial box appears as soon as the step material whose name matches the field (e.g.
+   Linear Rail Assembly PT-SPU-028) is scanned — other parts of the step can still be pending.
+   recordSerial uses the same rule server-side (materialForField moved into progress.ts and
+   shared). focusScan() puts the cursor in a ready serial box before the part-scan box.
+
+2. Badge to finish each step; second badge to confirm the section. stepNeed() now returns
+   { kind: 'finish' } once parts, serials and the Yes/No question are done and the step is not
+   on completedSteps, so currentStep/out-of-order gating waits for it. New finishStep()
+   (service + page action; completedSteps.how 'badge', operator = badge holder) — the step box
+   stays open after the last part with the label "Scan your badge to finish step N", and
+   handleScan routes any BDG-… code to badgeOnStep(): current step needing 'finish' → finish
+   it; no current step and section unconfirmed → completeSection with that badge as verifier.
+   completeSection now requires verifierBadge (a different user than the operator at the gate,
+   and not the only person who finished the section's steps), records build.confirmations
+   { sectionNumber, confirmedBy, verifiedBy, at } (new schema) and no longer writes steps itself.
+   sectionConfirmed() = a confirmation for the section, or (older builds) every step written
+   with how 'section'. completeBuildIfDone also requires every required section confirmed.
+   reopenSection / changeAnswer / changeSerial also pull the section's confirmation. UI: step
+   pill "Scan Badge To Finish" / "Finished", "Finished by X · time" on the step, confirm panel
+   is a badge box ("Scan a second operator's badge to confirm …"), verifier shown on confirmed
+   sections. applyResult() handles the SPU Validation hand-off for any form that completes the
+   build. Unit tests updated for the new rule + rail-serial test (23 pass).
+
+3. Photos open in a floating lightbox (click to close / Esc) instead of a new tab.
+
+npm run check: 13 errors (all pre-existing). No mutation tests against the shared DB.
+
+Follow-up (same branch): Setup is exempt. Per Alejandro, badges are for the sub-assemblies
+only: finishNeed() returns null for steps in a type 'setup' section (sectionOf() added), so
+Setup steps never ask for a badge; completeSection() on Setup takes the plain "Confirm Setup
+Complete" button with no verifier and writes the steps as how 'section' (the older rule that
+sectionConfirmed() still honours); badgeOnStep() tells a badge scanned on Setup to use the
+button. Tests: 23 pass.
+
+================================================================================
+2026-12-08 — master — production deployment: PR #156 (badge-finished steps, second-operator confirmation, serial after part, photo lightbox)
+================================================================================
+PR #156 (feat/build-badge-steps → master) merged at 2026-12-08 21:29 UTC.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 5e9903d6
+Retrieve this exact code: git checkout master at commit 5e9903d6
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Build SPUs — sub-assembly steps close on a badge scan, sections
+  confirm on a second operator's badge (Setup exempt), DHR serial asked as soon as its part is
+  scanned, step photos in a lightbox.
+
+================================================================================
+2026-12-09 — feat/sonic-overnight-remote — Unattended overnight Sonic recording: remote start + agent upload
+================================================================================
+Set up the overnight Sonic Fingerprint baseline (≥ 18 trusted SPUs × 3 runs, laptop + Dayton iMM-6C,
+nobody at the bench). Nobody can scan SONIC- at night, so runs are started remotely.
+
+- Remote start: POST /api/agent/validation/sonic/run {spu, note} checks get_state (idle) then calls
+  run_screen("2,1,A78C7989") — level 2 = assay motion, 1 rep, Sonic assay. GET ?spu= returns the device
+  mode (0 = idle). Every attempt → AuditLog (sonic_remote_run_requested / _failed) + SPU journal.
+  Note: level 2 waits for the heater, and on v108+ homes after each oscillation block, so these runs
+  are the SONIC moves plus those homes (not identical to barcode-started runs). Also creates the usual
+  level-2 screen session via the webhook.
+- Upload: PUT /api/agent/validation/sonic/upload?uploadId=&part= (≤ 4 MB parts, Vercel cap) into the
+  sonic_upload_parts collection; POST {uploadId, parts, size, sha256, spu, fileName, notes} joins,
+  checks size + SHA-256, stores (R2 via Worker, same as the page) + MongoDB copy, records the session
+  (via 'agent', assay SONIC), analyzes. Independent of SONIC_DIRECT_UPLOAD. Stale parts swept after 24 h.
+- Storage/session code moved unchanged from validation/sonic/+page.server.ts into
+  $lib/server/sonic/recording-store.ts so the page and the agent path share it.
+- Laptop script scripts/sonic-overnight/sonic_overnight.py (devices / check / run [--start-at] / upload):
+  WAV 48 kHz mono 16-bit streamed to disk, rounds interleave the SPUs, retries not-ready units 3×, keeps
+  every WAV locally, failed uploads queued for `upload`. start-overnight.ps1 launches it detached.
+  Run copy + venv (sounddevice, numpy): C:\Users\pewme\Documents\Brevitest\sonic-overnight.
+  Tested end to end against a local fake BIMS (busy→idle, refusal, multi-part checksum).
+- Files: src/lib/server/sonic/{remote-run,agent-upload,recording-store}.ts, agent-upload.test.ts,
+  src/routes/api/agent/validation/sonic/{run,upload}/+server.ts, validation/sonic/+page.server.ts,
+  scripts/sonic-overnight/*.
+- npm run check: 14 errors = baseline 14 (unrelated files). vitest src/lib/server/sonic: 6 files,
+  49 pass (1 skipped, as before). Merged to master on request (Alejandro, 2026-12-09).
+
+================================================================================
+2026-12-09 — feat/sonic-overnight-remote — Overnight Sonic: remote assay load + quiet-room check
+================================================================================
+Follow-up for tonight's unattended Sonic session (Alejandro: load the Sonic assay instead of skipping
+units without it; check the room is quiet first; test every online SPU instead of a list).
+
+- POST /api/agent/validation/sonic/assay {spu}: device load_assay("A78C7989") on an idle unit (device
+  downloads + CRC-checks the BCODE and caches it; a failed download never replaces the cached copy).
+  AuditLog sonic_assay_load_requested / _failed + journal. A run refused with -3 now requests a load
+  and is retryable. Firmware reference: load_assay(String) in brevitest-firmware.ino (returns 0 =
+  published, else the id length).
+- Laptop script: spus "auto" (every online SPU among the 32 released candidates); at start records a
+  2 min room baseline (ambient/baseline_start.wav) and loads the Sonic assay fresh onto every online
+  unit (3 tries each, then 60 s for the downloads); before every run listens 15 s and waits (up to
+  10 min, 1 min steps) while the room is louder than the baseline (+6 dB typical or +12 dB in the
+  loudest 10 %), then runs anyway and notes it on the session. Every listen is saved under ambient/.
+- Files: src/lib/server/sonic/remote-run.ts (+ remote-run.test.ts),
+  src/routes/api/agent/validation/sonic/assay/+server.ts, scripts/sonic-overnight/*.
+- npm run check: 14 errors = baseline 14. vitest src/lib/server/sonic: 7 files, 56 pass (1 skipped).
+  Script tested end to end against a local fake BIMS (normal + forced-noisy room).

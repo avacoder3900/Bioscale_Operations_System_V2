@@ -5,8 +5,8 @@
  * time_series() in the prototype spu_audio.py.
  */
 import {
-	SR, FRAME_S, BIN_S, WELCH_NPERSEG, SPEC_NPERSEG, SPEC_HOP, MIN_FREQ, PSD_MAX_HZ,
-	FREQ_LO, FREQ_HI, BANDS5, THIRD_OCT, EVENT_RISE_DB, EVENT_SMOOTH_S, EVENT_GAP_S, EVENT_MIN_S
+	SR, FRAME_S, BIN_S, WELCH_NPERSEG, SPEC_NPERSEG, SPEC_HOP, MIN_FREQ, PSD_MAX_HZ, PSD_MAX_HZ_LOSSLESS,
+	FREQ_LO, FREQ_HI, BANDS5, THIRD_OCT, THIRD_OCT_LOSSLESS, EVENT_RISE_DB, EVENT_SMOOTH_S, EVENT_GAP_S, EVENT_MIN_S
 } from './constants';
 import { addSegmentPsd, tukey, welch, windowPower } from './fft';
 import { db, findPeaks, medfilt, percentile, r1 } from './stats';
@@ -26,9 +26,13 @@ export interface Fingerprint {
 	binS: number;
 	levelDb: number[]; // per BIN_S bin, dBFS
 	domHz: (number | null)[]; // dominant FREQ_LO..FREQ_HI, median-filtered (not masked)
-	bands: number[][]; // [bin][21] 1/3-octave levels, dB
-	psdDb: number[]; // Welch spectrum 0..PSD_MAX_HZ, dB/Hz
+	bands: number[][]; // [bin][21 compressed | 23 lossless] 1/3-octave levels, dB
+	psdDb: number[]; // Welch spectrum 0..maxHz, dB/Hz
 	psdHzStep: number;
+	/** Lossless source (ALAC / PCM WAV): spectrum to 20 kHz. Absent on fingerprints made before analysis v2. */
+	lossless?: boolean;
+	/** Top of the stored spectrum and bands, Hz (16 kHz compressed, 20 kHz lossless). */
+	maxHz?: number;
 	summary: {
 		rmsDb: number;
 		peakDbfs: number;
@@ -125,7 +129,7 @@ function bandSums(psd: ArrayLike<number>, df: number, edges: ReadonlyArray<reado
 }
 
 /** Per-BIN_S aggregation of a Tukey spectrogram (scipy.signal.spectrogram defaults). */
-function binSeries(x: Float32Array) {
+function binSeries(x: Float32Array, thirdOct: readonly number[]) {
 	const n = SPEC_NPERSEG;
 	const win = tukey(n, 0.25);
 	const wp = windowPower(win);
@@ -147,7 +151,7 @@ function binSeries(x: Float32Array) {
 	const df = SR / n;
 	const kLo = Math.ceil(FREQ_LO / df);
 	const kHi = Math.floor(FREQ_HI / df);
-	const thirdEdges = THIRD_OCT.slice(0, -1).map((lo, i) => [lo, THIRD_OCT[i + 1]] as const);
+	const thirdEdges = thirdOct.slice(0, -1).map((lo, i) => [lo, thirdOct[i + 1]] as const);
 	const levelDb: number[] = [];
 	const dom: number[] = [];
 	const bands: number[][] = [];
@@ -168,7 +172,14 @@ function binSeries(x: Float32Array) {
 	return { levelDb, domHz: Array.from(domF, (v) => Math.round(v)), bands };
 }
 
-export function fingerprint(x: Float32Array): Fingerprint {
+/**
+ * `lossless`: the recording was stored without lossy compression, so its spectrum
+ * is kept to 20 kHz with two more 1/3-octave bands. Compressed recordings keep
+ * the 16 kHz / 21-band fingerprint they always had.
+ */
+export function fingerprint(x: Float32Array, opts: { lossless?: boolean } = {}): Fingerprint {
+	const lossless = !!opts.lossless;
+	const maxHz = lossless ? PSD_MAX_HZ_LOSSLESS : PSD_MAX_HZ;
 	// Shorter than one full Welch/spectrogram segment: the PSD would use a
 	// different bin width (psdHzStep) than every other fingerprint and no
 	// spectrogram frame would exist. decode.ts already rejects < 1 s.
@@ -208,8 +219,8 @@ export function fingerprint(x: Float32Array): Fingerprint {
 		.map((p) => [Math.round((kStart + p.index) * df), r1(keptDb[p.index])] as [number, number]);
 
 	const events = detectEvents(x, env, noiseFloor);
-	const series = binSeries(x);
-	const kMax = Math.min(psd.length, Math.floor(PSD_MAX_HZ / df) + 1);
+	const series = binSeries(x, lossless ? THIRD_OCT_LOSSLESS : THIRD_OCT);
+	const kMax = Math.min(psd.length, Math.floor(maxHz / df) + 1);
 
 	return {
 		durationS: Math.round((x.length / SR) * 1000) / 1000,
@@ -219,6 +230,8 @@ export function fingerprint(x: Float32Array): Fingerprint {
 		...series,
 		psdDb: Array.from(psd.subarray(0, kMax), (p) => r1(db(p))),
 		psdHzStep: df,
+		lossless,
+		maxHz,
 		summary: {
 			rmsDb: r1(db(ss / x.length)),
 			peakDbfs: r1(20 * Math.log10(Math.max(peak, 1e-12))),

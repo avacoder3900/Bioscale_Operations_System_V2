@@ -37,6 +37,7 @@
 	// STEP-PROGRAM-1: the experimental Run Mode and its Step Program panel.
 	import RunModeSection from '$lib/components/step-program/RunModeSection.svelte';
 	import StepRunPanel from '$lib/components/step-program/StepRunPanel.svelte';
+	import { FLOOR_PROBE_TIMEOUT_MS, floorUser, sendFloorControl } from '$lib/components/step-program/floor-path';
 
 	let { data, form } = $props();
 
@@ -925,8 +926,12 @@
 				// The step run ends in BIMS first, so its runner is told to stop with no motion. The force-reset
 				// then comes BEFORE resetLoop stops the arm: with its maintenance run gone, a runner that has not
 				// heard the end yet can never start a Safe Stop when the halted play misses its arrival.
+				// On the lab iMac the floor helper tells the runner too, over the cables (it answers only for its runner's run).
+				const activeId = data.stepProgram?.activeRun?._id;
+				const by = floorUser(data);
+				const local = activeId && by ? await sendFloorControl(fetch, activeId, 'abort', by, FLOOR_PROBE_TIMEOUT_MS) : null;
 				const sr = await post('recoverStepRun');
-				notes.push(sr.ok ? (sr.data.stepRun ? 'Step Program Run Ended.' : 'No Step Program Run Active.') : `Step Program Run Not Ended: ${sr.error}`);
+				notes.push(sr.ok ? (sr.data.stepRun ? 'Step Program Run Ended.' : 'No Step Program Run Active.') : local?.result === 'sent' ? 'Step Program Run Ended.' : `Step Program Run Not Ended: ${sr.error}`);
 				await forceReset();
 			}
 			const r = await post('resetLoop');

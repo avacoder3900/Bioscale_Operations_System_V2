@@ -4,6 +4,8 @@ resume / stop, Safe Stop, live guards, the end.
 Threads during a run:
   ot2 track, arm track      one each; they meet only at signals
   control poller            long-polls BIMS for pause/resume/stop
+  floor link (0.6.0)        floor_helper.py, started by runner.py: posts the summary
+                            to the lab iMac's helper and long-polls its local controls
   arm watchdog              1 s poll of the arm Pi; a lost link pauses the run
 The journal uploader and the heartbeat live in runner.py and outlive a run.
 
@@ -11,20 +13,81 @@ The robot command each step becomes (the §7.2 mapping; src/lib/step-program/
 simulate is the TypeScript twin and the vectors in __vectors__ hold both to
 the same sequence) is written out step by step in Executor._ot2_step.
 """
+import json
+import shutil
 import threading
 import time
 
 import cart_check
+import robot_state
 import deck
 import program as prog
 import tube_model
 from arm import ArmError, ArmNotReady
 from bims import BimsError
 from http_util import LinkError
+from journal import now_iso as journal_now
 from probe import ProbeRejected, calibrate_tip
-from robot import CommandFailed, RobotError, duration_ms
+from robot import CLIENT_KEY, CommandFailed, RobotError, RunGone, duration_ms
+from stallwatch import WATCH
 
-RUNNER_VERSION = 'ot2-step-runner/0.3.1'
+RUNNER_VERSION = 'ot2-step-runner/0.6.0'  # includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
+
+# 0.5.0 pre-run storage check (preflight, before any motion). The journal is written all
+# run long and uploaded at the end, so it must fit on the Pi even if the internet is down
+# for the whole run. Measured: 310-330 bytes per event on average, 977 the largest, in the
+# test runs; a real 2-cart run wrote 703 events (~350 per cart). Needed, generously:
+#   STORAGE_FLOOR_BYTES + carts x EVENTS_PER_CART x BYTES_PER_EVENT x STORAGE_SAFETY
+STORAGE_FLOOR_BYTES = 50 * 1024 * 1024
+EVENTS_PER_CART = 350
+BYTES_PER_EVENT = 1024
+STORAGE_SAFETY = 20
+# The arm Pi keeps its own recordings and logs for the run.
+ARM_PI_MIN_FREE_BYTES = 200 * 1024 * 1024
+
+
+def storage_needed(carts):
+    """Bytes the run's journal may need, with the floor and the safety factor."""
+    try:
+        carts = max(1, int(carts))
+    except (TypeError, ValueError):
+        carts = 1
+    return STORAGE_FLOOR_BYTES + carts * EVENTS_PER_CART * BYTES_PER_EVENT * STORAGE_SAFETY
+
+
+# 0.5.0: the run states that send the heartbeat early (at most every 2 s, runner.py), so the
+# operator sees Pause / Stop / a hold / the end at once; every other change waits for the 10 s one.
+EARLY_STATES = ('paused', 'stopping', 'completed', 'stopped', 'failed')
+
+
+def early_heartbeat(before, after):
+    """True when this run_state answers an operator control or ends / holds / resumes the run."""
+    state = after.get('state')
+    if state in EARLY_STATES:
+        return True
+    if state == 'running' and (before or {}).get('state') == 'paused':
+        return True   # resumed
+    if after.get('controlSeq') != (before or {}).get('controlSeq'):
+        return True   # a BIMS control answered without a change
+    # 0.6.0: a local (floor helper) control answered without a change: BIMS hears of it too.
+    return after.get('localControlSeq') != (before or {}).get('localControlSeq')
+
+
+# 0.6.0 floor helper: how a local control reads in the journal note.
+def control_title(action):
+    if not isinstance(action, str):
+        return 'Unknown'
+    if action.startswith('retryTip:'):
+        return 'Grab Tip %s' % action.split(':', 1)[1].strip().upper()
+    return {'pause': 'Pause', 'resume': 'Resume', 'stop': 'Stop', 'abort': 'Recover'}.get(action, action)
+
+
+def disk_free(path):
+    return shutil.disk_usage(path).free
+
+
+def _mb(n):
+    return int(n // (1024 * 1024))
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's
@@ -37,6 +100,36 @@ TIP_NEEDED = ('aspirate', 'dispense', 'dispenseToWell', 'blowOut', 'touchTip')
 SAFE_STOP_TYPES = ('lift', 'moveToWell', 'blowOut', 'dropTip', 'home', 'note')
 EPS = 1e-6
 UNKNOWN = 'unknown'   # gantry position never read yet: treated as possibly in the stage
+
+GO_TO_RATE_HZ = 30
+GO_TO_STEPS_PER_S = 300.0
+GO_TO_MIN_S, GO_TO_MAX_S, GO_TO_HOLD_S = 1.5, 8.0, 0.5
+
+
+def _ms_between(a, b):
+    """b - a in ms for two ISO times, or None."""
+    if not a or not b:
+        return None
+    try:
+        from robot import _iso
+        return int(round((_iso(b) - _iso(a)) * 1000))
+    except Exception:
+        return None
+
+
+def go_to_pose_frames(start, target):
+    """Absolute goals from start to target, smoothstep eased, then held (0.3.5)."""
+    far = max([abs(t - a) for a, t in zip(start, target)] or [0.0])
+    secs = min(GO_TO_MAX_S, max(GO_TO_MIN_S, far / GO_TO_STEPS_PER_S))
+    n = int(round(secs * GO_TO_RATE_HZ))
+    out = []
+    for k in range(n + 1):
+        u = k / float(n)
+        e = u * u * (3 - 2 * u)
+        out.append([int(round(a + (t - a) * e)) for a, t in zip(start, target)])
+    end = [int(round(t)) for t in target]
+    out.extend([end] * int(round(GO_TO_HOLD_S * GO_TO_RATE_HZ)))
+    return out
 TRASH = 'trash'       # at the fixed trash: never the stage
 
 
@@ -46,6 +139,10 @@ class RunStopped(Exception):
 
 class RunFailed(Exception):
     """A failure that ends the run with this short reason."""
+
+
+class SetupStopped(Exception):
+    """0.3.6: a Stop (or Recover) arrived during setup: nothing more is started."""
 
 
 class Refused(Exception):
@@ -156,10 +253,11 @@ class Control(object):
 
 class Executor(object):
     def __init__(self, assignment, robot, arm, journal, bims=None, scanner=None, calibrator=None, tracker_factory=None,
-                 watchdog_factory=None, log=None, config=None):
+                 watchdog_factory=None, log=None, config=None, state_path=None):
         """assignment: the RunnerAssignment dict. arm: ArmClient whose on_call
         this executor sets. tracker_factory(total) -> TipTracker.
-        config: {'delay_scale', 'control_poll', 'wait_poll_s'} (tests)."""
+        config: {'delay_scale', 'control_poll', 'wait_poll_s'} (tests).
+        state_path: the robot-state file (robot_state.py); None = always home and clear."""
         self.assignment = assignment
         self.run_id = str(assignment.get('runId'))
         self.robot = robot
@@ -177,9 +275,15 @@ class Executor(object):
         self.control = Control(self._emit_run_state)
         self.control.resume_blocker = self._resume_blocker
         self.control_seq = int(assignment.get('controlSeq') or 0)
+        # 0.6.0: the floor helper's controls carry its own seq (1, 2, 3 … per run), never
+        # compared with BIMS's: each source is tracked apart and each control applied once.
+        self.local_control_seq = 0
         self._control_lock = threading.Lock()
+        # One control applied at a time, whichever source it came from.
+        self._apply_lock = threading.Lock()
         self._live = threading.Lock()
         self._vars = threading.Lock()
+        self._drain_lock = threading.Lock()
         self.signals = {}
         self.vars = {}
         self.ids = {}
@@ -187,10 +291,14 @@ class Executor(object):
         self.arm_link_up = None
         self.track_of = {}
         self.recording_paths = {}
+        self.arm_to_start = None   # 0.3.5: the start pose setup must bring the arm to
+        self.pending_retry = None  # 0.3.9: Try Again At <well>: the pick-up the probe will use instead of pausing
+        self.tip_unverified = False  # 0.3.9: a tip was picked up and the probe has not confirmed it yet
         self.baseline = None
         self._done = threading.Event()
         # live robot state (spec §7.6)
         self.pos = UNKNOWN
+        self._at_safe = False   # set by a Safe Travel lift, cleared by the next move (_y_floor_guard)
         self.inflight = []
         self.arm_busy = False
         self.has_tip = False
@@ -217,18 +325,114 @@ class Executor(object):
         # The heartbeat thread refreshes the list (0.3.1); _check_cart reads it under this lock.
         self._snapshot_lock = threading.Lock()
         self._filled_barcodes = set()
+        # 0.3.12 Home only when needed (robot_state.py).
+        self.state_path = state_path
+        self.last_state = None         # the state file as setup read it
+        self.home_skipped = False      # setup skipped the full home and the tip clear
+        self._probe_rechecked = False  # the first probe after a skipped home was compared
+        self.tip_dropped = False       # the last tip this run had was ejected
+        self.started_at = None         # when our maintenance run was created
+        self.robot_used = False        # preflight ended someone else's maintenance run
+        self.end_position = None       # savePosition at a completed run's end
+        # 0.5.0: the journal uploads at the end of the run, so what BIMS shows live (state,
+        # acknowledged controls, current steps) rides the heartbeat as this small summary.
+        self._summary_lock = threading.Lock()
+        self._summary = {'state': 'preflight', 'reason': None, 'controlSeq': self.control_seq,
+                         'localControlSeq': self.local_control_seq, 'seq': None}
+        self._current = {'ot2': None, 'arm': None}
+        self._carts = {}         # 0.6.0: cart number -> what the cart events said so far
+        self._tips = None        # 0.6.0: the last tips event
+        self.on_summary = None   # runner.py: wakes the heartbeat when the summary changes (early ones only)
+        self.on_change = None    # runner.py (0.6.0): any summary change, step changes included (floor helper)
+        self.disk_free = self.config.get('disk_free') or disk_free
 
     # ── events ───────────────────────────────────────────────────────────
     def emit(self, track, step_id, kind, ok=True, detail=None, error=None, duration_ms=None):
         try:
-            return self.journal.append(track, step_id, kind, ok, detail, error, duration_ms)
+            ev = self.journal.append(track, step_id, kind, ok, detail, error, duration_ms)
         except Exception as e:  # the journal never stops motion
             self._log('journal append failed: %s' % e)
-            return None
+            ev = None
+        if kind in ('run_state', 'cart', 'tips') or (kind == 'step_start' and track in ('ot2', 'arm')):
+            self._note_summary(track, step_id, kind, detail, ev)
+        if ev is not None and WATCH.pending_count():
+            self.write_stall_reports()
+        return ev
+
+    def _note_summary(self, track, step_id, kind, detail, ev):
+        d = detail if isinstance(detail, dict) else {}
+        wake = False
+        with self._summary_lock:
+            if kind == 'run_state':
+                before = self._summary
+                self._summary = {'state': d.get('state'), 'reason': d.get('reason'),
+                                 'controlSeq': d.get('controlSeq', self.control_seq),
+                                 'localControlSeq': d.get('localControlSeq', self.local_control_seq),
+                                 'seq': ev['seq'] if ev else None}
+                wake = early_heartbeat(before, self._summary)
+            elif kind == 'cart':
+                try:
+                    n = int(d.get('cart'))
+                except (TypeError, ValueError):
+                    n = None
+                if n is not None:
+                    row = dict(self._carts.get(n) or {'cart': n})
+                    for k in ('barcode', 'decision', 'outcome', 'reason'):
+                        if k in d:
+                            row[k] = d[k]
+                    self._carts[n] = row
+            elif kind == 'tips':
+                self._tips = {'nextTipIndex': d.get('nextTipIndex'), 'used': d.get('used')}
+            else:
+                # Step changes ride the regular 10 s heartbeat: fewer trips to the cloud.
+                self._current[track] = {'stepId': step_id, 'label': d.get('label') or step_id,
+                                        'at': ev['at'] if ev else journal_now()}
+        cb = self.on_summary
+        if wake and cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
+        self._changed()
+
+    def _changed(self):
+        cb = self.on_change
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def run_summary(self):
+        """What the heartbeat carries while this run is on (0.5.0): the last run_state
+        (its journal seq, so BIMS never takes an older state over a newer one), the
+        controls it answered, and the step each track is on."""
+        with self._summary_lock:
+            out = dict(self._summary)
+            out['runId'] = self.run_id
+            out['current'] = {'ot2': self._current['ot2'], 'arm': self._current['arm']}
+            out['carts'] = [dict(self._carts[k]) for k in sorted(self._carts)]
+            if self._tips is not None:
+                out['tips'] = dict(self._tips)
+        return out
+
+    def write_stall_reports(self):
+        """Stall reports (stallwatch) into the journal as notes; one thread at a time."""
+        if not self._drain_lock.acquire(False):
+            return
+        try:
+            for rep in WATCH.drain():
+                try:
+                    self.journal.append('runner', None, 'note', True, {'text': rep.get('text', 'Runner Stall'), 'stall': rep})
+                except Exception as e:
+                    self._log('journal append failed: %s' % e)
+        finally:
+            self._drain_lock.release()
 
     def _emit_run_state(self, state, reason, ok=True, error=None):
         self.state = state
-        detail = {'state': state, 'runId': self.run_id, 'controlSeq': self.control_seq}
+        detail = {'state': state, 'runId': self.run_id, 'controlSeq': self.control_seq,
+                  'localControlSeq': self.local_control_seq}
         if reason:
             detail['reason'] = reason
         self.emit('runner', None, 'run_state', ok, detail, error)
@@ -248,18 +452,58 @@ class Executor(object):
         self.emit(self.track_of.get(step_id, 'runner'), step_id, 'arm_call', status is not None and 200 <= status < 300,
                   {'method': method, 'path': path, 'status': status, 'ms': ms}, None if status else 'No Answer')
 
-    # ── control from BIMS ────────────────────────────────────────────────
-    def handle_control(self, ctl):
-        """{seq, action}: applied once, in seq order."""
+    def _log_arrival(self, sid, step, misses):
+        """0.3.2: one note per arrival check with each servo's target, position and delta,
+        pass or miss, so the margin is in the Movement Log (Protocol mode's Arrival rows)."""
+        read = getattr(self.arm, 'last_arrival', None) or {}
+        rows = read.get('servos') or []
+        parts = []
+        for r in rows:
+            d = r.get('delta')
+            parts.append('S%d %s' % (r['servo'], 'No Read' if d is None else '%+d' % round(d)))
+        worst = max([abs(r['delta']) for r in rows if r.get('delta') is not None] or [0])
+        text = '%s  %s  Tolerance %s' % ('Arm Arrived' if not misses else 'Arm Missed', '  '.join(parts), step.get('arrivalTolerance'))
+        self.emit('arm', sid, 'note', not misses,
+                  {'text': text, 'arrival': True, 'servos': rows, 'tolerance': step.get('arrivalTolerance'),
+                   'worstDelta': round(worst, 1), 'endPose': step.get('endPose')},
+                  None if not misses else 'Arm Did Not Arrive')
+
+    # ── control from BIMS and from the floor helper ──────────────────────
+    def handle_control(self, ctl, source='bims'):
+        """{seq, action}: applied once, in seq order, per source.
+
+        source 'bims': the BIMS control long-poll and the heartbeat answer (controlSeq).
+        source 'local' (0.6.0): the floor helper's long-poll and state answer
+        (localControlSeq, its own counter); journalled as a note BIMS turns into the
+        same audit row a cloud control writes once the journal uploads."""
         try:
             seq = int(ctl.get('seq'))
         except (TypeError, ValueError, AttributeError):
             return
         action = ctl.get('action')
-        with self._control_lock:
-            if seq <= self.control_seq:
-                return
-            self.control_seq = seq
+        local = source == 'local'
+        with self._apply_lock:
+            with self._control_lock:
+                if local:
+                    if seq <= self.local_control_seq:
+                        return
+                    self.local_control_seq = seq
+                else:
+                    if seq <= self.control_seq:
+                        return
+                    self.control_seq = seq
+            if local:
+                by = ctl.get('by') if isinstance(ctl.get('by'), dict) else {}
+                who = {'username': str(by.get('username') or '')[:120] or None}
+                if by.get('_id'):
+                    who['_id'] = str(by['_id'])[:64]
+                self.emit('runner', None, 'note', True, {
+                    'text': 'Local Control: %s' % control_title(action),
+                    'control': {'source': 'local', 'seq': seq, 'action': action, 'by': who,
+                                'at': ctl.get('at'), 'state': self.state}})
+            self._apply_control(action)
+
+    def _apply_control(self, action):
         # BIMS acknowledges a control only from a run_state event carrying its
         # controlSeq. A control that changes nothing (Resume refused, Pause while
         # already paused, a second Stop) still answers with the current state,
@@ -279,6 +523,8 @@ class Executor(object):
                 self._emit_run_state('stopping', 'Operator Stop')
             else:
                 self._emit_run_state(self.state, self.control.reason)
+        elif isinstance(action, str) and action.startswith('retryTip:'):
+            self._handle_retry(action.split(':', 1)[1].strip().upper())
         elif action == 'abort':
             # BIMS ended the run by Recover: stop with no motion (no Safe Stop).
             if self.control.abort(ABORT_REASON):
@@ -286,6 +532,48 @@ class Executor(object):
                 self._emit_run_state('stopping', ABORT_REASON)
             else:
                 self._emit_run_state(self.state, self.control.reason)
+        else:
+            # An action this runner does not know: answered with the current state, so it is not left pending.
+            self._emit_run_state(self.state, self.control.reason)
+
+    def _handle_retry(self, well):
+        """0.3.9 Try Again At <well> (the operator saw the pick-up miss). Taken from a pick-up
+        until the probe confirms the tip; a run paused at No Tip Detected wakes and retries at
+        once, otherwise the probe retries instead of pausing when it finds no tip."""
+        if not self.tip_wells or well not in self.tip_wells:
+            self.note('runner', None, 'Grab Tip Refused: No Slot %s' % well)
+            self._emit_run_state(self.state, 'Grab Tip Refused: No Slot %s' % well)
+            return
+        if not self.tip_unverified:
+            self.note('runner', None, 'Grab Tip Refused: Tip Already Checked')
+            self._emit_run_state(self.state, 'Grab Tip Refused: Tip Already Checked')
+            return
+        self.pending_retry = well
+        self.note('runner', None, 'Grab Tip From %s' % well)
+        if self.control.state == 'paused' and self.control.reason == 'No Tip Detected':
+            r = self.control.resume()
+            if isinstance(r, str):
+                self.note('runner', None, 'Resume Refused: %s' % r)
+                self._emit_run_state(self.state, 'Resume Refused: %s' % r)
+            elif not r:
+                self._emit_run_state(self.state, self.control.reason)
+        else:
+            self._emit_run_state(self.state, self.control.reason)
+
+    def _retry_pick(self, sid):
+        """Lift, clear the tip the robot thinks it holds (nothing is on), pick up at the chosen
+        slot. The tracker moves to that slot, so the next tip is the one after it."""
+        well, self.pending_retry = self.pending_retry, None
+        self.note('ot2', sid, 'Trying Again At %s' % well)
+        self.lift(sid)
+        if self.has_tip:
+            self._drop_tip(sid)
+            self.lift(sid)
+        if self.tracker is not None:
+            self.tracker.index = self.tip_wells.index(well)
+            self._pick_up(sid, 'next')
+        else:
+            self._pick_up(sid, well)
 
     def _resume_blocker(self):
         if self.watchdog is not None and self.watchdog.up is False:
@@ -341,9 +629,17 @@ class Executor(object):
             self.track_of[s['id']] = 'runner'
         self.arm.on_call = self._on_arm_call
 
+        # 0.3.6: listen for Stop / Pause from the start, not only once the tracks run
+        # (a Stop pressed during setup used to be heard only after setup had finished,
+        # arm move included).
+        if self.bims is not None and self.config.get('control_poll', True):
+            threading.Thread(target=self._control_poller, name='control-poller', daemon=True).start()
+
         try:
             self.preflight()
             self.setup()
+        except SetupStopped:
+            pass  # handled just below, as a Stop before any program step
         except Refused as e:
             self._teardown_robot_run()
             self._close_calibrator()
@@ -354,8 +650,9 @@ class Executor(object):
             return self._finish('failed', 'Setup Failed: %s' % e)
 
         if self.control.stop_requested:
-            # Stopped during preflight / setup: no program step ran and nothing
-            # moved, so there is nothing for a Safe Stop to undo.
+            # Stopped during preflight / setup: no program step ran. Setup's own moves
+            # (the tip clear's homes and eject, the arm to its start pose) leave the
+            # robot high with the tip ejected or never reach the stage, so no Safe Stop.
             self._done.set()
             self._teardown_robot_run()
             self._close_calibrator()
@@ -363,10 +660,6 @@ class Executor(object):
                 return self._finish('failed', self.control.failure or ABORT_REASON)
             return self._finish('stopped', self.control.stop_reason or 'Operator Stop')
 
-        poller = None
-        if self.bims is not None and self.config.get('control_poll', True):
-            poller = threading.Thread(target=self._control_poller, name='control-poller', daemon=True)
-            poller.start()
         if self.watchdog_factory is not None:
             self.watchdog = self.watchdog_factory(self.program['runner']['armLinkLostMs'], self._link_lost, self._link_back)
             if self.watchdog is not None:
@@ -406,6 +699,8 @@ class Executor(object):
         if self.watchdog is not None:
             self.watchdog.stop()
         self._done.set()
+        if end_state == 'completed':
+            self.end_position = self._read_position('runner')
         self._teardown_robot_run()
         self._close_calibrator()
         return self._finish(end_state, reason, error)
@@ -419,6 +714,7 @@ class Executor(object):
 
     def _finish(self, state, reason, error=None):
         self._done.set()
+        self._save_robot_state(state, reason)
         ok = state == 'completed' or state == 'stopped'
         self._emit_run_state(state, reason, ok, error or (reason if state == 'failed' else None))
         try:
@@ -443,13 +739,56 @@ class Executor(object):
         self.emit('runner', None, 'note', True, {'text': 'Maintenance Run Deleted', 'robotRunId': None})
 
     # ── preflight (§7.1.4) ───────────────────────────────────────────────
+    def _cart_count(self):
+        meta = self.program.get('meta') if isinstance(self.program, dict) else None
+        try:
+            n = int((meta or {}).get('carts') or 0)
+        except (TypeError, ValueError):
+            n = 0
+        if n > 0:
+            return n
+        carts = set()
+        for t in ('ot2', 'arm'):
+            for st in prog.walk(self.program['tracks'][t]):
+                if st.get('cart') is not None:
+                    carts.add(st.get('cart'))
+        return max(1, len(carts))
+
+    def check_storage(self):
+        """0.5.0: before any motion, room for this run's journal here and room on the arm Pi."""
+        need = storage_needed(self._cart_count())
+        try:
+            free = int(self.disk_free(self.journal.dir))
+        except Exception as e:
+            self._log('storage check failed: %s' % e)
+            raise Refused('Storage Unreadable For Run Logs')
+        if free < need:
+            raise Refused('Not Enough Storage For Run Logs')
+        self.note('runner', None, 'Storage Checked: %d MB Free, %d MB Needed' % (_mb(free), _mb(need)))
+        try:
+            st = self.arm.system_storage()
+        except LinkError:
+            raise Refused('Arm Not Answering')
+        except Exception as e:
+            st = None
+            self._log('arm Pi storage check: %s' % e)
+        arm_free = st.get('free_bytes') if isinstance(st, dict) else None
+        if not isinstance(arm_free, int) or isinstance(arm_free, bool):
+            self.note('runner', None, 'Arm Pi Storage Check Skipped')
+            return
+        if arm_free < ARM_PI_MIN_FREE_BYTES:
+            raise Refused('Not Enough Storage On Arm Pi')
+        self.note('runner', None, 'Arm Pi Storage Checked: %d MB Free' % _mb(arm_free))
+
     def preflight(self):
         p = self.program
+        self.check_storage()
         try:
             if self.robot.active_protocol_run() is not None:
                 raise Refused('Protocol Run Active')
-            if self.robot.current_maintenance_run():
-                raise Refused('Robot Busy')
+            open_run = self.robot.current_maintenance_run()
+            if open_run:
+                self._end_open_run(open_run)
         except (LinkError, RobotError) as e:
             raise Refused('Robot Not Answering') if not isinstance(e, Refused) else e
         try:
@@ -463,9 +802,19 @@ class Executor(object):
             except Exception:
                 raise Refused('Arm Not Answering')
             if not torque_ok:
-                raise Refused('Arm Torque Off')
+                # 0.3.3: turn the torque on where the arm stands (no jump), then check again.
+                try:
+                    self.arm.hold()
+                    torque_ok, misses = self.arm.at_pose(first['startPose'], 50)
+                except Exception:
+                    raise Refused('Arm Torque Off')
+                if not torque_ok:
+                    raise Refused('Arm Torque Off')
+                self.note('runner', None, 'Arm Torque Turned On')
             if misses:
-                raise Refused('Arm Not At Start Pose')
+                # 0.3.5: no refusal; setup moves the arm there once the OT-2 is clear (after the tip clear).
+                self.arm_to_start = list(first['startPose'])
+                self.note('runner', None, 'Arm Not At Start Pose: Will Move There')
         if prog.any_fires(p):
             try:
                 if not self.arm.gpio_status().get('replay_fire'):
@@ -481,9 +830,46 @@ class Executor(object):
             if self.calibrator is None or not self.calibrator.find():
                 raise Refused('Calibrator Not Found')
 
+    def _end_open_run(self, run_id):
+        """0.3.8: Start owns the OT-2. A maintenance run someone left open (the Run tab's Home or
+        Jog, a calibration) is ended, not refused: the runner waits for a command still moving
+        the robot to finish (never ends a run mid-move), then deletes the run and opens its own,
+        so its racks and the arm line's offsets are loaded fresh every time. Still busy after
+        takeover_wait_s (default 30 s): refuse "Robot Busy: Command Running"."""
+        wait_s = float(self.config.get('takeover_wait_s', 30.0))
+        poll_s = float(self.config.get('takeover_poll_s', 0.5))
+        t0 = time.monotonic()
+        while True:
+            if self.control.stop_requested:
+                raise SetupStopped()
+            cmds = self.robot.maintenance_run_commands(run_id)
+            busy = [c for c in cmds if c.get('status') in ('running', 'queued')]
+            if not busy:
+                break
+            if time.monotonic() - t0 >= wait_s:
+                raise Refused('Robot Busy: Command Running')
+            time.sleep(poll_s)
+        last = [{'commandType': c.get('commandType'), 'status': c.get('status'), 'completedAt': c.get('completedAt')}
+                for c in cmds[-5:]]
+        tail = last[-1] if last else None
+        text = 'Ended Open Maintenance Run %s%s' % (
+            run_id, (' (Last: %s %s)' % (tail['commandType'], tail['completedAt'] or tail['status'])) if tail else '')
+        self.emit('runner', None, 'note', True, {'text': text, 'endedRunId': run_id, 'lastCommands': last,
+                                                 'waitedS': round(time.monotonic() - t0, 2)})
+        self.robot_used = True  # 0.3.12: someone else had the robot: setup homes
+        self.robot.delete_maintenance_run(run_id)
+        if self.robot.current_maintenance_run():
+            raise Refused('Robot Busy')
+
     # ── setup (§7.1.5) ───────────────────────────────────────────────────
+    def _setup_check(self):
+        """0.3.6: between setup actions, stop starting new ones once a Stop has come in."""
+        if self.control.stop_requested:
+            raise SetupStopped()
+
     def setup(self):
         p = self.program
+        self._setup_check()
         for s in prog.plays(p):
             if s['recording'] in self.recording_paths:
                 continue
@@ -496,7 +882,9 @@ class Executor(object):
             except LinkError:
                 raise Refused('Arm Not Answering')
 
+        self._setup_check()
         self.robot_run_id = self.robot.create_maintenance_run()
+        self.started_at = journal_now()
         # Journaled at once: after an unclean exit journal.recover deletes it,
         # or every later run is refused Robot Busy.
         self.emit('runner', None, 'note', True, {'text': 'Maintenance Run Created', 'robotRunId': self.robot_run_id})
@@ -521,6 +909,22 @@ class Executor(object):
             if not self.ids[role]:
                 raise Refused('Labware Not Loaded')
 
+        # 0.3.12: home and clear only when needed; else 0.3.3: before any step, clear a tip an
+        # earlier run or a hand may have left on.
+        why = self._home_decision()
+        if why is None:
+            self.home_skipped = True
+            self.tip_dropped = True
+            self.note('runner', None, 'Home Skipped: Robot Untouched Since Last Run')
+            self.note('runner', None, 'Tip Clear Skipped: Last Run Dropped Its Tip, Robot Untouched')
+        else:
+            self._load_other_pipette()
+            self._clear_leftover_tip(why)
+        # 0.3.5: then, with the OT-2 high over the trash, bring the arm to the first play's start pose.
+        if self.arm_to_start:
+            self._setup_check()
+            self._arm_to_start(self.arm_to_start)
+
         setup = p['setup']
         tiprack = prog.labware(p, 'tiprack')
         self.tip_wells = deck.well_names(tiprack['definition'])
@@ -535,14 +939,185 @@ class Executor(object):
         self.set_var('runner', None, 'sourceVolume', self.source_volume)
         self.set_var('runner', None, 'holding', 0.0)
 
+    def _home_decision(self):
+        """0.3.12: None when the full home and the tip clear can be skipped (robot_state.decide),
+        else the Title Case reason to do both. Only after our maintenance run exists and the
+        pipette is loaded: the position is read with savePosition in our own run."""
+        self._setup_check()
+        self.last_state = robot_state.load(self.state_path) if self.state_path else None
+        pip = self.program['setup']['pipette']
+        try:
+            why, pos = robot_state.decide(self.last_state, {'name': pip['name'], 'mount': pip['mount']}, self.robot_used,
+                                          self.robot.latest_protocol_run, self.robot.motors_engaged,
+                                          lambda: self._read_position('runner', strict=True))
+        except Exception as e:
+            why, pos = 'Robot State Unreadable: %s' % e, None
+        if why is None:
+            with self._live:
+                self.pos = dict(pos)
+        return why
+
+    def _read_position(self, track, strict=False):
+        """The gantry position from the engine's savePosition in our run (fails when the robot
+        must home). strict: raise on failure, else None."""
+        try:
+            if not self.robot_run_id or 'pipette' not in self.ids:
+                raise RobotError('No Maintenance Run')
+            cmd = self.robot.command('savePosition', {'pipetteId': self._pid()})
+            self._emit_command(track, None, cmd, 'savePosition', {'pipetteId': self._pid()})
+            pos = (cmd.get('result') or {}).get('position')
+            if not isinstance(pos, dict):
+                raise RobotError('No Position')
+            return {a: float(pos[a]) for a in ('x', 'y', 'z')}
+        except Exception as e:
+            if isinstance(e, CommandFailed) and e.command:
+                self._emit_command(track, None, e.command, 'savePosition', {'pipetteId': self._pid()})
+            if strict:
+                raise
+            self.note(track, None, 'Position Not Read: %s' % e)
+            return None
+
+    def _save_robot_state(self, end_state, reason):
+        """0.3.12: at every run end, outside the journal lock."""
+        if not self.state_path:
+            return
+        pip = ((self.program or {}).get('setup') or {}).get('pipette') or {}
+        clean = end_state == 'completed' and self.tip_dropped and not self.has_tip
+        state = {'runId': self.run_id, 'startedAt': self.started_at, 'endedAt': journal_now(), 'endState': end_state,
+                 'reason': reason, 'clean': bool(clean), 'tipDropped': bool(self.tip_dropped and not self.has_tip),
+                 'position': self.end_position if clean else None, 'probeAdjust': self.adjust,
+                 'pipette': {'name': pip.get('name'), 'mount': pip.get('mount')}}
+        if not robot_state.save(self.state_path, state):
+            self._log('robot state not written: %s' % self.state_path)
+
+    def _load_other_pipette(self):
+        """0.3.7: the pipette on the other mount too, only so the tip clear can eject it."""
+        pip = self.program['setup']['pipette']
+        other = 'left' if pip['mount'] == 'right' else 'right'
+        try:
+            others = [i for i in self.robot.instruments() if i['mount'] == other]
+        except Exception as e:
+            others = []
+            self.note('runner', None, 'Other Mount Unreadable: %s' % e)
+        if others:
+            cmd = self._setup_command('loadPipette', {'pipetteName': others[0]['name'], 'mount': other})
+            self.ids['other_pipette'] = (cmd.get('result') or {}).get('pipetteId')
+            if not self.ids['other_pipette']:
+                raise Refused('Other Pipette Not Loaded')
+
+    def _clear_leftover_tip(self, why=None):
+        """The OT-2 has no tip sensor, so when it runs it runs tip or not (an eject with no tip
+        does nothing). Same moves as BIMS's dropTipInTrash(unknownTip): home first so the
+        travel starts high, stop 40 mm above the trash rim so an unmodelled tip clears the
+        bin, eject. 0.3.12: no plunger home after the eject (the engine's aspirate prepares the
+        plunger), and skipped altogether when the last run ended clean (_home_decision).
+        No home after it (0.3.4): the gantry is already
+        high over the trash and every program starts with its own Home step. A failure ends the run as
+        Setup Failed before the arm or the program moves."""
+        up = {'x': 0.0, 'y': 0.0, 'z': float('inf')}
+        self._setup_check()
+        self.note('runner', None, 'Homing: %s' % why if why else 'Homing')
+        self.note('runner', None, 'Clearing Any Tip Left On: %s' % why if why else 'Clearing Any Tip Left On')
+        self.send(None, 'home', {}, up, track='runner')
+        self._setup_check()
+        self.send(None, 'moveToAddressableAreaForDropTip',
+                  {'pipetteId': self._pid(), 'addressableAreaName': 'fixedTrash', 'offset': {'x': 0.0, 'y': 0.0, 'z': 40.0},
+                   'forceDirect': False, 'alternateDropLocation': False, 'ignoreTipConfiguration': True}, TRASH, track='runner')
+        self.send(None, 'dropTipInPlace', {'pipetteId': self._pid(), 'homeAfter': False}, None, track='runner')
+        other = self.ids.get('other_pipette')
+        if other:
+            # 0.3.7: the other mount's eject right after, with no move between: it sits 34 mm
+            # beside, over the same bin, raised. If the robot refuses it there, bring that
+            # pipette over the trash itself and eject again.
+            try:
+                self.send(None, 'dropTipInPlace', {'pipetteId': other, 'homeAfter': False}, None, track='runner')
+            except CommandFailed:
+                self.note('runner', None, 'Other Mount Eject Refused In Place: Moving It Over The Trash')
+                self.send(None, 'moveToAddressableAreaForDropTip',
+                          {'pipetteId': other, 'addressableAreaName': 'fixedTrash', 'offset': {'x': 0.0, 'y': 0.0, 'z': 40.0},
+                           'forceDirect': False, 'alternateDropLocation': False, 'ignoreTipConfiguration': True}, TRASH, track='runner')
+                self.send(None, 'dropTipInPlace', {'pipetteId': other, 'homeAfter': False}, None, track='runner')
+        self.tip_dropped = True
+        self.has_tip = False
+        self.holding = 0.0
+        self.loaded = 0.0
+
+    def _arm_to_start(self, target):
+        """0.3.5: one smooth play from where the arm is to `target`, like BIMS's Go To Pose: a
+        recording of absolute goals (ease in/out at about 300 steps/s, 1.5 to 8 s, held 0.5 s at
+        the end), uploaded and played with the Pi's own preflight. Only after the tip clear, so
+        the OT-2 is out of the stage and calibrator zone (the collision guard checks it). The arm
+        is read again afterwards; still off the pose (or a failed play) refuses the run."""
+        try:
+            servos = self.arm.servos()
+        except Exception:
+            raise Refused('Arm Not Answering')
+        by = {int(x.get('id')): x for x in servos if x.get('id') is not None}
+        start = [float((by.get(i + 1) or {}).get('position', t)) for i, t in enumerate(target)]
+        frames = go_to_pose_frames(start, [float(t) for t in target])
+        rate = GO_TO_RATE_HZ
+        head = {'event': 'header', 'version': '1', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'rate_hz': rate,
+                'joint_names': ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll', 'gripper'][:len(target)],
+                'follower_neutral': [int(round(v)) for v in start], 'animated': 'Go To Start Pose', 'hold_at_end': True,
+                'fires': 0, 'step_program': True, 'step_runner': 'go_to_start'}
+        lines = [json.dumps(head, separators=(',', ':'))]
+        for i, g in enumerate(frames):
+            lines.append(json.dumps({'event': 'frame', 't': round(i / float(rate), 4), 'goal': g}, separators=(',', ':')))
+        duration = round((len(frames) - 1) / float(rate), 3)
+        lines.append(json.dumps({'event': 'footer', 'duration_s': duration, 'frames': len(frames)}, separators=(',', ':')))
+        name = 'step-runner-go-to-start'
+        deltas = ['S%d %+d' % (i + 1, round(t - a)) for i, (a, t) in enumerate(zip(start, target))]
+        self.note('runner', None, 'Arm To Start Pose  %s  %.1f s' % ('  '.join(deltas), duration))
+        try:
+            path = self.arm.restore_recording(name, chr(10).join(lines) + chr(10),
+                                              {'source': 'step-runner', 'runId': self.run_id, 'purpose': 'go_to_start'})
+            self.arm.precheck({'hasFires': False})
+        except (ArmError, ArmNotReady) as e:
+            raise Refused(str(e))
+        except LinkError:
+            raise Refused('Arm Not Answering')
+        sid = 'setup.arm-to-start'
+        self._claim_arm()
+        t0 = time.monotonic()
+        try:
+            self.arm.replay_start(path, step_id=sid)
+            waited = self.arm.wait_session_end(duration, step_id=sid)
+        except (ArmError, LinkError) as e:
+            raise Refused('Arm Move To Start Failed: %s' % e)
+        finally:
+            self._release_arm()
+        self.emit('runner', sid, 'arm_call', True, {'method': 'GET', 'path': '/sessions/active', 'status': 200,
+                                                    'ms': int((time.monotonic() - t0) * 1000), 'waitS': round(waited, 2)})
+        torque_ok, misses = self.arm.at_pose(target, 50)
+        if misses or not torque_ok:
+            raise Refused('Arm Not At Start Pose')
+        self.note('runner', None, 'Arm At Start Pose')
+
     def _setup_command(self, command_type, params):
-        cmd = self.robot.command(command_type, params)
-        self._emit_command('runner', None, cmd, command_type, params)
+        try:
+            cmd = self.robot.command(command_type, params)
+        except RunGone as e:
+            self._taken_over(e)
+        with WATCH.expect('Record Robot Reply %s' % command_type, 1.0):
+            self._emit_command('runner', None, cmd, command_type, params)
         return cmd
 
     def _emit_command(self, track, step_id, cmd, command_type, params):
+        cmd = dict(cmd)
+        client = cmd.pop(CLIENT_KEY, None)
         detail = {'commandType': command_type, 'params': params, 'status': cmd.get('status'),
                   'robotCommandId': cmd.get('id'), 'command': cmd}
+        if client:
+            # 0.3.10: sentAt / replyAt on this runner's clock (the robot shares it).
+            detail['client'] = client
+            lag = _ms_between(cmd.get('completedAt'), client.get('replyAt'))
+            # Only when the clocks agree: the robot finished after this runner sent it.
+            sent_to_done = _ms_between(client.get('sentAt'), cmd.get('completedAt'))
+            if lag is not None and sent_to_done is not None and sent_to_done >= -1000:
+                client['replyLagMs'] = lag
+                if lag >= 1000:
+                    WATCH.report('slow_reply', 'Robot Replied Late To %s' % command_type, lag / 1000.0,
+                                 robotCommandId=cmd.get('id'), completedAt=cmd.get('completedAt'), client=client)
         self.emit(track, step_id, 'robot_command', cmd.get('status') != 'failed', detail,
                   ((cmd.get('error') or {}).get('detail') if cmd.get('status') == 'failed' else None), duration_ms(cmd))
 
@@ -636,8 +1211,8 @@ class Executor(object):
         if t in ('dispense', 'dispenseToWell') and step.get('draw'):
             if float(step['volume']) > self.holding + EPS:
                 raise RunFailed('Dispense More Than Held')
-        if track == 'ot2' and t in MOTION_TYPES:
-            self._still_ours()
+        # 0.3.12: no per-step GET current_run; a robot answer that our run is gone or not
+        # current (RunGone, on any command) ends the run as Robot Taken Over (_taken_over).
 
     def _still_ours(self):
         try:
@@ -647,6 +1222,15 @@ class Executor(object):
         if current != self.robot_run_id:
             self.robot_run_id = None  # not ours to delete or move
             raise RunFailed('Robot Taken Over')
+
+    def _taken_over(self, e):
+        """0.3.12: the robot answered a command with 'run gone / not current' (RunGone). Confirmed
+        with one GET current_run (_still_ours: Robot Taken Over, robot_run_id cleared); a robot that
+        still has our run current gets the original failure back."""
+        with self._live:
+            self.inflight = []
+        self._still_ours()
+        raise e
 
     def _in_zone(self, point):
         if point == UNKNOWN:
@@ -663,7 +1247,9 @@ class Executor(object):
         """Before an OT-2 command: refuse to enter / leave the stage or calibrator
         low while an arm play runs; then mark the target in flight."""
         with self._live:
-            if self.arm_busy and (self._in_zone(self.pos) or self._in_zone(target)):
+            # 0.3.12: with lookahead the move starts from the last queued target, not self.pos.
+            if self.arm_busy and (self._in_zone(self.pos) or any(self._in_zone(p) for p in self.inflight)
+                                  or self._in_zone(target)):
                 raise RunFailed('Collision Guard: Arm Moving')
             self.inflight.append(target)
 
@@ -686,6 +1272,8 @@ class Executor(object):
         if la <= 1 or track != 'ot2' or self._sync_only:
             try:
                 cmd = self.robot.command(command_type, params)
+            except RunGone as e:
+                self._taken_over(e)
             except CommandFailed as e:
                 if e.command:
                     self._emit_command(track, step_id, e.command, command_type, params)
@@ -696,10 +1284,20 @@ class Executor(object):
                 with self._live:
                     self.inflight = []
                 raise
-            self._emit_command(track, step_id, cmd, command_type, params)
-            self._arrived(cmd, target)
+            with WATCH.expect('Record Robot Reply %s' % command_type, 1.0):
+                self._emit_command(track, step_id, cmd, command_type, params)
+                self._arrived(cmd, target)
             return cmd
-        cmd = self.robot.enqueue(command_type, params)
+        try:
+            cmd = self.robot.enqueue(command_type, params)
+        except RunGone as e:
+            self.pending = []
+            self._taken_over(e)
+        except Exception:
+            with self._live:
+                if self.inflight:
+                    self.inflight.pop()
+            raise
         self.pending.append((cmd, command_type, params, step_id, target))
         if len(self.pending) >= la:
             self.flush(track, step_id)
@@ -710,7 +1308,14 @@ class Executor(object):
         if not self.pending:
             return
         pending, self.pending = self.pending, []
-        last = self.robot.wait_command(pending[-1][0])
+        try:
+            last = self.robot.wait_command(pending[-1][0])
+            with WATCH.expect('Record Robot Replies', 1.0 + 0.5 * len(pending)):
+                self._record_flushed(pending, last, track)
+        except RunGone as e:
+            self._taken_over(e)
+
+    def _record_flushed(self, pending, last, track):
         failed = None
         for i, (cmd, ct, params, sid, target) in enumerate(pending):
             final = last if i == len(pending) - 1 else (cmd if cmd.get('status') in ('succeeded', 'failed') else self.robot.get_command(cmd['id']))
@@ -750,20 +1355,57 @@ class Executor(object):
         straight rise to toZ at the current x/y (full home when x/y unknown)."""
         mount = self.program['setup']['pipette']['mount']
         axis = 'rightZ' if mount == 'right' else 'leftZ'
+        self._at_safe = False
         if to_z is not None:
             self.flush(track, step_id)
             z = self.pos.get('z') if isinstance(self.pos, dict) else None
             if z is not None and z >= float(to_z):
                 # Already at or above the height (just homed): no move.
                 self.note(track, step_id, 'Already Above Lift Height')
+                self._at_safe = True
                 return None
+            floor = self._safe_min_y()
+            y_now = self.pos.get('y') if isinstance(self.pos, dict) else None
+            if floor is None:
+                self.note(track, step_id, 'Safe Height Has No Y Floor: Full Lift')
+                return self.send(step_id, 'home', {'axes': [axis]}, self._lift_target(), track)
+            if y_now is not None and float(y_now) < floor:
+                self.note(track, step_id, 'Below The Safe Height Y Floor: Full Lift')
+                return self.send(step_id, 'home', {'axes': [axis]}, self._lift_target(), track)
             if isinstance(self.pos, dict) and self.pos.get('x') is not None and self.pos.get('y') is not None:
                 target = {'x': float(self.pos['x']), 'y': float(self.pos['y']), 'z': float(to_z)}
+                self._at_safe = True
                 return self.send(step_id, 'moveToCoordinates',
                                  {'pipetteId': self._pid(), 'coordinates': dict(target), 'forceDirect': True}, target, track)
             # x/y unknown (never read since the start): the full lift is always safe.
             self.note(track, step_id, 'Lift To Z Unknown Position: Full Lift')
         return self.send(step_id, 'home', {'axes': [axis]}, self._lift_target(), track)
+
+    def _safe_min_y(self):
+        v = self.program.get('safeTravelMinY')
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    def _y_floor_guard(self, step_id, target, track):
+        """Safe Height only: the first planned move after a Safe Travel lift that would reach below
+        the Y floor (toward the arm) while the gantry is under liftedZ gets a full Z home first.
+        Other moves (the probe's, hops) are untouched."""
+        at_safe = getattr(self, '_at_safe', False)
+        self._at_safe = False
+        if not at_safe:
+            return
+        floor = self._safe_min_y()
+        if floor is None or not isinstance(target, dict) or target.get('y') is None:
+            return
+        if float(target['y']) >= floor:
+            return
+        self.flush(track, step_id)
+        z = self.pos.get('z') if isinstance(self.pos, dict) else None
+        if z is not None and z >= float(self.program['liftedZ']):
+            return
+        mount = self.program['setup']['pipette']['mount']
+        axis = 'rightZ' if mount == 'right' else 'leftZ'
+        self.note(track, step_id, 'Move Below The Safe Height Y Floor: Full Lift First')
+        self.send(step_id, 'home', {'axes': [axis]}, self._lift_target(), track)
 
     def _well_target(self, role, well, origin, offset):
         try:
@@ -778,20 +1420,28 @@ class Executor(object):
         if speed is not None:
             params['speed'] = float(speed)
         params['forceDirect'] = False
-        return self.send(step_id, 'moveToWell', params, self._well_target(role, well, origin, offset), track)
+        target = self._well_target(role, well, origin, offset)
+        self._y_floor_guard(step_id, target, track)
+        return self.send(step_id, 'moveToWell', params, target, track)
 
     def _move_to(self, step_id, x, y, z, direct, speed):
         target = {'x': float(x), 'y': float(y), 'z': float(z)}
         params = {'pipetteId': self._pid(), 'coordinates': dict(target), 'forceDirect': bool(direct)}
         if speed is not None:
             params['speed'] = float(speed)
+        if direct:
+            self._at_safe = False
+        else:
+            self._y_floor_guard(step_id, target, 'ot2')
         return self.send(step_id, 'moveToCoordinates', params, target)
 
     def _drop_tip(self, step_id, track='ot2'):
         self.send(step_id, 'moveToAddressableAreaForDropTip',
                   {'pipetteId': self._pid(), 'addressableAreaName': 'fixedTrash', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0},
                    'forceDirect': False, 'alternateDropLocation': True, 'ignoreTipConfiguration': True}, TRASH, track)
-        self.send(step_id, 'dropTipInPlace', {'pipetteId': self._pid()}, None, track)
+        # 0.3.12: no plunger home after the eject; the engine's aspirate prepares the plunger.
+        self.send(step_id, 'dropTipInPlace', {'pipetteId': self._pid(), 'homeAfter': False}, None, track)
+        self.tip_dropped = True
         self.has_tip = False
         self.holding = 0.0
         self.loaded = 0.0
@@ -808,7 +1458,9 @@ class Executor(object):
                                          'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0}}},
                   self._well_target('tiprack', well, 'top', {'x': 0, 'y': 0, 'z': 0}))
         self.has_tip = True
+        self.tip_dropped = False
         self.holding = 0.0
+        self.tip_unverified = True
         if tracked:
             self.tracker.consume()
             self.set_var('ot2', step_id, 'tipIndex', self.tracker.index)
@@ -897,7 +1549,7 @@ class Executor(object):
             v = float(step['vOffset'])
             params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
                       'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': v}},
-                      'radius': 1.0, 'speed': 60.0}
+                      'radius': float(step.get('radius', 1.0)), 'speed': float(step.get('speed', 60.0))}
             self.send(sid, 'touchTip', params, self._well_target('tuberack', step['well'], 'top', {'x': 0, 'y': 0, 'z': v}))
         elif t == 'probeTip':
             self._probe(step)
@@ -930,7 +1582,12 @@ class Executor(object):
 
             def pause(self, reason):
                 ex.flush('ot2', sid)
-                ex.control.hold(reason)
+                if ex.pending_retry is None:
+                    ex.control.hold(reason)
+                else:
+                    ex.control.checkpoint()
+                if ex.pending_retry is not None:
+                    ex._retry_pick(sid)  # 0.3.9 Try Again At: the probe then runs on the new tip
 
             def has_tip(self):
                 return ex.has_tip
@@ -953,6 +1610,28 @@ class Executor(object):
             self._sync_only = False
         self.adjust = {'x': float(adj['x']), 'y': float(adj['y'])}
         self.set_var('ot2', sid, 'adjust', self.adjust)
+        self.tip_unverified = False
+        if self.pending_retry is not None:
+            self.note('ot2', sid, 'Grab Tip Not Needed: Tip Found')
+            self.pending_retry = None
+        self._after_probe(step)
+
+    def _after_probe(self, step):
+        """0.3.12: the first probe after a skipped home is compared with the last clean run's
+        adjust. Off by more than PROBE_TOL_MM in x or y: the gantry may have lost its place, so
+        full home (the tip is empty here) and run the probe step once more."""
+        if not self.home_skipped or self._probe_rechecked or not step.get('enabled'):
+            return
+        self._probe_rechecked = True
+        off = robot_state.probe_off_mm(self.adjust, self.last_state)
+        if off is None or off <= robot_state.PROBE_TOL_MM:
+            return
+        sid = step['id']
+        self.note('ot2', sid, 'Probe Off By %.1f mm: Homing And Probing Again' % off)
+        self.flush('ot2', sid)
+        self.send(sid, 'home', {}, self._lift_target())
+        self.flush('ot2', sid)
+        self._probe(step)
 
     # ── barcode and cart check ───────────────────────────────────────────
     def _scan(self, step):
@@ -1103,6 +1782,7 @@ class Executor(object):
                     # The play has ended; only the read failed. A lost cable pauses
                     # the run (spec §7.4); Resume reads the servos again (never replays).
                     self.control.hold('Arm Link Lost')
+            self._log_arrival(sid, step, misses)
             if misses:
                 raise RunFailed('Arm Did Not Arrive')
         elif t == 'fire':

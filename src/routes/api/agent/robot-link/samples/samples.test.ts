@@ -131,4 +131,36 @@ describe('POST /api/agent/robot-link/samples', () => {
 		});
 		expect(await res.json()).toEqual({ inserted: 1, rejected: [{ index: 1, reason: 'robotId or deviceId is required' }, { index: 2, reason: 'dup' }] });
 	});
+	it('a held heartbeat row (bridge 1.7.3) is stored like the live sampler, stamped with its at', async () => {
+		const at = new Date(NOW.getTime() - 3600_000).toISOString();
+		const metadata = {
+			link: { iface: { default: 'eth0', eth0: { carrier: true, ip: '10.0.0.7' } }, bims: { pollRttMs: 40, pollErrors: 0, hbErrors: 0 }, daemon: { version: 'ot2-bridge/1.7.3', uptimeS: 5 } },
+			engine: { engineOk: true },
+			health: true,
+			version: 'ot2-bridge/1.7.3'
+		};
+		const res = await post({
+			samples: [
+				{ deviceId: 'ot2-b14-bridge', at, source: 'daemon', metadata },
+				{ at, source: 'daemon', metadata }, // 1: no device
+				{ deviceId: 'ot2-b14-bridge', at, source: 'daemon', metadata: { engine: {} } }, // 2: no link
+				{ deviceId: 'ot2-b14-bridge', at, source: 'imac', metadata } // 3: imac rows still need paths
+			]
+		});
+		const out = await res.json();
+		expect(out.inserted).toBe(1);
+		expect(out.rejected.map((r: any) => r.index)).toEqual([1, 2, 3]);
+		expect(db.inserted[0]).toMatchObject({
+			robotId: 'robot-b14',
+			deviceId: 'ot2-b14-bridge',
+			source: 'daemon',
+			at: new Date(at),
+			iface: { default: 'eth0', eth0: { carrier: true, ip: '10.0.0.7' } },
+			bims: { pollRttMs: 40, pollErrors: 0, hbErrors: 0 },
+			daemon: { version: 'ot2-bridge/1.7.3', uptimeS: 5 },
+			server: { healthOk: true, engineOk: true }
+		});
+		expect(db.inserted[0].paths).toBeUndefined();
+		expect(db.inserted[0].bims.hbAgeAtReceiptMs).toBeUndefined();
+	});
 });

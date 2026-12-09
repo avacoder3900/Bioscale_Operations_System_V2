@@ -54,7 +54,7 @@ vi.mock('$lib/server/opentrons/run-lifecycle-records', () => ({
 
 import * as db from '$lib/server/db';
 import type { FakeModel } from './__tests__/fake-db';
-import { AttachError, attachCart, bucketRefusal, bucketRefusedBarcodes, cartScanProblem, finalizeWaxRun } from './cart-effects';
+import { AttachError, attachCart, bucketRefusal, bucketRefusedBarcodes, cartScanProblem, finalizeWaxRun, recordLateFill } from './cart-effects';
 
 const M = db as unknown as Record<string, FakeModel>;
 const RUNNER = { _id: 'step-runner', username: 'Step Runner' };
@@ -155,5 +155,24 @@ describe('finalizeWaxRun', () => {
 		expect(h.advanced).toEqual([]);
 		expect(h.returned).toEqual([]);
 		expect(M.WaxFillingRun.get('w1')!.status).toBe('completed');
+	});
+});
+
+describe('recordLateFill (runner 0.5.0: a fill reported after BIMS ended the run)', () => {
+	it('a cart the end sent back to backing is drawn again, put on the closed wax run and advanced to wax_filled', async () => {
+		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'backing' }]);
+		M.BucketCycle.reset([{ _id: 'cyc1', status: 'open', cartridgeIds: ['CART-A'], bucketId: 'B1', cycleNumber: 2 }]);
+		M.WaxFillingRun.reset([{ _id: 'w1', status: 'aborted', cartridgeIds: [] }]);
+		expect(await recordLateFill(RUNNER, RUN, 'w1', 'CART-A', false)).toEqual({ advanced: 1 });
+		expect(h.consumed).toEqual([{ cycleId: 'cyc1', barcodes: ['CART-A'], waxRunId: 'w1' }]);
+		expect(M.WaxFillingRun.get('w1')!.cartridgeIds).toEqual(['CART-A']);
+		expect(h.advanced).toEqual([{ cartIds: ['CART-A'], via: 'step-program late journal' }]);
+	});
+
+	it('a cart that moved on since is refused with an AttachError and not advanced', async () => {
+		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'wax_filled' }]);
+		M.WaxFillingRun.reset([{ _id: 'w1', status: 'aborted', cartridgeIds: [] }]);
+		await expect(recordLateFill(RUNNER, RUN, 'w1', 'CART-A', false)).rejects.toBeInstanceOf(AttachError);
+		expect(h.advanced).toEqual([]);
 	});
 });

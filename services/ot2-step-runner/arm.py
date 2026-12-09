@@ -51,6 +51,15 @@ class ArmClient(object):
             raise LinkError('sessions/active answered %d' % r.status)
         return (r.json or {}).get('active')
 
+    def hold(self, step_id=None):
+        """Torque on WITHOUT a jump (0.3.3): the Pi's /servos/hold writes goal = present on every
+        servo, then enables torque, so the arm stays where it is. A Pi without the route (404)
+        raises ArmError: a plain torque-on would drive every servo to its last goal."""
+        r = self.call('POST', '/servos/hold', timeout=8.0, step_id=step_id)
+        if not r.ok:
+            raise ArmError('Arm Torque Hold Failed (HTTP %s)' % r.status)
+        return r.json
+
     def servos(self, step_id=None):
         r = self.call('GET', '/servos', timeout=5.0, step_id=step_id)
         if not r.ok or not isinstance(r.json, list):
@@ -71,6 +80,26 @@ class ArmClient(object):
             return None
         return r.json if r.ok and isinstance(r.json, dict) else None
 
+    def system_storage(self):
+        """0.5.0 pre-run storage check: GET /system/storage -> {'free_bytes', 'held_bytes'}.
+        None when the Pi lacks the route (404: not updated yet). Raises LinkError when the
+        Pi does not answer and ArmError for any other refusal."""
+        r = self.call('GET', '/system/storage', timeout=5.0)
+        if r.status == 404:
+            return None
+        if not r.ok or not isinstance(r.json, dict):
+            raise ArmError('Arm Storage Unreadable (HTTP %s)' % r.status)
+        return r.json
+
+    def step_run(self, run_id, active, ttl_s):
+        """stepactive.Keeper: tell the Pi a step run is (or no longer is) active, so its
+        command streamer stops reading the robot's run list. A Pi without the route
+        answers 404; the caller ignores that."""
+        r = self.call('POST', '/ot2/step-run', {'run_id': run_id, 'active': bool(active), 'ttl_s': ttl_s}, timeout=2.0)
+        if not r.ok:
+            raise ArmError('Step Run Signal Refused (HTTP %s)' % r.status)
+        return r.json
+
     # ── recordings ───────────────────────────────────────────────────────
     def restore_recording(self, name, jsonl, meta):
         r = self.call('POST', '/recordings/restore', {'name': name, 'jsonl': jsonl, 'meta': meta, 'replace': True},
@@ -88,7 +117,14 @@ class ArmClient(object):
         servos = self.servos(step_id)
         off = [s.get('id') for s in servos if not s.get('torque')]
         if off:
-            raise ArmNotReady('Arm Torque Off')
+            # 0.3.3: torque on in place, then read again.
+            try:
+                self.hold(step_id)
+                servos = self.servos(step_id)
+            except ArmError:
+                raise ArmNotReady('Arm Torque Off')
+            if [s.get('id') for s in servos if not s.get('torque')]:
+                raise ArmNotReady('Arm Torque Off')
         hot = [s.get('id') for s in servos if float(s.get('temperature') or 0) >= MAX_SERVO_TEMP_C]
         if hot:
             raise ArmNotReady('Arm Too Hot')
@@ -145,15 +181,25 @@ class ArmClient(object):
             self._sleep(PLAY_POLL_S)
 
     def arrival(self, end_pose, tolerance, step_id=None):
-        """Servos 1-5 within tolerance of endPose. Returns the misses {id: delta}."""
+        """Servos 1-5 within tolerance of endPose. Returns the misses {id: delta}.
+
+        0.3.2: the whole read is kept on self.last_arrival (positions, target, delta per
+        servo, tolerance) so the executor can log the margin of every arrival, pass or miss.
+        """
+        self.last_arrival = None
         servos = self.servos(step_id)
         pos = {int(s.get('id')): s.get('position') for s in servos if s.get('id') is not None}
         misses = {}
+        rows = []
         for sid in range(1, 6):
             want = end_pose[sid - 1]
             have = pos.get(sid)
-            if have is None or abs(float(have) - float(want)) > float(tolerance):
-                misses[sid] = None if have is None else float(have) - float(want)
+            delta = None if have is None else float(have) - float(want)
+            miss = have is None or abs(delta) > float(tolerance)
+            if miss:
+                misses[sid] = delta
+            rows.append({'servo': sid, 'target': want, 'position': have, 'delta': delta, 'miss': miss})
+        self.last_arrival = {'servos': rows, 'tolerance': tolerance}
         return misses
 
     def at_pose(self, pose, tolerance=50, step_id=None):

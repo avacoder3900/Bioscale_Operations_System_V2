@@ -8,7 +8,7 @@
  * just the server alive.
  */
 
-import { ScannerEvent, Ot2BridgeCommand } from '$lib/server/db';
+import { ScannerEvent, Ot2BridgeCommand, StepProgramRunner } from '$lib/server/db';
 import { bridgeDeviceIdForRobot } from './proxy';
 
 // Heartbeat cadence is ~10s; allow 6 missed beats before calling it offline.
@@ -175,9 +175,66 @@ export async function restartInProgress(robot: { _id: string; name?: string | nu
 }
 
 /**
+ * BRIDGE QUIET (ot2-bridge 1.7.3, 2026-12-09): while an Experimental Step
+ * Program run is active the bridge daemon stops posting its heartbeat (its link
+ * samples wait on the robot's disk and go up after the run), so after
+ * HEARTBEAT_STALE_MS its beat reads Offline. The step runner keeps its own
+ * heartbeat (step_program_runners, ~10 s) all through the run, so that is the
+ * source then: a runner heard within STEP_RUNNER_FRESH_MS that reports a run in
+ * one of these states means the robot is online and busy with that run.
+ * Same freshness as RUNNER_FRESH_MS in $lib/server/step-program/runs.
+ */
+export const STEP_RUNNER_FRESH_MS = 60_000;
+const STEP_RUN_STATES = new Set(['preflight', 'running', 'paused', 'stopping']);
+
+/** ot2-<slot>-steprunner for the robot's bridge (same slot rule as step-program/devices). */
+export function stepRunnerDeviceIdFor(bridgeDeviceId: string): string | null {
+	const m = /^ot2-([a-z0-9]+)-bridge$/i.exec(bridgeDeviceId);
+	return m ? `ot2-${m[1].toLowerCase()}-steprunner` : null;
+}
+
+/**
+ * Pure: the health to show instead of an Offline bridge reading, or null to
+ * keep it. Only an Offline reading is ever replaced; the shape is the same.
+ */
+export function stepRunHealth(
+	bridge: RobotHealth,
+	runner: { lastSeenAt?: Date | string | null; state?: string | null; runId?: string | null } | null | undefined,
+	now = Date.now()
+): RobotHealth | null {
+	if (bridge.status !== 'offline' || !runner?.lastSeenAt || !runner.runId) return null;
+	if (!STEP_RUN_STATES.has(String(runner.state ?? ''))) return null;
+	const ageMs = Math.max(0, now - new Date(runner.lastSeenAt).getTime());
+	if (!(ageMs <= STEP_RUNNER_FRESH_MS)) return null;
+	return {
+		status: 'busy',
+		label: 'Running Step Program',
+		detail: `Step program run ${runner.runId} (${runner.state})`,
+		bridgeOnline: true,
+		serverOk: true,
+		engineOk: true,
+		protocolRun: null,
+		maintenanceRun: bridge.maintenanceRun,
+		lastBeatMsAgo: ageMs,
+		restartingSince: null
+	};
+}
+
+async function activeRunner(bridgeDeviceId: string): Promise<any> {
+	const id = stepRunnerDeviceIdFor(bridgeDeviceId);
+	if (!id) return null;
+	return (await StepProgramRunner.findById(id)
+		.select('lastSeenAt state runId')
+		.lean()
+		.catch(() => null)) as any;
+}
+
+/**
  * Map of robotId -> RobotHealth for the given robots, read from the latest
  * heartbeat per robot's bridge device. Safe: never throws (returns 'offline'
- * for any robot whose heartbeat can't be read).
+ * for any robot whose heartbeat can't be read). An Offline bridge whose step
+ * runner is fresh and on an active run reads busy (stepRunHealth); the runner
+ * row is only read when the bridge reads Offline.
  */
 export async function getRobotsHealth(
 	robots: { _id: string; name?: string | null }[]
@@ -189,7 +246,8 @@ export async function getRobotsHealth(
 			const now = Date.now();
 			const [beat, cmd] = await Promise.all([latestBeat(deviceId), recentRestartCommand(deviceId, now)]);
 			const ageMs = beat?.receivedAt ? now - new Date(beat.receivedAt).getTime() : null;
-			out[String(r._id)] = computeHealth(beat?.metadata, ageMs, recentRestartAgeMs(cmd, now));
+			const h = computeHealth(beat?.metadata, ageMs, recentRestartAgeMs(cmd, now));
+			out[String(r._id)] = h.status === 'offline' ? (stepRunHealth(h, await activeRunner(deviceId), Date.now()) ?? h) : h;
 		})
 	);
 	return out;

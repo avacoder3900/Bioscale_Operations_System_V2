@@ -1,5 +1,14 @@
 """probeTip: pick_up_and_calibrate_tip(pick_up=False) from
-protocols/Wax_Filling_GEN7_ArmStage.py, every branch kept (spec §6.4).
+protocols/Wax_Filling_GEN7_ArmStage.py, every branch kept (spec §6.4), with a
+faster search than the .py's (Experimental mode, 2026-12-08):
+
+  * Coarse-to-fine. Each sweep steps 1.0 mm until the limit switch answers,
+    backs off 1.0 mm, re-arms the switch (dropping any stale or bounce bytes
+    first) and steps 0.1 mm to the trip point.
+    The result is the .py's: the same 0.1 mm grid, the same coordinates, the
+    same adjust formula, the same 5 mm range and the same refusals.
+  * No rise to z_cal + 20 before the closing lift: the lift is a Z-only home
+    at the same x/y, so the rise added nothing.
 
 The motion goes through `ops`, which the executor supplies:
   ops.lift()                                  Z-only home (the .py's lift())
@@ -11,9 +20,103 @@ The motion goes through `ops`, which the executor supplies:
 """
 from calibrator import serial_write_with_retry
 
+FINE_STEP_MM = 0.1        # the .py's step: the resolution of the result
+FINE_PER_COARSE = 10      # COARSE_STEP_MM = 1.0 mm = 10 fine steps
+COARSE_STEP_MM = FINE_STEP_MM * FINE_PER_COARSE
+LAST_READ = 49            # the .py reads after steps 1..49 (shift 0.1 .. 4.9); its step 50 is never read
+STEP_SPEED = 5            # mm/s, every move against or away from a switch (the .py's sweep speed)
+READ_TIMEOUT_S = 0.01     # the .py's read after each step
+
 
 class ProbeRejected(RuntimeError):
     """Rejected twice (or once with no fresh-tip retry): the run fails with this message."""
+
+
+class _ArmFailed(Exception):
+    pass
+
+
+def shift_at(n):
+    """The .py's `shift` at its n-th step (0.1, then 0.1 added per step, by
+    float addition), so every coordinate is the same double the .py sends.
+    0 = the sweep's start point."""
+    s = 0.0
+    for _ in range(n):
+        s += FINE_STEP_MM  # 0.0 + 0.1 is exactly the .py's starting 0.1
+    return s
+
+
+def _arm(ser, byte):
+    """Ask the calibrator to report `byte` when its switch closes, first dropping
+    whatever it sent before (an earlier trip and any bounce), which the .py
+    left in the buffer for the next sweep's reads to find."""
+    try:
+        ser.reset_input_buffer()
+        serial_write_with_retry(ser, byte)
+    except Exception as e:
+        raise _ArmFailed(e)
+
+
+def _tripped(ser, byte):
+    original_timeout = ser.timeout
+    ser.timeout = READ_TIMEOUT_S
+    try:
+        return ser.read(1) == byte
+    finally:
+        ser.timeout = original_timeout
+
+
+def _fine(ops, ser, byte, at, n):
+    """0.1 mm steps from step n: the step whose read trips, or None by LAST_READ."""
+    while n < LAST_READ:
+        n += 1
+        ops.move(*at(n))
+        if _tripped(ser, byte):
+            return n
+    return None
+
+
+def sweep(ops, ser, byte, at, reenter):
+    """One sweep (the switch is armed): the .py step (1..LAST_READ) whose read
+    the switch answers, or None. at(n) gives the move args for step n (0 = the
+    start point); reenter is the way back to the start point along the path
+    the tip came in by, ending on the start point.
+
+    Coarse steps land on the .py's own steps 10, 20, 30, 40. After a coarse
+    trip at step c the tip backs off to c - 10, which the coarse pass read
+    open, re-arms and searches in 0.1 mm steps. The search goes on past c
+    (c was a false trip) up to the .py's last read.
+
+    When the fine search trips on its FIRST step, the switch may not have
+    opened on the back-off (a switch opens later than it closes) or a bounce
+    byte came late. It backs off one more coarse step and searches again. From
+    the start point there is no backing off along the sweep: it leaves the way
+    it came in, comes back to the start point and searches exactly as the .py
+    does."""
+    n = 0
+    trip = None
+    for c in range(FINE_PER_COARSE, LAST_READ + 1, FINE_PER_COARSE):
+        ops.move(*at(c))
+        if _tripped(ser, byte):
+            trip = c
+            break
+        n = c
+    if trip is None:
+        return _fine(ops, ser, byte, at, n)  # still armed: nothing tripped
+    back = trip - FINE_PER_COARSE
+    while True:
+        ops.move(*at(back))
+        _arm(ser, byte)
+        hit = _fine(ops, ser, byte, at, back)
+        if hit is None or hit > back + 1:
+            return hit
+        if back == 0:
+            break
+        back = max(back - FINE_PER_COARSE, 0)
+    for m in reenter:
+        ops.move(*m)
+    _arm(ser, byte)
+    return _fine(ops, ser, byte, at, 0)
 
 
 def probe_once(ops, ser, cal_x, cal_y, z_cal, baseline, max_adjust):
@@ -24,61 +127,39 @@ def probe_once(ops, ser, cal_x, cal_y, z_cal, baseline, max_adjust):
     x_pos = cal_x - 0.6
     y_pos = cal_y - 6.5
     ops.move(x_pos, y_pos, z_cal, True, 20)
-    limit_reached = False
-    shift = 0.1
     try:
-        serial_write_with_retry(ser, b'X')
-    except Exception as e:
+        _arm(ser, b'X')
+        x_hit = sweep(ops, ser, b'X', lambda n: (x_pos - shift_at(n), y_pos, z_cal, True, STEP_SPEED),
+                      [(cal_x, cal_y, z_cal, True, 20), (x_pos, y_pos, z_cal, True, 20)])
+    except _ArmFailed as e:
         ops.comment('Error writing to serial during X calibration: %s' % e)
         return {'x': 0.0, 'y': 0.0}, False, 'serial write failed (X)'
-
-    while not limit_reached:
-        ops.move(x_pos - shift, y_pos, z_cal, True, 5)
-        shift += 0.1
-        if shift > 5:
-            break
-        original_timeout = ser.timeout
-        ser.timeout = 0.01
-        try:
-            response = ser.read(1)
-            limit_reached = response == b'X'
-        finally:
-            ser.timeout = original_timeout
-    x_ok = limit_reached
-    x_offset = round(baseline[0] - shift, 1)
+    x_ok = x_hit is not None
+    # The .py: offset = baseline - shift, its shift one step past the trip (5.1 when never reached).
+    x_offset = round(baseline[0] - shift_at((x_hit if x_ok else LAST_READ + 1) + 1), 1)
 
     y_offset = 0.0
     y_ok = False
     if x_ok:
+        x_end = (x_pos - shift_at(x_hit), y_pos, z_cal, True, 20)  # where the X sweep ended
         x_pos = cal_x + 8.829
         y_pos = cal_y - 7.5
         ops.move(x_pos, y_pos, z_cal, True, 20)
-        limit_reached = False
-        shift = 0.1
         try:
-            serial_write_with_retry(ser, b'Y')
-        except Exception as e:
+            _arm(ser, b'Y')
+            y_hit = sweep(ops, ser, b'Y', lambda n: (x_pos, y_pos - shift_at(n), z_cal, True, STEP_SPEED),
+                      [x_end, (x_pos, y_pos, z_cal, True, 20)])
+        except _ArmFailed as e:
             ops.comment('Error writing to serial during Y calibration: %s' % e)
             return {'x': x_offset, 'y': 0.0}, False, 'serial write failed (Y)'
+        y_ok = y_hit is not None
+        y_offset = round(baseline[1] - shift_at((y_hit if y_ok else LAST_READ + 1) + 1), 1)
 
-        while not limit_reached:
-            ops.move(x_pos, y_pos - shift, z_cal, True, 5)
-            shift += 0.1
-            if shift > 5:
-                break
-            original_timeout = ser.timeout
-            ser.timeout = 0.01
-            try:
-                response = ser.read(1)
-                limit_reached = response == b'Y'
-            finally:
-                ser.timeout = original_timeout
-        y_ok = limit_reached
-        y_offset = round(baseline[1] - shift, 1)
-
-    ops.move(cal_x + 2.0, cal_y + 1.0, z_cal, True, 20)
-    ops.move(cal_x + 2.0, cal_y + 1.0, z_cal + 20, True, 20)
-    ops.lift()  # back to the top: the next stop is the tube, the cart or the trash
+    ops.move(cal_x + 2.0, cal_y + 1.0, z_cal, True, 20)  # off the switches, over the calibrator's middle
+    # One Z-only home, straight up from here. It must stay a full home: 'Signal Calibrated'
+    # follows and lets the arm play, and only the top of travel is outside the calibrator zone
+    # (liftedZ 150). The .py's rise to z_cal + 20 first is dropped: it is the same straight line.
+    ops.lift()
 
     adj = {'x': x_offset, 'y': y_offset}
     if not x_ok:

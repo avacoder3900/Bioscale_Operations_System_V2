@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { compileArmWaxLine, COMPILER_VERSION, type CompileInputs } from './index';
-import { channelRows, fillHoles, planBatches } from './plan';
+import { channelRows, fillHoles, planBatches, planTrips } from './plan';
 import { FAKE_ARM } from './test-support/golden';
 import { LIFTED_Z_MM } from './constants';
 import type { CompileOptions, IfDecisionStep, LiftStep, PlayArmStep, Step, StepProgram } from '../types';
@@ -108,6 +108,23 @@ describe('plan (the .py planning)', () => {
 		expect(rows.map((x) => x.holes.length)).toEqual([4, 4, 4]); // 8.4 µL ≤ 8.5: one trip per row
 		expect(() => planBatches(holes, 18)).toThrow(/Needs More Than 2 µL/);
 	});
+
+	it('planTrips 2: two whole rows share a trip and hold back what is left of 20 µL; split rows never pair', () => {
+		const rows = fillHoles(inputs().cart, { c: true, b: true, a: true }, { g1: 1.8, g2: 2.2, g3: 2.2, g4: 2.2 });
+		const t = planTrips(rows, 11.5, 2);
+		expect(t.map((x) => x.holes.length)).toEqual([8, 4]); // X+W, then V
+		expect(t[0].volume).toBeCloseTo(16.8, 9);
+		expect(t[0].remainder).toBe(3.2);
+		expect(t[1].remainder).toBe(11.5);
+		expect(t[0].volume + t[0].remainder).toBeCloseTo(20, 9);
+		expect(planTrips(rows, 11.5, 1)).toEqual(planBatches(rows, 11.5));
+		// Rows of 3 µL × 4 = 12 µL never fit two to a trip (24 µL); rows split over trips never pair either.
+		const big = fillHoles(inputs().cart, { c: true, b: true, a: true }, { g1: 3, g2: 3, g3: 3, g4: 3 });
+		expect(planTrips(big, 11.5, 2)).toEqual(planBatches(big, 11.5));
+		// Two rows that would leave under 3 µL in the tip stay one per trip.
+		const tight = fillHoles(inputs().cart, { c: true, b: true, a: true }, { g1: 2.2, g2: 2.2, g3: 2.2, g4: 2.2 });
+		expect(planTrips(tight, 10, 2)).toEqual(planBatches(tight, 10)); // 8.8 µL rows fit one per trip; two leave 2.4 µL < 3
+	});
 });
 
 describe('every compiled program passes the safety check with zero errors', () => {
@@ -170,11 +187,12 @@ describe('compileArmWaxLine', () => {
 		expect(p.setup).toMatchObject({ maxPerAspiration: 20, tipCapacity: 21, firstTipIndex: 16, tipIndexExact: false, tiprackRefilled: false, tipsInRack: 96 });
 	});
 
-	it('Start-Up mirrors the .py: home, lift, pick up, probe, calibrated, then park_for(1)', () => {
+	it('Start-Up mirrors the .py less its start home: lift, pick up, probe, calibrated, then park_for(1)', () => {
 		const p = compile();
 		const start = p.tracks.ot2.filter((s) => s.group === 'Start-Up').map((s) => s.type + (s.type === 'signal' ? ':' + s.name : '') + (s.type === 'delay' ? ':' + s.seconds : ''));
+		expect(p.tracks.ot2[0]).toMatchObject({ id: 'ot2.start.lift', type: 'lift' });
+		expect(p.tracks.ot2.some((s) => s.id === 'ot2.start.home')).toBe(false);
 		expect(start).toEqual([
-			'home',
 			'lift',
 			'pickUpTip',
 			'probeTip',
@@ -194,6 +212,24 @@ describe('compileArmWaxLine', () => {
 		expect(p.tracks.ot2.find((s) => s.type === 'probeTip')).toMatchObject({ calibrator: { x: 59, y: 204, z: 26 }, maxAdjust: 10, retryWithFreshTip: true, enabled: true });
 	});
 
+	it('rowsPerTrip 2: two trips a cart (X+W, then V), a safe lift + arrive between the rows, aspirates sized per trip', () => {
+		const gates = { g1: 1.8, g2: 2.2, g3: 2.2, g4: 2.2 };
+		const p = compile({ gateVolumes: gates, channels: { c: true, b: true, a: true } }, { carts: 2, liftMode: 'safeHeight', safeTravelZ: 140, rowsPerTrip: 2 });
+		const fill = (p.tracks.ot2.find((s) => s.id === 'ot2.c1.decide') as IfDecisionStep).fill;
+		const asp = flat(p.tracks.ot2).filter((s) => s.type === 'aspirate').map((s) => [s.id, Math.round((s as { volume: number }).volume * 1000) / 1000]);
+		expect(asp).toEqual([
+			['ot2.start.park.aspirate', 20], // the first trip: 16.8 + 3.2
+			['ot2.c1.fill.b2.aspirate', 19.9], // row V: 8.4 + 11.5
+			['ot2.c1.fill.park.aspirate', 20], // cart 2's first trip
+			['ot2.c2.fill.b2.aspirate', 19.9]
+		]);
+		const b1 = fill.filter((s) => s.id.startsWith('ot2.c1.fill.b1.')).map((s) => s.id.replace('ot2.c1.fill.b1.', ''));
+		// Row W starts with a safe lift and a planned arrive, like a batch's first hole.
+		expect(b1.slice(b1.indexOf('h4.dispense') + 1, b1.indexOf('h5.down'))).toEqual(['h5.lift', 'h5.arrive', 'h5.delay-arriveSettle']);
+		expect((fill.find((s) => s.id === 'ot2.c1.fill.b1.h5.lift') as LiftStep).toZ).toBe(140);
+		expect(fill.some((s) => s.id.startsWith('ot2.c1.fill.b3'))).toBe(false);
+	});
+
 	it('a cart: scan at the nozzle height minus the tip length, then a fill that arrives, hops and dispenses at 0.325×', () => {
 		const p = compile();
 		const scan = p.tracks.ot2.find((s) => s.id === 'ot2.c1.scan.move')!;
@@ -207,17 +243,29 @@ describe('compileArmWaxLine', () => {
 			'planned 91.4', // V2 has dz +0.1
 			'direct 86.4',
 			'dispense V2 1.6@2.457',
+			'direct 91.4', // rise straight up over V2 (its own hole + 5), then hop across: Z never climbs while X/Y move
 			'direct 91.3',
 			'direct 86.3',
 			'dispense V4 1.6@2.457',
 			'direct 91.3',
+			'direct 91.3',
 			'direct 86.3',
 			'dispense V6 1.6@2.457',
+			'direct 91.3',
 			'direct 91.3',
 			'direct 86.3',
 			'dispense V8 1.6@2.457',
 			'lift'
 		]);
+		// Each rise is straight up over the hole just filled; each hop holds or drops Z.
+		const seq = fill.filter((s) => s.type === 'move') as { id: string; to: { x: number; y: number; z: number } }[];
+		for (let i = 1; i < seq.length; i++) {
+			if (seq[i].id.endsWith('.rise')) {
+				expect({ x: seq[i].to.x, y: seq[i].to.y }).toEqual({ x: seq[i - 1].to.x, y: seq[i - 1].to.y });
+				expect(seq[i + 1].id.endsWith('.hop')).toBe(true);
+				expect(seq[i + 1].to.z).toBeLessThanOrEqual(seq[i].to.z);
+			}
+		}
 		for (const s of fill.filter((s) => s.type === 'move')) expect(s).toMatchObject({ applyAdjust: true, zone: 'stage' });
 		expect(fill.filter((s) => s.type === 'delay').map((s) => s.id)).toContain('ot2.c1.fill.b1.h9.delay-arriveSettle');
 	});
@@ -295,6 +343,29 @@ describe('compileArmWaxLine', () => {
 		expect(p.safeStop.map((s) => s.type)).toEqual(['lift', 'moveToWell', 'blowOut', 'lift', 'dropTip', 'home']);
 	});
 
+	it('every touch tip carries the program speed and radius: 60 mm/s and 1 by default, else the options', () => {
+		const touches = (p: StepProgram) => {
+			const out: Step[] = [];
+			const visit = (steps: Step[]) => {
+				for (const s of steps) {
+					if (s.type === 'touchTip') out.push(s);
+					if (s.type === 'ifDecision') {
+						visit(s.fill);
+						visit(s.skip);
+					}
+				}
+			};
+			visit(p.tracks.ot2);
+			return out;
+		};
+		const dflt = touches(compile());
+		expect(dflt.length).toBeGreaterThan(1);
+		for (const t of dflt) expect(t).toMatchObject({ speed: 60, radius: 1 });
+		for (const t of touches(compile({}, { touchTipSpeed: 40, touchTipRadius: 0.8 }))) expect(t).toMatchObject({ speed: 40, radius: 0.8 });
+		expect(() => compile({}, { touchTipSpeed: 81 })).toThrow('Touch Tip Speed Must Be 1 To 80');
+		expect(() => compile({}, { touchTipRadius: 0.05 })).toThrow('Touch Tip Radius Must Be 0.1 To 1');
+	});
+
 	it('Dry fluid: the same moves, draw:false everywhere, no settle ritual, delays or blow-outs (the .py wax=False)', () => {
 		const p = compile({}, { fluid: 'dry' });
 		const steps = all(p);
@@ -333,13 +404,13 @@ describe('compileArmWaxLine', () => {
 			const raised = lifts(p).filter((l) => l.toZ !== undefined);
 			const full = lifts(p).filter((l) => l.toZ === undefined);
 			for (const l of raised) expect(l.toZ).toBe(140);
-			expect(raised.map((l) => l.id)).toContain('ot2.start.lift');
 			expect(raised.map((l) => l.id)).toContain('ot2.c2.scan.lift');
 			expect(raised.map((l) => l.id)).toContain('ot2.c2.fill.b1.h9.lift');
 			expect(raised.map((l) => l.id)).toContain('ot2.c2.skip.park.lift');
 			// Concurrent with the grab, the withdraw or the last play, or followed by 'filled':
 			expect(full.map((l) => l.id).sort()).toEqual(
-				['ot2.start.park.lift', 'ot2.c1.fill.b1.lift', 'ot2.c1.fill.park.lift', 'ot2.c2.fill.b1.lift', 'ot2.c2.fill.park.lift', 'ot2.c3.fill.b1.lift', 'ot2.c3.fill.park.lift', 'ot2.end.lift', 'ot2.end.lift-drop'].sort()
+				// ot2.start.lift: no home before it (2026-12-08), so the position is unknown and it lifts to Z home.
+				['ot2.start.lift', 'ot2.start.park.lift', 'ot2.c1.fill.b1.lift', 'ot2.c1.fill.park.lift', 'ot2.c2.fill.b1.lift', 'ot2.c2.fill.park.lift', 'ot2.c3.fill.b1.lift', 'ot2.c3.fill.park.lift', 'ot2.end.lift', 'ot2.end.lift-drop'].sort()
 			);
 			expect(p.safeStop.filter((s) => s.type === 'lift').every((l) => (l as LiftStep).toZ === undefined)).toBe(true);
 		});

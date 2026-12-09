@@ -25,6 +25,7 @@ export { LabwareDefinition } from './labware-definition.js';
 export { DeckCalibrationEdit } from './deck-calibration-edit.js';
 export { RobotDeckOffset } from './robot-deck-offset.js';
 export { RobotLabwareOffset, ArmLineLabwareOffset } from './robot-labware-offset.js';
+export { ArmLineLabwarePin } from './arm-line-labware-pin.js';
 export { DeckVersion } from './deck-version.js';
 export { TipCalibratorFixture } from './tip-calibrator-fixture.js';
 export { Session } from './session.js';

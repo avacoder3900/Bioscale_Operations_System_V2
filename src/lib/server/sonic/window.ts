@@ -19,7 +19,7 @@
  * Advisory only; never touches the release gate.
  */
 import type { Spectrogram } from './spectrogram';
-import { SPECTRO_EDGES } from './spectrogram';
+import { firstBands, SPECTRO_EDGES } from './spectrogram';
 import { expectedLoudness, type Timeline } from './timeline';
 
 export const WINDOW_VERSION = 2; // 2 = steps placed from landmarks (estimated or adjusted)
@@ -530,6 +530,10 @@ export interface ReferenceTrack {
 function referenceAnomalies(s: Spectrogram, tl: Timeline, al: Alignment, refs: ReferenceTrack[]) {
 	const out: Omit<Anomaly, 'id' | 'step' | 'stepLabel'>[] = [];
 	if (refs.length < 3) return out;
+	// Lossless spectrograms carry 3 more bands on top than compressed ones; compare the bands all of them have.
+	const nb = Math.min(s.bands, ...refs.map((r) => r.spec.bands));
+	s = firstBands(s, nb);
+	refs = refs.map((r) => ({ ...r, spec: firstBands(r.spec, nb) }));
 	const medianLevel = (sp: Spectrogram, a: Alignment) => {
 		const L: number[] = [];
 		for (let n = 0; n < tl.totalS; n += 1) {

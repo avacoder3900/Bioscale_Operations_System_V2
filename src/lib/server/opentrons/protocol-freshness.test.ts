@@ -10,6 +10,8 @@ import analysisDetail from '$lib/opentrons/__fixtures__/run/analysis-detail.json
 const writes: Array<{ op: string; args: any[] }> = [];
 let robotDoc: any;
 let storedProto: any;
+let pins: any[] = [];
+let deployedRows: any[] = [];
 
 vi.mock('$lib/server/db', () => {
 	const q = (v: () => unknown) => ({ lean: async () => v(), select: () => ({ lean: async () => v() }), sort: () => ({ lean: async () => v() }) });
@@ -20,7 +22,8 @@ vi.mock('$lib/server/db', () => {
 			findById: () => q(() => robotDoc),
 			updateOne: async (...args: any[]) => writes.push({ op: 'robot.updateOne', args })
 		},
-		OpentronProtocol: { findOne: () => q(() => storedProto) },
+		OpentronProtocol: { findOne: () => q(() => storedProto), find: () => q(() => deployedRows) },
+		ArmLineLabwarePin: { find: () => q(() => pins) },
 		LabwareDefinition: {
 			find: () =>
 				q(() => [
@@ -82,6 +85,33 @@ describe('expectedWellsFromDefs', () => {
 		expect(expectedWellsFromDefs([{ loadName: 'a', definition: { wells: { A1: { x: 1, y: 2, z: 3, depth: 9 } } } }, { definition: {} } as any])).toEqual({
 			a: { A1: { x: 1, y: 2, z: 3 } }
 		});
+	});
+});
+
+describe('loadExpectedWells with arm-line pins (ARM-LINE-PIN, 2026-12-08)', () => {
+	const pinned = [{ robotId: 'r1', loadName: 'unused_rack', namespace: 'custom_beta', version: 1, definition: { wells: { A1: { x: 1, y: 2, z: 3 } } } }];
+	beforeEach(() => {
+		pins = [];
+		deployedRows = [];
+	});
+	it('no robot: the shared wells', async () => {
+		const { loadExpectedWells } = await import('./protocol-freshness');
+		pins = pinned;
+		expect((await loadExpectedWells()).unused_rack.A1).toEqual({ x: 0, y: 0, z: 0 });
+	});
+	it('the robot runs an arm-stage .py: its pinned wells', async () => {
+		const { loadExpectedWells } = await import('./protocol-freshness');
+		pins = pinned;
+		deployedRows = [{ fileContent: 'variable_name="arm_cart_x"', deployments: [{ robotId: 'r1', deployedAt: new Date() }] }];
+		const w = await loadExpectedWells({ robotId: 'r1', processType: 'wax-filling' });
+		expect(w.unused_rack.A1).toEqual({ x: 1, y: 2, z: 3 });
+		expect(w.gen4deck_v2.A1).toEqual({ x: 10.5, y: 20.25, z: 3 });
+	});
+	it('the robot runs a normal fill .py: the shared wells, pins or not', async () => {
+		const { loadExpectedWells } = await import('./protocol-freshness');
+		pins = pinned;
+		deployedRows = [{ fileContent: 'protocol.load_labware("unused_rack", 11)', deployments: [{ robotId: 'r1', deployedAt: new Date() }] }];
+		expect((await loadExpectedWells({ robotId: 'r1', processType: 'wax-filling' })).unused_rack.A1).toEqual({ x: 0, y: 0, z: 0 });
 	});
 });
 

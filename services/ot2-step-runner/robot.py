@@ -25,6 +25,33 @@ class CommandFailed(RobotError):
         self.command_type = command_type
 
 
+class RunGone(CommandFailed):
+    """The robot answered that our maintenance run is gone or not current (0.3.12):
+    404 on the run's commands (MaintenanceRunNotFound / RunNotFound), or 409 with one
+    of RUN_GONE_IDS. The executor confirms with GET /maintenance_runs/current_run and
+    then ends the run as Robot Taken Over."""
+    def __init__(self, command_type, detail, status, error_id=None):
+        CommandFailed.__init__(self, command_type, detail)
+        self.status = status
+        self.error_id = error_id
+
+
+# 409 error ids that say the maintenance run is no longer the robot's current run.
+RUN_GONE_IDS = ('RunNotCurrent', 'RunStopped', 'MaintenanceRunNotFound', 'RunNotFound')
+
+
+def _error_id(r):
+    b = r.json if r is not None else None
+    errs = b.get('errors') if isinstance(b, dict) else None
+    if isinstance(errs, list) and errs and isinstance(errs[0], dict):
+        return errs[0].get('id') or errs[0].get('errorId')
+    return None
+
+
+def _run_gone(r):
+    return r.status == 404 or (r.status == 409 and _error_id(r) in RUN_GONE_IDS)
+
+
 class Robot(object):
     def __init__(self, base_url='http://localhost:31950', http=None, sleep=None, clock=None):
         self.base = base_url.rstrip('/')
@@ -58,6 +85,38 @@ class Robot(object):
                 return run
         return None
 
+    def latest_protocol_run(self):
+        """0.3.12: the newest protocol run ({id, createdAt, status}) or None. One page of one
+        run (GET /runs?pageLength=1, the robot server's newest-first paging), never the list."""
+        r = self._req('GET', '/runs?pageLength=1', timeout=5.0)
+        if not r.ok:
+            raise RobotError('Robot Runs Unreadable')
+        runs = [x for x in ((r.json or {}).get('data') or []) if isinstance(x, dict)]
+        if not runs:
+            return None
+        return max(runs, key=lambda x: str(x.get('createdAt') or ''))
+
+    def motors_engaged(self):
+        """0.3.12: GET /motors/engaged -> {'x': True, 'y': True, ...}."""
+        r = self._req('GET', '/motors/engaged', timeout=5.0)
+        if not r.ok or not isinstance(r.json, dict):
+            raise RobotError('Robot Motors Unreadable')
+        out = {}
+        for k, v in r.json.items():
+            out[str(k).lower()] = bool(v.get('enabled')) if isinstance(v, dict) else bool(v)
+        return out
+
+    def instruments(self):
+        """0.3.7: the pipettes on the mounts, [{'mount', 'name'}] (GET /instruments)."""
+        r = self._req('GET', '/instruments', timeout=5.0)
+        if not r.ok:
+            raise RobotError('Robot Instruments Unreadable')
+        out = []
+        for i in (r.json or {}).get('data') or []:
+            if i.get('mount') in ('left', 'right') and i.get('instrumentName'):
+                out.append({'mount': i['mount'], 'name': i['instrumentName']})
+        return out
+
     def current_maintenance_run(self):
         """The id of the robot's maintenance run, or None."""
         r = self._req('GET', '/maintenance_runs/current_run')
@@ -66,6 +125,15 @@ class Robot(object):
         if not r.ok:
             raise RobotError('Robot Maintenance Run Unreadable')
         return ((r.json or {}).get('data') or {}).get('id')
+
+    def maintenance_run_commands(self, run_id, n=20):
+        """0.3.8: the last n commands of a maintenance run (the robot's newest page)."""
+        r = self._req('GET', '/maintenance_runs/%s/commands?pageLength=%d' % (run_id, n), timeout=5.0)
+        if r.status == 404:
+            return []
+        if not r.ok:
+            raise RobotError('Robot Maintenance Run Commands Unreadable')
+        return (r.json or {}).get('data') or []
 
     # ── the run ──────────────────────────────────────────────────────────
     def create_maintenance_run(self):
@@ -115,16 +183,27 @@ class Robot(object):
     def _post_command(self, command_type, params, wait):
         q = '?waitUntilComplete=true&timeout=%d' % COMMAND_TIMEOUT_MS if wait else '?waitUntilComplete=false'
         body = {'data': {'commandType': command_type, 'params': params, 'intent': 'setup'}}
+        sent_wall, t0 = time.time(), time.monotonic()
         r = self._req('POST', '/maintenance_runs/%s/commands%s' % (self.run_id, q), body,
                       timeout=(COMMAND_TIMEOUT_MS / 1000.0 + 10.0) if wait else 30.0)
+        # When this runner sent it and had the reply (0.3.10): the robot's own
+        # completedAt vs replyAt shows a slow robot server; replyAt vs the event's
+        # at shows a slow runner.
+        client = {'sentAt': _iso_wall(sent_wall), 'replyAt': _iso_wall(time.time()),
+                  'httpMs': int(round((time.monotonic() - t0) * 1000))}
         if not r.ok:
+            if _run_gone(r):
+                raise RunGone(command_type, error_text(r, 'robot returned %d' % r.status), r.status, _error_id(r))
             raise CommandFailed(command_type, error_text(r, 'robot returned %d' % r.status))
-        cmd = (r.json or {}).get('data') or {}
+        cmd = dict((r.json or {}).get('data') or {})
+        cmd[CLIENT_KEY] = client
         return cmd
 
     def get_command(self, command_id):
         r = self._req('GET', '/maintenance_runs/%s/commands/%s' % (self.run_id, command_id))
         if not r.ok:
+            if _run_gone(r):
+                raise RunGone('getCommand', error_text(r, 'robot returned %d' % r.status), r.status, _error_id(r))
             raise RobotError(error_text(r, 'Robot returned %d reading a command' % r.status))
         return (r.json or {}).get('data') or {}
 
@@ -134,7 +213,10 @@ class Robot(object):
             if not cmd.get('id'):
                 raise RobotError('Robot command has no id')
             self._sleep(poll_s)
-            cmd = self.get_command(cmd['id'])
+            client = cmd.get(CLIENT_KEY)
+            cmd = dict(self.get_command(cmd['id']))
+            if client:
+                cmd[CLIENT_KEY] = dict(client, replyAt=_iso_wall(time.time()), polled=True)
         return cmd
 
     @staticmethod
@@ -154,6 +236,14 @@ class Robot(object):
     def enqueue(self, command_type, params):
         """Send without waiting (lookahead). The caller waits later."""
         return self._post_command(command_type, params, False)
+
+
+CLIENT_KEY = '_client'
+
+
+def _iso_wall(t):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(t, timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
 
 def duration_ms(cmd):
@@ -185,4 +275,4 @@ def _iso(s):
     return datetime.fromisoformat(s).timestamp()
 
 
-__all__ = ['Robot', 'RobotError', 'CommandFailed', 'LinkError', 'duration_ms']
+__all__ = ['Robot', 'RobotError', 'CommandFailed', 'RunGone', 'LinkError', 'duration_ms']

@@ -64,6 +64,12 @@ import {
 	SLOT_SIZE,
 	TIP_CAPACITY_UL,
 	TIPRACK_SLOT,
+	TOUCH_TIP_RADIUS,
+	TOUCH_TIP_RADIUS_MAX,
+	TOUCH_TIP_RADIUS_MIN,
+	TOUCH_TIP_SPEED_MAX_MM_S,
+	TOUCH_TIP_SPEED_MIN_MM_S,
+	TOUCH_TIP_SPEED_MM_S,
 	TOUCH_TIP_V_OFFSET_MM,
 	TRASH_SLOT,
 	TUBE_TABLE_2ML,
@@ -75,7 +81,7 @@ import {
 } from './constants';
 import { canonicalJson, hash8 } from './hash';
 import { labwareBox, tipLength, tipWells, wellDeckPoints } from './labware';
-import { fillHoles, planBatches, sourceVolume, type Batch, type FillHole } from './plan';
+import { fillHoles, planTrips, sourceVolume, type Batch, type FillHole } from './plan';
 import type { CompileContext, CompileInputs } from './index';
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -137,6 +143,10 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	// §14.22 Cart Check: only 'prefetched' changes the program; Live (or absent) compiles exactly as before.
 	if (options.cartCheck != null && options.cartCheck !== 'live' && options.cartCheck !== 'prefetched') throw new Error('Cart Check Must Be Live Or Pre-fetched');
 	const prefetch = options.cartCheck === 'prefetched' ? { maxAgeS: prefetchMaxAge(options.cartCheckMaxAgeS) } : null;
+	const touchTipSpeed = options.touchTipSpeed == null ? TOUCH_TIP_SPEED_MM_S : finite(options.touchTipSpeed, 'Touch Tip Speed');
+	inRange(touchTipSpeed, [TOUCH_TIP_SPEED_MIN_MM_S, TOUCH_TIP_SPEED_MAX_MM_S], 'Touch Tip Speed');
+	const touchTipRadius = options.touchTipRadius == null ? TOUCH_TIP_RADIUS : finite(options.touchTipRadius, 'Touch Tip Radius');
+	inRange(touchTipRadius, [TOUCH_TIP_RADIUS_MIN, TOUCH_TIP_RADIUS_MAX], 'Touch Tip Radius');
 	const metaOptions = liveOptionsAsBefore(options);
 	// §14.7: the protocol mode refuses to start a loop without a fail route, so does the compiler.
 	const fail = inputs.arm?.fail;
@@ -193,9 +203,11 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 
 	// targets / fill_rows / plan_batches / source_volume
 	const holes = fillHoles(cart, inputs.channels, inputs.gateVolumes);
-	const batches = planBatches(holes, remainder);
+	const rowsPerTrip = options.rowsPerTrip ?? 1;
+	if (rowsPerTrip !== 1 && rowsPerTrip !== 2) throw new Error('Rows Per Trip Must Be 1 Or 2');
+	const batches = planTrips(holes, remainder, rowsPerTrip);
 	const startVolume = sourceVolume(carts, holes);
-	const firstBatchAspirate = batches[0].volume + remainder;
+	const firstBatchAspirate = batches[0].volume + batches[0].remainder;
 
 	// Labware as the robot resolves it.
 	const tube = wellDeckPoints(inputs.tuberack.definition, TUBERACK_SLOT, tubeOffset, WAX_WELL);
@@ -255,7 +267,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 						offset: { x: 0, y: 0, z: -SETTLE_BELOW_TOP_MM }
 					},
 					delay(`${prefix}.settle`, 'settle', group, 'Settle'),
-					{ id: id(`${prefix}.settle.touch`), type: 'touchTip', label: 'Touch Tip', group, labware: 'tuberack', well: WAX_WELL, vOffset: TOUCH_TIP_V_OFFSET_MM },
+					{ id: id(`${prefix}.settle.touch`), type: 'touchTip', label: 'Touch Tip', group, labware: 'tuberack', well: WAX_WELL, vOffset: TOUCH_TIP_V_OFFSET_MM, speed: touchTipSpeed, radius: touchTipRadius },
 					{
 						id: id(`${prefix}.settle.drip`),
 						type: 'dispenseToWell',
@@ -316,6 +328,12 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 				out.push({ id: id(`${hp}.arrive`), type: 'move', label: `Arrive Over ${h.name}`, group, to: over, applyAdjust: true, direct: false, zone: 'stage' });
 				out.push(delay(hp, 'arriveSettle', group, 'Arrive Settle'));
 			} else {
+				// Rise straight up first, then hop across (Alejandro, 2026-12-08): Z never climbs while X/Y move,
+				// so the tip cannot drag up the hole wall on its way out. Same small height as the .py's hop
+				// (hole + prejump); the hop then holds or drops Z, never climbs.
+				const prev = batch.holes[idx - 1];
+				const riseZ = Math.max(prev.z + PREJUMP_MM, over.z);
+				out.push({ id: id(`${hp}.rise`), type: 'move', label: `Rise Over ${prev.name}`, group, to: { x: prev.x, y: prev.y, z: riseZ }, applyAdjust: true, direct: true, zone: 'stage' });
 				out.push({ id: id(`${hp}.hop`), type: 'move', label: `Hop To ${h.name}`, group, to: over, applyAdjust: true, direct: true, zone: 'stage' });
 			}
 			// well_z_depth = -dispense_depth + z_offset (z_offset = the BIMS global offset, 0 on every BIMS run).
@@ -355,7 +373,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 				const ritual = settle(bp, group);
 				if (ritual.length) out.push(lift(`${bp}.settle.lift`, group, true), ...ritual);
 			}
-			else out.push(...aspirateBatch(bp, batch.volume + remainder, group));
+			else out.push(...aspirateBatch(bp, batch.volume + batch.remainder, group));
 			out.push(...dispenseBatch(bp, batch, i, group));
 			const last = bi + 1 === batches.length;
 			// leave(): straight up. The last batch's lift is followed by 'filled', so it must stay a full home.
@@ -369,9 +387,10 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	// ── OT-2 track ───────────────────────────────────────────────────────────
 	const ot2: Step[] = [];
 	const S = 'Start-Up';
-	ot2.push({ id: id('ot2.start.home'), type: 'home', label: 'Home', group: S });
+	// No start home (2026-12-08): the runner homes in its setup only when something changed since
+	// the last clean run. The position is unknown here, so the first lift is a full Z home.
 	// pick_up_and_calibrate_tip(): lift → pick up → probe (the arm is waiting for 'calibrated').
-	ot2.push(lift('ot2.start.lift', S, true));
+	ot2.push(lift('ot2.start.lift', S, false));
 	ot2.push({ id: id('ot2.start.pick'), type: 'pickUpTip', label: 'Pick Up Tip', group: S, well: 'next' });
 	ot2.push({
 		id: id('ot2.start.probe'),
@@ -611,6 +630,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 		},
 		zones,
 		liftedZ: LIFTED_Z_MM,
+		...(safeTravelZ !== null ? { safeTravelMinY: cal.y } : {}),
 		bounds: { min: { ...DECK_BOUNDS.min }, max: { ...DECK_BOUNDS.max } },
 		tracks: { ot2, arm },
 		safeStop,

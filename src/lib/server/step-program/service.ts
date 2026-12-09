@@ -15,6 +15,15 @@
 import { type CheckResult, type CompileOptions, type RunnerControlAction, type RunnerEvent, type StepProgram } from '$lib/step-program/types';
 import { CART_CHECK_MAX_AGE_DEFAULT_S, CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S, type CartSnapshot } from '$lib/step-program/cart-check';
 import {
+	LOOKAHEAD_DEFAULT,
+	TOUCH_TIP_RADIUS,
+	TOUCH_TIP_RADIUS_MAX,
+	TOUCH_TIP_RADIUS_MIN,
+	TOUCH_TIP_SPEED_MAX_MM_S,
+	TOUCH_TIP_SPEED_MIN_MM_S,
+	TOUCH_TIP_SPEED_MM_S
+} from '$lib/step-program/compile/constants';
+import {
 	connectDB,
 	generateId,
 	ArmWaxFillRun,
@@ -177,6 +186,19 @@ function detailOf(d: Doc): StepProgramDetail {
 
 const DELAY_KEY_RE = /^[A-Za-z][A-Za-z0-9]{0,39}$/;
 
+/** Touch Tip Speed (mm/s, 1–80, default 60) and Radius (fraction of the well radius, 0.1–1, default 1); blank = default. */
+function cleanTouchTip(rawSpeed: unknown, rawRadius: unknown): { touchTipSpeed: number; touchTipRadius: number } {
+	const touchTipSpeed = rawSpeed == null || rawSpeed === '' ? TOUCH_TIP_SPEED_MM_S : Number(rawSpeed);
+	if (!Number.isFinite(touchTipSpeed) || touchTipSpeed < TOUCH_TIP_SPEED_MIN_MM_S || touchTipSpeed > TOUCH_TIP_SPEED_MAX_MM_S) {
+		throw new StepProgramError(400, `Touch Tip Speed Must Be ${TOUCH_TIP_SPEED_MIN_MM_S} To ${TOUCH_TIP_SPEED_MAX_MM_S} mm/s`);
+	}
+	const touchTipRadius = rawRadius == null || rawRadius === '' ? TOUCH_TIP_RADIUS : Number(rawRadius);
+	if (!Number.isFinite(touchTipRadius) || touchTipRadius < TOUCH_TIP_RADIUS_MIN || touchTipRadius > TOUCH_TIP_RADIUS_MAX) {
+		throw new StepProgramError(400, `Touch Tip Radius Must Be ${TOUCH_TIP_RADIUS_MIN} To ${TOUCH_TIP_RADIUS_MAX}`);
+	}
+	return { touchTipSpeed, touchTipRadius };
+}
+
 /** Untrusted form options → CompileOptions, or a StepProgramError(400). */
 export function cleanCompileOptions(raw: unknown): CompileOptions {
 	const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
@@ -198,7 +220,7 @@ export function cleanCompileOptions(raw: unknown): CompileOptions {
 		v == null ? dflt : typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : bad(`${what} Must Be True Or False`);
 	const scanSource: 'ot2-scanner' | 'arm-chute' =
 		o.scanSource === 'arm-chute' ? 'arm-chute' : o.scanSource === 'ot2-scanner' || o.scanSource == null ? 'ot2-scanner' : bad('Unknown Scan Source');
-	const lookahead = o.lookahead == null || o.lookahead === '' ? 1 : Number(o.lookahead);
+	const lookahead = o.lookahead == null || o.lookahead === '' ? LOOKAHEAD_DEFAULT : Number(o.lookahead);
 	if (!Number.isInteger(lookahead) || lookahead < 1 || lookahead > 8) bad('Lookahead Must Be 1 To 8');
 	let delays: Record<string, number> | undefined;
 	if (o.delays != null) {
@@ -222,17 +244,22 @@ export function cleanCompileOptions(raw: unknown): CompileOptions {
 			bad(`Snapshot Max Age Must Be ${CART_CHECK_MAX_AGE_MIN_S} To ${CART_CHECK_MAX_AGE_MAX_S} s`);
 		}
 	}
+	const touchTip = cleanTouchTip(o.touchTipSpeed, o.touchTipRadius);
+	const rowsPerTrip = o.rowsPerTrip == null || o.rowsPerTrip === '' ? 1 : Number(o.rowsPerTrip);
+	if (rowsPerTrip !== 1 && rowsPerTrip !== 2) bad('Rows Per Trip Must Be 1 Or 2');
 	return {
 		carts,
 		fluid,
 		liftMode,
 		...(safeTravelZ !== undefined ? { safeTravelZ } : {}),
-		finalHome: bool(o.finalHome, true, 'Final Home'),
+		...(rowsPerTrip === 2 ? { rowsPerTrip: 2 as const } : {}),
+		finalHome: bool(o.finalHome, false, 'Final Home'),
 		chainGrab: bool(o.chainGrab, true, 'Chain Grab'),
 		scanSource,
 		lookahead,
 		...(delays ? { delays } : {}),
-		...(cartCheck === 'prefetched' ? { cartCheck, cartCheckMaxAgeS } : {})
+		...(cartCheck === 'prefetched' ? { cartCheck, cartCheckMaxAgeS } : {}),
+		...touchTip
 	};
 }
 
@@ -622,27 +649,72 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 // ── Run tab start (2026-12-07): the Run card's own controls start a step run ──
 // No saved program is chosen: Start compiles one from today's Setup (channels,
 // animations, calibration, tip cursor) plus the Run Mode settings below, checks
-// it and starts it. The options not on the Run tab keep the Protocol mode's
-// behaviour: lift to Z home, final home, chained withdraw + grab, the OT-2
-// scanner, lookahead 1.
+// it and starts it. The options not on the Run tab: lift to Z home, chained
+// withdraw + grab, the OT-2 scanner, no final home and lookahead 3 (2026-12-08:
+// the runner homes in its setup only when something changed).
 
 export interface StepRunOptions {
 	cartCheck: 'live' | 'prefetched';
 	cartCheckMaxAgeS: number;
+	/** mm/s */
+	touchTipSpeed: number;
+	/** Fraction of the well radius. */
+	touchTipRadius: number;
+	/** 'home' = a Z home at every lift; 'safeHeight' = a straight rise to safeTravelZ where the arm cannot be moving. */
+	liftMode: 'home' | 'safeHeight';
+	/** Tip-end Z for Safe Height travel, mm. */
+	safeTravelZ: number;
+	/** Rows filled per trip to the wax tube: 2 = two rows share a trip (default since 2026-12-08), 1 = the .py's one. */
+	rowsPerTrip: 1 | 2;
 }
 
+export type StepRunOptionsInput = {
+	cartCheck?: unknown;
+	cartCheckMaxAgeS?: unknown;
+	touchTipSpeed?: unknown;
+	touchTipRadius?: unknown;
+	liftMode?: unknown;
+	safeTravelZ?: unknown;
+	rowsPerTrip?: unknown;
+};
+
+/**
+ * Safe Travel Z, tip end (2026-12-08): 140 clears the scan point (129.75) by 10 mm and the scanner holder
+ * (nozzle 112.4) by about 66 mm; under the lifted height (150) the runner's collision guard still covers the stage.
+ */
+export const SAFE_TRAVEL_Z_DEFAULT = 140;
+export const SAFE_TRAVEL_Z_MIN = 130;
+export const SAFE_TRAVEL_Z_MAX = 149;
+
 // Pre-fetched is the default: it is what the experimental mode is testing (2026-12-07). Live stays an option.
-export const STEP_RUN_OPTIONS_DEFAULT: StepRunOptions = { cartCheck: 'prefetched', cartCheckMaxAgeS: CART_CHECK_MAX_AGE_DEFAULT_S };
+export const STEP_RUN_OPTIONS_DEFAULT: StepRunOptions = {
+	cartCheck: 'prefetched',
+	cartCheckMaxAgeS: CART_CHECK_MAX_AGE_DEFAULT_S,
+	touchTipSpeed: TOUCH_TIP_SPEED_MM_S,
+	touchTipRadius: TOUCH_TIP_RADIUS,
+	// Safe Height is the Experimental default (Alejandro, 2026-12-08, after the B07 test run).
+	liftMode: 'safeHeight',
+	safeTravelZ: SAFE_TRAVEL_Z_DEFAULT,
+	rowsPerTrip: 2
+};
 
 /** Untrusted form values → StepRunOptions, or a StepProgramError(400). */
-export function cleanStepRunOptions(raw: { cartCheck?: unknown; cartCheckMaxAgeS?: unknown }): StepRunOptions {
+export function cleanStepRunOptions(raw: StepRunOptionsInput): StepRunOptions {
 	const cartCheck = raw.cartCheck === 'live' ? 'live' : raw.cartCheck === 'prefetched' || raw.cartCheck == null || raw.cartCheck === '' ? 'prefetched' : null;
 	if (!cartCheck) throw new StepProgramError(400, 'Cart Check Must Be Live Or Pre-fetched');
 	const age = raw.cartCheckMaxAgeS == null || raw.cartCheckMaxAgeS === '' ? CART_CHECK_MAX_AGE_DEFAULT_S : Number(raw.cartCheckMaxAgeS);
 	if (!Number.isInteger(age) || age < CART_CHECK_MAX_AGE_MIN_S || age > CART_CHECK_MAX_AGE_MAX_S) {
 		throw new StepProgramError(400, `Snapshot Max Age Must Be ${CART_CHECK_MAX_AGE_MIN_S} To ${CART_CHECK_MAX_AGE_MAX_S} s`);
 	}
-	return { cartCheck, cartCheckMaxAgeS: age };
+	const liftMode = raw.liftMode === 'home' ? 'home' : raw.liftMode === 'safeHeight' || raw.liftMode == null || raw.liftMode === '' ? 'safeHeight' : null;
+	if (!liftMode) throw new StepProgramError(400, 'Lift Mode Must Be Home Or Safe Height');
+	const safeTravelZ = raw.safeTravelZ == null || raw.safeTravelZ === '' ? SAFE_TRAVEL_Z_DEFAULT : Number(raw.safeTravelZ);
+	if (!Number.isFinite(safeTravelZ) || safeTravelZ < SAFE_TRAVEL_Z_MIN || safeTravelZ > SAFE_TRAVEL_Z_MAX) {
+		throw new StepProgramError(400, `Safe Travel Z Must Be ${SAFE_TRAVEL_Z_MIN} To ${SAFE_TRAVEL_Z_MAX} mm`);
+	}
+	const rowsPerTrip = raw.rowsPerTrip == null || raw.rowsPerTrip === '' ? 2 : Number(raw.rowsPerTrip);
+	if (rowsPerTrip !== 1 && rowsPerTrip !== 2) throw new StepProgramError(400, 'Rows Per Trip Must Be 1 Or 2');
+	return { cartCheck, cartCheckMaxAgeS: age, ...cleanTouchTip(raw.touchTipSpeed, raw.touchTipRadius), liftMode, safeTravelZ, rowsPerTrip };
 }
 
 function optionsFrom(s: Doc | null): StepRunOptions {
@@ -660,10 +732,18 @@ export async function getStepRunOptions(): Promise<StepRunOptions> {
 	return optionsFrom((await ArmWaxFillSettings.findById('default').select('stepRunOptions').lean()) as Doc | null);
 }
 
-export async function saveStepRunOptions(user: User, raw: { cartCheck?: unknown; cartCheckMaxAgeS?: unknown }): Promise<StepRunOptions> {
-	const next = cleanStepRunOptions(raw);
+/** Saves the Run tab's Step Program settings. A Touch Tip or Lift field left out of the form keeps its saved value. */
+export async function saveStepRunOptions(user: User, raw: StepRunOptionsInput): Promise<StepRunOptions> {
 	const before = await getStepRunOptions();
-	if (before.cartCheck !== next.cartCheck || before.cartCheckMaxAgeS !== next.cartCheckMaxAgeS) {
+	const next = cleanStepRunOptions({
+		...raw,
+		touchTipSpeed: raw.touchTipSpeed === undefined ? before.touchTipSpeed : raw.touchTipSpeed,
+		touchTipRadius: raw.touchTipRadius === undefined ? before.touchTipRadius : raw.touchTipRadius,
+		liftMode: raw.liftMode === undefined ? before.liftMode : raw.liftMode,
+		safeTravelZ: raw.safeTravelZ === undefined ? before.safeTravelZ : raw.safeTravelZ,
+		rowsPerTrip: raw.rowsPerTrip === undefined ? before.rowsPerTrip : raw.rowsPerTrip
+	});
+	if ((Object.keys(next) as (keyof StepRunOptions)[]).some((k) => before[k] !== next[k])) {
 		await ArmWaxFillSettings.updateOne({ _id: 'default' }, { $set: { stepRunOptions: next, updatedBy: opRef(user) } }, { upsert: true });
 		await audit(user, 'step_program.run_options', 'arm_wax_fill_settings', 'default', { from: before, to: next });
 	}
@@ -683,12 +763,16 @@ export async function startStepRunFromSetup(user: User, input: { robotId: string
 	const options: CompileOptions = {
 		carts,
 		fluid: 'wax',
-		liftMode: 'home',
-		finalHome: true,
+		liftMode: o.liftMode,
+		...(o.liftMode === 'safeHeight' ? { safeTravelZ: o.safeTravelZ } : {}),
+		rowsPerTrip: o.rowsPerTrip,
+		finalHome: false,
 		chainGrab: true,
 		scanSource: 'ot2-scanner',
-		lookahead: 1,
-		...(o.cartCheck === 'prefetched' ? { cartCheck: 'prefetched' as const, cartCheckMaxAgeS: o.cartCheckMaxAgeS } : {})
+		lookahead: LOOKAHEAD_DEFAULT,
+		...(o.cartCheck === 'prefetched' ? { cartCheck: 'prefetched' as const, cartCheckMaxAgeS: o.cartCheckMaxAgeS } : {}),
+		touchTipSpeed: o.touchTipSpeed,
+		touchTipRadius: o.touchTipRadius
 	};
 	const name = `${carts} Cart${carts === 1 ? '' : 's'}`;
 	const program = await compileStepProgram(user, { robotId, name, options });
@@ -722,11 +806,17 @@ export function controlRefusal(status: string, action: RunnerControlAction, cont
 		if (pending.includes('resume')) return 'Resume Already Sent';
 		return null;
 	}
+	if (action.startsWith('retryTip:')) {
+		// Try Again At (2026-12-08): the runner takes it from a pick-up until the probe confirms the tip.
+		if (status !== 'running' && status !== 'paused') return 'Run Not Running';
+		if (pending.some((a) => a.startsWith('retryTip:'))) return 'Grab Tip Already Sent';
+		return null;
+	}
 	return 'Unknown Action';
 }
 
 export async function controlStepRun(user: User, runId: string, action: RunnerControlAction): Promise<StepRunView> {
-	if (action !== 'pause' && action !== 'resume' && action !== 'stop') throw new StepProgramError(400, 'Unknown Action');
+	if (action !== 'pause' && action !== 'resume' && action !== 'stop' && !/^retryTip:[A-H](?:[1-9]|1[0-2])$/.test(action)) throw new StepProgramError(400, 'Unknown Action');
 	await connectDB();
 	const run = (await StepProgramRun.findById(runId).select('-programJson').lean()) as Doc | null;
 	if (!run) throw new StepProgramError(404, 'Run Not Found');
@@ -887,8 +977,8 @@ export interface RunnerAssignment {
 	cartSnapshot?: CartSnapshot;
 }
 
-export async function runnerAssignment(deviceId: string, waitMs: number): Promise<RunnerAssignment | null> {
-	return runner.runnerAssignment(deviceId, waitMs);
+export async function runnerAssignment(deviceId: string, waitMs: number, signal?: AbortSignal): Promise<RunnerAssignment | null> {
+	return runner.runnerAssignment(deviceId, waitMs, signal);
 }
 /** Store events (dedupe on runId+seq), apply their effects, answer with the newest control. */
 export async function runnerEvents(
@@ -898,10 +988,16 @@ export async function runnerEvents(
 ): Promise<{ accepted: number; control: { seq: number; action: RunnerControlAction } | null }> {
 	return runner.runnerEvents(deviceId, runId, events);
 }
-export async function runnerControl(deviceId: string, runId: string, afterSeq: number, waitMs: number): Promise<{ seq: number; action: RunnerControlAction } | null> {
-	return runner.runnerControl(deviceId, runId, afterSeq, waitMs);
+export async function runnerControl(
+	deviceId: string,
+	runId: string,
+	afterSeq: number,
+	waitMs: number,
+	signal?: AbortSignal
+): Promise<{ seq: number; action: RunnerControlAction } | null> {
+	return runner.runnerControl(deviceId, runId, afterSeq, waitMs, signal);
 }
-export async function runnerHeartbeat(deviceId: string, body: unknown): Promise<{ ok: true; serverTime: string; cartRefresh?: runner.CartRefresh }> {
+export async function runnerHeartbeat(deviceId: string, body: unknown): ReturnType<typeof runner.runnerHeartbeat> {
 	return runner.runnerHeartbeat(deviceId, body);
 }
 export async function runnerCheckCart(deviceId: string, runId: string, cart: number, barcode: string): Promise<{ decision: 'fill' | 'skip'; reason: string | null }> {

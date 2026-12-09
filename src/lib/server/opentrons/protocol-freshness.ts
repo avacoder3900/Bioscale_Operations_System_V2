@@ -34,6 +34,7 @@ import {
 import { runVerb, type ExpectedWells, type UploadedProtocolResult, type ProcessType, type Line } from '$lib/opentrons/ot2-protocol';
 import { assembleProtocolUpload, uploadAssembledProtocol } from './proxy';
 import { serverTransport } from './transport';
+import { armLinePins, applyPinsToDefs, isArmStageProtocol } from './arm-line-pins';
 
 export type FreshProtocol = {
 	opentronsProtocolId: string;
@@ -61,10 +62,22 @@ export function expectedWellsFromDefs(defs: Array<{ loadName?: string; definitio
 	return out;
 }
 
-/** Live Mongo geometry for every BIMS-managed labware definition. */
-export async function loadExpectedWells(): Promise<ExpectedWells> {
+/**
+ * Live Mongo geometry for every BIMS-managed labware definition.
+ * ARM-LINE-PIN (2026-12-08): given the robot and process, and the robot's stored .py for that
+ * process is an arm-stage protocol, the robot's frozen arm-line racks replace the shared ones:
+ * the same swap assembleProtocolUpload makes, so the gate compares like with like.
+ */
+export async function loadExpectedWells(opts: { robotId?: string | null; processType?: ProcessType | null } = {}): Promise<ExpectedWells> {
 	await connectDB();
-	const defs = (await LabwareDefinition.find().select('loadName definition').lean()) as any[];
+	let defs = (await LabwareDefinition.find().select('loadName definition').lean()) as any[];
+	if (opts.robotId && opts.processType) {
+		const pins = await armLinePins(opts.robotId);
+		if (pins.size) {
+			const stored = await storedProtocolForRobot(opts.processType, opts.robotId);
+			if (isArmStageProtocol(stored?.fileContent)) defs = applyPinsToDefs(defs, pins);
+		}
+	}
 	return expectedWellsFromDefs(defs);
 }
 
@@ -208,7 +221,7 @@ export async function ensureFreshRunProtocol(
 	await connectDB();
 	const t = serverTransport(robot);
 	const current = await currentProtocolEntry(robotId, processType);
-	const expectedWells = await loadExpectedWells();
+	const expectedWells = await loadExpectedWells({ robotId, processType });
 
 	let staleDetail = 'no protocol entry on robot';
 	if (current) {

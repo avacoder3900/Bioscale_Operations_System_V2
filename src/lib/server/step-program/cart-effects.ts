@@ -132,6 +132,28 @@ export async function attachCart(
 	await WaxFillingRun.updateOne({ _id: waxRunId }, { $addToSet: { cartridgeIds: barcode } });
 }
 
+/**
+ * Runner 0.5.0 late journal: a cart the runner filled, reported after BIMS had already ended
+ * the run (Recover, a silent-runner Stop, a lost run) and applied its end effects. The cart was
+ * physically filled, so it is recorded as the end effects would have: put on the run's wax run
+ * (attachCart: a no-op when still there, drawn from its backed pass again when the end sent it
+ * back) and advanced to wax_filled. The caller claims the cart first, so this runs once per cart.
+ * Throws AttachError when the cart cannot be recorded any more (moved on since).
+ */
+export async function recordLateFill(
+	user: User,
+	run: { _id: string; robot?: { _id?: string; name?: string } | null; cartPosition?: number | null },
+	waxRunId: string,
+	barcode: string,
+	testMode: boolean
+): Promise<{ advanced: number }> {
+	await attachCart(user, run, waxRunId, barcode, testMode);
+	const wax = (await WaxFillingRun.findById(waxRunId).lean()) as any;
+	if (!wax) throw new AttachError(`Wax run ${waxRunId} not found`);
+	const { advanced } = await advanceCartsToWaxFilled(wax, [barcode], user, 'step-program late journal');
+	return { advanced };
+}
+
 /** Carts on the run that never got wax go back to `backing` and back into their bucket pass (revertToBacked, copied). */
 export async function revertToBacked(scannedIds: string[], runId: string, reason: string, user: User, verb: 'cancelled' | 'aborted'): Promise<void> {
 	if (!scannedIds.length) return;

@@ -3,15 +3,17 @@
  * control long-polls, event ingestion and its effects, the heartbeat, and the
  * check-cart decision. Called by /api/agent/step-runner/* (AGENT_API_KEY).
  *
- * Long-polls poll the database inside the request (≤ 20 s, every 300–500 ms):
- * every Vercel request is its own instance, so there is nothing to wake.
+ * Long-polls wait inside the request (≤ 20 s) on a change stream of
+ * step_program_runs (run-watch.ts): a waiting call reads once, then again only
+ * on a matching change or a 5 s safety tick (2.5 s polling when no stream).
  */
 import crypto from 'node:crypto';
 import { connectDB, RobotArmMove, StepProgramRun, StepProgramRunner, WaxFillingRun } from '$lib/server/db';
 import type { RunnerControlAction, RunnerEvent, StepProgram } from '$lib/step-program/types';
 import { STEP_RUNNER_USER, auditQuiet, clampWait, isActive, isTerminal, sleep } from './common';
-import { cleanEvents, eventRowId, eventToMoveRow } from './events';
-import { AttachError, attachCart, cartScanProblem } from './cart-effects';
+import { assignmentPipeline, controlPipeline, waitOnRuns } from './run-watch';
+import { cleanEvents, eventAt, eventRowId, eventToMoveRow } from './events';
+import { AttachError, attachCart, cartScanProblem, recordLateFill } from './cart-effects';
 import { RUNNER_FRESH_MS, ensureFinalized, endRunInBims, reapStaleQueued, renewRunLease } from './runs';
 import { isRunnerDeviceId, robotIdForRunnerDevice } from './devices';
 import { recordRobotSoftwareVersion, versionFromHealth } from './software-version';
@@ -19,8 +21,6 @@ import { StepProgramError, type RunnerAssignment } from './service';
 import { prefetchMaxAgeOf } from '$lib/step-program/cart-check';
 import { buildCartSnapshot, cleanBasis, flagDisagreement, liveCartVerdict, recheckOf, type CartRecheck } from './prefetch';
 
-const ASSIGN_POLL_MS = 500;
-const CONTROL_POLL_MS = 300;
 const RUN_STATES = new Set(['preflight', 'running', 'paused', 'stopping', 'completed', 'stopped', 'failed']);
 
 type RunDoc = Record<string, any>;
@@ -43,35 +43,39 @@ async function runForDevice(deviceId: string, runId: string, select?: string): P
 
 // ── assignment ────────────────────────────────────────────────────────────
 
-export async function runnerAssignment(deviceId: string, waitMs: number): Promise<RunnerAssignment | null> {
+export async function runnerAssignment(deviceId: string, waitMs: number, signal?: AbortSignal): Promise<RunnerAssignment | null> {
 	requireDevice(deviceId);
 	await connectDB();
 	const deadline = Date.now() + clampWait(waitMs);
 	await reapStaleQueued({ deviceId });
-	for (;;) {
-		const run = (await StepProgramRun.findOne({ deviceId, status: 'queued' })
-			.sort({ createdAt: 1 })
-			.select('_id programJson stamp tiprackRefilled controlSeq assignedAt fluid scanPresenceOnly testMode')
-			.lean()) as RunDoc | null;
-		if (run) {
-			if (!run.assignedAt) {
-				await StepProgramRun.updateOne({ _id: run._id, assignedAt: null }, { $set: { assignedAt: new Date() } });
-				await auditQuiet(STEP_RUNNER_USER, 'step_program.run_assigned', 'step_program_runs', String(run._id), { deviceId });
-			}
-			const assignment: RunnerAssignment = {
-				runId: String(run._id),
-				programJson: String(run.programJson),
-				stamp: String(run.stamp),
-				tiprackRefilled: !!run.tiprackRefilled,
-				controlSeq: Number(run.controlSeq) || 0
-			};
-			const snapshot = await snapshotFor(run);
-			if (snapshot) assignment.cartSnapshot = snapshot;
-			return assignment;
+	const run = await waitOnRuns<RunDoc>({
+		label: 'assignment',
+		pipeline: assignmentPipeline(deviceId),
+		deadline,
+		signal,
+		check: async () => {
+			const r = (await StepProgramRun.findOne({ deviceId, status: 'queued' })
+				.sort({ createdAt: 1 })
+				.select('_id programJson stamp tiprackRefilled controlSeq assignedAt fluid scanPresenceOnly testMode')
+				.lean()) as RunDoc | null;
+			return r ? { value: r } : null;
 		}
-		if (Date.now() + ASSIGN_POLL_MS > deadline) return null;
-		await sleep(ASSIGN_POLL_MS);
+	});
+	if (!run) return null;
+	if (!run.assignedAt) {
+		await StepProgramRun.updateOne({ _id: run._id, assignedAt: null }, { $set: { assignedAt: new Date() } });
+		await auditQuiet(STEP_RUNNER_USER, 'step_program.run_assigned', 'step_program_runs', String(run._id), { deviceId });
 	}
+	const assignment: RunnerAssignment = {
+		runId: String(run._id),
+		programJson: String(run.programJson),
+		stamp: String(run.stamp),
+		tiprackRefilled: !!run.tiprackRefilled,
+		controlSeq: Number(run.controlSeq) || 0
+	};
+	const snapshot = await snapshotFor(run);
+	if (snapshot) assignment.cartSnapshot = snapshot;
+	return assignment;
 }
 
 /**
@@ -131,17 +135,32 @@ export function newestControlAfter(controls: { seq: number; action: RunnerContro
 	return best;
 }
 
-export async function runnerControl(deviceId: string, runId: string, afterSeq: number, waitMs: number): Promise<{ seq: number; action: RunnerControlAction } | null> {
+export async function runnerControl(
+	deviceId: string,
+	runId: string,
+	afterSeq: number,
+	waitMs: number,
+	signal?: AbortSignal
+): Promise<{ seq: number; action: RunnerControlAction } | null> {
 	const after = Number.isFinite(Number(afterSeq)) ? Number(afterSeq) : 0;
 	const deadline = Date.now() + clampWait(waitMs);
-	for (;;) {
-		const run = await runForDevice(deviceId, runId, 'deviceId status control');
-		const c = newestControlAfter(run.control, after);
-		if (c) return c;
-		if (isTerminal(run.status)) return null;
-		if (Date.now() + CONTROL_POLL_MS > deadline) return null;
-		await sleep(CONTROL_POLL_MS);
-	}
+	// Refusals and the connection before the stream opens (runForDevice repeats them per read).
+	requireDevice(deviceId);
+	if (!runId || typeof runId !== 'string') throw new StepProgramError(400, 'Run Id Required');
+	await connectDB();
+	return waitOnRuns<{ seq: number; action: RunnerControlAction } | null>({
+		label: 'control',
+		pipeline: controlPipeline(String(runId)),
+		deadline,
+		signal,
+		check: async () => {
+			const run = await runForDevice(deviceId, runId, 'deviceId status control');
+			const c = newestControlAfter(run.control, after);
+			if (c) return { value: c };
+			if (isTerminal(run.status)) return { value: null };
+			return null;
+		}
+	});
 }
 
 // ── events ────────────────────────────────────────────────────────────────
@@ -205,6 +224,22 @@ async function ackControls(runId: string, filter: { action?: RunnerControlAction
 	await StepProgramRun.updateOne({ _id: runId }, { $set: { 'control.$[c].ackedAt': at } }, { arrayFilters: [cond] });
 }
 
+/**
+ * A live status (not terminal) may only replace one the runner reported earlier: runner 0.5.0
+ * reports its state on the heartbeat as it happens and uploads the journal at the end, so the
+ * journal's older run_state events must never move the run back (stateSeq = the journal seq of
+ * the run_state the status came from).
+ */
+const newerState = (seq: number) => ({ $or: [{ stateSeq: null }, { stateSeq: { $lt: seq } }] });
+
+/** When the run ended: the runner's own time for it (a journal uploaded late), unless that is not plausible. */
+function endedAtOf(run: RunDoc, e: RunnerEvent, now: Date): Date {
+	const at = eventAt(e, now);
+	const started = run.startedAt ? new Date(run.startedAt).getTime() : NaN;
+	if (at.getTime() > now.getTime() || (Number.isFinite(started) && at.getTime() < started)) return now;
+	return at;
+}
+
 /** One run_state event: the run's status (never out of a terminal one), the wax run's Running, the end effects. */
 async function applyRunState(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> {
 	const state = String(e.detail?.state ?? '');
@@ -215,12 +250,14 @@ async function applyRunState(run: RunDoc, e: RunnerEvent, now: Date): Promise<vo
 	if (CONTROL_ACK[state]) await ackControls(runId, { action: CONTROL_ACK[state] }, now);
 	const terminal = isTerminal(state);
 	const reason = (typeof e.detail?.reason === 'string' && e.detail.reason) || e.error || null;
-	const set: Record<string, unknown> = { status: state };
+	const set: Record<string, unknown> = { status: state, stateSeq: e.seq };
 	if (terminal) {
-		set.endedAt = now;
+		set.endedAt = endedAtOf(run, e, now);
 		if (state !== 'completed') set.error = reason ?? `Run ${state}`;
 	}
-	const r = await StepProgramRun.updateOne({ _id: runId, status: { $nin: ['completed', 'stopped', 'failed'] } }, { $set: set });
+	// The terminal event is the journal's last: it always lands (once), whatever the heartbeat reported.
+	const filter: Record<string, unknown> = { _id: runId, status: { $nin: ['completed', 'stopped', 'failed'] }, ...(terminal ? {} : newerState(e.seq)) };
+	const r = await StepProgramRun.updateOne(filter, { $set: set });
 	if (!(r as { modifiedCount?: number }).modifiedCount) return;
 	run.status = state;
 	if (state === 'running' && run.waxRunId) {
@@ -258,7 +295,10 @@ async function applyCart(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 	if (basis) set[`cartOutcomes.${i}.basis`] = basis;
 	let recheck: CartRecheck | null = null;
 	if (basis?.mode === 'prefetched' && (d.decision === 'fill' || d.decision === 'skip') && !known.recheck) {
-		recheck = recheckOf(d.decision, await liveCartVerdict(run, i, String(barcode ?? known.barcode ?? '')), now);
+		// A journal landing after BIMS ended the run is still checked against live cart data, as it
+		// would have been had it arrived in time (runner 0.5.0 uploads at the end of the run).
+		const asLive = isActive(run.status) ? run : { ...run, status: 'running' };
+		recheck = recheckOf(d.decision, await liveCartVerdict(asLive, i, String(barcode ?? known.barcode ?? '')), now);
 	}
 	if (d.decision === 'fill' && recordsCarts && fillBarcode && run.waxRunId && !known.attached) {
 		if (recheck && !recheck.agrees) {
@@ -280,6 +320,9 @@ async function applyCart(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 		}
 	}
 	if (recheck) set[`cartOutcomes.${i}.recheck`] = recheck;
+	if (d.outcome === 'filled' && !isActive(run.status) && recordsCarts && run.waxRunId) {
+		await recordLateFilled(run, i, cart, { ...known, ...(barcode ? { barcode } : {}) }, e, set);
+	}
 	if (!Object.keys(set).length) return;
 	await StepProgramRun.updateOne({ _id: run._id }, { $set: set });
 	// Keep the in-memory copy current for later events of the same batch.
@@ -294,6 +337,34 @@ async function applyCart(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 	}
 }
 
+/**
+ * A 'filled' outcome for a run BIMS had already ended and finalized (its journal came late):
+ * record the fill on the cart exactly once. The per-cart claim (lateRecordedAt) makes it once
+ * even across a re-sent batch or a concurrent upload; appliedThroughSeq already makes each
+ * event apply once. The run's status, error and end stay as BIMS set them.
+ */
+async function recordLateFilled(run: RunDoc, i: number, cart: number, known: RunDoc, e: RunnerEvent, set: Record<string, unknown>): Promise<void> {
+	const barcode = typeof known.barcode === 'string' ? known.barcode.trim() : '';
+	if (known.decision !== 'fill' || !barcode) return;
+	if (known.recheck && known.recheck.agrees === false) return; // flagged: the operator decides, as during a run
+	const runId = String(run._id);
+	const claimed = await StepProgramRun.updateOne({ _id: runId, [`cartOutcomes.${i}.lateRecordedAt`]: null }, { $set: { [`cartOutcomes.${i}.lateRecordedAt`]: new Date() } });
+	if (!(claimed as { modifiedCount?: number }).modifiedCount) return;
+	try {
+		const r = await recordLateFill(STEP_RUNNER_USER, run as any, String(run.waxRunId), barcode, !!run.testMode);
+		set[`cartOutcomes.${i}.attached`] = true;
+		await auditQuiet(STEP_RUNNER_USER, 'step_program.cart_late_recorded', 'step_program_runs', runId, { cart, barcode, seq: e.seq, runStatus: run.status, advanced: r.advanced });
+	} catch (err) {
+		if (!(err instanceof AttachError)) {
+			// A database error: give the claim back so the runner's retry of the batch records it.
+			await StepProgramRun.updateOne({ _id: runId }, { $set: { [`cartOutcomes.${i}.lateRecordedAt`]: null } });
+			throw err;
+		}
+		set[`cartOutcomes.${i}.reason`] = `Not Recorded: ${err.message}`.slice(0, 500);
+		await auditQuiet(STEP_RUNNER_USER, 'step_program.cart_not_recorded', 'step_program_runs', runId, { cart, barcode, error: err.message, attachError: true, late: true });
+	}
+}
+
 /** One tips event: the wax run's after-tip, so the Protocol mode's tip cursor stays right. */
 async function applyTips(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> {
 	const next = Number(e.detail?.nextTipIndex);
@@ -301,6 +372,71 @@ async function applyTips(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 	const hostname = typeof e.detail?.hostname === 'string' ? e.detail.hostname.slice(0, 64) : null;
 	await WaxFillingRun.updateOne({ _id: run.waxRunId }, { $set: { 'pipetteTipState.after': { nextTipIndex: next, hostname, capturedAt: now } } });
 	await auditQuiet(STEP_RUNNER_USER, 'step_program.tips', 'wax_filling_runs', String(run.waxRunId), { stepProgramRunId: String(run._id), nextTipIndex: next, used: e.detail?.used ?? null });
+}
+
+// ── local (floor helper) controls, runner 0.6.0 ───────────────────────────
+
+const LOCAL_ACTION_RE = /^(?:pause|resume|stop|abort|retryTip:[A-H](?:[1-9]|1[0-2]))$/;
+
+export interface LocalControl {
+	seq: number;
+	action: RunnerControlAction;
+	by: { _id: string | null; username: string | null };
+	at: Date | null;
+	/** The runner's state when it applied the control. */
+	state: string | null;
+}
+
+/**
+ * The floor helper control a journal note reports (docs/prds/FLOOR-HELPER-CONTRACT.md): the runner
+ * journals each local control it applies as a note whose detail.control is {source 'local', seq,
+ * action, by {username, _id?}, at?, state}. null for every other note. Its seq is the helper's own
+ * counter, never a BIMS control seq.
+ */
+export function localControlOf(e: RunnerEvent): LocalControl | null {
+	if (e.kind !== 'note') return null;
+	const c = o(e.detail?.control);
+	if (c.source !== 'local') return null;
+	const seq = Number(c.seq);
+	const action = typeof c.action === 'string' ? c.action : '';
+	if (!Number.isInteger(seq) || seq < 1 || !LOCAL_ACTION_RE.test(action)) return null;
+	const by = o(c.by);
+	let at: Date | null = null;
+	if (typeof c.at === 'number' || typeof c.at === 'string') {
+		const t = new Date(c.at);
+		if (Number.isFinite(t.getTime())) at = t;
+	}
+	return { seq, action: action as RunnerControlAction, by: { _id: s(by._id, 64), username: s(by.username, 120) }, at, state: s(c.state, 32) };
+}
+
+/**
+ * One local control from the uploaded journal: kept on the run in localControls (never in
+ * `control`, whose seqs the runner long-polls and the acks count) and given the audit row a
+ * cloud control gets (step_program.control, by the operator who pressed it). Once per control:
+ * the claim on localControlSeq only moves forward, and the runner applies local seqs in order.
+ */
+async function applyLocalControl(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> {
+	const c = localControlOf(e);
+	if (!c) return;
+	const runId = String(run._id);
+	const claimed = await StepProgramRun.updateOne(
+		{ _id: runId, $or: [{ localControlSeq: null }, { localControlSeq: { $lt: c.seq } }] },
+		{
+			$set: { localControlSeq: c.seq },
+			$push: { localControls: { seq: c.seq, action: c.action, by: { _id: c.by._id, username: c.by.username }, at: c.at ?? eventAt(e, now), eventSeq: e.seq, recordedAt: now } }
+		}
+	);
+	if (!(claimed as { modifiedCount?: number }).modifiedCount) return;
+	const user = { _id: c.by._id ?? 'floor-helper', username: c.by.username ?? 'Floor Helper' };
+	await auditQuiet(user, 'step_program.control', 'step_program_runs', runId, {
+		action: c.action,
+		seq: null,
+		localSeq: c.seq,
+		source: 'local',
+		status: c.state ?? run.status,
+		at: (c.at ?? eventAt(e, now)).toISOString(),
+		eventSeq: e.seq
+	});
 }
 
 export async function runnerEvents(
@@ -323,6 +459,15 @@ export async function runnerEvents(
 	// idempotent (conditional updates), so a concurrent duplicate is harmless.
 	const appliedFrom = Number(run.appliedThroughSeq ?? run.lastEventSeq ?? 0) || 0;
 	const toApply = cleaned.events.filter((e) => e.seq > appliedFrom).sort((a, b) => a.seq - b.seq);
+	// A late journal's cart outcomes for a run BIMS ended are recorded after its end effects,
+	// never alongside them: finish those first; still in progress elsewhere → the runner retries.
+	if (isTerminal(run.status) && !run.finalizedAt && toApply.some((e) => e.kind === 'cart' && e.detail?.outcome === 'filled')) {
+		await ensureFinalized(String(run._id));
+		const again = (await StepProgramRun.findById(run._id).select('finalizedAt cartOutcomes').lean()) as RunDoc | null;
+		if (!again?.finalizedAt) throw new StepProgramError(503, 'Run End Still Being Recorded');
+		run.finalizedAt = again.finalizedAt;
+		run.cartOutcomes = again.cartOutcomes;
+	}
 	let appliedThrough = appliedFrom;
 	let failure: unknown = null;
 
@@ -354,6 +499,10 @@ export async function runnerEvents(
 				case 'link':
 					if (e.detail?.peer === 'arm' || e.detail?.peer === 'bims') set[`links.${e.detail.peer}`] = e.detail.up !== false;
 					break;
+				case 'note':
+					// Runner 0.6.0: a control the operator sent through the floor helper.
+					await applyLocalControl(run, e, now);
+					break;
 			}
 			appliedThrough = Math.max(appliedThrough, e.seq);
 		}
@@ -361,8 +510,9 @@ export async function runnerEvents(
 		failure = err;
 	}
 	const maxSeq = fresh.reduce((m, e) => Math.max(m, e.seq), 0);
-	const update: Record<string, unknown> = { $set: { ...set, lastEventAt: newestAt ?? now } };
-	const max: Record<string, number> = { appliedThroughSeq: appliedThrough };
+	const update: Record<string, unknown> = { $set: set };
+	// $max: the heartbeat (runner 0.5.0) keeps lastEventAt current during the run; a journal uploaded at the end never moves it back.
+	const max: Record<string, number | Date> = { appliedThroughSeq: appliedThrough, lastEventAt: newestAt ?? now };
 	if (fresh.length) {
 		update.$inc = { eventCount: fresh.length };
 		max.lastEventSeq = maxSeq;
@@ -433,7 +583,56 @@ async function cartRefreshFor(run: RunDoc, piHash: string, now: Date): Promise<C
 	return out;
 }
 
-export async function runnerHeartbeat(deviceId: string, rawBody: unknown): Promise<{ ok: true; serverTime: string; cartRefresh?: CartRefresh }> {
+const LIVE_STATES = new Set(['preflight', 'running', 'paused', 'stopping']);
+
+/**
+ * Runner 0.5.0 uploads a run's journal once the run has ended; while it runs, the heartbeat
+ * carries `run` {runId, state, reason, controlSeq, seq, current{ot2, arm}}. What the events
+ * did live is done here: the status (never a terminal one: that and the end effects come with
+ * the whole journal), the controls it answered, the current steps, links.bims, lastEventAt.
+ * Runner 0.6.0 adds localControlSeq (and carts, tips): the floor helper's own control counter.
+ * It is never read as a BIMS seq: only controlSeq acks `control`; local controls are recorded
+ * from the journal (applyLocalControl).
+ */
+async function applyHeartbeatRun(run: RunDoc, raw: Record<string, unknown>, now: Date): Promise<void> {
+	const runId = String(run._id);
+	const state = s(raw.state, 32);
+	const reason = s(raw.reason, 300);
+	const seq = n(raw.seq);
+	const controlSeq = n(raw.controlSeq);
+	if (controlSeq !== null && Number.isInteger(controlSeq) && controlSeq > 0) await ackControls(runId, { uptoSeq: controlSeq }, now);
+	const set: Record<string, unknown> = { 'links.bims': true, lastEventAt: now };
+	const cur = o(raw.current);
+	for (const track of ['ot2', 'arm'] as const) {
+		const c = o(cur[track]);
+		const stepId = s(c.stepId, 200);
+		if (!stepId) continue;
+		const at = typeof c.at === 'string' ? new Date(c.at) : null;
+		set[`current.${track}`] = { stepId, label: s(c.label, 200) ?? stepId, at: at && Number.isFinite(at.getTime()) ? at : now };
+	}
+	await StepProgramRun.updateOne({ _id: runId }, { $set: set });
+	if (!state || !LIVE_STATES.has(state) || state === run.status) return;
+	const seqOk = seq !== null && Number.isInteger(seq) && seq > 0;
+	const r = await StepProgramRun.updateOne(
+		{ _id: runId, status: { $in: [...LIVE_STATES, 'queued'] }, ...(seqOk ? newerState(seq) : {}) },
+		{ $set: { status: state, ...(seqOk ? { stateSeq: seq } : {}) } }
+	);
+	if (!(r as { modifiedCount?: number }).modifiedCount) return;
+	run.status = state;
+	// As a run_state event does: the change itself answers the control that asked for it.
+	if (CONTROL_ACK[state]) await ackControls(runId, { action: CONTROL_ACK[state] }, now);
+	if (state === 'running' && run.waxRunId) {
+		await WaxFillingRun.updateOne({ _id: run.waxRunId, status: 'Loading' }, { $set: { status: 'Running', runStartTime: now } });
+	}
+	if (state === 'paused' || state === 'stopping' || state === 'preflight') {
+		await auditQuiet(STEP_RUNNER_USER, 'step_program.run_state', 'step_program_runs', runId, { state, reason, seq, via: 'heartbeat' });
+	}
+}
+
+export async function runnerHeartbeat(
+	deviceId: string,
+	rawBody: unknown
+): Promise<{ ok: true; serverTime: string; cartRefresh?: CartRefresh; control?: { runId: string; seq: number; action: RunnerControlAction } }> {
 	requireDevice(deviceId);
 	const body = o(rawBody);
 	const now = new Date();
@@ -465,9 +664,17 @@ export async function runnerHeartbeat(deviceId: string, rawBody: unknown): Promi
 
 	// The run the runner is on: keep its lease and its arm link fresh, and its Pre-fetched cart list.
 	let cartRefresh: CartRefresh | undefined;
+	let control: { runId: string; seq: number; action: RunnerControlAction } | undefined;
 	if (runId) {
-		const run = (await StepProgramRun.findById(runId).select('_id deviceId status cartSnapshot fluid scanPresenceOnly testMode').lean()) as RunDoc | null;
+		const run = (await StepProgramRun.findById(runId).select('_id deviceId status cartSnapshot fluid scanPresenceOnly testMode waxRunId stateSeq control').lean()) as RunDoc | null;
 		if (run && run.deviceId === deviceId && isActive(run.status)) {
+			const summary = o(body.run);
+			if (s(summary.runId, 64) === runId) {
+				await applyHeartbeatRun(run, summary, now);
+				// The newest operator control, as the events answer carried it before runner 0.5.0.
+				const c = newestControlAfter(run.control, 0);
+				if (c) control = { runId, ...c };
+			}
 			await renewRunLease(runId);
 			if (typeof armLink.up === 'boolean') await StepProgramRun.updateOne({ _id: runId }, { $set: { 'links.arm': armLink.up } });
 			const piHash = s(body.cartsHash, 64);
@@ -493,7 +700,7 @@ export async function runnerHeartbeat(deviceId: string, rawBody: unknown): Promi
 	// End effects that did not land the first time.
 	const unfinished = (await StepProgramRun.find({ deviceId, status: { $in: ['completed', 'stopped', 'failed'] }, finalizedAt: null }).select('_id').limit(5).lean()) as RunDoc[];
 	for (const u of unfinished) await ensureFinalized(String(u._id));
-	return cartRefresh ? { ok: true, serverTime: now.toISOString(), cartRefresh } : { ok: true, serverTime: now.toISOString() };
+	return { ok: true, serverTime: now.toISOString(), ...(cartRefresh ? { cartRefresh } : {}), ...(control ? { control } : {}) };
 }
 
 // ── check-cart ────────────────────────────────────────────────────────────

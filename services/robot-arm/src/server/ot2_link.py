@@ -27,6 +27,9 @@ scripts/install_ot2_link_router.py so this module never imports app.py):
     GET  /ot2/loop/state                 (key)  the stored instruction, our addresses, the last announcements
     GET  /ot2/loop/events?limit=         (key)  announcements and served instructions, newest first, with timestamps
     GET  /ot2/calls?limit=               (key)  journal of every call this module made to the robot (ms per hop)
+    POST /ot2/step-run {run_id, active, ttl_s}  (key)  the OT-2 step runner: a Step Program run is active
+                                                 (every 5 s, expires after ttl_s); the command stream skips GET /runs
+    GET  /ot2/step-run                   (key)  that flag and how many run-list reads it saved (step_run.py)
 
   The barcode over the cable (2026-11-06): the OT-2's bridge daemon (1.7.0, ARM_PI_URLS set)
   long-polls the scan requests here and posts the barcode back over the cable.
@@ -859,6 +862,11 @@ async def loop_file(body: LoopFile) -> dict:
 
 STREAM_PAGE = 100
 
+try:  # stdlib only; copy step_run.py next to this file. Missing = no flag, the stream runs as before.
+    from . import step_run as _step_run  # noqa: E402
+except ImportError:  # pragma: no cover
+    _step_run = None
+
 
 def _bims_base() -> Optional[str]:
     u = os.environ.get("BIMS_BASE_URL") or os.environ.get("BIMS_CHANGES_URL") or ""
@@ -914,6 +922,11 @@ class Streamer:
                 if not (LINK.cable["up"] or LINK.lan["up"]):
                     backoff = 5.0
                     continue
+                if _step_run is not None and _step_run.STEP_RUN.active():
+                    # A Step Program run holds the robot (step_run.py): no protocol run to stream, skip GET /runs.
+                    _step_run.STEP_RUN.note_skip()
+                    backoff = 3.0
+                    continue
                 cur = self._current_run()
                 # Nothing current, a run fully pushed already, or one that ended before we saw it run: idle.
                 if not cur or str(cur.get("id")) in self.finished or (cur.get("status") in TERMINAL and self.state["run_id"] != cur.get("id")):
@@ -951,6 +964,28 @@ STREAM = Streamer()
 @router.get("/stream", dependencies=[Depends(_key)])
 async def stream_state() -> dict:
     return dict(STREAM.state)
+
+
+class StepRunBody(BaseModel):
+    run_id: Optional[str] = Field(default=None, max_length=64)
+    active: bool
+    ttl_s: Optional[float] = None
+
+
+@router.post("/step-run", dependencies=[Depends(_key)])
+async def step_run_set(body: StepRunBody) -> dict:
+    """The OT-2 step runner: a Step Program run is (or no longer is) active (step_run.py)."""
+    if _step_run is None:
+        raise HTTPException(status_code=404, detail="step_run.py is not installed")
+    _step_run.STEP_RUN.set(body.run_id, body.active, body.ttl_s)
+    return _step_run.STEP_RUN.snapshot()
+
+
+@router.get("/step-run", dependencies=[Depends(_key)])
+async def step_run_state() -> dict:
+    if _step_run is None:
+        raise HTTPException(status_code=404, detail="step_run.py is not installed")
+    return _step_run.STEP_RUN.snapshot()
 
 
 # ---------------------------------------------------------------- the loop driver (optional)
