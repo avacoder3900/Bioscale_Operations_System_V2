@@ -38,7 +38,9 @@ Configuration (env vars; run.sh sources .env):
   SCANNER_BAUD              default 9600
   OT2_BASE_URL              default http://localhost:31950
   POLL_WAIT_MS              default 18000 (server-side long-poll hold)
-  TRIGGER_POLL_INTERVAL_MS  default 500 (legacy trigger queue poll)
+  TRIGGER_POLL_INTERVAL_MS  default 500 (legacy trigger queue poll; paused
+                            while a step run is active, 1.7.2)
+  STEP_RUN_MARKER           default /run/ot2-step-run-active (step runner marker)
   HEARTBEAT_INTERVAL_S      default 10
   SCAN_TIMEOUT_S            default 3 (max wait for serial response)
   BRIDGE_TOKEN_SECRET       OT2_BRIDGE_TOKEN_SECRET value from BIMS env. Set =
@@ -114,7 +116,7 @@ except ImportError:
 # read_scanner (trigger + read the scanner over serial, no maintenance run, no motion:
 # the protocol itself parks the gantry at the scan position) and write_file (the
 # instruction record /data/arm_loop.json the running protocol polls after each pause).
-VERSION = "ot2-bridge/1.7.1"  # 1.7.1: the heartbeat skips GET /runs while a Step Program run is active (stepactive marker; otherwise unchanged); 1.7.0: OPTIONAL barcode over the arm Pi's USB cable (ARM_PI_URLS; unset = off, behaves as 1.6.0); 1.6.0: non-blocking robot-server restart + 'restarting' in the heartbeat (B14 restart storm 2026-11-03); 1.5.0: scan_at_pause (the arm loop's scan read the moment the run pauses at the scan position); 1.4.0: read_scanner + write_file
+VERSION = "ot2-bridge/1.7.2"  # 1.7.2: the scanner trigger poll pauses while a Step Program run is active (same local marker; protocol mode and idle unchanged); 1.7.1: the heartbeat skips GET /runs while a Step Program run is active (stepactive marker; otherwise unchanged); 1.7.0: OPTIONAL barcode over the arm Pi's USB cable (ARM_PI_URLS; unset = off, behaves as 1.6.0); 1.6.0: non-blocking robot-server restart + 'restarting' in the heartbeat (B14 restart storm 2026-11-03); 1.5.0: scan_at_pause (the arm loop's scan read the moment the run pauses at the scan position); 1.4.0: read_scanner + write_file
 
 # Waveshare GM-class trigger command (returns decoded payload over serial).
 # 0x7E 0x00 0x08 0x01 0x00 0x02 0x01 0xAB 0xCD
@@ -862,6 +864,55 @@ def step_run_active(now: Optional[float] = None) -> bool:
     except Exception:
         return False
     return -STEP_RUN_FRESH_S < age < STEP_RUN_FRESH_S
+
+
+# 1.7.2 — the legacy trigger loop (POST /api/agent/scanner/triggers every
+# TRIGGER_POLL_INTERVAL, the largest single source of floor traffic) pauses
+# while the same marker says a step run holds the robot. Stricter than the
+# heartbeat rule: the marker must also parse as a JSON object, and its 'until'
+# (runner 0.4.2+), when present, must be in the future. The mtime window stays
+# the hard limit, so a runner that crashes silences the poll for at most
+# STEP_RUN_FRESH_S and a bogus 'until' can never silence it longer. Missing,
+# stale or garbled marker = poll exactly as in 1.7.1. Local file only.
+STEP_RUN_TRIGGER_PAUSE_S = 2.0
+_TRIGGER_PAUSE = {"paused": False, "runId": None}
+
+
+def step_run_pauses_triggers(now: Optional[float] = None) -> Optional[str]:
+    """The step run's id (or "?") while the trigger poll should pause, else None."""
+    t = time.time() if now is None else now
+    if not step_run_active(now=t):
+        return None
+    try:
+        with open(STEP_RUN_MARKER) as f:
+            body = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(body, dict):
+        return None
+    until = body.get("until")
+    if until is not None:
+        try:
+            if float(until) <= t:
+                return None
+        except Exception:
+            return None
+    return str(body.get("runId") or "?")
+
+
+def _trigger_poll_paused() -> bool:
+    """True = skip this trigger poll. Logs one line when the pause starts and
+    one when it ends, never per cycle."""
+    run_id = step_run_pauses_triggers()
+    if run_id is not None:
+        if not _TRIGGER_PAUSE["paused"]:
+            log.info("trigger poll paused: step run %s is active", run_id)
+        _TRIGGER_PAUSE["paused"], _TRIGGER_PAUSE["runId"] = True, run_id
+        return True
+    if _TRIGGER_PAUSE["paused"]:
+        log.info("trigger poll resumed: step run %s ended", _TRIGGER_PAUSE["runId"])
+        _TRIGGER_PAUSE["paused"], _TRIGGER_PAUSE["runId"] = False, None
+    return False
 
 
 def _engine_health_during_step_run() -> dict:
@@ -3616,6 +3667,10 @@ def trigger_loop(port: ScannerPort, stop: threading.Event) -> None:
                 if not port.is_open():
                     stop.wait(ERROR_BACKOFF_S)
                     continue
+
+            if _trigger_poll_paused():  # 1.7.2: no trigger poll during a step run
+                stop.wait(STEP_RUN_TRIGGER_PAUSE_S)
+                continue
 
             triggers = _claim_triggers(max_n=5)
             for t in triggers:

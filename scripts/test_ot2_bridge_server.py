@@ -1006,5 +1006,120 @@ class StepRunSkipTests(unittest.TestCase):
         self.assertEqual(self.calls, [("GET", "/runs")])
 
 
+class TriggerPauseTests(unittest.TestCase):
+    """1.7.2: the legacy trigger loop sends no POST /api/agent/scanner/triggers
+    while the step runner's marker is fresh, valid and not past 'until'."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        self.posts = []
+        self.saved = {k: getattr(bridge, k) for k in (
+            "STEP_RUN_MARKER", "TRIGGER_POLL_INTERVAL", "STEP_RUN_TRIGGER_PAUSE_S", "BIMS_BASE_URL")}
+        self.real_post = bridge.requests.post
+        bridge.STEP_RUN_MARKER = os.path.join(self.tmp, "ot2-step-run-active")
+        bridge.TRIGGER_POLL_INTERVAL = 0.01
+        bridge.STEP_RUN_TRIGGER_PAUSE_S = 0.01
+        bridge.BIMS_BASE_URL = "http://bims.test"
+        bridge._TRIGGER_PAUSE.update({"paused": False, "runId": None})
+
+        def post(url, headers=None, data=None, timeout=None, **kw):
+            self.posts.append(url)
+            return FakeResp(200, {"triggers": []})
+        bridge.requests.post = post
+
+    def tearDown(self):
+        import shutil
+        for k, v in self.saved.items():
+            setattr(bridge, k, v)
+        bridge.requests.post = self.real_post
+        bridge._TRIGGER_PAUSE.update({"paused": False, "runId": None})
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _marker(self, body, age_s=0.0):
+        with open(bridge.STEP_RUN_MARKER, "w") as f:
+            f.write(body if isinstance(body, str) else json.dumps(body))
+        t = time.time() - age_s
+        os.utime(bridge.STEP_RUN_MARKER, (t, t))
+
+    def _active(self, run_id="run-1"):
+        now = time.time()
+        return {"runId": run_id, "pid": 1, "at": now, "until": now + 15}
+
+    def _trigger_posts(self):
+        return [u for u in self.posts if u.endswith("/api/agent/scanner/triggers")]
+
+    def _run_loop(self, seconds, during=None):
+        stop = threading.Event()
+        th = threading.Thread(target=bridge.trigger_loop, args=(FakePort(), stop), daemon=True)
+        th.start()
+        time.sleep(seconds)
+        if during:
+            during()
+            time.sleep(seconds)
+        stop.set()
+        th.join(2)
+        self.assertFalse(th.is_alive())
+
+    def test_active_marker_sends_no_trigger_post(self):
+        self._marker(self._active())
+        self._run_loop(0.2)
+        self.assertEqual(self._trigger_posts(), [])
+
+    def test_no_marker_polls_as_before(self):
+        self._run_loop(0.2)
+        self.assertGreater(len(self._trigger_posts()), 2)
+
+    def test_stale_marker_polls(self):
+        self._marker(self._active(), age_s=16)  # a runner that crashed without deleting it
+        self._run_loop(0.2)
+        self.assertGreater(len(self._trigger_posts()), 2)
+
+    def test_until_passed_polls(self):
+        now = time.time()
+        self._marker({"runId": "run-1", "at": now - 20, "until": now - 5})
+        self._run_loop(0.2)
+        self.assertGreater(len(self._trigger_posts()), 2)
+
+    def test_garbled_marker_polls(self):
+        for body in ("{not json", "[1, 2]", "", json.dumps({"runId": "r", "until": "soon"})):
+            self.posts[:] = []
+            self._marker(body)
+            self.assertIsNone(bridge.step_run_pauses_triggers(), body)
+            self._run_loop(0.1)
+            self.assertGreater(len(self._trigger_posts()), 1, body)
+
+    def test_far_future_until_still_bounded_by_mtime(self):
+        now = time.time()
+        self._marker({"runId": "run-1", "until": now + 10 ** 6}, age_s=16)
+        self.assertIsNone(bridge.step_run_pauses_triggers())
+
+    def test_marker_without_until_pauses(self):
+        self._marker({"runId": "run-old"})  # a 0.4.1 runner's marker
+        self.assertEqual(bridge.step_run_pauses_triggers(), "run-old")
+
+    def test_resumes_after_marker_removed_and_logs_once_each_way(self):
+        self._marker(self._active("run-9"))
+        with self.assertLogs(bridge.log, level="INFO") as cm:
+            bridge.log.setLevel(logging.INFO)
+            try:
+                self._run_loop(0.2, during=lambda: (
+                    self.assertEqual(self._trigger_posts(), []), os.remove(bridge.STEP_RUN_MARKER)))
+            finally:
+                bridge.log.setLevel(logging.WARNING)
+        self.assertGreater(len(self._trigger_posts()), 2)
+        paused = [m for m in cm.output if "trigger poll paused" in m]
+        resumed = [m for m in cm.output if "trigger poll resumed" in m]
+        self.assertEqual(len(paused), 1)
+        self.assertEqual(len(resumed), 1)
+        self.assertIn("run-9", paused[0])
+
+    def test_other_loops_ignore_the_pause_flag(self):
+        # The pause is the trigger loop's alone: the command long-poll and heartbeat do not call it.
+        import inspect
+        for fn in (bridge.command_poll_loop, bridge.heartbeat_loop):
+            self.assertNotIn("_trigger_poll_paused", inspect.getsource(fn))
+
+
 if __name__ == "__main__":
     unittest.main()

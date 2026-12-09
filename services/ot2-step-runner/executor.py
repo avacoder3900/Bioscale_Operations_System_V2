@@ -28,7 +28,7 @@ from probe import ProbeRejected, calibrate_tip
 from robot import CLIENT_KEY, CommandFailed, RobotError, RunGone, duration_ms
 from stallwatch import WATCH
 
-RUNNER_VERSION = 'ot2-step-runner/0.4.1'
+RUNNER_VERSION = 'ot2-step-runner/0.4.2'  # 0.4.2: the step-run marker carries 'until'; the bridge (1.7.2) pauses its scanner trigger poll while it is fresh
 
 # The run BIMS ended by Recover (control action 'abort'): the tracks stop after
 # their current step and nothing moves after that, no Safe Stop. The operator's

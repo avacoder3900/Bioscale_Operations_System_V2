@@ -1,4 +1,5 @@
 """stepactive.py: the "step run active" marker file and the arm Pi signal."""
+import json
 import os
 import shutil
 import sys
@@ -163,7 +164,7 @@ class TestRunnerWrapsTheRun(unittest.TestCase):
                'STEP_ACTIVE_FILE': self.path}
         return runner.Runner(cfg, http=router)
 
-    def _fake_executor(self, r, during, raises=None):
+    def _fake_executor(self, r, during, raises=None, state='completed'):
         from arm import ArmClient
         path = self.path
 
@@ -175,7 +176,7 @@ class TestRunnerWrapsTheRun(unittest.TestCase):
                 during.append(stepactive.is_active(path))
                 if raises:
                     raise raises
-                return 'completed'
+                return state
 
         class J(object):
             pass
@@ -199,6 +200,55 @@ class TestRunnerWrapsTheRun(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             r.run_assignment({'runId': 'run-42'})
         self.assertEqual(during, [True])
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_cleared_on_every_terminal_state(self):
+        # 0.4.2: the bridge pauses its trigger poll on this marker, so every end must clear it.
+        for state in ('completed', 'stopped', 'failed', 'aborted'):
+            r = self._runner()
+            during = []
+            self._fake_executor(r, during, state=state)
+            self.assertEqual(r.run_assignment({'runId': 'run-42'}), state)
+            self.assertEqual(during, [True], state)
+            self.assertFalse(os.path.exists(self.path), state)
+
+
+class TestMarkerContents(unittest.TestCase):
+    """0.4.2: {runId, pid, at, until} written atomically and refreshed while the run lasts."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.path = os.path.join(self.tmp, 'ot2-step-run-active')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _read(self):
+        with open(self.path) as f:
+            return json.load(f)
+
+    def test_written_on_start_with_until(self):
+        with stepactive.Keeper('run-12', None, path=self.path, refresh_s=10.0, ttl_s=15.0):
+            body = self._read()
+            self.assertEqual(body['runId'], 'run-12')
+            self.assertEqual(body['pid'], os.getpid())
+            self.assertAlmostEqual(body['until'] - body['at'], 15.0, places=3)
+            self.assertGreater(body['until'], time.time())
+            self.assertFalse(os.path.exists(self.path + '.tmp'))
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_refreshed_while_active(self):
+        with stepactive.Keeper('run-13', None, path=self.path, refresh_s=0.05):
+            first = self._read()['until']
+            t0 = time.time()
+            later = first
+            while later <= first and time.time() - t0 < 3.0:
+                time.sleep(0.02)
+                try:
+                    later = self._read()['until']
+                except (ValueError, OSError):
+                    pass
+            self.assertGreater(later, first)
         self.assertFalse(os.path.exists(self.path))
 
 
