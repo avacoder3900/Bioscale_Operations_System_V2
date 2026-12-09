@@ -17,7 +17,10 @@
 		CLOUD_POLL_MS,
 		FLOOR_POLL_WAIT_MS,
 		FLOOR_PROBE_TIMEOUT_MS,
+		FLOOR_WATCH_IDLE_MS,
+		FLOOR_WATCH_MS,
 		floorAction,
+		floorNewRunId,
 		floorCarriesRun,
 		floorFetch,
 		floorPollQuery,
@@ -126,6 +129,43 @@
 			abort.abort();
 			floorLive = false;
 			floor = null;
+		};
+	});
+
+	// No live run on screen: ask the helper whether its runner started one (2026-12-09). On the lab iMac a run
+	// started from any computer then shows here with no reload; BIMS confirms it is this robot's run once.
+	$effect(() => {
+		if (pollId) return;
+		const rid = robotId;
+		if (!rid) return;
+		const shown = untrack(() => cloudRun?._id ?? null);
+		let stopped = false;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const abort = new AbortController();
+		const tick = async () => {
+			const h = await floorFetch(fetch, '/health', { timeoutMs: FLOOR_PROBE_TIMEOUT_MS, signal: abort.signal });
+			if (stopped) return;
+			const newId = h.ok ? floorNewRunId(h.body, shown, Date.now()) : null;
+			if (newId) {
+				try {
+					const res = await fetch(`/api/robot-arm/step-runs/${encodeURIComponent(newId)}`, { credentials: 'same-origin', signal: abort.signal });
+					const body = await res.json().catch(() => ({}));
+					if (stopped) return;
+					if (res.ok && body?.run && (body.run as StepRunView).robot?._id === rid) {
+						cloudRun = body.run as StepRunView;
+						return;
+					}
+				} catch {
+					if (stopped) return;
+				}
+			}
+			timer = setTimeout(tick, h.ok ? FLOOR_WATCH_MS : FLOOR_WATCH_IDLE_MS);
+		};
+		void tick();
+		return () => {
+			stopped = true;
+			abort.abort();
+			if (timer) clearTimeout(timer);
 		};
 	});
 

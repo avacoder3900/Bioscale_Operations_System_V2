@@ -221,3 +221,22 @@ export function withSentControl(floor: FloorRunResponse, seq: number, action: Fl
 	if (floor.controls.some((c) => c.seq === seq)) return floor;
 	return { ...floor, controls: [...floor.controls, { seq, action, at: now, by, ackedAt: null }] };
 }
+
+/** How often the page asks the helper for a new run: often once the helper has answered (the lab iMac), rarely otherwise. */
+export const FLOOR_WATCH_MS = 3_000;
+export const FLOOR_WATCH_IDLE_MS = 30_000;
+
+/**
+ * A run the helper's runner has started that this page is not showing yet (2026-12-09: the Mac's Run page
+ * picks up a run started from any computer without a reload). The runner must have posted lately and its
+ * run must not be over. BIMS then confirms it belongs to the robot on screen.
+ */
+export function floorNewRunId(health: unknown, shownRunId: string | null, now: number): string | null {
+	const h = health as FloorHealth | null;
+	const r = h?.ok ? h.runner : null;
+	if (!r?.runId || r.runId === shownRunId) return null;
+	const st = asStatus(r.state ?? null);
+	if (st && TERMINAL.includes(st)) return null;
+	const age = typeof r.ageMs === 'number' ? r.ageMs : now - Number(r.lastSeenAt);
+	return Number.isFinite(age) && age < FLOOR_FRESH_MS ? r.runId : null;
+}
