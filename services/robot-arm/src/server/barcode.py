@@ -47,6 +47,9 @@ BARCODE_SCAN_AFTER_TIMEOUT_MS (3000), and POSTs the result to BIMS
 A row BIMS could not take waits in ~/.bims-arm/chute-scans-pending.jsonl and
 goes with the next scan. A failed scan is a warning in BIMS; it never stops
 the run.
+
+During a Step Program run (2026-12-09) the row is written to the outbox
+(outbox.py) instead and sent after the run; outside one nothing changes.
 """
 
 from __future__ import annotations
@@ -68,6 +71,11 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+
+try:  # outbox.py next to this file (2026-12-09): scans are held during a Step Program run.
+    from . import outbox as _outbox
+except ImportError:  # not installed, or loaded on its own: scans are sent at once as before
+    _outbox = None
 
 router = APIRouter(prefix="/barcode", tags=["barcode"])
 
@@ -311,6 +319,10 @@ def bims_url() -> Optional[str]:
     return base.rstrip("/") + "/api/robot-arm/chute-scans" if base else None
 
 
+if _outbox is not None:  # a scan held before BIMS was configured gets its URL when it is sent
+    _outbox.RESOLVERS.setdefault("chute_scans", bims_url)
+
+
 def _post(rows: list[dict]) -> bool:
     url = bims_url()
     key = os.environ.get("ROBOT_ARM_API_KEY")
@@ -331,8 +343,28 @@ def _post(rows: list[dict]) -> bool:
         return False
 
 
+def _hold(rows: list[dict]) -> bool:
+    """During a Step Program run (outbox.py): write the exact POST to the outbox instead. True = held."""
+    if _outbox is None:
+        return False
+    try:
+        return _outbox.get_outbox().hold_if_needed(
+            "chute_scans", bims_url(), {"host": socket.gethostname(), "scans": rows}, "x-api-key", "ROBOT_ARM_API_KEY",
+        )
+    except Exception as exc:  # disk trouble: send now as before rather than lose the scan
+        print(f"[barcode] could not hold the scan: {exc}; sending now", flush=True)
+        return False
+
+
 def report_to_bims(rows: list[dict]) -> bool:
-    """Send rows plus anything still pending; what fails stays in PENDING for the next send."""
+    """Send rows plus anything still pending; what fails stays in PENDING for the next send.
+
+    While a Step Program run is on (or older messages are still held) the rows go
+    to the outbox instead and are sent after the run (outbox.py).
+    """
+    if _hold(rows):
+        print(f"[barcode] {len(rows)} scan row(s) held for after the Step Program run", flush=True)
+        return True
     with _send_lock:
         pending: list[dict] = []
         try:
