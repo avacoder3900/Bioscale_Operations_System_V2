@@ -844,6 +844,8 @@
 	let quietNow = $state(Date.now());
 	const recoverShown = $derived(recoverWatch.shown || robotBusy === 'reset' || robotBusy === 'restart');
 	const bimsSilent = $derived(bimsQuiet(recoverWatch, quietNow));
+	// The step runner cannot reach the lab Mac's floor helper (2026-12-09): Experimental runs then go through the cloud.
+	const macHelperOff = $derived(!bimsSilent && recoverWatch.last?.runner?.macHelper === false);
 	onMount(() => {
 		let stopped = false;
 		let reading = false;
@@ -1323,6 +1325,9 @@
 					</div>
 					<!-- The arm Pi's cable link to this OT-2 (2026-11-06). -->
 					<ArmLinkChip link={data.link} />
+					{#if macHelperOff}
+						<span class="shrink-0 rounded border border-yellow-500/60 bg-yellow-900/20 px-2 py-0.5 font-semibold text-yellow-200">⚠ Mac Helper Off</span>
+					{/if}
 					{#if robotId}
 						<span class="truncate {healthText(health?.status)}" title={health?.detail ?? ''}>
 							{health?.label ?? 'No Health Data'}

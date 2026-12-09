@@ -16,7 +16,7 @@ export const ANSWERING_HIDE_MS = 10_000;
 
 export interface QuietReading {
 	armPi: { answering: boolean; detail: string | null };
-	runner: { known: boolean; answering: boolean; quietMs: number; detail: string | null };
+	runner: { known: boolean; answering: boolean; quietMs: number; detail: string | null; macHelper?: boolean | null };
 	ot2: { answering: boolean; quietMs: number; detail: string | null };
 }
 

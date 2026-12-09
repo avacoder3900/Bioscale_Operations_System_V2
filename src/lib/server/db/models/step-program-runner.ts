@@ -27,6 +27,10 @@ const stepProgramRunnerSchema = new Schema(
 			rttMs: { type: Number, default: null },
 			clockOffsetMs: { type: Number, default: null }
 		},
+		/** Runner 0.6.1+: whether it reaches the lab Mac's floor helper (null: not configured or an older runner). */
+		floorLink: {
+			up: { type: Boolean, default: null }
+		},
 		/** The runner's own state word (idle, preflight, running, paused, …). */
 		state: { type: String, default: null },
 		runId: { type: String, default: null }

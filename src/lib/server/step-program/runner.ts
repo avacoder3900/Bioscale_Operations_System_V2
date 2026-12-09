@@ -640,6 +640,7 @@ export async function runnerHeartbeat(
 	const robotId = await robotIdForRunnerDevice(deviceId).catch(() => null);
 	const robot = o(body.robot);
 	const armLink = o(body.armLink);
+	const floorLink = o(body.floorLink);
 	const runId = s(body.runId, 64);
 	const state = s(body.state, 32);
 	// Runs whose journal the runner has not finished uploading: never lost, their end is on its way.
@@ -653,6 +654,7 @@ export async function runnerHeartbeat(
 				version: s(body.version, 64),
 				robot: { apiVersion: s(robot.api_version, 64), systemVersion: s(robot.system_version, 64), robotSerial: s(robot.robot_serial, 64), name: s(robot.name, 64) },
 				armLink: { up: b(armLink.up), rttMs: n(armLink.rttMs), clockOffsetMs: n(armLink.clockOffsetMs) },
+				floorLink: { up: b(floorLink.up) },
 				state,
 				runId
 			}

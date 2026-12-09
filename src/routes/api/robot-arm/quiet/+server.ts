@@ -2,13 +2,14 @@
  * Who has gone quiet (2026-12-08): the Run tab's Recover button shows only when something stops answering.
  *
  *   GET /api/robot-arm/quiet?robot=<robotId>   (logged-in user)
- *     → { at, armPi: { answering, detail }, runner: { known, answering, quietMs, detail }, ot2: { answering, quietMs, detail } }
+ *     → { at, armPi: { answering, detail }, runner: { known, answering, quietMs, detail, macHelper }, ot2: { answering, quietMs, detail } }
  *
  * One read per part, every few seconds:
  *   armPi   GET /sessions/active on the Pi (any reply under 500 counts; no OT-2 involved).
  *   runner  the step runner's last check-in (step_program_runners.lastSeenAt). It checks in every 10 s
  *           (runner.py HEARTBEAT_S), so it is quiet once a check-in is 2 s overdue; quietMs counts from then.
- *           known false when this robot has no step runner.
+ *           known false when this robot has no step runner. macHelper: whether the runner reaches the lab
+ *           Mac's floor helper (runner 0.6.1+); null while it is quiet, or when it is not configured or older.
  *   ot2     the robot's bridge heartbeat (getRobotsHealth): offline or hung is quiet.
  * The page decides when Recover shows (arm Pi or runner quiet 15 s; everything quiet always includes the Pi).
  */
@@ -44,15 +45,18 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 	const now = Date.now();
 	const [pi, runnerDoc, robot] = await Promise.all([
 		armPi(),
-		StepProgramRunner.findOne({ robotId }).sort({ lastSeenAt: -1 }).select('lastSeenAt').lean() as Promise<{ lastSeenAt?: Date } | null>,
+		StepProgramRunner.findOne({ robotId }).sort({ lastSeenAt: -1 }).select('lastSeenAt floorLink').lean() as Promise<{ lastSeenAt?: Date; floorLink?: { up?: boolean | null } } | null>,
 		Equipment.findById(robotId).select('_id name').lean() as Promise<{ _id: string; name?: string } | null>
 	]);
 
 	const seen = runnerDoc?.lastSeenAt ? new Date(runnerDoc.lastSeenAt).getTime() : null;
 	const runnerAge = seen == null ? null : Math.max(0, now - seen);
+	const runnerAnswering = runnerAge != null && runnerAge <= RUNNER_QUIET_MS;
+	const floorUp = runnerDoc?.floorLink?.up;
 	const runner = {
 		known: !!runnerDoc,
-		answering: runnerAge != null && runnerAge <= RUNNER_QUIET_MS,
+		answering: runnerAnswering,
+		macHelper: runnerAnswering && typeof floorUp === 'boolean' ? floorUp : null,
 		// Time NOT answering: from the moment the overdue check-in should have come, not from the last one.
 		quietMs: runnerAge != null && runnerAge > RUNNER_QUIET_MS ? runnerAge - RUNNER_QUIET_MS : 0,
 		detail: runnerAge == null ? null : `Last check-in ${Math.round(runnerAge / 1000)} s ago`

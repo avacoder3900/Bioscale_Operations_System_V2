@@ -24,6 +24,8 @@ import urllib.parse
 from http_util import LinkError, error_text, urllib_http
 
 STATE_TIMEOUT_S = 1.0
+# 0.6.1: the idle heartbeat's reachability check (the Mac off must not slow the heartbeat).
+PING_TIMEOUT_S = 0.5
 KEEPALIVE_S = 5.0
 CONTROL_WAIT_MS = 20000
 # An empty long-poll answer that comes back at once waits this long before the next.
@@ -56,6 +58,15 @@ class FloorHelperClient(object):
         if not r.ok:
             raise FloorHelperError(error_text(r, 'state answered %d' % r.status))
         return r.json if isinstance(r.json, dict) else {}
+
+    def ping(self, timeout=PING_TIMEOUT_S):
+        """0.6.1: True when the helper answers the runner route with this key (an empty control
+        poll: no wait, no side effect). False on a refusal, a wrong key or no answer."""
+        try:
+            r = self._req('GET', '/runner/control', timeout=timeout, query={'runId': 'ping', 'after': 0, 'waitMs': 0})
+        except Exception:
+            return False
+        return r.status in (200, 204)
 
     def control(self, run_id, after, wait_ms=None):
         """{seq, action, by, at} or None (204)."""

@@ -417,3 +417,34 @@ class TestHelperDown(_FloorCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestHeartbeatFloorLink(_FloorCase):
+    """The heartbeat says whether the runner reaches the floor helper (BIMS: Mac Helper Off)."""
+
+    def test_off_when_not_configured(self):
+        h, r = self.harness(floor=False)
+        self.assertIsNone(r.heartbeat_body()['floorLink'])
+
+    def test_idle_checks_the_helper(self):
+        h, r = self.harness()
+        self.assertEqual(r.heartbeat_body()['floorLink'], {'up': True})
+        self.floor.down = True
+        self.assertEqual(r.heartbeat_body()['floorLink'], {'up': False})
+        self.floor.down = False
+        self.assertEqual(r.heartbeat_body()['floorLink'], {'up': True})
+
+    def test_ping_is_an_empty_control_poll(self):
+        h, r = self.harness()
+        self.assertTrue(r.floor.ping())
+        self.assertEqual(self.floor.states, [])
+
+    def test_during_a_run_it_is_the_links_view(self):
+        h, r = self.harness()
+
+        class Link(object):
+            up = False
+        r.floor_link = Link()
+        self.assertEqual(r.heartbeat_body()['floorLink'], {'up': False})
+        Link.up = True
+        self.assertEqual(r.heartbeat_body()['floorLink'], {'up': True})

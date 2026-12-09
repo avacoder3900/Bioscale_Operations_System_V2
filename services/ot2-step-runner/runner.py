@@ -168,10 +168,23 @@ class Runner(object):
             # Cart Check Pre-fetched (0.3.1): BIMS answers with a new list only when this differs.
             'cartsHash': ex.carts_hash() if ex is not None else None,
         }
+        # 0.6.1: whether this runner reaches the lab Mac's floor helper (BIMS shows Mac Helper Off).
+        body['floorLink'] = self.floor_link_status()
         if ex is not None:
             # 0.5.0: the run's journal uploads at its end; BIMS takes what it shows live from here.
             body['run'] = ex.run_summary()
         return body
+
+    def floor_link_status(self):
+        """None when no floor helper is configured; else {'up': bool}: the running run's link as it
+        last found the helper, or a quick check when there is no run (or its link has not tried yet)."""
+        if self.floor is None:
+            return None
+        link = self.floor_link
+        up = link.up if link is not None else None
+        if up is None:
+            up = self.floor.ping()
+        return {'up': bool(up)}
 
     def wake_heartbeat(self):
         self._hb_wake.set()
