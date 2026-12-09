@@ -91,8 +91,8 @@ export function lotQuantity(line: PoLineLike): number {
 export function lotIssueBlocker(line: PoLineLike): string | null {
 	if (line.lotId || line.status === 'lot_issued') return `Line ${line.lineNo} already has a lot`;
 	if (line.status === 'rejected') return `Line ${line.lineNo} was rejected`;
-	if (!line.partId) return `Line ${line.lineNo} is not matched to a BIMS part`;
-	if (line.status !== 'confirmed') return `Line ${line.lineNo} quantity is not confirmed`;
+	if (!line.partId) return `Line ${line.lineNo} is not matched to a BIMS part. Match Part first.`;
+	if (line.status !== 'confirmed') return `Line ${line.lineNo} quantity is not confirmed. Press Confirm Quantity first.`;
 	if (!(lotQuantity(line) > 0)) return `Line ${line.lineNo} received quantity is zero`;
 	return null;
 }

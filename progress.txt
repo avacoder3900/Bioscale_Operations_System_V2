@@ -29978,3 +29978,5 @@ Part Not Matched and Quantity Ordered Missing are shown live. Flagged lines get 
 header counts them. Match Part clears part flags, Save Line clears unclear flags, Mark Checked clears the rest.
 Flags do not block a lot. Progress bar: timed against the usual 30 s, reaches the end only when the answer is back.
 npm run check 14 errors (baseline 14); vitest src/lib/rog 23 tests pass.
+Fix (same day): Scan Lot Barcode was hidden until a line was matched and its quantity confirmed, so an open line
+showed no scan field. It is now on every open line without a lot; an early scan is refused with the next step.

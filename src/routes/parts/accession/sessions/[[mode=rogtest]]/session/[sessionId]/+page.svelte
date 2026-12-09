@@ -399,11 +399,8 @@
 								</div>
 							</div>
 							<div class="mt-3 flex flex-wrap items-end justify-between gap-3">
-								{#if line.matched && line.status === 'confirmed'}
-									<ScanBox class="w-full sm:w-80" label="Scan Lot Barcode" onScan={async (code) => { await post('scanLine', { poId: po.id, lineNo: line.lineNo, code }); }} />
-								{:else}
-									<span></span>
-								{/if}
+								<!-- Always shown. Scanning before the line is matched and confirmed is refused with the reason. -->
+								<ScanBox class="w-full sm:w-80" label="Scan Lot Barcode" onScan={async (code) => { await post('scanLine', { poId: po.id, lineNo: line.lineNo, code }); }} />
 								<div class="flex gap-2">
 									<TronButton variant="ghost" class="min-h-[44px] text-xs" onclick={() => (lineEdit[k] = {
 										supplierPartNumber: line.supplierPartNumber, description: line.description,
