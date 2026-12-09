@@ -38,6 +38,7 @@
 	import RunModeSection from '$lib/components/step-program/RunModeSection.svelte';
 	import StepRunPanel from '$lib/components/step-program/StepRunPanel.svelte';
 	import { FLOOR_PROBE_TIMEOUT_MS, floorUser, sendFloorControl } from '$lib/components/step-program/floor-path';
+	import { newRecoverWatch, stepRecoverWatch, bimsQuiet, recoverLabel, type QuietReading } from '$lib/robot-arm/recover-watch';
 
 	let { data, form } = $props();
 
@@ -91,17 +92,22 @@
 	// New Tip Rack: the protocol's tiprack_refilled — take the tip from A1 and reset the tracker on the robot.
 	let newTipRack = $state(false);
 	// Next Tip (2026-11-19): point the rack at its next fresh tip by hand; the next
-	// loop's run starts exactly there. Saved on Set Next Tip, never on change.
+	// loop's run starts exactly there. Saved the moment a slot is picked (Alejandro, 2026-12-08: no Set Next Tip button).
 	const TIP_WELLS = Array.from({ length: 96 }, (_, i) => `${'ABCDEFGH'[i % 8]}${Math.floor(i / 8) + 1}`);
 	let nextTipPick = $state('');
 	$effect(() => {
 		nextTipPick = data.teach?.nextTipWell ?? 'A1';
 	});
 	async function saveNextTip() {
+		if (nextTipPick === (data.teach?.nextTipWell ?? '')) return;
 		busy = true;
 		try {
 			const r = await post('setNextTip', { well: nextTipPick });
-			if (!r.ok) { note(`Next tip not set: ${r.error}`, 'error'); return; }
+			if (!r.ok) {
+				note(`Next tip not set: ${r.error}`, 'error');
+				nextTipPick = data.teach?.nextTipWell ?? 'A1';
+				return;
+			}
 			note(String(r.data.success ?? `Next tip: ${nextTipPick}.`));
 			await invalidateAll();
 		} finally {
@@ -830,6 +836,44 @@
 		const t = setInterval(pollHealth, 10_000);
 		return () => clearInterval(t);
 	});
+
+	// Recover shows only when something stops answering (2026-12-08): the arm Pi or the step runner quiet
+	// for 15 s; it stays until everything has answered for 10 s. $lib/robot-arm/recover-watch.
+	const QUIET_POLL_MS = 3000;
+	let recoverWatch = $state(newRecoverWatch());
+	let quietNow = $state(Date.now());
+	const recoverShown = $derived(recoverWatch.shown || robotBusy === 'reset' || robotBusy === 'restart');
+	const bimsSilent = $derived(bimsQuiet(recoverWatch, quietNow));
+	onMount(() => {
+		let stopped = false;
+		let reading = false;
+		const read = async () => {
+			if (stopped || reading || !robotId) return;
+			reading = true;
+			let r: QuietReading | null = null;
+			try {
+				const res = await fetch(`/api/robot-arm/quiet?robot=${encodeURIComponent(robotId)}`, { cache: 'no-store', credentials: 'same-origin' });
+				if (res.ok) r = (await res.json()) as QuietReading;
+			} catch {
+				r = null;
+			} finally {
+				reading = false;
+			}
+			if (stopped) return;
+			quietNow = Date.now();
+			recoverWatch = stepRecoverWatch(recoverWatch, r, quietNow);
+		};
+		void read();
+		const t = setInterval(read, QUIET_POLL_MS);
+		return () => {
+			stopped = true;
+			clearInterval(t);
+		};
+	});
+	$effect(() => {
+		void robotId;
+		recoverWatch = newRecoverWatch();
+	});
 	$effect(() => {
 		if (robotId) void readLights();
 		else lightsOn = null;
@@ -884,17 +928,18 @@
 	 * OT-2 force-reset aborts the wax run and clears the robot's own run and
 	 * any stale maintenance run, then the robot server is restarted only when
 	 * it needs it (the engine is hung, or force-reset could not reach it).
-	 * Shift-click forces the restart. Carts are left as they are.
+	 * Carts are left as they are. (Shift-click to force a restart removed 2026-12-08: Recover only shows when
+	 * something is quiet, and a quiet robot is restarted anyway.)
 	 *
 	 * During a Step Program run (spec §14.19) the step run is failed in BIMS
 	 * first (recoverStepRun: the runner stops with no motion, no Safe Stop),
 	 * then the same steps follow. With no step run nothing here changes.
 	 */
-	async function recover(forceRestart: boolean) {
+	async function recover() {
 		if (!robotId || robotBusy) return;
 		const stepRun = stepRunActive;
 		const name = data.robotName ?? 'this robot';
-		const willRestart = forceRestart || health?.status === 'hung';
+		const willRestart = health?.status === 'hung';
 		const lines = [
 			`Recover ${name}?`,
 			'',
@@ -942,7 +987,7 @@
 			}
 			if (!stepRun) await forceReset();
 			if (willRestart || !reachable) {
-				if (health?.status === 'offline' && !forceRestart) {
+				if (health?.status === 'offline') {
 					notes.push('Bridge is offline, so the robot server can’t be restarted from here — check the robot’s power and network.');
 				} else {
 					robotBusy = 'restart';
@@ -1006,33 +1051,6 @@
 	 * Stop). Its carts are sorted by the run's own end, once it has stopped:
 	 * filled carts are recorded wax-filled, the others go back to backed.
 	 */
-	async function cancelStepRunWax() {
-		const run = data.stepProgram?.activeRun;
-		if (!run?.waxRunId || cancellingRun || robotBusy) return;
-		const lines = [
-			`Cancel the Step Program run on ${data.robotName ?? 'this robot'}?`,
-			'',
-			'• The run is stopped: the robot lifts, drops its tip and homes.',
-			'• Once it has stopped, carts it filled are recorded wax-filled; the others go back to backed.'
-		];
-		if (!confirm(lines.join('\n'))) return;
-		cancellingRun = true;
-		pageError = null;
-		try {
-			const r = await post('cancelBlockingRun', { runId: run.waxRunId });
-			if (!r.ok) {
-				pageError = `The run was not cancelled: ${r.error}`;
-				return;
-			}
-			const sp = r.data.stepProgram as { stepRun?: { status?: string }; stopAlreadySent?: boolean } | undefined;
-			const ended = sp?.stepRun?.status === 'stopped' || sp?.stepRun?.status === 'failed' || sp?.stepRun?.status === 'completed';
-			say(ended ? 'Step Program Run Cancelled.' : sp?.stopAlreadySent ? 'Stop Already Sent. Carts Are Sorted When The Run Ends.' : 'Stopping. Carts Are Sorted When The Run Ends.', 'warn');
-		} finally {
-			cancellingRun = false;
-			await invalidateAll();
-		}
-	}
-
 	async function toggleLights() {
 		if (!robotId || robotBusy) return;
 		robotBusy = 'lights';
@@ -1129,6 +1147,16 @@
 	// A protocol loop still running (or a Stop Run still homing) keeps its own controls.
 	// §14.14: an active step run always shows its panel, whatever the mode read says.
 	const stepRunActive = $derived(!!data.stepProgram?.activeRun);
+	// 2026-12-08: the run this page is showing is not something to fix. Its own "loop already running" /
+	// "active wax run" line is left out of the Setup & Calibration warnings (Start stays blocked on the full list).
+	const shownBlocking = $derived(
+		data.readiness.blocking.filter((b) => {
+			const ownWaxRun = !!data.blockingRun && b === data.blockingRun.line;
+			if (loop && loop.status === 'running' && (b.startsWith('A loop is already running') || (ownWaxRun && (!loop.waxRunId || loop.waxRunId === data.blockingRun?.runId)))) return false;
+			if (stepRunActive && ownWaxRun && data.stepProgram?.activeRun?.waxRunId === data.blockingRun?.runId) return false;
+			return true;
+		})
+	);
 	// The Run Mode toggle flips this at once (no page reload); a reload brings the saved mode.
 	let runMode = $state<'protocol' | 'step-program'>('protocol');
 	$effect(() => {
@@ -1154,7 +1182,7 @@
 			heading: '16px', // Run
 			'main-button': '16px', // Resume, Stopping After This Cart… / Stop After This Cart, Stopping… / STOP RUN,
 			//   Starting… / Start A Run Of ‹runs› Loop‹runs›
-			'field-label': '16px', // Runs, New Tip Rack, Next Tip, Set Next Tip
+			'field-label': '16px', // Runs, New Tip Rack, Next Tip
 			'field-value': '16px', // the number box,
 			//   A1 … H12 (Next Tip), the text box
 			notice: '16px', // Stop Run In Progress…,
@@ -1227,7 +1255,7 @@
 			heading: '16px', // Run Mode
 			toggle: '14px', // Python Protocol, Step Program
 			chip: '12px', // Experimental
-			'field-label': '14px', // Fluid, Cart Check, Snapshot Max Age (s)
+			'field-label': '14px', // Fluid, Cart Check, Snapshot Max Age (min)
 			'field-value': '14px', // Dry / Wax, Live / Pre-fetched, the number box
 			message: '13px' // ‹error›
 		},
@@ -1246,6 +1274,15 @@
 		.flatMap(([section, sizes]) => Object.entries(sizes).map(([name, size]) => `--${section}-${name}: ${size}`))
 		.join('; ');
 </script>
+
+{#snippet recoverButton()}
+	<!-- Recover (2026-12-08): shown only when the arm Pi or the step runner stops answering; names what went quiet. -->
+	<button type="button" onclick={() => void recover()} disabled={!robotId || robotBusy !== null}
+		title={stepRunActive ? 'Ends The Step Program Run' : 'Ends the loop, aborts any stale run and forces this robot back to idle; restarts the robot server if it is hung or unreachable'}
+		class="rounded border border-red-500/60 bg-red-900/30 px-4 py-2 text-[length:var(--run-main-button)] font-bold text-red-200 hover:bg-red-900/50 disabled:opacity-40">
+		{robotBusy === 'restart' ? 'Restarting…' : robotBusy === 'reset' ? 'Recovering…' : recoverLabel(recoverWatch, quietNow)}
+	</button>
+{/snippet}
 
 <div class="space-y-3" style={runTextStyle}>
 	<h2 class="text-[length:var(--page-title)] font-semibold" style="color: var(--color-tron-cyan)">Wax Fill</h2>
@@ -1302,12 +1339,11 @@
 						class="{ctl} {lightsOn ? 'border-[var(--color-tron-cyan)]/60 bg-[var(--color-tron-cyan)]/10 text-[var(--color-tron-cyan)]' : 'border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)] hover:border-[var(--color-tron-cyan)] hover:text-[var(--color-tron-text)]'}">
 						{lightsOn === null ? 'Lights' : lightsOn ? 'Lights On' : 'Lights Off'}
 					</button>
-					<!-- One Recover, as on the Robots board (2026-11-03): end the loop + force-reset, restart the robot server only when it is hung or unreachable (shift-click forces it). -->
-					<button type="button" onclick={(e) => void recover(e.shiftKey)} disabled={!robotId || robotBusy !== null}
-						title={stepRunActive ? 'Ends The Step Program Run' : "Ends the loop, aborts any stale run and forces this robot back to idle; restarts the robot server only if it is hung or unreachable (shift-click: always restart)"}
-						class="{ctl} {health?.status === 'hung' ? 'border-red-500/60 bg-red-900/30 text-red-200 hover:bg-red-900/50' : 'border-red-500/40 bg-red-900/15 text-red-300 hover:bg-red-900/30'}">
-						{robotBusy === 'restart' ? 'Restarting…' : robotBusy === 'reset' ? 'Recovering…' : 'Recover'}
-					</button>
+					{#if bimsSilent}
+						<span class="{ctl} border-red-500/60 bg-red-900/20 text-red-200">BIMS Not Answering</span>
+					{:else if recoverShown && !stepRunActive && !(loop && loop.status === 'running')}
+						{@render recoverButton()}
+					{/if}
 				</div>
 			</div>
 			{#if robotMsg}
@@ -1327,7 +1363,7 @@
 								class="w-20 rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-[length:var(--run-field-value)]" style="color: var(--color-tron-text)" />
 						</label>
 						<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)">
-							<input type="checkbox" bind:checked={newTipRack} class="rounded border-[var(--color-tron-border)] bg-black/40" />
+							<input type="checkbox" autocomplete="off" bind:checked={newTipRack} class="rounded border-[var(--color-tron-border)] bg-black/40" />
 							New Tip Rack
 						</label>
 						<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)">
@@ -1335,30 +1371,19 @@
 							{#if newTipRack}
 								<span class="font-mono" style="color: var(--color-tron-text)">A1</span>
 							{:else}
-								<select bind:value={nextTipPick} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-[length:var(--run-field-value)]" style="color: var(--color-tron-text)">
+								<select bind:value={nextTipPick} onchange={(e) => { nextTipPick = e.currentTarget.value; void saveNextTip(); }} disabled={busy} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-[length:var(--run-field-value)] disabled:opacity-40" style="color: var(--color-tron-text)">
 									{#each TIP_WELLS as w (w)}<option value={w}>{w}</option>{/each}
 								</select>
-								<button type="button" onclick={saveNextTip} disabled={busy || nextTipPick === (data.teach?.nextTipWell ?? '')}
-									class="rounded border border-green-500/50 bg-green-900/20 px-2 py-1.5 text-[length:var(--run-field-label)] font-semibold text-green-300 hover:bg-green-900/30 disabled:opacity-40">Set Next Tip</button>
 							{/if}
 						</label>
 						<button type="submit" disabled={busy || haltBusy || (!!loop && loop.status === 'running')}
-							class="rounded-lg bg-[var(--color-tron-cyan)] px-5 py-2 text-[length:var(--run-main-button)] font-semibold text-white hover:bg-[var(--color-tron-cyan)]/80 disabled:opacity-40">
+							class="rounded-lg bg-green-600 px-5 py-2 text-[length:var(--run-main-button)] font-semibold text-white hover:bg-green-500 disabled:opacity-40">
 							{busy ? 'Starting…' : `Start A Run Of ${runs} Loop${runs === 1 ? '' : 's'}`}
 						</button>
 					</form>
 				</div>
 			{/if}
-			<StepRunPanel panel={data.stepProgram} {robotId} />
-			{#if stepRunActive && data.stepProgram?.activeRun?.waxRunId}
-				<!-- Cancel during a step run (spec §14.20): stops it; its own end sorts the carts. -->
-				<div class="flex justify-end">
-					<button type="button" onclick={() => void cancelStepRunWax()} disabled={cancellingRun || robotBusy !== null}
-						class="rounded border border-red-500/50 bg-red-900/15 px-2 py-0.5 text-[length:var(--run-notice)] font-semibold text-red-300 hover:bg-red-900/25 disabled:opacity-40">
-						{cancellingRun ? 'Cancelling…' : 'Cancel This Run'}
-					</button>
-				</div>
-			{/if}
+			<StepRunPanel panel={data.stepProgram} {robotId} recover={recoverShown && !bimsSilent ? recoverButton : undefined} />
 		{:else}
 		<div class="flex flex-wrap items-center justify-between gap-3">
 			<h3 class="text-[length:var(--run-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Run</h3>
@@ -1380,6 +1405,7 @@
 						class="rounded border border-red-500 bg-red-600 px-4 py-2 text-[length:var(--run-main-button)] font-bold text-white hover:bg-red-500 disabled:opacity-40">
 						{haltBusy ? 'Stopping…' : 'STOP RUN'}
 					</button>
+					{#if recoverShown && !bimsSilent}{@render recoverButton()}{/if}
 				</div>
 			{:else if haltBusy}
 				<span class="text-[length:var(--run-notice)] font-semibold text-amber-300">Stop Run In Progress…</span>
@@ -1392,7 +1418,7 @@
 					</label>
 					<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)"
 						title="Tick after putting a fresh rack on the robot: the protocol takes its tip from A1 and resets the tip tracker on the robot (the protocol's Tiprack Refilled parameter). Leave off to keep taking the next fresh tip.">
-						<input type="checkbox" bind:checked={newTipRack} class="rounded border-[var(--color-tron-border)] bg-black/40" />
+						<input type="checkbox" autocomplete="off" bind:checked={newTipRack} class="rounded border-[var(--color-tron-border)] bg-black/40" />
 						New Tip Rack
 					</label>
 					<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)">
@@ -1400,15 +1426,13 @@
 						{#if newTipRack}
 							<span class="font-mono" style="color: var(--color-tron-text)">A1</span>
 						{:else}
-							<select bind:value={nextTipPick} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-[length:var(--run-field-value)]" style="color: var(--color-tron-text)">
+							<select bind:value={nextTipPick} onchange={(e) => { nextTipPick = e.currentTarget.value; void saveNextTip(); }} disabled={busy || (!!loop && loop.status === 'running')} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-[length:var(--run-field-value)] disabled:opacity-40" style="color: var(--color-tron-text)">
 								{#each TIP_WELLS as w (w)}<option value={w}>{w}</option>{/each}
 							</select>
-							<button type="button" onclick={saveNextTip} disabled={busy || (!!loop && loop.status === 'running') || nextTipPick === (data.teach?.nextTipWell ?? '')}
-								class="rounded border border-green-500/50 bg-green-900/20 px-2 py-1.5 text-[length:var(--run-field-label)] font-semibold text-green-300 hover:bg-green-900/30 disabled:opacity-40">Set Next Tip</button>
 						{/if}
 					</label>
 					<button type="submit" disabled={busy || haltBusy || data.readiness.blocking.length > 0}
-						class="rounded-lg bg-[var(--color-tron-cyan)] px-5 py-2 text-[length:var(--run-main-button)] font-semibold text-white hover:bg-[var(--color-tron-cyan)]/80 disabled:opacity-40">
+						class="rounded-lg bg-green-600 px-5 py-2 text-[length:var(--run-main-button)] font-semibold text-white hover:bg-green-500 disabled:opacity-40">
 						{busy ? 'Starting…' : `Start A Run Of ${runs} Loop${runs === 1 ? '' : 's'}`}
 					</button>
 				</form>
@@ -1441,9 +1465,9 @@
 		{/if}
 
 		{#if !(loop && loop.status === 'running')}
-			{#if data.readiness.blocking.length}
+			{#if shownBlocking.length}
 				<ul class="space-y-1 rounded border border-amber-500/40 bg-amber-900/15 p-2 text-[length:var(--run-notice)] text-amber-200">
-					{#each data.readiness.blocking as b (b)}
+					{#each shownBlocking as b (b)}
 						<li>
 							· {b}
 							{#if data.blockingRun && b === data.blockingRun.line}
@@ -1593,10 +1617,10 @@
 	{/if}
 
 	<!-- Setup, animations, protocol and the stage calibration summary fold away once a run is on; they open by themselves while something blocks a start. -->
-	<details class="rounded-lg border border-[var(--color-tron-border)] p-3" open={!loop || data.readiness.blocking.length > 0}>
+	<details class="rounded-lg border border-[var(--color-tron-border)] p-3" open={!loop || shownBlocking.length > 0}>
 	<summary class="cursor-pointer text-[length:var(--page-section-toggle)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">
 		Setup &amp; Calibration
-		{#if data.readiness.blocking.length}<span class="ml-2 rounded border border-amber-500/40 bg-amber-900/15 px-2 py-0.5 text-[length:var(--page-badge)] font-semibold normal-case tracking-normal text-amber-200">{data.readiness.blocking.length} To Fix</span>{/if}
+		{#if shownBlocking.length}<span title={shownBlocking.join('\n')} class="ml-2 cursor-help rounded border border-amber-500/40 bg-amber-900/15 px-2 py-0.5 text-[length:var(--page-badge)] font-semibold normal-case tracking-normal text-amber-200">{shownBlocking.length} To Fix</span>{/if}
 	</summary>
 	<div class="mt-3 grid grid-cols-1 gap-4 lg:grid-cols-2">
 		<!-- ── Setup ─────────────────────────────────────────────────── -->

@@ -29494,6 +29494,32 @@ rejected reusing the open run (its racks/offsets are someone else's). Runner tes
 executor.py swapped (.bak-0.3.7), BIMS sees 0.3.8 idle.
 
 ================================================================================
+2026-12-07 — feat/arm-reagent-stage — Stage Calibration: Pipette Size p20 (wax) / p300 (reagent)
+================================================================================
+Robot Arm Stage Calibration gets a Pipette Size picker (p20 / p300) beside Pipette Mount. Both start
+unselected on every visit and are never saved. p20 teaches the wax holes; p300 teaches the reagent wells.
+Picking a size switches the tip rack, probe Z, calibrator, wells, Dry Fill and the protocol on the robot,
+so the old pipette-mismatch warning is gone.
+
+- Reagent mode copies the normal Opentrons reagent procedure: custom_2ml_24_tube_rack, tubes D3–D6
+  (beads → col 7, tracer → col 5, wash → col 3, elution → col 1), 19 µL per well, 200 µL Biotix tips,
+  p300 on the left, a fresh probed tip per reagent.
+- Reagent wells sit on the wax lattice (X1 = wax X2 + rotated hole offset) and rotate with the cart.
+  They have their own first well, depth and per-well corrections in a `reagent` block of the same
+  ArmWaxFillCalibration document, derived from the wax first hole until taught.
+- New protocol protocols/Reagent_Filling_GEN7_ArmStage.py, its own protocolType 'arm-reagent-filling',
+  library row processType 'other' (tag arm-reagent-stage), so the normal reagent fill and its re-sync never
+  see it. Simulated OK on opentrons 8.7.
+- Updating Protocol: picking a size uploads only when the robot lacks that protocol version (matched by
+  file sha256 + deployment), motion locked while it uploads. Once per version, never again after.
+- Files: protocols/Reagent_Filling_GEN7_ArmStage.py, protocols/tests/test_arm_reagent_stage.py,
+  src/lib/robot-arm/{stage-geometry,dry-fill-plan,reagent-dry-fill-plan}.ts (+ tests),
+  src/lib/server/arm-wax-fill.ts, src/lib/server/db/models/arm-wax-fill-calibration.ts,
+  src/lib/server/opentrons/declared-params.test.ts, calibrate/stage/+page.server.ts + +page.svelte.
+- Includes 031c81ba (Cable/Wi-Fi chip updates every 3 s).
+- npm run check: 14 errors = baseline 14 (unrelated files). vitest robot-arm + opentrons: 42 files,
+  521 tests pass. protocols/tests pass.
+
 2026-12-08 — feat/step-runner-arrival-log — B07 step-run pauses traced to the runner's journal lock (no code change)
 ================================================================================
 Alejandro saw a pause after the second well (run 2TLNEYG9TCQsC18SOjrEi, Dispense X4). Investigation only:
@@ -29665,7 +29691,7 @@ Arm Pi: after its reboot B07's Realtek cable adapter came up as a virtual CD (0b
 usb_modeswitch (Realtek message) -> eth1 back, /ot2/link cable; made permanent with
 /etc/usb_modeswitch.d/0bda:804f + /etc/udev/rules.d/41-ot2-cable-modeswitch.rules (sudo, user-permitted).
 npm run check: 14 errors (baseline) on each branch per agents.
-=======
+================================================================================
 2026-12-07 — feat/arm-reagent-stage — Stage Calibration: Pipette Size p20 (wax) / p300 (reagent)
 ================================================================================
 Robot Arm Stage Calibration gets a Pipette Size picker (p20 / p300) beside Pipette Mount. Both start
@@ -29826,3 +29852,12 @@ units without it; check the room is quiet first; test every online SPU instead o
   src/routes/api/agent/validation/sonic/assay/+server.ts, scripts/sonic-overnight/*.
 - npm run check: 14 errors = baseline 14. vitest src/lib/server/sonic: 7 files, 56 pass (1 skipped).
   Script tested end to end against a local fake BIMS (normal + forced-noisy room).
+================================================================================
+2026-12-07 — feat/arm-run-tweaks — Run page: Production Stage Fill badge removed, Set Next Tip blue
+================================================================================
+Run page (robot-arm/run/+page.svelte): the green PRODUCTION STAGE FILL badge under Protocol On The Robot
+is gone (the Rehearsal badge stays); both Set Next Tip buttons are cyan (blue) instead of green.
+Step Program Start button: "Dry" dropped from its label (Start A Run Of N Loops) and it is green.
+Step Program Snapshot Max Age is typed in minutes (1 To 240 min); the Setup action converts to seconds
+(storage, compile options and the Pi stay in seconds). Files: RunModeSection.svelte, run/+page.server.ts.
+Run page: the SETUP & CALIBRATION '‹n› To Fix' chip lists what to fix on hover (title = readiness.blocking, one per line).

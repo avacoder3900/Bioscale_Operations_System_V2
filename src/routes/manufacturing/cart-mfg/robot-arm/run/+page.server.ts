@@ -54,6 +54,7 @@ import {
 	switchRobot
 } from '$lib/server/arm-wax-fill';
 import type { Actions, PageServerLoad } from './$types';
+import { CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S } from '$lib/step-program/cart-check';
 import { armDriverAtStop, armPiDrives, startArmDriver, stopArmDriver } from '$lib/server/arm-loop-drive';
 // STEP-PROGRAM-1 (experimental Robot Arm Mode): Run Mode, the Step Program panel and the startLoop guard.
 import { getSettings } from '$lib/server/arm-wax-fill';
@@ -204,9 +205,15 @@ export const actions: Actions = {
 		// Step Program mode's own settings: their fields are on the form only while Step Program is on.
 		if (d.has('stepCartCheck')) {
 			try {
+				// Snapshot Max Age is typed in minutes (2026-12-07); it is stored and sent to the Pi in seconds.
+				const ageMin = Number(field(d, 'stepCartCheckMaxAgeMin'));
+				const ageS = Math.round(ageMin * 60);
+				if (!Number.isFinite(ageMin) || ageS < CART_CHECK_MAX_AGE_MIN_S || ageS > CART_CHECK_MAX_AGE_MAX_S) {
+					return fail(400, { error: `Snapshot Max Age Must Be ${CART_CHECK_MAX_AGE_MIN_S / 60} To ${CART_CHECK_MAX_AGE_MAX_S / 60} min` });
+				}
 				await saveStepRunOptions(user, {
 					cartCheck: field(d, 'stepCartCheck'),
-					cartCheckMaxAgeS: field(d, 'stepCartCheckMaxAgeS')
+					cartCheckMaxAgeS: ageS
 				});
 			} catch (err) {
 				return stepFail(err);
