@@ -39,8 +39,8 @@
 			stream = await navigator.mediaDevices.getUserMedia({
 				audio: false,
 				video: deviceId
-					? { deviceId: { exact: deviceId }, width: { ideal: 2560 }, height: { ideal: 1440 } }
-					: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }
+					? { deviceId: { exact: deviceId }, width: { ideal: 3840 }, height: { ideal: 2160 } }
+					: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }
 			});
 			if (!open) return stop(); // closed while the permission prompt was up
 			if (video) {

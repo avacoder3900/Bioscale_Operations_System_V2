@@ -76,6 +76,10 @@ describe('lot issue (the lot number comes last)', () => {
 	it('blocks an unconfirmed line', () => {
 		expect(lotIssueBlocker({ ...ready, status: 'expected' })).toMatch(/not confirmed/);
 	});
+	it('blocks a best-guess part until a person has checked it', () => {
+		expect(lotIssueBlocker({ ...ready, reviewFlags: ['Part Check: Best Guess PT-SPU-016 From A Partial Reading'] })).toMatch(/best guess/);
+		expect(lotIssueBlocker({ ...ready, reviewFlags: ['Unclear On Paper: Quantity'] })).toBeNull();
+	});
 	it('blocks a second lot on the same line', () => {
 		expect(lotIssueBlocker({ ...ready, status: 'lot_issued', lotId: 'l1' })).toMatch(/already has a lot/);
 	});

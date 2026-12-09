@@ -111,7 +111,7 @@
 			<h2 class="mb-3 text-sm font-semibold text-[var(--color-tron-text)]">Paperwork Reads</h2>
 			<table class="w-full text-left text-sm">
 				<thead class="text-xs text-[var(--color-tron-text-secondary)]">
-					<tr><th class="py-2 pr-3">When</th><th class="py-2 pr-3">By</th><th class="py-2 pr-3">Duration (s)</th><th class="py-2 pr-3">Pages</th><th class="py-2 pr-3">Lines</th><th class="py-2 pr-3">Flagged</th></tr>
+					<tr><th class="py-2 pr-3">When</th><th class="py-2 pr-3">By</th><th class="py-2 pr-3">Duration (s)</th><th class="py-2 pr-3">Pages</th><th class="py-2 pr-3">Lines</th><th class="py-2 pr-3">Flagged</th><th class="py-2 pr-3">Best Guess</th><th class="py-2 pr-3">Turned (°)</th></tr>
 				</thead>
 				<tbody>
 					{#each po.reads as r, i (i)}
@@ -122,6 +122,8 @@
 							<td class="py-2 pr-3 font-mono text-[var(--color-tron-text)]">{r.pages}</td>
 							<td class="py-2 pr-3 font-mono text-[var(--color-tron-text)]">{r.lines}</td>
 							<td class="py-2 pr-3 font-mono text-[var(--color-tron-text)]">{r.flagged}</td>
+							<td class="py-2 pr-3 font-mono text-[var(--color-tron-text)]">{r.guessed}</td>
+							<td class="py-2 pr-3 font-mono text-[var(--color-tron-text)]">{r.rotated}</td>
 						</tr>
 					{/each}
 				</tbody>

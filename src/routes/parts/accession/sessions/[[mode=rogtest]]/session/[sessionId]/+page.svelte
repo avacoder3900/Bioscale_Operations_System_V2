@@ -65,12 +65,12 @@
 	const pickedPartNumber = (value: string) => value.trim().split(/\s+/)[0] ?? '';
 
 	// Tablet photos are several MB and the server takes about 4 MB per request,
-	// so photos are scaled to 2200 px JPEG in the browser before they are sent.
+	// so photos are scaled to 2600 px JPEG in the browser before they are sent.
 	async function shrink(file: File): Promise<File> {
 		if (!file.type.startsWith('image/')) return file;
 		try {
 			const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-			const scale = Math.min(1, 2200 / Math.max(bitmap.width, bitmap.height));
+			const scale = Math.min(1, 2600 / Math.max(bitmap.width, bitmap.height));
 			const canvas = document.createElement('canvas');
 			canvas.width = Math.round(bitmap.width * scale);
 			canvas.height = Math.round(bitmap.height * scale);
@@ -107,7 +107,7 @@
 	// Reading is one request with no progress of its own, so the bar is timed:
 	// it fills toward the usual half minute and slows as it nears the end, and
 	// only reaches the end when the answer is actually back.
-	const READ_TYPICAL_S = 30;
+	const READ_TYPICAL_S = 40;
 	let reading = $state(false);
 	let readSeconds = $state(0);
 	let readDone = $state(false);

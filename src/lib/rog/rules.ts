@@ -52,6 +52,8 @@ export function supplierPartKey(pn: unknown): string {
 /** Flag prefixes, so a flag can be cleared once its cause is dealt with. */
 export const FLAG_UNCLEAR = 'Unclear On Paper';
 export const FLAG_PART = 'Part Check';
+/** The part on the line is the reader's best guess, not something it read outright. */
+export const FLAG_GUESS = 'Part Check: Best Guess';
 
 const FIELD_LABELS: Record<string, string> = {
 	supplierPartNumber: 'Supplier P/N', buyerPartNumber: 'Brevitest P/N', description: 'Description',
@@ -92,6 +94,9 @@ export function lotIssueBlocker(line: PoLineLike): string | null {
 	if (line.lotId || line.status === 'lot_issued') return `Line ${line.lineNo} already has a lot`;
 	if (line.status === 'rejected') return `Line ${line.lineNo} was rejected`;
 	if (!line.partId) return `Line ${line.lineNo} is not matched to a BIMS part. Match Part first.`;
+	if ((line.reviewFlags ?? []).some((f) => f.startsWith(FLAG_GUESS))) {
+		return `Line ${line.lineNo} part is a best guess. Check it against the part, then press Mark Checked or Match Part.`;
+	}
 	if (line.status !== 'confirmed') return `Line ${line.lineNo} quantity is not confirmed. Press Confirm Quantity first.`;
 	if (!(lotQuantity(line) > 0)) return `Line ${line.lineNo} received quantity is zero`;
 	return null;

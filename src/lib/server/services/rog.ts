@@ -20,10 +20,10 @@ import {
 } from '$lib/server/db';
 import { recordTransaction } from '$lib/server/services/inventory-transaction';
 import { RogError } from '$lib/server/services/rog-error';
-import type { ExtractedPo } from '$lib/server/services/rog-extract';
+import type { ExtractedPo, PartHint } from '$lib/server/services/rog-extract';
 import {
 	nextSessionNumber, normalizeCode, supplierKey, supplierPartKey, lotQuantity,
-	lotIssueBlocker, poReceiptStatus, closeBlockers, rogBase, unclearFlag, FLAG_UNCLEAR, FLAG_PART
+	lotIssueBlocker, poReceiptStatus, closeBlockers, rogBase, unclearFlag, FLAG_UNCLEAR, FLAG_PART, FLAG_GUESS
 } from '$lib/rog/rules';
 
 export { RogError };
@@ -218,6 +218,17 @@ async function findOrCreateSupplier(ctx: RogCtx, name: string, user: RogUser) {
 	});
 	await audit(ctx, 'suppliers', created._id, 'INSERT', user, { name: created.name });
 	return created.toObject() as any;
+}
+
+/** The parts list the paperwork reader is given, so it can resolve half-legible lines. Read-only. */
+export async function partHints(): Promise<PartHint[]> {
+	await connectDB();
+	const parts = await PartDefinition.find({ isActive: { $ne: false }, partNumber: { $nin: [null, ''] } })
+		.select('partNumber name supplierPartNumber vendorPartNumber').sort({ partNumber: 1 }).lean() as any[];
+	return parts.map((p) => ({
+		partNumber: String(p.partNumber), name: String(p.name ?? ''),
+		supplierPartNumber: p.supplierPartNumber || undefined, vendorPartNumber: p.vendorPartNumber || undefined
+	}));
 }
 
 /** Read-only lookup in the real parts list, in both modes. */
@@ -468,7 +479,7 @@ export async function addDocument(ctx: RogCtx, sessionId: string, poId: string, 
  * line that did not match a BIMS part cannot get a lot until it is matched.
  */
 export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, extracted: ExtractedPo, docs: PoDocumentInput[], user: RogUser,
-	read?: { durationMs: number; model: string; pages: number }) {
+	read?: { durationMs: number; model: string; pages: number; rotated?: number }) {
 	await requireOpenSession(ctx, sessionId);
 	const poNumber = extracted.poNumber?.trim();
 	const supplierName = extracted.supplierName?.trim();
@@ -486,6 +497,7 @@ export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, ext
 	const issues: { lineNo?: number; position: number; fields: string[]; reason: string; outcome: string }[] = [];
 	let unmatched = 0;
 	let flagged = 0;
+	let guessed = 0;
 	let position = 0;
 	for (const row of extracted.lines ?? []) {
 		position++;
@@ -519,6 +531,17 @@ export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, ext
 			// The paper named one part and the supplier number points at another: say so.
 			if (part && buyerPn) flags.push(`${FLAG_PART}: Matched By Supplier P/N To ${part.partNumber}, Paper Says ${buyerPn}`);
 		}
+		// Nothing matched outright. Take the reader's best guess from the parts list
+		// if it named a real part, and make the receiver check it before any lot.
+		const likely = row.likelyPartNumber?.trim();
+		if (!part && likely) {
+			const guess = await partByNumber(likely);
+			if (guess) {
+				part = guess;
+				guessed++;
+				flags.push(`${FLAG_GUESS} ${guess.partNumber} From A Partial Reading, Double Check`);
+			}
+		}
 		if (!part) unmatched++;
 		const qty = Number(row.quantity);
 		const perPack = Number(row.unitsPerPack);
@@ -546,14 +569,14 @@ export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, ext
 		await ctx.Po.updateOne({ _id: poId }, {
 			$push: {
 				documentReads: {
-					readAt: new Date(), readBy: who(user), ...read, lines: lines.length, flagged,
+					readAt: new Date(), readBy: who(user), ...read, lines: lines.length, flagged, guessed,
 					note: extracted.unreadable?.trim() || undefined, issues: issues.length ? issues : undefined
 				}
 			}
 		});
 	}
 	const leftOff = issues.filter((i) => i.outcome === 'Left Off The PO').length;
-	return { poId, poNumber, existing, lines: lines.length, unmatched, flagged, leftOff, unreadable: extracted.unreadable?.trim() || '' };
+	return { poId, poNumber, existing, lines: lines.length, unmatched, flagged, guessed, leftOff, unreadable: extracted.unreadable?.trim() || '' };
 }
 
 // ---------------------------------------------------------------- lots

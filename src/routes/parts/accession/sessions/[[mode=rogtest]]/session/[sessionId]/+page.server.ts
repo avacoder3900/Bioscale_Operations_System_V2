@@ -5,7 +5,7 @@ import { uploadToR2 } from '$lib/server/services/r2';
 import {
 	loadSession, addPurchaseOrder, updatePurchaseOrder, setPoBarcode, addLine, updateLine, setLinePart, confirmLine,
 	clearLineFlags, removeLine, addDocument, createPoFromExtraction, addSamplePo, scanLine, setLotLocation, knownLocations,
-	closeSession, voidSession, rogCtx, RogError, type RogCtx, type PoDocumentInput
+	closeSession, voidSession, partHints, rogCtx, RogError, type RogCtx, type PoDocumentInput
 } from '$lib/server/services/rog';
 import { extractPurchaseOrder, PO_READ_MODEL, type PoFile } from '$lib/server/services/rog-extract';
 import { lineVariance, lineFlags, closeBlockers } from '$lib/rog/rules';
@@ -129,23 +129,31 @@ export const actions: Actions = {
 			read.push({ file, po: { data: Buffer.from(await file.arrayBuffer()), mediaType: file.type, fileName: file.name } });
 		}
 		const started = Date.now();
-		const extracted = await run(() => extractPurchaseOrder(read.map((r) => r.po)));
+		const extracted = await run(async () => extractPurchaseOrder(read.map((r) => r.po), await partHints()));
 		const durationMs = Date.now() - started;
 		if (!extracted.ok) return extracted.failure;
+		const { extracted: reading, rotated, files: readFiles } = extracted.value;
 
+		// Keep the image as it was read: upright, even when the photo was not.
 		const docs: PoDocumentInput[] = [];
 		try {
-			for (const r of read) docs.push(await store(ctx, `session/${params.sessionId}`, kind, r.file, r.po.data));
+			for (let i = 0; i < read.length; i++) {
+				const upright = readFiles[i];
+				const file = new File([new Uint8Array(upright.data)], upright.fileName, { type: upright.mediaType });
+				docs.push(await store(ctx, `session/${params.sessionId}`, kind, file, upright.data));
+			}
 		} catch (err) {
 			// The lines are worth more than the picture: keep going and say so.
 			console.error('[rog] PO image upload failed:', err);
 		}
-		const r = await run(() => createPoFromExtraction(ctx, params.sessionId, extracted.value, docs, locals.user as any,
-			{ durationMs, model: PO_READ_MODEL, pages: read.length }));
+		const r = await run(() => createPoFromExtraction(ctx, params.sessionId, reading, docs, locals.user as any,
+			{ durationMs, model: PO_READ_MODEL, pages: read.length, rotated }));
 		if (!r.ok) return r.failure;
 		const v = r.value;
 		const parts = [`PO ${v.poNumber} ${v.existing ? 'Rejoined' : 'Read'} In ${Math.round(durationMs / 1000)} s, ${v.lines} Lines`];
+		if (rotated) parts.push('Photo Turned Upright');
 		if (v.flagged) parts.push(`${v.flagged} Flagged To Check`);
+		if (v.guessed) parts.push(`⚠ ${v.guessed} Best Guess Parts To Double Check`);
 		if (v.leftOff) parts.push(`⚠ ${v.leftOff} Printed Lines Could Not Be Read And Are Not On The PO`);
 		if (docs.length < read.length) parts.push('Image Not Saved');
 		if (v.unreadable) parts.push(`Check: ${v.unreadable}`);
@@ -296,5 +304,6 @@ export const actions: Actions = {
 	}
 };
 
-// Reading a PO photo is one model call that can take half a minute.
-export const config = { maxDuration: 120 };
+// Reading a PO photo is a model call of about half a minute, and a photo that
+// was not upright is straightened and read a second time.
+export const config = { maxDuration: 180 };

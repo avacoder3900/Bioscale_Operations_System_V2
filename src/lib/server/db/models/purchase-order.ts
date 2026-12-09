@@ -64,6 +64,8 @@ export const purchaseOrderSchema = new Schema({
 			pages: Number,
 			lines: Number,
 			flagged: Number,
+			rotated: Number, // degrees the photo was turned to be upright before the final read
+			guessed: Number, // lines whose part is the reader's best guess
 			note: String, // the reader's note on the document as a whole
 			// Why the reader could not fully read a line, one entry per affected line.
 			// lineNo is empty for a printed line that was left off the PO.
