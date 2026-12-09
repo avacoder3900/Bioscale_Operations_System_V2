@@ -29943,3 +29943,5 @@ Source: branch feat/rog-receiving-sessions @ commit a5dfac46
 Retrieve this exact code: git checkout feat/rog-receiving-sessions at commit a5dfac46
   (or: git log feat/rog-receiving-sessions --oneline to find it if the branch has since moved on)
 What this deployment is for: first try of ROG receiving sessions (build succeeded; flow not yet exercised).
+Branch site (Brevitest team, BIMS login only, always the latest push): https://bioscale-operations-system-mongodb-git-feat-ro-c06be3-brevitest.vercel.app/parts/receiving
+The repo also builds on a second Vercel team (alejandro-valdezs-projects); those addresses sit behind Vercel sign-in. Use the -brevitest one.
