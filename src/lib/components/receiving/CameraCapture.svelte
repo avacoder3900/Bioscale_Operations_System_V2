@@ -21,6 +21,15 @@
 	let cameraIndex = $state(0);
 	let video: HTMLVideoElement | undefined = $state();
 	let stream: MediaStream | null = null;
+	// The photo just taken, shown for a look before it is sent. The camera stays
+	// on behind it so the next photo is ready at once.
+	let shot = $state<{ file: File; url: string } | null>(null);
+	let sent = $state(0);
+
+	function dropShot() {
+		if (shot) URL.revokeObjectURL(shot.url);
+		shot = null;
+	}
 
 	function stop() {
 		stream?.getTracks().forEach((t) => t.stop());
@@ -68,11 +77,13 @@
 
 	async function show() {
 		open = true;
+		sent = 0;
 		await start();
 	}
 
 	function close() {
 		open = false;
+		dropShot();
 		stop();
 	}
 
@@ -94,8 +105,22 @@
 			return;
 		}
 		const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+		shot = { file: new File([blob], `photo-${stamp}.jpg`, { type: 'image/jpeg' }), url: URL.createObjectURL(blob) };
+	}
+
+	function send() {
+		if (!shot) return;
+		const file = shot.file;
+		dropShot();
+		sent++;
+		void onCapture(file);
+	}
+	function scanAnother() {
+		send();
+	}
+	function readAndClose() {
+		send();
 		close();
-		await onCapture(new File([blob], `photo-${stamp}.jpg`, { type: 'image/jpeg' }));
 	}
 
 	onDestroy(stop);
@@ -107,19 +132,30 @@
 	<div class="fixed inset-0 z-50 flex flex-col bg-black/95 p-3 sm:p-6" role="dialog" aria-modal="true" aria-label={label}>
 		<div class="flex min-h-0 flex-1 items-center justify-center">
 			<!-- svelte-ignore a11y_media_has_caption -->
-			<video bind:this={video} playsinline muted class="max-h-full max-w-full rounded {ready ? '' : 'hidden'}"></video>
-			{#if errorText}
+			<video bind:this={video} playsinline muted class="max-h-full max-w-full rounded {ready && !shot ? '' : 'hidden'}"></video>
+			{#if shot}
+				<img src={shot.url} alt="Photo Just Taken" class="max-h-full max-w-full rounded border-2 border-[var(--color-tron-cyan)]" />
+			{:else if errorText}
 				<p class="max-w-md text-center text-base text-red-300">{errorText}</p>
 			{:else if !ready}
 				<p class="text-base text-[var(--color-tron-cyan)]" role="status">Opening Camera</p>
 			{/if}
 		</div>
+		{#if sent > 0}
+			<p class="mt-3 text-center text-sm text-green-300" role="status">{sent} {sent === 1 ? 'Photo' : 'Photos'} Sent To Be Read</p>
+		{/if}
 		<div class="mt-3 flex flex-wrap items-center justify-center gap-3">
-			<TronButton variant="primary" class="min-h-[56px] px-10 text-lg" disabled={!ready} onclick={capture}>Capture</TronButton>
-			{#if cameras.length > 1}
-				<TronButton class="min-h-[56px] px-6 text-base" onclick={switchCamera}>Switch Camera</TronButton>
+			{#if shot}
+				<TronButton class="min-h-[56px] px-6 text-base" onclick={dropShot}>Rescan</TronButton>
+				<TronButton variant="primary" class="min-h-[56px] px-8 text-lg" onclick={scanAnother}>Scan Another</TronButton>
+				<TronButton variant="primary" class="min-h-[56px] px-8 text-lg" onclick={readAndClose}>Read And Close</TronButton>
+			{:else}
+				<TronButton variant="primary" class="min-h-[56px] px-10 text-lg" disabled={!ready} onclick={capture}>Capture</TronButton>
+				{#if cameras.length > 1}
+					<TronButton class="min-h-[56px] px-6 text-base" onclick={switchCamera}>Switch Camera</TronButton>
+				{/if}
+				<TronButton class="min-h-[56px] px-6 text-base" onclick={close}>{sent > 0 ? 'Close' : 'Cancel'}</TronButton>
 			{/if}
-			<TronButton class="min-h-[56px] px-6 text-base" onclick={close}>Cancel</TronButton>
 		</div>
 	</div>
 {/if}

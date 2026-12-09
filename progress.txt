@@ -30022,3 +30022,6 @@ together in one upload are still the pages of one PO. What the reads found is wr
 npm run check 14 errors (baseline 14); vitest src/lib/rog 25 pass.
 Changed (same day): every uploaded file is its own read with its own bar (was one bar per upload), and the reads
 box has a heading that counts them (Reading N Photos At The Same Time). npm run check 14 errors (baseline 14).
+Added (same day): Take Photo shows the photo after Capture with Rescan (discard, back to the camera), Scan Another
+(send it to be read, back to the camera) and Read And Close (send it and close the camera). The camera stays open
+between photos and counts the photos sent. npm run check 14 errors (baseline 14).
