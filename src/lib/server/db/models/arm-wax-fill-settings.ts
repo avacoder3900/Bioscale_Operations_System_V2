@@ -110,7 +110,7 @@ const armWaxFillSettingsSchema = new Schema(
 		runModeByRobot: { type: Map, of: { type: String, enum: ['protocol', 'step-program'] }, default: undefined },
 		/**
 		 * The Step Program run's own settings (Run tab ▸ Setup ▸ Run Mode, shown only in
-		 * Step Program mode, saved by Save Setup). Protocol mode never reads them.
+		 * Step Program mode, saved with Setup on each change). Protocol mode never reads them.
 		 */
 		stepRunOptions: {
 			type: new Schema(

@@ -29980,3 +29980,13 @@ Deployment: production — https://vercel.com/brevitest/bioscale-operations-syst
 Source: branch master @ commit fdc1b87f (merge of feat/skip-tip-cal, incl. feat/runner-read-retry)
 Retrieve this exact code: git checkout master at commit fdc1b87f
 What this deployment is for: Skip Tip Calibration Error reaching the B07 runner (0.6.3); runner 0.6.2 read retry
+
+================================================================================
+2026-12-09 — feat/setup-autosave -> master — Setup saves each change; Save Setup button removed
+================================================================================
+Alejandro: a ticked Setup box did nothing until Save Setup, and nothing said so. The Run tab's
+Setup form now submits itself on every change event (checkbox, Cart Check select, number box on
+leave) through the same saveSetup action (BIMS storage + audit unchanged). One save at a time; a
+change made during a save is sent after it. Saving / Saved / Not Saved: <error> beside the Setup
+heading; the page's green banner is not used. Files: run/+page.svelte (saveSetupNow,
+setupEnhance), RunModeSection.svelte and arm-wax-fill-settings.ts comments. npm run check 14.

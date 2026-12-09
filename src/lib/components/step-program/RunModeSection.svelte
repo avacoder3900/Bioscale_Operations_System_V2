@@ -4,7 +4,7 @@
 	 * Python Protocol or Step Program. It flips at once and saves in the background
 	 * (no page reload); a refused save flips it back with the reason. It sits inside the
 	 * Setup form: the Step Program settings below it appear only in Step Program
-	 * mode and are saved by Save Setup with the rest of Setup.
+	 * mode and are saved with the rest of Setup, on each change.
 	 */
 	import { deserialize } from '$app/forms';
 	import type { StepProgramPanelData } from './step-view';

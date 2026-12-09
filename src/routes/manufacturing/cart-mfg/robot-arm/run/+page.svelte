@@ -25,6 +25,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { enhance, deserialize } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
+	import type { SubmitFunction } from '@sveltejs/kit';
 	import { Playback } from '$lib/robot-arm/playback.svelte';
 	import { ReturnHome, savedVisionCamera } from '$lib/robot-arm/return-home.svelte';
 	import { HOME_LOOP_MS } from '$lib/robot-arm/home-calibration';
@@ -845,6 +846,44 @@
 	const recoverShown = $derived(recoverWatch.shown || robotBusy === 'reset' || robotBusy === 'restart');
 	const bimsSilent = $derived(bimsQuiet(recoverWatch, quietNow));
 	// The step runner cannot reach the lab Mac's floor helper (2026-12-09): Experimental runs then go through the cloud.
+	// Setup saves each change the moment it is made (Alejandro, 2026-12-09; was the Save Setup button).
+	// One save at a time; a change made during a save is sent once it ends. The whole form is sent, so the last save holds every value.
+	let setupForm = $state<HTMLFormElement | null>(null);
+	let setupSaving = $state(false);
+	let setupSaved = $state(false);
+	let setupError = $state<string | null>(null);
+	let setupAgain = false;
+	function saveSetupNow() {
+		const f = setupForm;
+		if (!f) return;
+		if (!f.checkValidity()) {
+			f.reportValidity();
+			return;
+		}
+		if (setupSaving) {
+			setupAgain = true;
+			return;
+		}
+		f.requestSubmit();
+	}
+	const setupEnhance: SubmitFunction = () => {
+		setupSaving = true;
+		setupSaved = false;
+		setupError = null;
+		return async ({ result }) => {
+			setupSaving = false;
+			if (result.type === 'success') {
+				setupSaved = true;
+				await invalidateAll();
+			} else if (result.type === 'failure') setupError = String((result.data as { error?: string } | undefined)?.error ?? 'Not Saved');
+			else if (result.type === 'error') setupError = result.error?.message ?? 'Not Saved';
+			if (setupAgain) {
+				setupAgain = false;
+				saveSetupNow();
+			}
+		};
+	};
+
 	const macHelperOff = $derived(!bimsSilent && recoverWatch.last?.runner?.macHelper === false);
 	onMount(() => {
 		let stopped = false;
@@ -1213,10 +1252,9 @@
 			heading: '16px', // Setup
 			'channels-heading': '16px', // Channels To Fill
 			'channel-letter': '20px', // A, B, C
-			option: '14px', // Deck Position (1–24), the number box, Accept Any Barcode, Record Nothing
+			option: '14px', // Deck Position (1–24), the number box, Accept Any Barcode, Record Nothing, Saving / Saved / Not Saved
 			warning: '13px', // The protocol on the robot fills all three rows; deploy the current stage.py.
-			'protocol-line': '13px', // Protocol On ‹robotName›: ‹protocolName›, No wax-filling protocol on this robot.
-			'save-button': '16px' // Save Setup
+			'protocol-line': '13px' // Protocol On ‹robotName›: ‹protocolName›, No wax-filling protocol on this robot.
 		},
 		protocol: {
 			heading: '16px', // Protocol On The Robot
@@ -1630,8 +1668,14 @@
 	<div class="mt-3 grid grid-cols-1 gap-4 lg:grid-cols-2">
 		<!-- ── Setup ─────────────────────────────────────────────────── -->
 		<section class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-4">
-			<h3 class="text-[length:var(--setup-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Setup</h3>
-			<form method="POST" action="?/saveSetup" use:enhance class="mt-3 space-y-3 text-[length:var(--setup-option)]">
+			<div class="flex items-center justify-between gap-3">
+				<h3 class="text-[length:var(--setup-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Setup</h3>
+				{#if setupError}<span class="text-[length:var(--setup-option)] font-semibold text-red-300">Not Saved: {setupError}</span>
+				{:else if setupSaving}<span class="text-[length:var(--setup-option)]" style="color: var(--color-tron-text-secondary)">Saving</span>
+				{:else if setupSaved}<span class="text-[length:var(--setup-option)] text-green-300">Saved</span>{/if}
+			</div>
+			<form method="POST" action="?/saveSetup" bind:this={setupForm} use:enhance={setupEnhance} onchange={saveSetupNow} onsubmit={(e) => { if (!setupForm?.checkValidity()) e.preventDefault(); }}
+				class="mt-3 space-y-3 text-[length:var(--setup-option)]">
 				{#if !stage}
 					<label class="block">
 						<span style="color: var(--color-tron-text-secondary)">Deck Position (1–24)</span>
@@ -1650,7 +1694,7 @@
 						{#if data.protocol && !data.protocol.declaresChannels}<span class="text-amber-300">The protocol on the robot fills all three rows; deploy the current stage .py.</span>{/if}
 					</p>
 				</fieldset>
-				<!-- STEP-PROGRAM-1: Run Mode toggle; its Step Program settings save with Save Setup. -->
+				<!-- STEP-PROGRAM-1: Run Mode toggle; its Step Program settings save with the rest of Setup, on each change. -->
 				<RunModeSection panel={data.stepProgram} robotId={data.settings.robotId} bind:mode={runMode} />
 				<label class="flex items-start gap-2" style="color: var(--color-tron-text-secondary)"
 					title="The scan only asks whether a barcode is there: any barcode passes (unknown cart, bucket label, any status), nothing is looked up, no cart is put on the wax run or recorded as wax-filled. Only a read of nothing takes the fail route. Wax is still dispensed.">
@@ -1662,7 +1706,7 @@
 					<input type="checkbox" name="skipTipCalError" checked={data.settings.skipTipCalError} class="mt-0.5" />
 					<span class="text-[length:var(--setup-option)]">Skip Tip Calibration Error</span>
 				</label>
-				<div class="flex items-center justify-between gap-3">
+				<div class="flex items-center gap-3">
 					<span class="text-[length:var(--setup-protocol-line)]" style="color: var(--color-tron-text-secondary)">
 						{#if data.protocol}
 							Protocol On {data.robotName}: <span class="font-mono">{data.protocol.protocolName}</span>
@@ -1670,7 +1714,6 @@
 							<span class="text-amber-300">No wax-filling protocol on this robot.</span>
 						{/if}
 					</span>
-					<button type="submit" class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-4 py-1.5 text-[length:var(--setup-save-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25">Save Setup</button>
 				</div>
 			</form>
 
