@@ -29966,3 +29966,7 @@ Fix: the lot page's new Receiving card had three dashes saved in the wrong encod
 Checks: npm run check 14 errors (baseline 14, none in these files); vitest src/lib/rog 19 tests pass.
 Not exercised: no Mongo credentials and no ANTHROPIC_API_KEY on this workstation, so neither the flow nor the
 photo reading has been run end to end.
+Fix (same day): Take Photo was a file input with capture, which is only a camera on phones and tablets; on a
+laptop or desktop it opened a file picker. It is now an in-page camera (components/receiving/CameraCapture.svelte,
+getUserMedia, rear camera preferred, Switch Camera when there are several) that works on any device with a camera.
+npm run check 14 errors (baseline 14).

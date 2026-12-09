@@ -3,6 +3,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import ScanBox from '$lib/components/receiving/ScanBox.svelte';
 	import RogAddLineForm from '$lib/components/receiving/RogAddLineForm.svelte';
+	import CameraCapture from '$lib/components/receiving/CameraCapture.svelte';
 	import { TronCard, TronButton } from '$lib/components/ui';
 
 	let { data } = $props();
@@ -198,10 +199,7 @@
 					<option value="po">Purchase Order</option>
 					<option value="packing_slip">Packing Slip</option>
 				</select>
-				<label class="tron-button-primary flex min-h-[48px] cursor-pointer items-center px-6 text-base">
-					Take Photo
-					<input type="file" class="hidden" accept="image/*" capture="environment" onchange={(e) => readPo(e.currentTarget)} />
-				</label>
+				<CameraCapture label="Take Photo" onCapture={async (photo) => { await post('readPo', { kind: readKind, file: [await shrink(photo)] }); }} />
 				<label class="tron-button flex min-h-[48px] cursor-pointer items-center px-6 text-base">
 					Upload Photo Or PDF
 					<input type="file" class="hidden" accept="image/*,application/pdf" multiple onchange={(e) => readPo(e.currentTarget)} />
