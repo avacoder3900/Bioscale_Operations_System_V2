@@ -30,6 +30,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import floor_helper  # noqa: E402
+import halt  # noqa: E402
 import journal as journal_mod  # noqa: E402
 import robot_state  # noqa: E402
 from arm import ArmClient  # noqa: E402
@@ -80,7 +81,9 @@ DEFAULTS = {
 }
 REQUIRED = ('BIMS_BASE_URL', 'BIMS_AGENT_API_KEY', 'ROBOT_ARM_API_KEY', 'RUNNER_DEVICE_ID')
 # 0.6.0 floor helper (docs/prds/FLOOR-HELPER-CONTRACT.md): both set = on; unset = off, as 0.5.0.
-OPTIONAL = ('FLOOR_HELPER_URL', 'FLOOR_HELPER_KEY')
+OPTIONAL = ('FLOOR_HELPER_URL', 'FLOOR_HELPER_KEY',
+            # 0.6.1 Stop halts the OT-2 (halt.py): HALT_ON_STOP=0 turns it off (Stop then does the Safe Stop).
+            'HALT_ON_STOP', 'HALT_GPIO')
 
 
 def missing_config(cfg):
@@ -268,6 +271,7 @@ class Runner(object):
                                   list_ports=self.list_ports, log=lambda m: log.info(m), bridge_env=cfg['BRIDGE_ENV']),
             tracker_factory=tracker, watchdog_factory=watchdog, log=lambda m: log.info(m),
             state_path=robot_state.path_in(data_dir),
+            halt_line=halt.from_config(cfg),
         ), j
 
     def run_assignment(self, assignment):
