@@ -1657,6 +1657,11 @@
 					<input type="checkbox" name="scanPresenceOnly" checked={data.settings.scanPresenceOnly} class="mt-0.5" />
 					<span class="text-[length:var(--setup-option)]">Accept Any Barcode, Record Nothing</span>
 				</label>
+				<label class="flex items-start gap-2" style="color: var(--color-tron-text-secondary)"
+					title="The tip probe makes its usual moves, but the calibrator's switches are stood in for: they click where the last real calibration found them and the run fills with that calibration. A run with no real tip never stops at No Tip Detected.">
+					<input type="checkbox" name="skipTipCalError" checked={data.settings.skipTipCalError} class="mt-0.5" />
+					<span class="text-[length:var(--setup-option)]">Skip Tip Calibration Error</span>
+				</label>
 				<div class="flex items-center justify-between gap-3">
 					<span class="text-[length:var(--setup-protocol-line)]" style="color: var(--color-tron-text-secondary)">
 						{#if data.protocol}

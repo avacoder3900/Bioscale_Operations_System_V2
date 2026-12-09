@@ -578,9 +578,13 @@ describe('runnerAssignment', () => {
 		seedRun();
 		expect(await runnerAssignment('ot2-r04-steprunner', 0)).toBeNull();
 		const a = await runnerAssignment(DEVICE, 0);
-		expect(a).toEqual({ runId: 'r1', programJson: M.StepProgramRun.get('r1')!.programJson, stamp: 'abc', tiprackRefilled: true, controlSeq: 0 });
+		expect(a).toEqual({ runId: 'r1', programJson: M.StepProgramRun.get('r1')!.programJson, stamp: 'abc', tiprackRefilled: true, skipTipCalError: false, controlSeq: 0 });
 		expect(M.StepProgramRun.get('r1')!.assignedAt).toBeInstanceOf(Date);
 		expect(await refusal(runnerAssignment('bogus', 0))).toBe('400 Unknown Device');
+	});
+	it('carries the Skip Tip Calibration Error setting to the runner', async () => {
+		seedRun({ skipTipCalError: true });
+		expect((await runnerAssignment(DEVICE, 0))!.skipTipCalError).toBe(true);
 	});
 	it('a queued run nobody took for 5 minutes is failed and not handed out', async () => {
 		seedRun({ startedAt: new Date(Date.now() - 6 * 60_000) });

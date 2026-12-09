@@ -3,6 +3,8 @@ stop and Safe Stop, the arm link watchdog, BIMS offline, checkCart's offline
 policy, the stamp check, preflight refusals, failures and the live guards."""
 import json
 import os
+import shutil
+import tempfile
 import sys
 import threading
 import time
@@ -16,6 +18,7 @@ for p in (ROOT, HERE):
 
 import fakes  # noqa: E402
 import programs  # noqa: E402
+import robot_state  # noqa: E402
 import tube_model  # noqa: E402
 from harness import Harness  # noqa: E402
 
@@ -520,6 +523,57 @@ class TestControl(unittest.TestCase):
         h.executor.handle_control({'seq': 1, 'action': 'resume'})
         self.assertEqual(h.wait(), 'completed', h.states())
         self.assertEqual(h.var('adjust'), {'x': -1.1, 'y': -1.1})
+
+    # ── 0.6.3 Skip Tip Calibration Error ──
+    def _skip_run(self, skip, probes, last_adjust):
+        d = tempfile.mkdtemp(prefix='steprunner-state-')
+        self.addCleanup(shutil.rmtree, d, True)
+        state = os.path.join(d, 'robot_state.json')
+        if last_adjust is not None:
+            robot_state.save(state, {'clean': False, 'probeAdjust': last_adjust})
+        h = Harness(programs.build(carts=1), barcodes=['C1'], state_path=state)
+        h.serial.probes = probes
+        if skip:
+            h.assignment['skipTipCalError'] = True
+        return h, state
+
+    @staticmethod
+    def _notes(h):
+        return [str(e['detail'].get('text')) for e in h.events('note')]
+
+    @staticmethod
+    def _probe_moves(h):
+        return [(c, p) for (c, p, sid) in h.commands() if sid and sid.endswith('.probe')]
+
+    def test_skip_tip_cal_error_makes_the_real_moves_with_no_tip(self):
+        # A real tip whose switches trip at steps 10/10 gives adjust -1.1/-1.1 (baseline 0, 0).
+        real = self._skip_run(False, [(10, 10)], {'x': -1.1, 'y': -1.1})[0]
+        self.addCleanup(real.cleanup)
+        self.assertEqual(real.run(), 'completed', real.states())
+        self.assertEqual(real.var('adjust'), {'x': -1.1, 'y': -1.1})
+        # No tip at all (the switches never click), the box on: the same moves, no pause, the same adjust.
+        self.h = h = self._skip_run(True, [(None, None)], {'x': -1.1, 'y': -1.1})[0]
+        self.assertEqual(h.run(), 'completed', h.states())
+        self.assertNotIn(('paused', 'No Tip Detected'), h.states())
+        self.assertEqual(h.var('adjust'), {'x': -1.1, 'y': -1.1})
+        self.assertTrue(self._probe_moves(real))
+        self.assertEqual(self._probe_moves(h), self._probe_moves(real))
+        self.assertTrue(any('Switches Stood In At Last Calibration' in n for n in self._notes(h)))
+
+    def test_skip_tip_cal_error_keeps_the_last_real_calibration(self):
+        self.h = h = None
+        h, state = self._skip_run(True, [(None, None)], None)
+        self.h = h
+        self.assertEqual(h.run(), 'completed', h.states())
+        self.assertTrue(any('No Earlier Calibration' in n for n in self._notes(h)))
+        self.assertIsNone(robot_state.load(state).get('probeAdjust'))
+
+    def test_without_the_box_no_tip_still_pauses(self):
+        self.h = h = self._skip_run(False, [(None, None), (10, 10)], {'x': -1.1, 'y': -1.1})[0]
+        h.start()
+        wait_until(lambda: ('paused', 'No Tip Detected') in h.states(), what='no tip pause')
+        h.executor.handle_control({'seq': 1, 'action': 'resume'})
+        self.assertEqual(h.wait(), 'completed', h.states())
 
     def test_try_again_at_while_paused_no_tip(self):
         """0.3.9: paused at No Tip Detected, Try Again At C4: clear the phantom tip, pick up C4, probe again."""

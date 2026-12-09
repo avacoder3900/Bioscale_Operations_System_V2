@@ -86,6 +86,12 @@ const armWaxFillSettingsSchema = new Schema(
 		 */
 		scanPresenceOnly: { type: Boolean, default: false },
 		/**
+		 * Skip Tip Calibration Error (Alejandro, 2026-12-09): the tip probe makes its usual moves but the
+		 * calibrator's switches are stood in for, clicking where the last real calibration found them, so a
+		 * run without a real tip goes through every step without stopping at No Tip Detected.
+		 */
+		skipTipCalError: { type: Boolean, default: false },
+		/**
 		 * Default conveyor belt pulse (BCM 22 on the arm Pi), ms. Set from the Robot
 		 * Arm Conveyor tab's Save button (2026-11-04); kept here because the belt
 		 * controls are moving into Wax fill.

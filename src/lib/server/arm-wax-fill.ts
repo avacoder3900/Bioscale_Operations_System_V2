@@ -306,6 +306,8 @@ export interface SettingsView {
 	 * only an empty read fails.
 	 */
 	scanPresenceOnly: boolean;
+	/** Skip Tip Calibration Error (2026-12-09): the probe's switches are stood in for (Step Program runs). */
+	skipTipCalError: boolean;
 	grabAnimation: AnimationRef | null;
 	withdrawAnimation: AnimationRef | null;
 	failAnimation: AnimationRef | null;
@@ -330,6 +332,7 @@ function settingsView(d: any): SettingsView {
 		useArmLink: d?.useArmLink !== false,
 		armPiDrives: d?.armPiDrives !== false,
 		scanPresenceOnly: d?.scanPresenceOnly === true,
+		skipTipCalError: d?.skipTipCalError === true,
 		grabAnimation: animRef(d?.grabAnimation),
 		withdrawAnimation: animRef(d?.withdrawAnimation),
 		failAnimation: animRef(d?.failAnimation),
@@ -366,6 +369,8 @@ export async function saveSetup(
 		chainGrab?: boolean;
 		useArmLink?: boolean;
 		scanPresenceOnly?: boolean;
+		/** Left out = the saved value stays. */
+		skipTipCalError?: boolean;
 		armPiDrives?: boolean;
 	}
 ): Promise<SettingsView> {
@@ -390,6 +395,7 @@ export async function saveSetup(
 	const useArmLink = input.useArmLink !== false;
 	const armPiDrives = input.armPiDrives !== false;
 	const presenceOnly = input.scanPresenceOnly === true;
+	const skipTipCalError = input.skipTipCalError === undefined ? current.skipTipCalError : input.skipTipCalError === true;
 	const robot = (await OpentronsRobot.findById(robotId).select('_id name isActive').lean()) as any;
 	if (!robot || robot.isActive === false) throw new ArmWaxFillError('That robot is not active.', 404);
 	const cartPosition = input.cartPosition === null || input.cartPosition === undefined || String(input.cartPosition).trim() === '' ? 1 : Math.round(num(input.cartPosition, 'Cart position'));
@@ -398,7 +404,7 @@ export async function saveSetup(
 	const before = settingsView(await ArmWaxFillSettings.findById('default').lean());
 	await ArmWaxFillSettings.updateOne(
 		{ _id: 'default' },
-		{ $set: { robotId, cartPosition, waxSourceLot, testMode: !!input.testMode, channels, gateVolumes, chainGrab, useArmLink, scanPresenceOnly: presenceOnly, armPiDrives, updatedBy: opRef(user) } },
+		{ $set: { robotId, cartPosition, waxSourceLot, testMode: !!input.testMode, channels, gateVolumes, chainGrab, useArmLink, scanPresenceOnly: presenceOnly, skipTipCalError, armPiDrives, updatedBy: opRef(user) } },
 		{ upsert: true }
 	);
 	await audit(user, 'arm_wax_fill.setup', 'arm_wax_fill_settings', 'default', {
@@ -412,6 +418,7 @@ export async function saveSetup(
 		chainGrab,
 		useArmLink,
 		scanPresenceOnly: presenceOnly,
+		skipTipCalError,
 		armPiDrives,
 		before: {
 			robotId: before.robotId,
@@ -423,6 +430,7 @@ export async function saveSetup(
 			chainGrab: before.chainGrab,
 			useArmLink: before.useArmLink,
 			scanPresenceOnly: before.scanPresenceOnly,
+			skipTipCalError: before.skipTipCalError,
 			armPiDrives: before.armPiDrives
 		}
 	});

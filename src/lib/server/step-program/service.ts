@@ -603,6 +603,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 			tiprackRefilled,
 			scanPresenceOnly: settings.scanPresenceOnly,
 			testMode: settings.testMode,
+			skipTipCalError: settings.skipTipCalError,
 			cartPosition: settings.cartPosition,
 			control: [],
 			controlSeq: 0,
@@ -641,7 +642,8 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 		fluid,
 		carts,
 		scanPresenceOnly: settings.scanPresenceOnly,
-		testMode: settings.testMode
+		testMode: settings.testMode,
+		skipTipCalError: settings.skipTipCalError
 	});
 	return (await getStepRun(runId))!;
 }
@@ -976,6 +978,8 @@ export interface RunnerAssignment {
 	stamp: string;
 	/** Credentials-free settings the runner needs for this run. */
 	tiprackRefilled: boolean;
+	/** Setup's Skip Tip Calibration Error: the probe's switches are stood in for (runner 0.6.3+). */
+	skipTipCalError: boolean;
 	controlSeq: number;
 	/**
 	 * Cart Check Pre-fetched only (spec §14.22): what the runner decides carts

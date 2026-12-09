@@ -57,7 +57,7 @@ export async function runnerAssignment(deviceId: string, waitMs: number, signal?
 		check: async () => {
 			const r = (await StepProgramRun.findOne({ deviceId, status: 'queued' })
 				.sort({ createdAt: 1 })
-				.select('_id programJson stamp tiprackRefilled controlSeq assignedAt fluid scanPresenceOnly testMode')
+				.select('_id programJson stamp tiprackRefilled controlSeq assignedAt fluid scanPresenceOnly testMode skipTipCalError')
 				.lean()) as RunDoc | null;
 			return r ? { value: r } : null;
 		}
@@ -72,6 +72,7 @@ export async function runnerAssignment(deviceId: string, waitMs: number, signal?
 		programJson: String(run.programJson),
 		stamp: String(run.stamp),
 		tiprackRefilled: !!run.tiprackRefilled,
+		skipTipCalError: !!run.skipTipCalError,
 		controlSeq: Number(run.controlSeq) || 0
 	};
 	const snapshot = await snapshotFor(run);
