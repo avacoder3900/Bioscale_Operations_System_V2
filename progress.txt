@@ -29909,3 +29909,18 @@ What this deployment is for: green Step Program Start, Next Tip saves on pick, R
 Snapshot Max Age in minutes; arm Pi floor forward accepted through NetworkManager's shared table.
 Merged check: npm run check 13 errors (baseline 14); vitest unit 144 files pass. This log line is committed on
 master locally and rides with the next push.
+
+================================================================================
+2026-12-09 — feat/mac-helper-warning + feat/stop-halt — Mac Helper Off warning; Stop halts the OT-2 (runner 0.6.1)
+================================================================================
+Run page: the Via Mac / Via Cloud sign is removed (Alejandro). A yellow "⚠ Mac Helper Off" warning sits in the robot bar.
+How it works: runner heartbeat floorLink {up} -> step_program_runners.floorLink -> /api/robot-arm/quiet runner.macHelper.
+Merged to master a07de144 and installed on B07; BIMS reads floorLink.up true.
+Stop: robot-server 8.7.0 has no stop for maintenance runs (agent test: DELETE refused mid-command; a protocol-run switch was rejected).
+Runner 0.6.1 adds halt.py: Stop pulls GPIO 18 low for 250 ms through /dev/gpiomem, the halt signal robot-server's own protocol Stop sends.
+No Opentrons software is changed (Alejandro: never touch OT-2 software).
+After a halt there is no Safe Stop; the run ends stopped and the next run does a full home.
+HALT_ON_STOP=0 turns the halt off; a line not in its normal state falls back to the Safe Stop.
+B07 test: a full home failed 0.65 s after the pulse; robot-server logged "Recovering from halt"; the delete was OK.
+B07 test: a fresh full home then succeeded in 19.5 s.
+Runner tests: 269 pass. Installed on B07 (backups *.bak-pre-0.6.1); the log shows 0.6.1 starting; halt line check OK.
