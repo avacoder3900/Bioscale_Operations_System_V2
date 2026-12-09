@@ -15,6 +15,14 @@
  *
  * `get_state` returns 0 while the unit is idle; the laptop polls it to know when
  * the run has finished and the recording can stop.
+ *
+ * Loading the assay: the device's `load_assay(<8-char id>)` publishes `load-assay`;
+ * the cloud middleware answers with the BCODE, which the device CRC-checks and
+ * caches under /assay/<id>. The function returns 0 at once (non-zero = bad id); the
+ * download finishes seconds later and a failed one never replaces the cached copy.
+ * Loads fail often on the first try (firmware Docs/LOAD_ASSAY_INVESTIGATION.md),
+ * so callers retry: the laptop loads every unit at session start, and a run refused
+ * with -3 (assay missing) requests a load and reports itself retryable.
  */
 import { error } from '@sveltejs/kit';
 import { Spu, AuditLog, generateId } from '$lib/server/db';
@@ -119,6 +127,10 @@ export async function startSonicRun(spu: ResolvedSpu, note: string | null): Prom
 		if (/not found/i.test(msg)) return refuse('the unit has no run_screen function (needs firmware v102+)', false);
 		return refuse(`could not reach the unit (${msg})`, true);
 	}
+	if (rv === -3) {
+		const load = await requestSonicAssayLoad(spu);
+		return refuse(`the Sonic assay was not on the device; ${load.requested ? 'load requested, retry in a minute' : `load failed: ${load.error}`}`, load.requested);
+	}
 	const why = describeRunScreenReturn(rv);
 	if (why) return refuse(why, rv === -1 || rv === -5);
 
@@ -129,4 +141,51 @@ export async function startSonicRun(spu: ResolvedSpu, note: string | null): Prom
 		`Remote Sonic run started (run_screen ${SONIC_RUN_ARG})${note ? `: ${note}` : ''}`
 	);
 	return { queued: true, spuUdi: spu.udi, arg: SONIC_RUN_ARG, requestedAt };
+}
+
+export type LoadResult = { requested: true; spuUdi: string; assayId: string } | { requested: false; spuUdi: string; error: string };
+
+/** Ask the unit to download the Sonic assay (A78C7989) and cache it. Only while idle. */
+export async function requestSonicAssayLoad(spu: ResolvedSpu): Promise<LoadResult> {
+	const fail = async (error: string): Promise<LoadResult> => {
+		try {
+			await AuditLog.create({
+				_id: generateId(),
+				tableName: 'spus',
+				recordId: spu._id,
+				action: 'sonic_assay_load_failed',
+				newData: { spuUdi: spu.udi, deviceId: spu.deviceId, assayId: SONIC_ASSAY_ID, error },
+				changedBy: AGENT_WHO.username,
+				changedAt: new Date()
+			});
+		} catch {
+			/* keep the outcome */
+		}
+		return { requested: false, spuUdi: spu.udi, error };
+	};
+	const state = await sonicRunState(spu);
+	if (!state.reachable) return fail(`could not reach the unit (${state.error})`);
+	if (!state.idle) return fail(`the unit is not idle (mode ${state.mode})`);
+	let rv: number;
+	try {
+		rv = Number((await callFunction(spu.deviceId!, 'load_assay', SONIC_ASSAY_ID)).return_value);
+	} catch (err) {
+		return fail(`load_assay call failed (${err instanceof Error ? err.message : String(err)})`);
+	}
+	if (rv !== 0) return fail(`load_assay returned ${rv}`);
+	try {
+		await AuditLog.create({
+			_id: generateId(),
+			tableName: 'spus',
+			recordId: spu._id,
+			action: 'sonic_assay_load_requested',
+			newData: { spuUdi: spu.udi, deviceId: spu.deviceId, assayId: SONIC_ASSAY_ID },
+			changedBy: AGENT_WHO.username,
+			changedAt: new Date()
+		});
+		await appendSpuJournal(spu._id, `Sonic assay ${SONIC_ASSAY_ID} load requested (remote)`, AGENT_WHO, { source: 'validation', refLabel: 'Sonic fingerprint' });
+	} catch {
+		/* keep the outcome */
+	}
+	return { requested: true, spuUdi: spu.udi, assayId: SONIC_ASSAY_ID };
 }

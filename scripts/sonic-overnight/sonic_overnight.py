@@ -4,7 +4,10 @@ Unattended Sonic Fingerprint recording session (2026-12-09).
 The laptop sits next to the SPUs with the measurement mic (Dayton iMM-6C) plugged
 in. For every round, for every SPU in the list, one at a time:
 
+  0. (once, at the start) record 2 min of the room as the quiet baseline, and load
+     the Sonic assay A78C7989 fresh onto every online SPU
   1. wait until the unit is idle (BIMS -> Particle get_state)
+  1b. listen 15 s: if the room is louder than the baseline, wait (up to 10 min)
   2. start recording (WAV, mono, 48 kHz, 16-bit PCM = lossless)
   3. ask BIMS to start a remote Sonic run (run_screen "2,1,A78C7989")
   4. poll the unit until it is idle again, then record a few more seconds
@@ -62,6 +65,12 @@ DEFAULTS = {
     "maxRunMin": 25,
     "idleWaitMin": 15,
     "gapS": 30,
+    "loadAssay": True,
+    "loadWaitS": 60,
+    "ambientStartS": 120,
+    "quietListenS": 15,
+    "quietMarginDb": 6,
+    "quietWaitMin": 10,
     "label": "Overnight Sonic baseline",
     "outDir": "C:/Users/pewme/Documents/Brevitest/Sonic Fingerprint Validation/overnight",
 }
@@ -171,6 +180,9 @@ class Bims:
 
     def start(self, spu: str, note: str) -> tuple[int, dict]:
         return self.call("POST", "/api/agent/validation/sonic/run", {"spu": spu, "note": note}, timeout=60)
+
+    def load_assay(self, spu: str) -> tuple[int, dict]:
+        return self.call("POST", "/api/agent/validation/sonic/assay", {"spu": spu}, timeout=60)
 
     def upload(self, wav: Path, spu: str, notes: str, log: Log) -> dict:
         data = wav.read_bytes()
@@ -289,6 +301,35 @@ def level_test(device: int, rate: int, seconds: float = 5.0) -> tuple[float, flo
     return float(rms), float(peak)
 
 
+def ambient(device: int, rate: int, seconds: float, path: Path | None) -> dict:
+    """Record the room (no SPU running). 1 s blocks -> median / 90th pct / loudest block, dBFS RMS."""
+    import numpy as np
+
+    x = sd().rec(int(seconds * rate), samplerate=rate, channels=1, dtype="int16", device=device)
+    sd().wait()
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(x.tobytes())
+    f = x.astype("float64").ravel() / 32768.0
+    blocks = f[: len(f) // rate * rate].reshape(-1, rate)
+    db = 10 * np.log10(np.maximum((blocks * blocks).mean(axis=1), 1e-18))
+    return {
+        "median": round(float(np.median(db)), 1),
+        "p90": round(float(np.percentile(db, 90)), 1),
+        "max": round(float(db.max()), 1),
+        "peak": round(float(20 * np.log10(max(np.abs(f).max(), 1e-9))), 1),
+    }
+
+
+def noisy(now: dict, base: dict, margin: float) -> bool:
+    """Louder than the baseline: the typical level up by `margin`, or 1 s in 10 up by 2x margin."""
+    return now["median"] > base["median"] + margin or now["p90"] > base["median"] + 2 * margin
+
+
 # ---------------------------------------------------------------- one run
 
 
@@ -324,9 +365,26 @@ def one_run(cfg: dict, bims: Bims, log: Log, spu: str, rnd: int, out_dir: Path, 
         log.event("mic_missing", spu=spu, round=rnd, error=str(e))
         return "retry"
 
+    noise_note = ""
+    base = cfg.get("_baseline")
+    if base:
+        waited = 0.0
+        while True:
+            now = ambient(dev, cfg["sampleRate"], cfg["quietListenS"], out_dir / "ambient" / f"{safe(spu)}_r{rnd}_{dt.datetime.now():%H%M%S}.wav")
+            log.event("ambient", spu=spu, round=rnd, level=now, baseline=base)
+            if not noisy(now, base, cfg["quietMarginDb"]):
+                break
+            if waited >= cfg["quietWaitMin"] * 60:
+                log.say(f"{tag}: room still louder than the baseline after {cfg['quietWaitMin']} min ({now}), running anyway")
+                noise_note = " · room louder than baseline before the run"
+                break
+            log.say(f"{tag}: room louder than the baseline ({now['median']} / {now['p90']} dBFS vs {base['median']}), waiting 1 min")
+            time.sleep(60)
+            waited += 60 + cfg["quietListenS"]
+
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     wav = out_dir / f"{safe(spu)}_r{rnd}_{stamp}.wav"
-    note = f"{cfg['label']} · round {rnd}/{total} · remote start run_screen 2,1,A78C7989 · {info['name']} · WAV {cfg['sampleRate']} Hz 16-bit"
+    note = f"{cfg['label']} · round {rnd}/{total} · remote start run_screen 2,1,A78C7989 · {info['name']} · WAV {cfg['sampleRate']} Hz 16-bit{noise_note}"
     rec = Recorder(dev, cfg["sampleRate"], wav)
     rec.start()
     t0 = time.time()
@@ -409,8 +467,12 @@ def cmd_check(cfg, bims: Bims) -> bool:
     ok = True
     try:
         dev, info = find_mic(cfg["micName"])
-        rms, peak = level_test(dev, cfg["sampleRate"])
-        print(f"Mic: {info['name']}  quiet room level {rms:.1f} dBFS RMS, peak {peak:.1f} dBFS")
+        a = ambient(dev, cfg["sampleRate"], 30, None)
+        peak = a["peak"]
+        print(f"Mic: {info['name']}")
+        print(f"Room, 30 s: typical {a['median']} dBFS, loudest second {a['max']} dBFS, peak {peak} dBFS")
+        if a["max"] > a["median"] + 2 * cfg["quietMarginDb"]:
+            print("  The room had a loud moment while listening (a sound well above its typical level).")
         if peak > -1:
             print("  WARNING: the input clips; lower the Windows input level for this mic")
     except Exception as e:
@@ -453,6 +515,36 @@ def cmd_run(cfg, bims: Bims, start_at: str | None):
         if not cfg["spus"]:
             log.say("No SPU is online. Nothing to record.")
             return
+    try:
+        dev, info = find_mic(cfg["micName"])
+        base = ambient(dev, cfg["sampleRate"], cfg["ambientStartS"], out_dir / "ambient" / "baseline_start.wav")
+        cfg["_baseline"] = base
+        log.say(f"Room baseline ({cfg['ambientStartS']} s): typical {base['median']} dBFS, 90% {base['p90']}, loudest second {base['max']}, peak {base['peak']}")
+        log.event("baseline", level=base, mic=info["name"])
+        if base["max"] > base["median"] + 2 * cfg["quietMarginDb"]:
+            log.say("  a loud moment happened during the baseline; the typical level is still used")
+    except Exception as e:
+        log.say(f"Room baseline failed ({e}); runs will start without the quiet check")
+        log.event("baseline_failed", error=str(e))
+
+    if cfg["loadAssay"]:
+        log.say("Loading the Sonic assay A78C7989 onto every online SPU")
+        for spu in cfg["spus"]:
+            ok = False
+            for attempt in range(1, 4):
+                try:
+                    code, r = bims.load_assay(spu)
+                except Exception as e:
+                    code, r = 0, {"error": str(e)}
+                log.event("assay_load", spu=spu, attempt=attempt, code=code, response=r)
+                if r.get("requested"):
+                    ok = True
+                    break
+                time.sleep(5)
+            log.say(f"  {spu}: {'load requested' if ok else 'load NOT requested: ' + str(r.get('error'))}")
+        log.say(f"Waiting {cfg['loadWaitS']} s for the downloads to finish")
+        time.sleep(cfg["loadWaitS"])
+
     log.say(f"Session start: {len(cfg['spus'])} SPUs x {cfg['runsPerSpu']} rounds -> {out_dir}")
     log.event("session_start", config={k: v for k, v in cfg.items() if k != "envFile"})
 
