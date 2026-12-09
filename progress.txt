@@ -30061,3 +30061,17 @@ Deployment: production — https://vercel.com/brevitest/bioscale-operations-syst
 Source: branch master @ commit 7dfe30f3 (merge of feat/arm-video-bitrate-menu in 84cea00b)
 Retrieve this exact code: git checkout master at commit 7dfe30f3
 What this deployment is for: arm camera Bitrate Auto/0.5/1/3 Mbit/s, Auto Ceiling 2/3/4 Mbit/s menu, Auto ceiling in the Movement Log
+
+================================================================================
+2026-12-09 — feat/arm-video-auto-ceiling — arm video: automatic Auto Bitrate ceiling, Ceiling menu removed
+================================================================================
+Asked (Alejandro): no Ceiling menu; Auto Bitrate should pick its own ceiling.
+BIMS only (the Pi already takes ?ceiling=). h264-stream.ts autoCeilingKbps(res, fps): at 30 fps 480p 2000,
+720p 3000 (motion-tested, no tearing), 1080p 4000 (under the ~4.5 Mbit/s route; fixed 6 Mbit/s lagged);
+scaled by fps/30 (fps clamped 10..30), rounded to 100, min 500. RobotArmCameraPanel sends it on Auto; the
+Ceiling select and its saved autoCeiling are gone. Fixed rule, not network-adaptive.
+vitest h264-stream + video-events: 22/22. npm run check: 16 errors, all in pre-existing files.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/8uRtzW2VreFBkdwpQ6J5Qeu6H521
+Source: branch master @ commit 43c644d6
+Retrieve this exact code: git checkout master at commit 43c644d6
+What this deployment is for: arm camera Auto Bitrate ceiling chosen from resolution and fps; no Ceiling menu
