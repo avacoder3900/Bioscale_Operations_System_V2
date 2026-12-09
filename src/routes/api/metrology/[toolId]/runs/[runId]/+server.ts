@@ -8,7 +8,7 @@ import type { RequestHandler } from './$types';
  *   GET                 -> { run }
  *   GET ?format=csv     -> the points as CSV
  *   POST { action: 'point', label?, x, y, actualX?, actualY?, value?, note? } -> { idx }
- *   POST { action: 'finish', status: 'completed'|'aborted'|'failed', error?, result? }
+ *   POST { action: 'finish', status: 'completed'|'aborted'|'failed', error?, result?, log? }
  * A run that is no longer 'running' takes no more points.
  */
 
@@ -27,9 +27,9 @@ export const GET: RequestHandler = async ({ params, locals, url }) => {
 	if (!run) throw error(404, 'Run not found');
 
 	if (url.searchParams.get('format') === 'csv') {
-		const head = ['idx', 'label', 'x_um', 'y_um', 'actual_x_um', 'actual_y_um', `value_${run.readingUnit || ''}`, 'note', 'at'];
+		const head = ['idx', 'label', 'x_um', 'y_um', 'actual_x_um', 'actual_y_um', `value_${run.readingUnit || ''}`, 'source', 'laser_mA', 'laser_sd', 'laser_n', 'note', 'at'];
 		const rows = (run.points ?? []).map((p: any) =>
-			[p.idx, p.label, p.x, p.y, p.actualX, p.actualY, p.value, p.note, new Date(p.at).toISOString()].map(csvCell).join(',')
+			[p.idx, p.label, p.x, p.y, p.actualX, p.actualY, p.value, p.source, p.mA, p.sd, p.n, p.note, new Date(p.at).toISOString()].map(csvCell).join(',')
 		);
 		const name = `${run.programName || run.kind}-${run.partLabel || run._id}`.replace(/[^A-Za-z0-9._-]+/g, '_');
 		return new Response([head.join(','), ...rows].join('\n') + '\n', {
@@ -64,6 +64,10 @@ export const POST: RequestHandler = async ({ params, locals, request }) => {
 			actualX: num(body.actualX),
 			actualY: num(body.actualY),
 			value: num(body.value),
+			source: body.source === 'laser' || body.source === 'none' ? body.source : 'typed',
+			mA: num(body.mA),
+			sd: num(body.sd),
+			n: num(body.n),
 			note: text(body.note, 500),
 			at: new Date()
 		};
@@ -80,6 +84,13 @@ export const POST: RequestHandler = async ({ params, locals, request }) => {
 		}
 		const set: Record<string, unknown> = { status, finishedAt: new Date(), error: text(body.error, 500) };
 		if (body.result !== undefined) set.result = body.result;
+		if (Array.isArray(body.log)) {
+			set.log = body.log.slice(-500).map((l: any) => ({
+				at: new Date(typeof l?.at === 'string' || typeof l?.at === 'number' ? l.at : Date.now()),
+				level: l?.level === 'error' || l?.level === 'warn' ? l.level : 'info',
+				msg: text(l?.msg, 300)
+			}));
+		}
 		const r = await MetrologyRun.updateOne({ _id: params.runId, toolId: params.toolId, status: 'running' }, { $set: set });
 		if (r.matchedCount !== 1) return json({ error: 'Run not found or already closed' }, { status: 409 });
 		await AuditLog.create({

@@ -29946,3 +29946,30 @@ HALT_ON_STOP=0 turns the halt off; a line not in its normal state falls back to 
 B07 test: a full home failed 0.65 s after the pulse; robot-server logged "Recovering from halt"; the delete was OK.
 B07 test: a fresh full home then succeeded in 19.5 s.
 Runner tests: 269 pass. Installed on B07 (backups *.bak-pre-0.6.1); the log shows 0.6.1 starting; halt line check OK.
+
+================================================================================
+2026-12-09 — feat/metrology-tool — Metrology test bench under Validation, laser reading path, Pi laser agent
+================================================================================
+First pass of running the metrology tool from BIMS as a test, with the laser read automatically.
+Branch was 311 commits behind; merged origin/master first (conflicts in progress.txt and
+models/index.ts, both keep-both).
+- New page /validation/metrology ("Metrology" tab in the Validation strip): pick a program, part
+  serial and reading source (Laser / Typed / Motion Only), Start Test. The page homes, visits each
+  point, waits the settle time, takes the reading and saves the point. Live map of the path coloured
+  by reading, min/max/range/mean/SD, point table, an event log of every command and what the tool
+  answered, recent tests with View and CSV. Compact motion panel (connect, home, jog, go to) and a
+  laser panel (live mA / mm, SD, age, Live / Stale / Fault / No Reader, span settings, Zero Here).
+  Setup, calibration and program editing stay on /equipment/metrology/[toolId].
+- Laser path: POST /api/metrology/[toolId]/laser (x-station-agent-key) takes one averaged burst
+  from the Pi and stores it as the tool's laserLatest; BIMS converts mA to mm from the tool's span
+  (mmAt4mA / mmAt20mA, minus zeroMm) so the Pi holds no calibration. GET (session) returns it;
+  ?arm=1 keeps the Pi posting every 0.4 s for 20 s, otherwise it posts every 5 s. At a point the
+  page waits for a burst stamped after the stage stopped. Below 3.8 mA is recorded as Laser Fault.
+- scripts/metrology-laser-agent.py: the Pi side. --source megaind (Sequent HAT) | ads1115 (150 ohm
+  shunt) | sim (no hardware); --print for a bench check that posts nothing.
+- Models: metrology_tools gains laser / laserLatest / laserArmedUntil; run points gain source, mA,
+  sd, n; runs gain readingSource and log (the event log, saved at finish). CSV has the new columns.
+- No new indexes. The 2026-11-17 ones are still NOT created (ensure-indexes --apply not run).
+Not tested on hardware: both SPUs still need the metrology-base firmware, and no Pi is set up.
+Checked: npm run check 14 errors, same pre-existing files, none in metrology files; vitest
+src/lib/server/metrology.test.ts 9 pass. Not yet looked at in a browser.

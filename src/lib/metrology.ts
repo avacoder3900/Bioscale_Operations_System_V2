@@ -91,3 +91,64 @@ export const METRO_RETURNS: Record<number, string> = {
 	[-3]: 'Wrong Board For That Axis',
 	[-4]: 'Y Link Down'
 };
+
+// ---- laser ----
+
+export interface LaserConfig {
+	mmAt4mA: number | null;
+	mmAt20mA: number | null;
+	zeroMm: number;
+	samples: number;
+}
+
+export interface LaserReading {
+	/** Mean loop current of the burst. */
+	mA: number;
+	/** Standard deviation of the burst, mA. */
+	sdMa: number;
+	n: number;
+	/** Distance, when the tool has a span set. */
+	mm: number | null;
+	sdMm: number | null;
+	/** Below 3.8 mA: the sensor is in alarm (no target in range) or the loop is open. */
+	fault: boolean;
+	at: string;
+}
+
+export const LASER_FAULT_BELOW_MA = 3.8;
+/** A reading older than this is not live. */
+export const LASER_STALE_MS = 8000;
+
+export function laserMm(cfg: LaserConfig | null | undefined, mA: number): number | null {
+	const a = cfg?.mmAt4mA;
+	const b = cfg?.mmAt20mA;
+	if (typeof a !== 'number' || typeof b !== 'number' || a === b) return null;
+	return a + ((mA - 4) / 16) * (b - a) - (Number(cfg?.zeroMm) || 0);
+}
+
+/** mm per mA, for turning a burst's spread into distance. */
+export function laserMmPerMa(cfg: LaserConfig | null | undefined): number | null {
+	const a = cfg?.mmAt4mA;
+	const b = cfg?.mmAt20mA;
+	if (typeof a !== 'number' || typeof b !== 'number' || a === b) return null;
+	return Math.abs(b - a) / 16;
+}
+
+export interface ValueStats {
+	n: number;
+	min: number;
+	max: number;
+	range: number;
+	mean: number;
+	sd: number;
+}
+
+export function valueStats(values: (number | null | undefined)[]): ValueStats | null {
+	const v = values.filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
+	if (!v.length) return null;
+	const min = Math.min(...v);
+	const max = Math.max(...v);
+	const mean = v.reduce((s, x) => s + x, 0) / v.length;
+	const sd = v.length > 1 ? Math.sqrt(v.reduce((s, x) => s + (x - mean) ** 2, 0) / (v.length - 1)) : 0;
+	return { n: v.length, min, max, range: max - min, mean, sd };
+}

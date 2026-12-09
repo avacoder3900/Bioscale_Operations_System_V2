@@ -49,6 +49,23 @@ const metrologyToolSchema = new Schema(
 			/** Default pause after a move before a point is measured. */
 			settleMs: { type: Number, default: 300 }
 		},
+		/**
+		 * Laser distance sensor read by a Pi (scripts/metrology-laser-agent.py). The sensor reports
+		 * 4-20 mA; mmAt4mA / mmAt20mA are the distances at the two ends of that span, so
+		 * mm = mmAt4mA + (mA - 4) / 16 * (mmAt20mA - mmAt4mA). zeroMm is subtracted afterwards.
+		 * Both null = not calibrated, readings stay in mA.
+		 */
+		laser: {
+			mmAt4mA: { type: Number, default: null },
+			mmAt20mA: { type: Number, default: null },
+			zeroMm: { type: Number, default: 0 },
+			/** Samples the Pi averages into one reading. */
+			samples: { type: Number, default: 20 }
+		},
+		/** Last reading the Pi posted. Overwritten in place; runs copy what they use. */
+		laserLatest: { type: Schema.Types.Mixed, default: null },
+		/** The Pi posts fast while now < laserArmedUntil (a test page is open), slowly otherwise. */
+		laserArmedUntil: { type: Date, default: null },
 		notes: { type: String, default: '' },
 		active: { type: Boolean, default: true },
 		createdBy: { type: operatorRef, default: null }

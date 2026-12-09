@@ -30,6 +30,7 @@ export const POST: RequestHandler = async ({ params, locals, request }) => {
 		partLabel: text(body.partLabel),
 		notes: text(body.notes, 2000),
 		surface: text(body.surface),
+		readingSource: body.readingSource === 'laser' || body.readingSource === 'none' ? body.readingSource : 'typed',
 		calibrationSnapshot: tool.calibration ?? null,
 		startedAt: new Date(),
 		startedBy: { _id: locals.user!._id, username: locals.user!.username }
@@ -46,11 +47,14 @@ export const POST: RequestHandler = async ({ params, locals, request }) => {
 			programName: program.name,
 			programRevision: program.revision,
 			surface: program.surface,
-			readingUnit: program.readingUnit,
+			readingUnit: run.readingSource === 'laser' ? (tool.laser?.mmAt4mA != null && tool.laser?.mmAt20mA != null ? 'mm' : 'mA') : program.readingUnit,
 			path
 		});
 	}
 
+	if (kind !== 'program' && run.readingSource === 'laser') {
+		run.readingUnit = tool.laser?.mmAt4mA != null && tool.laser?.mmAt20mA != null ? 'mm' : 'mA';
+	}
 	const created = await MetrologyRun.create(run);
 	await AuditLog.create({
 		_id: generateId(),

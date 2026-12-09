@@ -20,6 +20,11 @@ const pointSchema = new Schema(
 		actualX: { type: Number, default: null },
 		actualY: { type: Number, default: null },
 		value: { type: Number, default: null },
+		/** Where value came from, and the raw laser burst behind it. */
+		source: { type: String, enum: ['laser', 'typed', 'none'], default: 'typed' },
+		mA: { type: Number, default: null },
+		sd: { type: Number, default: null },
+		n: { type: Number, default: null },
 		note: { type: String, default: '' },
 		at: { type: Date, required: true }
 	},
@@ -42,6 +47,9 @@ const metrologyRunSchema = new Schema(
 		/** The expanded path as it was when the run started (program runs). */
 		path: { type: [{ label: String, x: Number, y: Number }], default: [] },
 		readingUnit: { type: String, default: 'um' },
+		readingSource: { type: String, enum: ['laser', 'typed', 'none'], default: 'typed' },
+		/** What the page did and what the tool answered, in order, for troubleshooting. */
+		log: { type: [{ _id: false, at: Date, level: String, msg: String }], default: [] },
 		/** The tool's calibration at the time of the run. */
 		calibrationSnapshot: { type: Schema.Types.Mixed, default: null },
 		points: { type: [pointSchema], default: [] },
