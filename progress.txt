@@ -29970,3 +29970,11 @@ Fix (same day): Take Photo was a file input with capture, which is only a camera
 laptop or desktop it opened a file picker. It is now an in-page camera (components/receiving/CameraCapture.svelte,
 getUserMedia, rear camera preferred, Switch Camera when there are several) that works on any device with a camera.
 npm run check 14 errors (baseline 14).
+Added (same day): flagged lines and a read progress bar.
+Flags: a line read from paperwork carries reviewFlags for (a) fields the reader could make out but was not sure of
+(the reading now returns an uncertain list per line), (b) a Brevitest P/N printed on the paper that is not in BIMS,
+(c) a supplier P/N that fits several BIMS parts, (d) a supplier-number match that disagrees with the printed part.
+Part Not Matched and Quantity Ordered Missing are shown live. Flagged lines get a yellow edge and chips; the PO
+header counts them. Match Part clears part flags, Save Line clears unclear flags, Mark Checked clears the rest.
+Flags do not block a lot. Progress bar: timed against the usual 30 s, reaches the end only when the answer is back.
+npm run check 14 errors (baseline 14); vitest src/lib/rog 23 tests pass.

@@ -101,7 +101,33 @@
 	async function readPo(input: HTMLInputElement) {
 		const files = await picked(input);
 		if (!files.length) return;
-		await post('readPo', { kind: readKind, file: files });
+		await readFiles(files);
+	}
+
+	// Reading is one request with no progress of its own, so the bar is timed:
+	// it fills toward the usual half minute and slows as it nears the end, and
+	// only reaches the end when the answer is actually back.
+	const READ_TYPICAL_S = 30;
+	let reading = $state(false);
+	let readSeconds = $state(0);
+	let readDone = $state(false);
+	const readPercent = $derived(readDone ? 100 : Math.min(95, Math.round(100 * (1 - Math.exp(-readSeconds / (READ_TYPICAL_S / 2.2))))));
+	const readStage = $derived(readDone ? 'Done' : readSeconds < 3 ? 'Sending Photo' : readSeconds < READ_TYPICAL_S ? 'Reading PO' : 'Still Reading, Longer Than Usual');
+
+	async function readFiles(files: File[]) {
+		if (reading) return;
+		reading = true;
+		readDone = false;
+		readSeconds = 0;
+		const started = Date.now();
+		const timer = setInterval(() => (readSeconds = (Date.now() - started) / 1000), 250);
+		try {
+			await post('readPo', { kind: readKind, file: files });
+		} finally {
+			clearInterval(timer);
+			readDone = true;
+			setTimeout(() => (reading = false), 600);
+		}
 	}
 
 	// Corrections to what was read or typed
@@ -199,7 +225,7 @@
 					<option value="po">Purchase Order</option>
 					<option value="packing_slip">Packing Slip</option>
 				</select>
-				<CameraCapture label="Take Photo" onCapture={async (photo) => { await post('readPo', { kind: readKind, file: [await shrink(photo)] }); }} />
+				<CameraCapture label="Take Photo" onCapture={async (photo) => { await readFiles([await shrink(photo)]); }} />
 				<label class="tron-button flex min-h-[48px] cursor-pointer items-center px-6 text-base">
 					Upload Photo Or PDF
 					<input type="file" class="hidden" accept="image/*,application/pdf" multiple onchange={(e) => readPo(e.currentTarget)} />
@@ -209,8 +235,19 @@
 					<TronButton class="min-h-[48px]" onclick={() => post('samplePo', { which: '1002' })}>Load Sample PO 1002</TronButton>
 				{/if}
 			</div>
-			{#if busy === 'readPo'}
-				<p class="mt-3 text-sm text-[var(--color-tron-cyan)]" role="status">Reading PO, About Half A Minute</p>
+			{#if reading}
+				<div class="mt-4" role="status" aria-live="polite">
+					<div class="mb-1 flex items-center justify-between text-sm text-[var(--color-tron-cyan)]">
+						<span>{readStage}</span>
+						<span class="font-mono">{Math.floor(readSeconds)} s Of About {READ_TYPICAL_S} s</span>
+					</div>
+					<div
+						class="h-4 w-full overflow-hidden rounded bg-[var(--color-tron-border)]"
+						role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={readPercent} aria-label="Reading PO"
+					>
+						<div class="h-full rounded bg-[var(--color-tron-cyan)] transition-[width] duration-300 ease-linear" style="width: {readPercent}%"></div>
+					</div>
+				</div>
 			{/if}
 		</TronCard>
 	{/if}
@@ -227,6 +264,11 @@
 					<div class="text-xs text-[var(--color-tron-text-secondary)]">
 						{po.lines.filter((l: any) => l.status === 'lot_issued').length} Of {po.lines.length} Lines Received
 					</div>
+					{#if po.lines.some((l: any) => l.flags.length)}
+						<div class="mt-1 inline-block rounded bg-yellow-400 px-2 py-0.5 text-xs font-bold text-black">
+							⚠ {po.lines.filter((l: any) => l.flags.length).length} Lines Flagged To Check
+						</div>
+					{/if}
 				</div>
 				<div class="w-full sm:w-72">
 					{#if po.poBarcode}
@@ -289,7 +331,17 @@
 			<div class="mt-4 space-y-3">
 				{#each po.lines as line (line.lineNo)}
 					{@const k = key(po.id, line.lineNo)}
-					<div class="rounded border border-[var(--color-tron-border)] p-3">
+					<div class="rounded border p-3 {line.flags.length ? 'border-l-4 border-yellow-400 bg-yellow-400/5' : 'border-[var(--color-tron-border)]'}">
+						{#if line.flags.length}
+							<div class="mb-2 flex flex-wrap items-center gap-2">
+								{#each line.flags as flag (flag)}
+									<span class="rounded bg-yellow-400 px-2 py-1 text-xs font-bold text-black">⚠ {flag}</span>
+								{/each}
+								{#if isOpen && line.canClearFlags}
+									<TronButton class="min-h-[44px] text-xs" onclick={() => post('checkLine', { poId: po.id, lineNo: line.lineNo })}>Mark Checked</TronButton>
+								{/if}
+							</div>
+						{/if}
 						<div class="flex flex-wrap items-start justify-between gap-2">
 							<div class="min-w-0">
 								<div class="text-xs text-[var(--color-tron-text-secondary)]">

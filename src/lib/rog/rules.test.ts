@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	nextSessionNumber, normalizeCode, supplierKey, supplierPartKey, lineVariance,
-	lotQuantity, lotIssueBlocker, poReceiptStatus, closeBlockers
+	lotQuantity, lotIssueBlocker, poReceiptStatus, closeBlockers, unclearFlag, lineFlags
 } from './rules';
 
 describe('session numbers', () => {
@@ -30,6 +30,24 @@ describe('codes and keys', () => {
 	it('compares suppliers and supplier part numbers loosely', () => {
 		expect(supplierKey('  McMaster   Carr ')).toBe('mcmaster carr');
 		expect(supplierPartKey(' 91290a115 ')).toBe('91290A115');
+	});
+});
+
+describe('line flags', () => {
+	it('names the fields the reader was unsure of', () => {
+		expect(unclearFlag(['quantity', 'supplierPartNumber', 'quantity'])).toBe('Unclear On Paper: Quantity, Supplier P/N');
+		expect(unclearFlag([])).toBeNull();
+		expect(unclearFlag(['nonsense'])).toBeNull();
+	});
+	it('flags an unmatched line and a missing quantity without storing anything', () => {
+		expect(lineFlags({ lineNo: 1, qtyOrdered: 0 })).toEqual(['Part Not Matched', 'Quantity Ordered Missing']);
+	});
+	it('is empty for a clean matched line', () => {
+		expect(lineFlags({ lineNo: 1, partId: 'p1', qtyOrdered: 5 })).toEqual([]);
+	});
+	it('keeps stored flags after the live ones', () => {
+		expect(lineFlags({ lineNo: 1, qtyOrdered: 5, reviewFlags: ['Unclear On Paper: Quantity'] }))
+			.toEqual(['Part Not Matched', 'Unclear On Paper: Quantity']);
 	});
 });
 

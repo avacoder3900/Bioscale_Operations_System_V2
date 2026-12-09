@@ -13,6 +13,10 @@ const userRef = { type: { _id: String, username: String }, _id: false };
 const poLineSchema = new Schema({
 	lineNo: { type: Number, required: true },
 	supplierPartNumber: String, // as printed on the paperwork
+	buyerPartNumber: String, // our own part number, when the paperwork prints one
+	// Things a person should check on this line: an unclear reading, a printed
+	// part number BIMS does not have, an ambiguous match. Cleared as they are dealt with.
+	reviewFlags: { type: [String], default: undefined },
 	description: String,
 	partId: String, // PartDefinition._id, empty until the line is matched
 	partNumber: String,

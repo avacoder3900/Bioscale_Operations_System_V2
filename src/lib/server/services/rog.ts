@@ -23,7 +23,7 @@ import { RogError } from '$lib/server/services/rog-error';
 import type { ExtractedPo } from '$lib/server/services/rog-extract';
 import {
 	nextSessionNumber, normalizeCode, supplierKey, supplierPartKey, lotQuantity,
-	lotIssueBlocker, poReceiptStatus, closeBlockers, rogBase
+	lotIssueBlocker, poReceiptStatus, closeBlockers, rogBase, unclearFlag, FLAG_UNCLEAR, FLAG_PART
 } from '$lib/rog/rules';
 
 export { RogError };
@@ -228,24 +228,32 @@ async function partByNumber(partNumber: string) {
 		.select('partNumber name unitOfMeasure').lean() as any;
 }
 
-/** The BIMS part a supplier part number means, when BIMS can tell on its own. */
-async function matchPart(ctx: RogCtx, supplierId: string | undefined, supplierPartNumber: string) {
+/**
+ * The BIMS part a supplier part number means, when BIMS can tell on its own.
+ * `candidates` lists the part numbers when more than one part carries it.
+ */
+async function matchPartDetail(ctx: RogCtx, supplierId: string | undefined, supplierPartNumber: string): Promise<{ part: any; candidates: string[] }> {
 	const key = supplierPartKey(supplierPartNumber);
-	if (!key) return null;
+	if (!key) return { part: null, candidates: [] };
 	if (supplierId) {
 		const supplier = await ctx.Supplier.findById(supplierId).select('partNumberMap').lean() as any;
 		const learned = (supplier?.partNumberMap ?? []).find((m: any) => supplierPartKey(m.supplierPartNumber) === key);
 		if (learned?.partId) {
 			const part = await PartDefinition.findById(learned.partId).select('partNumber name').lean() as any;
-			if (part) return part;
+			if (part) return { part, candidates: [] };
 		}
 	}
 	const pn = supplierPartNumber.trim();
 	const hits = await PartDefinition.find({
 		isActive: { $ne: false },
 		$or: [{ supplierPartNumber: pn }, { vendorPartNumber: pn }, { partNumber: pn }]
-	}).select('partNumber name').limit(2).lean() as any[];
-	return hits.length === 1 ? hits[0] : null; // two candidates is a question for the receiver
+	}).select('partNumber name').limit(5).lean() as any[];
+	// More than one candidate is a question for the receiver, not a guess for BIMS.
+	return hits.length === 1 ? { part: hits[0], candidates: [] } : { part: null, candidates: hits.map((h) => h.partNumber) };
+}
+
+async function matchPart(ctx: RogCtx, supplierId: string | undefined, supplierPartNumber: string) {
+	return (await matchPartDetail(ctx, supplierId, supplierPartNumber)).part;
 }
 
 async function learnMapping(ctx: RogCtx, supplierId: string | undefined, supplierPartNumber: string | undefined, part: any, user: RogUser) {
@@ -370,6 +378,8 @@ export async function updateLine(ctx: RogCtx, sessionId: string, poId: string, l
 		$set: {
 			'lines.$.supplierPartNumber': next.supplierPartNumber, 'lines.$.description': next.description,
 			'lines.$.qtyOrdered': next.qtyOrdered, 'lines.$.uom': next.uom, 'lines.$.unitsPerPack': next.unitsPerPack,
+			// Saving a correction means a person has read the line against the paper.
+			'lines.$.reviewFlags': (line.reviewFlags ?? []).filter((f: string) => !f.startsWith(FLAG_UNCLEAR)),
 			updatedBy: who(user)
 		}
 	});
@@ -389,7 +399,9 @@ export async function setLinePart(ctx: RogCtx, sessionId: string, poId: string, 
 	await ctx.Po.updateOne({ _id: poId, 'lines.lineNo': lineNo }, {
 		$set: {
 			'lines.$.partId': String(part._id), 'lines.$.partNumber': part.partNumber,
-			'lines.$.partName': part.name, updatedBy: who(user)
+			'lines.$.partName': part.name,
+			'lines.$.reviewFlags': (line.reviewFlags ?? []).filter((f: string) => !f.startsWith(FLAG_PART)),
+			updatedBy: who(user)
 		}
 	});
 	await learnMapping(ctx, po.supplierId, line.supplierPartNumber, part, user);
@@ -411,6 +423,16 @@ export async function confirmLine(ctx: RogCtx, sessionId: string, poId: string, 
 	});
 	await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { lineNo, qtyReceived, qtyOrdered: line.qtyOrdered },
 		'Line quantity confirmed', { lineNo, qtyReceived: line.qtyReceived ?? null });
+}
+
+/** The receiver has checked a flagged line against the paper and it is right. */
+export async function clearLineFlags(ctx: RogCtx, sessionId: string, poId: string, lineNo: number, user: RogUser) {
+	await requireOpenSession(ctx, sessionId);
+	const po = await requirePoInSession(ctx, sessionId, poId);
+	const line = findLine(po, lineNo);
+	if (!(line.reviewFlags ?? []).length) return;
+	await ctx.Po.updateOne({ _id: poId, 'lines.lineNo': lineNo }, { $set: { 'lines.$.reviewFlags': [], updatedBy: who(user) } });
+	await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { lineNo, reviewFlags: [] }, 'Line flags checked', { lineNo, reviewFlags: line.reviewFlags });
 }
 
 export async function removeLine(ctx: RogCtx, sessionId: string, poId: string, lineNo: number, user: RogUser) {
@@ -460,6 +482,7 @@ export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, ext
 	const known = new Set((po.lines ?? []).map((l: any) => supplierPartKey(l.supplierPartNumber)).filter(Boolean));
 	const lines: any[] = [];
 	let unmatched = 0;
+	let flagged = 0;
 	for (const row of extracted.lines ?? []) {
 		const spn = row.supplierPartNumber?.trim() || undefined;
 		const buyerPn = row.buyerPartNumber?.trim() || undefined;
@@ -469,14 +492,27 @@ export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, ext
 		if (spn && known.has(supplierPartKey(spn))) continue;
 
 		// The buyer's own part number on the paper is the strongest match.
-		const part = (buyerPn ? await partByNumber(buyerPn) : null) ?? (spn ? await matchPart(ctx, po.supplierId, spn) : null);
+		const flags: string[] = [];
+		const unclear = unclearFlag(row.uncertain);
+		if (unclear) flags.push(unclear);
+		let part = buyerPn ? await partByNumber(buyerPn) : null;
+		if (buyerPn && !part) flags.push(`${FLAG_PART}: Brevitest P/N ${buyerPn} On Paper Is Not In BIMS`);
+		if (!part && spn) {
+			const found = await matchPartDetail(ctx, po.supplierId, spn);
+			part = found.part;
+			if (found.candidates.length > 1) flags.push(`${FLAG_PART}: Supplier P/N Fits ${found.candidates.join(', ')}`);
+			// The paper named one part and the supplier number points at another: say so.
+			if (part && buyerPn) flags.push(`${FLAG_PART}: Matched By Supplier P/N To ${part.partNumber}, Paper Says ${buyerPn}`);
+		}
 		if (!part) unmatched++;
 		const qty = Number(row.quantity);
 		const perPack = Number(row.unitsPerPack);
+		if (flags.length || !part || !(qty > 0)) flagged++;
 		lines.push({
 			lineNo: ++lineNo,
 			// A line with no supplier number keeps the buyer's number there so it stays identifiable.
-			supplierPartNumber: spn ?? buyerPn, description,
+			supplierPartNumber: spn ?? buyerPn, buyerPartNumber: buyerPn, description,
+			reviewFlags: flags.length ? flags : undefined,
 			partId: part ? String(part._id) : undefined, partNumber: part?.partNumber, partName: part?.name,
 			qtyOrdered: Number.isFinite(qty) && qty > 0 ? qty : 0,
 			uom: row.unit?.trim() || 'ea', unitsPerPack: Number.isFinite(perPack) && perPack > 0 ? perPack : 1,
@@ -488,7 +524,7 @@ export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, ext
 		await ctx.Po.updateOne({ _id: poId }, { $push: { lines: { $each: lines } }, $set: { updatedBy: who(user) } });
 		await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { linesFromDocument: lines.length }, 'Lines read from PO document');
 	}
-	return { poId, poNumber, existing, lines: lines.length, unmatched, unreadable: extracted.unreadable?.trim() || '' };
+	return { poId, poNumber, existing, lines: lines.length, unmatched, flagged, unreadable: extracted.unreadable?.trim() || '' };
 }
 
 // ---------------------------------------------------------------- lots

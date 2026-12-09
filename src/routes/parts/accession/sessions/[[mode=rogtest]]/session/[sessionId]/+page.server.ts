@@ -4,11 +4,11 @@ import { PartDefinition } from '$lib/server/db';
 import { uploadToR2 } from '$lib/server/services/r2';
 import {
 	loadSession, addPurchaseOrder, updatePurchaseOrder, setPoBarcode, addLine, updateLine, setLinePart, confirmLine,
-	removeLine, addDocument, createPoFromExtraction, addSamplePo, scanLine, setLotLocation, knownLocations,
+	clearLineFlags, removeLine, addDocument, createPoFromExtraction, addSamplePo, scanLine, setLotLocation, knownLocations,
 	closeSession, voidSession, rogCtx, RogError, type RogCtx, type PoDocumentInput
 } from '$lib/server/services/rog';
 import { extractPurchaseOrder, type PoFile } from '$lib/server/services/rog-extract';
-import { lineVariance, closeBlockers } from '$lib/rog/rules';
+import { lineVariance, lineFlags, closeBlockers } from '$lib/rog/rules';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, params }) => {
@@ -49,6 +49,9 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 				partNumber: line.partNumber ?? '',
 				partName: line.partName ?? '',
 				matched: !!line.partId,
+				// A line with its lot issued has been through the receiver's hands already.
+				flags: line.lotId ? [] : lineFlags(line),
+				canClearFlags: !line.lotId && (line.reviewFlags ?? []).length > 0,
 				qtyOrdered: line.qtyOrdered ?? 0,
 				qtyReceived: line.qtyReceived ?? null,
 				variance: lineVariance(line),
@@ -134,7 +137,7 @@ export const actions: Actions = {
 		if (!r.ok) return r.failure;
 		const v = r.value;
 		const parts = [`PO ${v.poNumber} ${v.existing ? 'Rejoined' : 'Read'}, ${v.lines} Lines`];
-		if (v.unmatched) parts.push(`${v.unmatched} Not Matched`);
+		if (v.flagged) parts.push(`${v.flagged} Flagged To Check`);
 		if (docs.length < read.length) parts.push('Image Not Saved');
 		if (v.unreadable) parts.push(`Check: ${v.unreadable}`);
 		return { message: parts.join(' · ') };
@@ -196,6 +199,13 @@ export const actions: Actions = {
 			unitsPerPack: Number(text(form, 'unitsPerPack') || 1)
 		}, locals.user as any));
 		return r.ok ? { message: 'Line Saved' } : r.failure;
+	},
+
+	checkLine: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const form = await request.formData();
+		const r = await run(() => clearLineFlags(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'), Number(text(form, 'lineNo')), locals.user as any));
+		return r.ok ? { message: 'Line Marked Checked' } : r.failure;
 	},
 
 	linePart: async ({ request, locals, params }) => {

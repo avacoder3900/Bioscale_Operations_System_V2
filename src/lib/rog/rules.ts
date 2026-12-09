@@ -8,6 +8,7 @@ export type PoLineStatus = 'expected' | 'confirmed' | 'lot_issued' | 'rejected';
 export interface PoLineLike {
 	lineNo: number;
 	partId?: string | null;
+	reviewFlags?: string[] | null;
 	qtyOrdered?: number | null;
 	qtyReceived?: number | null;
 	unitsPerPack?: number | null;
@@ -46,6 +47,32 @@ export function supplierKey(name: unknown): string {
 /** Supplier part numbers compare upper-case with no spaces. */
 export function supplierPartKey(pn: unknown): string {
 	return String(pn ?? '').replace(/\s+/g, '').toUpperCase();
+}
+
+/** Flag prefixes, so a flag can be cleared once its cause is dealt with. */
+export const FLAG_UNCLEAR = 'Unclear On Paper';
+export const FLAG_PART = 'Part Check';
+
+const FIELD_LABELS: Record<string, string> = {
+	supplierPartNumber: 'Supplier P/N', buyerPartNumber: 'Brevitest P/N', description: 'Description',
+	quantity: 'Quantity', unit: 'Unit', unitsPerPack: 'Units Per Pack'
+};
+
+/** One flag naming every field the reader was unsure of, or null when it was sure of all. */
+export function unclearFlag(fields: unknown): string | null {
+	const names = [...new Set((Array.isArray(fields) ? fields : []).map((f) => FIELD_LABELS[String(f)]).filter(Boolean))];
+	return names.length ? `${FLAG_UNCLEAR}: ${names.join(', ')}` : null;
+}
+
+/**
+ * Everything on a line a person should look at before trusting it: the stored
+ * flags, plus the two that are true of the line right now.
+ */
+export function lineFlags(line: PoLineLike): string[] {
+	const flags = [...(line.reviewFlags ?? [])];
+	if (!line.partId) flags.unshift('Part Not Matched');
+	if (!(Number(line.qtyOrdered ?? 0) > 0)) flags.push('Quantity Ordered Missing');
+	return flags;
 }
 
 /** Received minus ordered, in the line's unit. Null until a quantity is confirmed. */
