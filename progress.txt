@@ -29897,3 +29897,15 @@ install_floor_forward.sh now also inserts one tagged accept (iifname eth1 -> 10.
 It re-adds the rule on every apply and the NM dispatcher hook; remove deletes it.
 Verified from B07: /runner/control gives 401 without the key and 400 "runId Required" with it.
 Mac helper installed by the Mac session (launchd com.bims.floor-helper, node 20, 127.0.0.1 + 10.77.0.81:8790).
+
+================================================================================
+2026-12-09 — master — production deployment: Run page tweaks + floor forward fix
+================================================================================
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/4VAoBCWzi4XtHg6mrgsL7RcALv97
+Source: branch master @ commit 80048f00 (merges feat/arm-run-tweaks 61c2fd45 + feat/experimental-local 77492e37)
+Retrieve this exact code: git checkout master at commit 80048f00
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: green Step Program Start, Next Tip saves on pick, Recover only when quiet,
+Snapshot Max Age in minutes; arm Pi floor forward accepted through NetworkManager's shared table.
+Merged check: npm run check 13 errors (baseline 14); vitest unit 144 files pass. This log line is committed on
+master locally and rides with the next push.
