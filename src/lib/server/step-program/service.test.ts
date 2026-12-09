@@ -376,8 +376,11 @@ describe('startStepRun', () => {
 		h.conflict = null;
 		expect(await refusal(start())).toBe('409 Runner Offline');
 		freshRunner();
+		// 2026-12-09: the tip BIMS shows is the tip the run takes: any move of the cursor since compile refuses.
 		h.tip = { well: 'H2', index: 15, source: 'studio', at: null };
-		expect(await refusal(start())).toBe('409 Tips Used Since Compile, Recompile');
+		expect(await refusal(start())).toBe('409 Next Tip Changed Since Compile, Recompile');
+		h.tip = { well: 'E1', index: 4, source: 'manual', at: null };
+		expect(await refusal(start())).toBe('409 Next Tip Changed Since Compile, Recompile');
 		h.tip = { well: 'F1', index: 5, source: 'run', at: null };
 		h.lease.holder = 'return:x';
 		expect(await refusal(start())).toBe('409 Arm Busy: Return Home');

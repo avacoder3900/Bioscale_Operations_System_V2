@@ -37,7 +37,7 @@ import {
 import { getSettings } from '$lib/server/arm-wax-fill';
 import { getRobot } from '$lib/server/opentrons/proxy';
 import { findRobotConflict } from '$lib/server/manufacturing/resource-locks';
-import { clearManualTip, nextStudioTipWell, profileForTiprack } from '$lib/server/opentrons/tip-cursor';
+import { nextStudioTipWell, profileForTiprack } from '$lib/server/opentrons/tip-cursor';
 import { ArmMotionBusy, releaseArmMotion } from '$lib/server/robot-arm-motion';
 import { ACTIVE_STATUSES, audit, iso, isTerminal, opRef, runChecker, stampOf } from './common';
 import { applyStructureEdit, applyValueEdits } from './edits';
@@ -504,17 +504,14 @@ export async function getStepModeSettings(robotId: string): Promise<{ mode: RunM
 }
 
 /**
- * Before a start, the BIMS tip cursor must still agree with what the program
- * was compiled from: no tip set by hand since, and no Studio pick-up past the
- * program's first tip (the robot's tracker does not know those). Null = fine.
+ * Before a start, the BIMS tip cursor must still be the program's first tip, taken
+ * exactly (2026-12-09: the tip BIMS shows is the tip the run takes). Null = fine.
  */
 export async function tipCursorProblem(robotId: string, setup: StepProgram['setup']): Promise<string | null> {
 	const tipName = setup.labware.find((l) => l.role === 'tiprack')?.loadName;
 	if (!tipName) return null;
 	const cur = await nextStudioTipWell(robotId, profileForTiprack(tipName));
-	if (cur.source === 'manual' && (!setup.tipIndexExact || cur.index !== setup.firstTipIndex)) return 'Next Tip Changed Since Compile, Recompile';
-	if (cur.source !== 'manual' && setup.tipIndexExact) return 'Next Tip Changed Since Compile, Recompile';
-	if (cur.source === 'studio' && cur.index > setup.firstTipIndex) return 'Tips Used Since Compile, Recompile';
+	if (!setup.tipIndexExact || cur.index !== setup.firstTipIndex) return 'Next Tip Changed Since Compile, Recompile';
 	return null;
 }
 
@@ -624,11 +621,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 		await endRunInBims(runId, 'failed', 'Another Step Program Run Is Active', user);
 		throw new StepProgramError(409, 'Step Program Run Active');
 	}
-	if (program.setup.tipIndexExact && !tiprackRefilled) {
-		// As a protocol-mode start does: a run started from the hand-set tip ends the hand-set state.
-		const tipName = program.setup.labware.find((l) => l.role === 'tiprack')?.loadName;
-		if (tipName) await clearManualTip(robotId, profileForTiprack(tipName)).catch((e) => console.warn('[step-program] clearManualTip failed', e instanceof Error ? e.message : e));
-	}
+	// A hand-set next tip stays until the run picks a tip up (runner.ts applyTips, 2026-12-09).
 	await audit(user, 'step_program.wax_run_create', 'wax_filling_runs', waxRunId, { stepProgramRunId: runId, fluid, carts });
 	await audit(user, 'step_program.run_start', RUNS, runId, {
 		programId: String(d._id),

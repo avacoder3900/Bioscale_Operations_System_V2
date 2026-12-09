@@ -644,14 +644,16 @@ export async function computeRunParameters(
 
 /**
  * The next fresh tip BIMS knows of on the slot-11 rack (0..95), or -1 when the rack
- * was just refilled or there is no rack. `exact` = the operator set it by hand.
+ * was just refilled or there is no rack. `exact` is true whenever there is an index
+ * (Alejandro 2026-12-09: the tip BIMS shows is the tip the run takes, whatever the
+ * robot's own tracker says), so the protocol starts exactly there.
  */
 export async function bimsNextTipIndex(robotId: string, tiprackLoadName: string | undefined, refilled: boolean): Promise<{ index: number; exact: boolean }> {
 	if (refilled || !tiprackLoadName) return { index: -1, exact: false };
 	try {
 		const next = await nextStudioTipWell(robotId, profileForTiprack(tiprackLoadName));
 		const ok = Number.isInteger(next.index) && next.index >= 0 && next.index <= 95;
-		return { index: ok ? next.index : -1, exact: ok && next.source === 'manual' };
+		return { index: ok ? next.index : -1, exact: ok };
 	} catch (e) {
 		console.warn('[run-start] BIMS tip cursor unavailable:', e instanceof Error ? e.message : e);
 		return { index: -1, exact: false };
@@ -1150,12 +1152,8 @@ export async function startConfirm(
 				}
 			: { nextTipIndex: 0, hostname: null, capturedAt: new Date() };
 
-	// The run took the hand-set next tip: drop the flag so the next run follows the tracker again.
-	if (protocolParameters.bims_tip_exact === true) {
-		await clearManualTip(robotId, 'z_cal_p300' in protocolParameters ? 'reagent' : 'wax').catch((e) =>
-			console.warn('[run-start] could not clear the hand-set tip:', e instanceof Error ? e.message : e)
-		);
-	}
+	// A hand-set next tip is not cleared here (2026-12-09): a run stopped before its first
+	// pick-up keeps it. finishConfirm clears it once the run has picked a tip up.
 
 	if (kind === 'wax') {
 		const now = new Date();
@@ -1329,6 +1327,12 @@ export async function finishConfirm(kind: FillKind, run: any, obs: FinishObserva
 		}
 	);
 	if ((upd as any)?.matchedCount === 0) return { success: true, alreadyRecorded: true };
+	// The run picked a tip up: the hand-set next tip is used; the newest record leads again.
+	if (pickUpTipCount > 0 || finalIndex !== before) {
+		await clearManualTip(String(run.robot?._id ?? ''), kind === 'wax' ? 'wax' : 'reagent').catch((e) =>
+			console.warn('[run-finish] could not clear the hand-set tip:', e instanceof Error ? e.message : e)
+		);
+	}
 
 	await AuditLog.create({
 		_id: generateId(),

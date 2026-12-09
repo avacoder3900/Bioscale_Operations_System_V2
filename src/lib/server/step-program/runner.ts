@@ -14,6 +14,7 @@ import { STEP_RUNNER_USER, auditQuiet, clampWait, isActive, isTerminal, sleep } 
 import { assignmentPipeline, controlPipeline, waitOnRuns } from './run-watch';
 import { cleanEvents, eventAt, eventRowId, eventToMoveRow } from './events';
 import { AttachError, attachCart, cartScanProblem, recordLateFill } from './cart-effects';
+import { clearManualTip } from '$lib/server/opentrons/tip-cursor';
 import { RUNNER_FRESH_MS, ensureFinalized, endRunInBims, reapStaleQueued, renewRunLease } from './runs';
 import { isRunnerDeviceId, robotIdForRunnerDevice } from './devices';
 import { recordRobotSoftwareVersion, versionFromHealth } from './software-version';
@@ -371,6 +372,10 @@ async function applyTips(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 	if (!run.waxRunId || !Number.isInteger(next) || next < 0 || next > 96) return;
 	const hostname = typeof e.detail?.hostname === 'string' ? e.detail.hostname.slice(0, 64) : null;
 	await WaxFillingRun.updateOne({ _id: run.waxRunId }, { $set: { 'pipetteTipState.after': { nextTipIndex: next, hostname, capturedAt: now } } });
+	// A tip was picked up: a hand-set next tip is used now (2026-12-09: kept until this point, so a
+	// run stopped before its first pick-up leaves it set).
+	const wax = (await WaxFillingRun.findById(run.waxRunId).select('robot._id').lean()) as { robot?: { _id?: string } } | null;
+	if (wax?.robot?._id) await clearManualTip(String(wax.robot._id), 'wax').catch((err) => console.warn('[step-program] clearManualTip failed', err instanceof Error ? err.message : err));
 	await auditQuiet(STEP_RUNNER_USER, 'step_program.tips', 'wax_filling_runs', String(run.waxRunId), { stepProgramRunId: String(run._id), nextTipIndex: next, used: e.detail?.used ?? null });
 }
 
