@@ -29820,3 +29820,19 @@ units without it; check the room is quiet first; test every online SPU instead o
   src/routes/api/agent/validation/sonic/assay/+server.ts, scripts/sonic-overnight/*.
 - npm run check: 14 errors = baseline 14. vitest src/lib/server/sonic: 7 files, 56 pass (1 skipped).
   Script tested end to end against a local fake BIMS (normal + forced-noisy room).
+
+================================================================================
+2026-12-09 — feat/experimental-local -> master — Experimental mode runs local-first; Mac floor helper
+================================================================================
+Combined feat/control-stream, feat/bridge-quiet (incl. bridge-scan-pause), feat/arm-pi-hold-logs, feat/runner-local
+(incl. end-of-run-logs) and feat/mac-helper, plus: Via Mac / Via Cloud sign beside the run status, run buttons shown only
+when they work (Preflight reads Starting), the Mac's Run page picks up a run started from any computer (helper watch,
+BIMS confirms the robot), helper passes the operator id, launchd uses nvm Node 20 from ~/bims-floor-helper.
+Gates on the merged result (with origin/master's 15 newer commits): 144 vitest files pass; npm run check 14 (baseline);
+runner 255, bridge 76, arm Pi 7 suites, floor helper 12 pass; no non-handler +server.ts exports; ensure-indexes: 193 ok.
+Not installed yet: arm Pi (outbox, storage route, floor forward), B07 (runner 0.6.0, bridge 1.7.3), Mac helper.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/HZRhZ9A3jpnMUciAV8AZ1cmnEQux
+Source: branch feat/experimental-local @ commit 7a46da8b (pushed as master)
+Retrieve this exact code: git checkout master at commit 7a46da8b
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Experimental mode local-first (logs at run end, local controls via the lab iMac).
