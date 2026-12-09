@@ -31,7 +31,7 @@ from probe import ProbeRejected, StandInSwitch, calibrate_tip, stand_in_hits
 from robot import CLIENT_KEY, CommandFailed, RobotError, RunGone, duration_ms
 from stallwatch import WATCH
 
-RUNNER_VERSION = 'ot2-step-runner/0.6.3'  # 0.6.3: Skip Tip Calibration Error (assignment skipTipCalError): the probe's switches are stood in for at the last real calibration. 0.6.2: a command status read that gets no answer is asked again for up to 30 s (robot.py). 0.6.1: Stop halts the OT-2 mid-move (halt.py, GPIO 18), then a full home and the Safe Stop; heartbeat carries floorLink (Mac Helper Off). Includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
+RUNNER_VERSION = 'ot2-step-runner/0.6.4'  # 0.6.4: the collision guard covers only the scan zone (§14.23); the stage and calibrator are open to arm plays. 0.6.3: Skip Tip Calibration Error (assignment skipTipCalError): the probe's switches are stood in for at the last real calibration. 0.6.2: a command status read that gets no answer is asked again for up to 30 s (robot.py). 0.6.1: Stop halts the OT-2 mid-move (halt.py, GPIO 18), then a full home and the Safe Stop; heartbeat carries floorLink (Mac Helper Off). Includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
 
 # 0.5.0 pre-run storage check (preflight, before any motion). The journal is written all
 # run long and uploaded at the end, so it must fit on the Pi even if the internet is down
@@ -1305,7 +1305,7 @@ class Executor(object):
         return deck.in_arm_zone(self.program['zones'], self.program['liftedZ'], point)
 
     def _claim_ot2(self, target):
-        """Before an OT-2 command: refuse to enter / leave the stage or calibrator
+        """Before an OT-2 command: refuse to enter / leave a guarded zone (the scan)
         low while an arm play runs; then mark the target in flight."""
         with self._live:
             # 0.3.12: with lookahead the move starts from the last queued target, not self.pos.

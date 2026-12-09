@@ -585,9 +585,9 @@ export class Ot2Walker {
 		if (!(Number.isFinite(s.maxAdjust) && s.maxAdjust > 0)) this.report('structure.values', id, 'Max adjust must be above 0');
 		for (const q of probeExtremes(s)) this.checkPoint(id, q);
 		if (this.recordFacts) {
-			// The probe works low at the calibrator: always in the collision zone.
+			// The probe works low at the calibrator: in the collision zone only if that is a guarded zone (not since 2026-12-09).
 			const z = guardedZoneAt(this.program, { x: s.calibrator.x, y: s.calibrator.y, z: s.calibrator.z });
-			this.facts.inZone.set(id, z ?? 'calibrator');
+			if (z) this.facts.inZone.set(id, z);
 			// A run stopped mid-probe is low at the calibrator with the tip on.
 			const mid: WalkState = { ...st, pos: { x: s.calibrator.x, y: s.calibrator.y, z: s.calibrator.z }, lifted: false, stage: null };
 			const cls = JSON.stringify(['probe', mid.tip, mid.holding > 1e-9]);

@@ -114,9 +114,10 @@ class TestRecover(unittest.TestCase):
         self.assertEqual(safe_commands(h), [])
         self.assertIn('Robot Taken Over', h.events('run_state')[-1]['error'])
 
-    def test_force_reset_before_a_play_blocks_it(self):
+    def test_force_reset_before_a_play_fails_the_run(self):
         # BIMS cannot reach the runner (no control comes): the deleted maintenance
-        # run alone must keep the arm from starting its next play.
+        # run fails the run with no Safe Stop. The grab may still play: the OT-2 is
+        # at the calibrator, which is no longer a collision zone (§14.23).
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
         reached, release = threading.Event(), threading.Event()
         inner = h.arm_fake.handle
@@ -135,7 +136,7 @@ class TestRecover(unittest.TestCase):
         force_reset(h)
         release.set()
         self.assertEqual(h.wait(), 'failed')
-        self.assertEqual(h.arm_fake.plays, [])
+        self.assertLessEqual(len(h.arm_fake.plays), 1)
         self.assertEqual(safe_commands(h), [])
 
     def test_check_cart_refused_as_ended_holds_instead_of_skipping(self):

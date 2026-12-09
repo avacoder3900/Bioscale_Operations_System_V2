@@ -961,8 +961,8 @@ class TestRefusalsAndFailures(unittest.TestCase):
         self.assertEqual(h.states()[-1][1], 'Dispense More Than Held')
         self.assertNotIn('dispenseInPlace', h.command_types())
 
-    def test_live_guard_ot2_refuses_calibrator_while_arm_plays(self):
-        # A broken program: the first grab waits only for 'homed', so it can overlap the probe.
+    def test_live_guard_ot2_allows_calibrator_while_arm_plays(self):
+        # §14.23: the calibrator is not a collision zone, so the grab may overlap the probe.
         p = programs.build(carts=1)
         p['tracks']['ot2'].insert(1, {'id': 'ot2.homed', 'type': 'signal', 'label': 'Homed', 'name': 'homed'})
         p['tracks']['arm'][0] = {'id': 'arm.wait.homed', 'type': 'waitFor', 'label': 'Wait', 'name': 'homed'}
@@ -973,10 +973,8 @@ class TestRefusalsAndFailures(unittest.TestCase):
         self.assertTrue(reached.wait(10))
         wait_until(lambda: h.arm_fake.plays, what='the grab to start')
         release.set()
-        self.assertEqual(h.wait(), 'failed')
-        self.assertEqual(h.states()[-1][1], 'Collision Guard: Arm Moving')
-        # The calibrator move was never sent
-        self.assertEqual(h.command_types().count('moveToCoordinates'), 0)
+        self.assertEqual(h.wait(), 'completed')
+        self.assertNotIn('Collision Guard: Arm Moving', [s[1] for s in h.states()])
 
     def test_live_guard_arm_refuses_play_while_ot2_in_stage(self):
         p = programs.build(carts=1)

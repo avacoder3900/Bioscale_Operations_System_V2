@@ -174,8 +174,8 @@ Port, verbatim, the `.py`'s:
 
 ### 6.6 Safe Travel Height (`liftMode: 'safeHeight'`)
 
-- Each `lift` gets `toZ = safeTravelZ`, but only for a lift that the check can prove has no arm play concurrent with it (happens-before, §11).
-- Any lift that might overlap an arm play stays a full Z home.
+- Each `lift` gets `toZ = safeTravelZ`, except the first lift (position unknown) and the Safe Stop's lifts, which stay a full Z home (§14.23).
+- Until 2026-12-09, any lift that might overlap an arm play stayed a full Z home; §14.23 dropped that.
 - `safeTravelZ` must be ≥ the top of every zone box + 10 mm. The checker refuses anything lower.
 - **Default:** `'home'`, today's behaviour.
 
@@ -347,7 +347,7 @@ the journal uploads, BIMS keeps it in the run's `localControls` (never in `contr
 - Tip state matches the step.
 - Volume held ≤ `maxPerAspiration`.
 - Dispense ≤ held.
-- No arm play while the OT-2 is in the stage or calibrator zone below `liftedZ`. This is the collision rule, enforced live as well as statically.
+- No arm play while the OT-2 is in the scan zone below `liftedZ`. This is the collision rule, enforced live as well as statically (only the scan since §14.23).
 - The robot's maintenance run is still ours. If not, fail "Robot Taken Over".
 
 ### 7.7 Bridge Scanner Token
@@ -534,7 +534,7 @@ Each rule has an id, and a failure is an error unless marked (warn). The checker
 - `liquid.source`: `sourceVolume` never drops below `deadVolume`.
 
 **Collision**
-- `collision.arm-vs-stage`: no `playArm`/`fire`/`conveyor` step may be concurrent with an OT-2 step whose motion starts or ends in the `stage` or `calibrator` zone below `liftedZ`. "Concurrent" means neither step happens-before the other. A lift that starts in the stage counts as in the stage until it completes.
+- `collision.arm-vs-stage`: no `playArm`/`fire`/`conveyor` step may be concurrent with an OT-2 step whose motion starts or ends in the `scan` zone below `liftedZ` (the `stage` and `calibrator` until §14.23). "Concurrent" means neither step happens-before the other. A lift that starts in the stage counts as in the stage until it completes.
 
 **Stop and runner**
 - `safe-stop`: the `safeStop` steps are valid from every reachable state (tip on/off, holding, any zone).
@@ -584,7 +584,7 @@ Each was decided on the safer side. Ones that need Alejandro are marked (ASK).
 7. **No fail animation.** The compiler refuses: "Fail Animation Required". This matches the protocol mode, which refuses to start a loop without one.
 8. **Grab without chainGrab.** After a withdraw, the separate grab of the next cart waits for `clear:i`, the protocol mode's gate.
 9. **Dry.** The `.py` with wax off: no settle ritual, no after-aspirate delay and no blow-outs, the same as the rehearsal.
-10. **Scan zone.** Protected by the collision rule, like the stage and calibrator.
+10. **Scan zone.** Protected by the collision rule, like the stage and calibrator. Since §14.23 it is the only protected zone.
 11. **Slot origins.** y = 271.5 for slots 10–12, the real `ot2_standard` value.
 12. **Control acknowledgement.** The runner acks each control through `run_state.detail.controlSeq`.
 13. **Per-animation frame rate.** `ArmAnimationInput.rateHz`; the server fills it from each move set.
@@ -640,3 +640,4 @@ Each was decided on the safer side. Ones that need Alejandro are marked (ASK).
     - **Trade-off:** a cart changed in BIMS after the snapshot is only seen when the run's events upload. That is caught as a disagreement, not prevented.
     - **Trade-off, offline:** while BIMS is unreachable, a Pre-fetched run keeps deciding carts in the snapshot, by design (LOCAL-FIRST-1: a run never stops because the internet is down). It cannot hear a Stop or an end made in BIMS until the link returns. Every fill made after such an end is flagged when it uploads.
     - **The runner changed** (0.3.0). An older runner ignores `prefetch` and asks live, so a Pre-fetched program is safe on a runner that has not been updated. Updating B07 or B14 needs Alejandro's go (§13).
+23. **Only the barcode scanner is a collision zone (2026-12-09, user decision).** The arm cannot reach the OT-2 at the stage or the calibrator; the likely meeting point is the barcode scanner. So the stage and calibrator are dropped from the collision rule: from the checker (`GUARDED_ZONES = ['scan']` in `simulate/geometry.ts`), from the runner's live guard (`deck.py`, runner 0.6.4), and the `safe-height` check that refused Safe Height travel while an arm play may run is removed. With Lift Mode Safe Height, every lift now goes to `safeTravelZ` except the first lift (position unknown) and the Safe Stop. That includes the closing lift before `filled:i`, the park lifts and the Wind-Down lifts. Why: each of those was a Z home, about 2 s each, and a Z home on B07 that took 34.5 s on 2026-12-09 failed run IX1FnoJYXD3BLLNFG3E77 with "Robot Not Answering". A program compiled after this change must run on runner 0.6.4 or later. An older runner's live guard stops it with "Collision Guard: Arm Moving".

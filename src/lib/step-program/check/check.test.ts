@@ -255,10 +255,10 @@ describe('motion', () => {
 		delete q.safeTravelMinY;
 		expectError(q, 'safe-height', 'ot2.c1.scan.lift', /needs a Y floor/);
 	});
-	it('safe-height: a safe lift while the arm may move', () => {
-		const p = base();
+	it('safe-height: a safe lift while the arm may move is allowed (§14.23)', () => {
+		const p = base({ liftMode: 'safeHeight' });
 		get(p, 'ot2.c1.fill.b3.lift', 'lift').toZ = 140; // the withdraw follows filled:1 right after this lift
-		expectError(p, 'safe-height', undefined, /arm may move/);
+		expect(checkProgram(p, CTX).errors.filter((e) => /arm may move/.test(e.message))).toEqual([]);
 	});
 	it('speed', () => {
 		const p = base();
@@ -377,13 +377,13 @@ describe('collision', () => {
 		remove(p, 'arm.c1.fill.wait-filled');
 		expectError(p, 'collision.arm-vs-stage', 'arm.c1.fill.withdraw-grab', /low at the (scan|stage)/);
 	});
-	it('collision.arm-vs-stage: the first grab before the probe is done', () => {
+	it('collision.arm-vs-stage: the calibrator is not guarded (§14.23), so a grab during the probe passes', () => {
 		const p = base();
 		get(p, 'arm.start.wait-calibrated', 'waitFor').name = 'early';
 		insertAfter(p, 'ot2.start.pick', { id: 'ot2.early', label: 'Signal', type: 'signal', name: 'early' });
-		expectError(p, 'collision.arm-vs-stage', 'arm.start.grab', /calibrator/);
+		expect(checkProgram(p, CTX).errors.filter((e) => e.rule === 'collision.arm-vs-stage')).toEqual([]);
 	});
-	it('collision.arm-vs-stage: the OT-2 waits low in a hole while the arm plays the signal it waits for', () => {
+	it('collision.arm-vs-stage: the OT-2 may wait low in a stage hole while the arm plays (§14.23)', () => {
 		const p = base();
 		// filled:1 sent with the tip still down in X2, then the OT-2 waits there for the withdraw
 		remove(p, 'ot2.c1.fill.filled');
@@ -394,14 +394,20 @@ describe('collision', () => {
 			{ id: 'ot2.c1.wait.withdrawn', label: 'Wait', type: 'waitFor', name: 'withdrawn:1' }
 		);
 		insertAfter(p, 'arm.c1.fill.withdraw-grab', { id: 'arm.c1.withdrawn', label: 'Signal', type: 'signal', name: 'withdrawn:1' });
-		expectError(p, 'collision.arm-vs-stage', 'arm.c1.fill.withdraw-grab', /ot2\.c1\.wait\.withdrawn/);
+		// §14.23: low in a hole at the stage is not a collision zone any more
+		expect(checkProgram(p, CTX).errors.filter((e) => e.rule === 'collision.arm-vs-stage')).toEqual([]);
 	});
-	it('collision.arm-vs-stage: the OT-2 track ends low over the stage', () => {
+	it('collision.arm-vs-stage: the OT-2 track may end low over the stage, not over the scan (§14.23)', () => {
 		const p = base({ carts: 1 });
 		const arrive = get(p, 'ot2.c1.fill.b1.h1.arrive', 'move');
 		const end = p.tracks.ot2.findIndex((s) => s.id === 'ot2.end.done');
 		p.tracks.ot2.splice(end, 0, { id: 'ot2.end.lift3', label: 'Lift', type: 'lift' }, { ...arrive, id: 'ot2.end.low', applyAdjust: false });
-		expectError(p, 'collision.arm-vs-stage', null, /end low at the stage/);
+		expect(checkProgram(p, CTX).errors.filter((e) => e.rule === 'collision.arm-vs-stage')).toEqual([]);
+		const q = base({ carts: 1 });
+		const scan = get(q, 'ot2.c1.scan.move', 'move');
+		const qend = q.tracks.ot2.findIndex((s) => s.id === 'ot2.end.done');
+		q.tracks.ot2.splice(qend, 0, { id: 'ot2.end.lift3', label: 'Lift', type: 'lift' }, { ...scan, id: 'ot2.end.low' });
+		expectError(q, 'collision.arm-vs-stage', null, /end low at the scan/);
 	});
 	it('collision.arm-vs-stage: the scan zone is protected like the stage (§14.10)', () => {
 		const p = base();

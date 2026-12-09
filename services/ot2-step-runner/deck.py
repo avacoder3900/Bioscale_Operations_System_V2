@@ -60,7 +60,10 @@ def zone_of(zones, point):
 
 
 # The zones no arm play may share with a low OT-2 (spec §7.6 / §11 collision; scan since §14.10).
-GUARDED_ZONES = ('stage', 'calibrator', 'scan')
+# Only the barcode scanner since 2026-12-09 (§14.23): the arm cannot reach the OT-2 at the stage or calibrator.
+GUARDED_ZONES = ('scan',)
+# The order overlapping zones are named in (geometry.ts ZONE_PRIORITY).
+ZONE_PRIORITY = ('stage', 'calibrator', 'scan')
 
 
 def _in_xy(zb, point):
@@ -70,8 +73,8 @@ def _in_xy(zb, point):
 
 def zone_at_xy(zones, point):
     """The zone the point's x/y lies in, as geometry.ts zoneAtXY: the guarded
-    zones win, in GUARDED_ZONES order; then the rest in program order; 'open'."""
-    for name in GUARDED_ZONES:
+    zones win, in ZONE_PRIORITY order; then the rest in program order; 'open'."""
+    for name in ZONE_PRIORITY:
         for zb in zones:
             if zb['name'] == name and _in_xy(zb, point):
                 return name
@@ -82,13 +85,12 @@ def zone_at_xy(zones, point):
 
 
 def in_arm_zone(zones, lifted_z, point):
-    """True when the point is over the stage, the calibrator or the scan zone
-    and below liftedZ: the place no arm play may share with the OT-2. The same
-    rule as the checker and simulator (geometry.ts guardedZoneAt): only the
-    box's x/y counts, never its z range, so the gantry anywhere low over a
-    guarded zone counts as in it."""
+    """True when the point is over a guarded zone (the scan) and below liftedZ:
+    the place no arm play may share with the OT-2. The same rule as the checker
+    and simulator (geometry.ts guardedZoneAt): only the box's x/y counts, never
+    its z range, and an overlapping zone does not hide it."""
     if point is None:
         return False
     if not float(point['z']) < float(lifted_z):
         return False
-    return zone_at_xy(zones, point) in GUARDED_ZONES
+    return any(zb['name'] in GUARDED_ZONES and _in_xy(zb, point) for zb in zones)

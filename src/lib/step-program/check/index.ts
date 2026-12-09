@@ -318,12 +318,10 @@ function checkVars(g: HbGraph, I: Issues) {
 function checkCollision(program: StepProgram, g: HbGraph, walker: Ot2Walker, I: Issues) {
 	const armNodes = g.nodes.filter((n) => n.kind === 'step' && !n.dead && ARM_MOTION.has(n.step.type));
 	const zoneNodes: { idx: number; zone: string }[] = [];
-	const safeNodes: number[] = [];
 	for (const n of g.nodes) {
 		if (n.kind !== 'step' || n.dead || n.track !== 'ot2') continue;
 		const z = walker.facts.inZone.get(n.step.id);
 		if (z) zoneNodes.push({ idx: n.idx, zone: z });
-		if (walker.facts.safeTravel.has(n.step.id)) safeNodes.push(n.idx);
 	}
 	for (const a of armNodes) {
 		// mayOverlap, not concurrent: an OT-2 waitFor low over the stage is low
@@ -332,10 +330,7 @@ function checkCollision(program: StepProgram, g: HbGraph, walker: Ot2Walker, I: 
 		if (hit) {
 			I.err('collision.arm-vs-stage', a.step.id, `Arm may move while the OT-2 is low at the ${hit.zone} (${g.nodes[hit.idx].step.id})`);
 		}
-		const sh = safeNodes.find((s) => concurrent(g, a.idx, s));
-		if (sh !== undefined) {
-			I.err('safe-height', g.nodes[sh].step.id, `Travels at the safe height while the arm may move (${a.step.id})`);
-		}
+		// Safe Height travel while the arm plays is allowed since 2026-12-09 (§14.23): the arm only meets the OT-2 at the scanner.
 	}
 }
 

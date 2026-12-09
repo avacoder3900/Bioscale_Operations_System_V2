@@ -94,8 +94,9 @@ class TestDeckZones(unittest.TestCase):
 
     def test_guarded_zones_below_lifted_z(self):
         z = self.ZONES
-        self.assertTrue(deck.in_arm_zone(z, 150, {'x': 200, 'y': 220, 'z': 85}))      # stage
-        self.assertTrue(deck.in_arm_zone(z, 150, {'x': 59, 'y': 204, 'z': 26}))       # calibrator
+        # Only the scan is guarded since §14.23 (2026-12-09): the stage and calibrator are open to arm plays
+        self.assertFalse(deck.in_arm_zone(z, 150, {'x': 200, 'y': 220, 'z': 85}))     # stage
+        self.assertFalse(deck.in_arm_zone(z, 150, {'x': 59, 'y': 204, 'z': 26}))      # calibrator
         # The scan position is protected like the stage (spec §14.10)
         self.assertTrue(deck.in_arm_zone(z, 150, {'x': 220.181, 'y': 248.047, 'z': 129.75}))
         self.assertFalse(deck.in_arm_zone(z, 150, {'x': 63, 'y': 344, 'z': 80}))      # tube
@@ -104,8 +105,8 @@ class TestDeckZones(unittest.TestCase):
     def test_low_over_a_guarded_zone_counts_whatever_the_box_z(self):
         # geometry.ts guardedZoneAt: x/y in the zone and z < liftedZ, the box's z range ignored.
         z = self.ZONES
-        self.assertTrue(deck.in_arm_zone(z, 150, {'x': 199.181, 'y': 226.647, 'z': 140.0}))   # over the stage box top
-        self.assertTrue(deck.in_arm_zone(z, 150, {'x': 199.181, 'y': 226.647, 'z': 95.0}))
+        self.assertFalse(deck.in_arm_zone(z, 150, {'x': 199.181, 'y': 226.647, 'z': 140.0}))  # Safe Height over the stage: open
+        self.assertTrue(deck.in_arm_zone(z, 150, {'x': 220.181, 'y': 248.047, 'z': 95.0}))   # low over the scan box
         self.assertTrue(deck.in_arm_zone(z, 150, {'x': 220.181, 'y': 248.047, 'z': 129.7501}))  # a hair over the scan box
         self.assertFalse(deck.in_arm_zone(z, 150, {'x': 199.181, 'y': 226.647, 'z': 150.0}))  # at liftedZ
         self.assertEqual(deck.zone_at_xy(z, {'x': 63, 'y': 344}), 'tube')

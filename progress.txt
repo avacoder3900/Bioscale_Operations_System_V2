@@ -30075,3 +30075,16 @@ Deployment: production — https://vercel.com/brevitest/bioscale-operations-syst
 Source: branch master @ commit 43c644d6
 Retrieve this exact code: git checkout master at commit 43c644d6
 What this deployment is for: arm camera Auto Bitrate ceiling chosen from resolution and fps; no Ceiling menu
+
+================================================================================
+2026-12-09 — feat/no-stage-collision-rule — collision rule covers only the barcode scanner; Safe Height lifts everywhere (runner 0.6.4)
+================================================================================
+Asked (user, from the iMac session): drop the arm-vs-stage/calibrator collision rule; the arm can only meet the OT-2 at the scanner.
+Why: in run IX1FnoJYXD3BLLNFG3E77 (B07, 21:47 UTC) the closing lift before filled:4 was a Z home (kept a home by that rule),
+the Smoothie took 34.5 s on it (median 1.9 s, 164 homes that day), robot-server answered nothing meanwhile, runner failed "Robot Not Answering".
+Change: GUARDED_ZONES = scan only (geometry.ts guardedZoneAt, deck.py in_arm_zone; zone naming order kept as ZONE_PRIORITY);
+the probe no longer counts as in a collision zone; checker's "Travels at the safe height while the arm may move" removed;
+compiler: with Safe Height every lift gets toZ except ot2.start.lift and the Safe Stop. Spec §14.23 + §6.6/§7/§11 text.
+Runner 0.6.4 (live guard scan only). ORDER: install runner 0.6.4 on B07 before running a program compiled after this deploy,
+or the old runner's live guard stops it with "Collision Guard: Arm Moving". Existing compiled programs keep their homes until recompiled.
+vitest step-program (19 files, 415 tests) pass; safe-height.json vector regenerated; runner unittest 274 OK; npm run check 16 errors (baseline).

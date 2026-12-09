@@ -227,7 +227,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 		return s;
 	};
 	const lift = (sid: string, group: string, safe: boolean, label = 'Lift'): LiftStep => {
-		// §6.6: toZ only where no arm play can run during the lift or the move that leaves it.
+		// §6.6 / §14.23: toZ everywhere except where the position is unknown (the first lift) and the Safe Stop.
 		const s: LiftStep = { id: id(sid), type: 'lift', label, group };
 		if (safeTravelZ !== null && safe) s.toZ = safeTravelZ;
 		return s;
@@ -376,8 +376,9 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 			else out.push(...aspirateBatch(bp, batch.volume + batch.remainder, group));
 			out.push(...dispenseBatch(bp, batch, i, group));
 			const last = bi + 1 === batches.length;
-			// leave(): straight up. The last batch's lift is followed by 'filled', so it must stay a full home.
-			out.push(lift(`${bp}.lift`, group, !last));
+			// leave(): straight up to the Safe Height. The arm only meets the OT-2 at the scanner (§14.23),
+			// so the last batch's lift no longer needs a full home before 'filled'.
+			out.push(lift(`${bp}.lift`, group, true));
 			if (last) out.push(signal(`ot2.c${i}.fill.filled`, `filled:${i}`, group, `Signal Filled ${i}`));
 			if (wax) out.push({ id: id(`${bp}.blowout`), type: 'blowOut', label: 'Blow Out', group, labware: 'tuberack', well: WAX_WELL, flowRate: BLOWOUT_FLOW_UL_S, draw: true });
 		});
@@ -403,8 +404,8 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 		enabled: !!inputs.useTipCalibration
 	});
 	ot2.push(signal('ot2.start.calibrated', 'calibrated', S, 'Signal Calibrated'));
-	// park_for(1): the grab plays meanwhile, so the lift stays a full home.
-	ot2.push(...parkFor('ot2.start.park', S, { clearOf: null, aspirate: true, liftSafe: false }));
+	// park_for(1): the grab plays meanwhile; the stage and calibrator are not collision zones (§14.23).
+	ot2.push(...parkFor('ot2.start.park', S, { clearOf: null, aspirate: true, liftSafe: true }));
 
 	for (let i = 1; i <= carts; i++) {
 		const G = `Cart ${i}`;
@@ -418,8 +419,8 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 		const fill: Step[] = [
 			...fillCart(i, G),
 			{ id: id(`ot2.c${i}.fill.outcome`), type: 'cartOutcome', label: 'Cart Filled', group: G, cart: i, outcome: 'filled' },
-			// park_for(i+1, clear_of=i): the arm's withdraw is playing, so a full home.
-			...parkFor(`ot2.c${i}.fill.park`, G, { clearOf: i, aspirate: i < carts, liftSafe: false })
+			// park_for(i+1, clear_of=i): the arm's withdraw plays meanwhile; Safe Height is enough (§14.23).
+			...parkFor(`ot2.c${i}.fill.park`, G, { clearOf: i, aspirate: i < carts, liftSafe: true })
 		];
 		const skip: Step[] = [
 			{ id: id(`ot2.c${i}.skip.outcome`), type: 'cartOutcome', label: 'Cart Skipped', group: G, cart: i, outcome: 'skipped' },
@@ -429,9 +430,9 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 		ot2.push({ id: id(`ot2.c${i}.decide`), type: 'ifDecision', label: `Fill Or Skip Cart ${i}`, group: G, cart: i, fill, skip });
 	}
 
-	// finish(): the last withdraw / fail may be playing throughout, so every lift is a full home.
+	// finish(): the last withdraw / fail may be playing throughout; Safe Height is enough (§14.23).
 	const W = 'Wind-Down';
-	ot2.push(lift('ot2.end.lift', W, false));
+	ot2.push(lift('ot2.end.lift', W, true));
 	ot2.push(tubeTop('ot2.end.tube', W));
 	if (wax) {
 		// `if holding and wax: blow_out` — the tip holds wax only when the last cart was skipped.
@@ -445,7 +446,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 			skip: [{ id: id('ot2.end.blowout'), type: 'blowOut', label: 'Blow Out', group: W, labware: 'tuberack', well: WAX_WELL, flowRate: BLOWOUT_FLOW_UL_S, draw: true }]
 		});
 	}
-	ot2.push(lift('ot2.end.lift-drop', W, false));
+	ot2.push(lift('ot2.end.lift-drop', W, true));
 	ot2.push({ id: id('ot2.end.drop'), type: 'dropTip', label: 'Drop Tip', group: W });
 	if (options.finalHome) ot2.push({ id: id('ot2.end.home'), type: 'home', label: 'Home', group: W });
 	ot2.push(signal('ot2.end.done', 'done', W, 'Signal Done'));

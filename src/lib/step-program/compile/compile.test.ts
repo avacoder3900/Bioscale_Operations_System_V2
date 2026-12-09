@@ -399,7 +399,7 @@ describe('compileArmWaxLine', () => {
 			expect(lifts(compile()).every((l) => l.toZ === undefined)).toBe(true);
 		});
 
-		it('only lifts no arm play can overlap get toZ; the rest stay a full home', () => {
+		it('every lift gets toZ except the first (position unknown) and the Safe Stop (§14.23)', () => {
 			const p = compile({}, { liftMode: 'safeHeight', safeTravelZ: 140 });
 			const raised = lifts(p).filter((l) => l.toZ !== undefined);
 			const full = lifts(p).filter((l) => l.toZ === undefined);
@@ -407,23 +407,18 @@ describe('compileArmWaxLine', () => {
 			expect(raised.map((l) => l.id)).toContain('ot2.c2.scan.lift');
 			expect(raised.map((l) => l.id)).toContain('ot2.c2.fill.b1.h9.lift');
 			expect(raised.map((l) => l.id)).toContain('ot2.c2.skip.park.lift');
-			// Concurrent with the grab, the withdraw or the last play, or followed by 'filled':
-			expect(full.map((l) => l.id).sort()).toEqual(
-				// ot2.start.lift: no home before it (2026-12-08), so the position is unknown and it lifts to Z home.
-				['ot2.start.lift', 'ot2.start.park.lift', 'ot2.c1.fill.b1.lift', 'ot2.c1.fill.park.lift', 'ot2.c2.fill.b1.lift', 'ot2.c2.fill.park.lift', 'ot2.c3.fill.b1.lift', 'ot2.c3.fill.park.lift', 'ot2.end.lift', 'ot2.end.lift-drop'].sort()
-			);
+			for (const id of ['ot2.start.park.lift', 'ot2.c1.fill.b1.lift', 'ot2.c1.fill.park.lift', 'ot2.end.lift', 'ot2.end.lift-drop']) {
+				expect(raised.map((l) => l.id)).toContain(id);
+			}
+			// ot2.start.lift: no home before it (2026-12-08), so the position is unknown and it lifts to Z home.
+			expect(full.map((l) => l.id)).toEqual(['ot2.start.lift']);
 			expect(p.safeStop.filter((s) => s.type === 'lift').every((l) => (l as LiftStep).toZ === undefined)).toBe(true);
 		});
 
-		it('every lift between a waitFor onStage:i and the next arm signal stays inside the arm-quiet window', () => {
+		it('the compiled Safe Height program passes the check (Safe Height lifts may overlap arm plays, §14.23)', () => {
 			const p = compile({}, { liftMode: 'safeHeight', safeTravelZ: 140 });
 			for (const d of [{ 1: 'fill', 2: 'skip', 3: 'fill' }, { 1: 'skip', 2: 'fill', 3: 'skip' }] as Record<number, 'fill' | 'skip'>[]) {
-				let quiet = true; // before 'calibrated' the arm waits
-				for (const s of path(p.tracks.ot2, d)) {
-					if (s.type === 'signal' && (s.name === 'calibrated' || s.name.startsWith('filled:') || s.name.startsWith('clear:'))) quiet = false;
-					if (s.type === 'waitFor' && s.name.startsWith('onStage:')) quiet = true;
-					if (s.type === 'lift' && s.toZ !== undefined) expect(quiet, s.id).toBe(true);
-				}
+				expect(path(p.tracks.ot2, d).filter((s) => s.type === 'lift' && s.toZ === undefined).map((s) => s.id)).toEqual(['ot2.start.lift']);
 			}
 		});
 

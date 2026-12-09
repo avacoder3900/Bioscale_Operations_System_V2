@@ -143,14 +143,14 @@ describe('geometry', () => {
 		expect(h12.y).toBeCloseTo(271.5 + 5 + 12.74, 9);
 		expect(h12.z).toBeCloseTo(21.62 + 45.66, 9);
 	});
-	it('zones: the stage wins; the stage, calibrator and scan are guarded only below liftedZ', () => {
+	it('zones: the stage wins; only the scan is guarded, and only below liftedZ (§14.23)', () => {
 		const x = prog();
 		expect(zoneAtXY(x, { x: 210, y: 220 })).toBe('stage');
-		expect(guardedZoneAt(x, { x: 210, y: 220, z: 85 })).toBe('stage');
-		expect(guardedZoneAt(x, { x: 210, y: 220, z: 180 })).toBeNull();
-		expect(guardedZoneAt(x, { x: 59, y: 204, z: 26 })).toBe('calibrator');
+		expect(guardedZoneAt(x, { x: 210, y: 220, z: 85 })).toBeNull(); // stage: open to arm plays
+		expect(guardedZoneAt(x, { x: 59, y: 204, z: 26 })).toBeNull(); // calibrator: open to arm plays
 		const scan = (findStep(x.tracks.ot2, 'ot2.c1.scan.move') as Extract<Step, { type: 'move' }>).to;
 		expect(guardedZoneAt(x, scan)).toBe('scan');
+		expect(guardedZoneAt(x, { ...scan, z: 180 })).toBeNull();
 		expect(zoneAtXY(x, { x: 63, y: 342 })).toBe('tube');
 		expect(zoneAtXY(x, { x: 5, y: 5 })).toBe('open');
 	});
