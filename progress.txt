@@ -29692,3 +29692,12 @@ Arm Pi: after its reboot B07's Realtek cable adapter came up as a virtual CD (0b
 usb_modeswitch (Realtek message) -> eth1 back, /ot2/link cable; made permanent with
 /etc/usb_modeswitch.d/0bda:804f + /etc/udev/rules.d/41-ot2-cable-modeswitch.rules (sudo, user-permitted).
 npm run check: 14 errors (baseline) on each branch per agents.
+================================================================================
+2026-12-07 — feat/arm-run-tweaks — Run page: Production Stage Fill badge removed, Set Next Tip blue
+================================================================================
+Run page (robot-arm/run/+page.svelte): the green PRODUCTION STAGE FILL badge under Protocol On The Robot
+is gone (the Rehearsal badge stays); both Set Next Tip buttons are cyan (blue) instead of green.
+Step Program Start button: "Dry" dropped from its label (Start A Run Of N Loops) and it is green.
+Step Program Snapshot Max Age is typed in minutes (1 To 240 min); the Setup action converts to seconds
+(storage, compile options and the Pi stay in seconds). Files: RunModeSection.svelte, run/+page.server.ts.
+Run page: the SETUP & CALIBRATION '‹n› To Fix' chip lists what to fix on hover (title = readiness.blocking, one per line).

@@ -78,12 +78,12 @@
 				</label>
 				{#if cartCheck === 'prefetched'}
 					<label class="flex items-center gap-2 text-[length:var(--runmode-field-label)]" style="color: var(--color-tron-text-secondary)">
-						Snapshot Max Age (s)
-						<input name="stepCartCheckMaxAgeS" type="number" min="60" max="14400" step="1" value={panel.options.cartCheckMaxAgeS} required
+						Snapshot Max Age (min)
+						<input name="stepCartCheckMaxAgeMin" type="number" min="1" max="240" step="any" value={panel.options.cartCheckMaxAgeS / 60} required
 							class="w-24 font-mono {box}" style="color: var(--color-tron-text)" />
 					</label>
 				{:else}
-					<input type="hidden" name="stepCartCheckMaxAgeS" value={panel.options.cartCheckMaxAgeS} />
+					<input type="hidden" name="stepCartCheckMaxAgeMin" value={panel.options.cartCheckMaxAgeS / 60} />
 				{/if}
 			</div>
 		{/if}
