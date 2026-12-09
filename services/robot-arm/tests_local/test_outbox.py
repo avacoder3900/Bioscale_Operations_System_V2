@@ -391,5 +391,133 @@ class WebhookInactive(Base):
         self.assertIs(ob.hold_webhooks(emit, outbox=self.box), emit)
 
 
+
+class FakeBimsClient:
+    """The live Pi's BimsClient surface (fixtures/live_pi_2026-12-09/bims_client.py): send(run_id, record)."""
+
+    def __init__(self, webhook_url=HOOK):
+        self.webhook_url = webhook_url
+        self.sent = []
+
+    def send(self, run_id, record):
+        if not self.webhook_url:
+            return
+        self.sent.append((run_id, record))
+
+
+class LiveBimsClient(Base):
+    def test_inactive_sends_through_the_client_as_before(self):
+        c = FakeBimsClient()
+        c.send = ob.hold_bims_client(c, outbox=self.box)
+        c.send("arm-1", {"event_type": "replay.start", "run_id": "arm-1"})
+        self.assertEqual(c.sent, [("arm-1", {"event_type": "replay.start", "run_id": "arm-1"})])
+        self.assertFalse((self.dir / "held.jsonl").exists())
+
+    def test_active_holds_the_exact_bims_client_post_then_flushes_in_order(self):
+        c = FakeBimsClient()
+        c.send = ob.hold_bims_client(c, outbox=self.box)
+        self.flag.set("run-1", True, 15)
+        for i in range(3):
+            c.send("arm-1", {"event_type": f"replay.e{i}", "run_id": "arm-1", "ts": i})
+        self.assertEqual(c.sent, [])
+        e = self.held_lines()[0]
+        self.assertEqual((e["url"], e["key_header"], e["key_env"]), (HOOK, "x-agent-api-key", "BIMS_API_KEY"))
+        # BimsClient._post: event = record with "type" defaulted from "event_type".
+        self.assertEqual(e["body"], {"run_id": "arm-1", "event": {"event_type": "replay.e0", "run_id": "arm-1", "ts": 0, "type": "replay.e0"}})
+        self.flag.set("run-1", False)
+        box = ob.Outbox(self.dir, flag=self.flag, sender=self.http, env={"BIMS_API_KEY": "live-secret"})
+        self.assertEqual(self.drain(box), ["sent", "sent", "sent", "empty"])
+        self.assertEqual([x["body"]["event"]["type"] for x in self.http.calls], ["replay.e0", "replay.e1", "replay.e2"])
+        self.assertEqual(self.http.calls[0]["headers"]["x-agent-api-key"], "live-secret")
+        self.assertNotIn("live-secret", json.dumps(self.http.calls[0]["body"]))
+
+    def test_streaming_disabled_stays_a_no_op(self):
+        c = FakeBimsClient(webhook_url="")
+        c.send = ob.hold_bims_client(c, outbox=self.box)
+        self.flag.set("run-1", True, 15)
+        c.send("arm-1", {"event_type": "x"})
+        self.assertEqual(c.sent, [])
+        self.assertFalse((self.dir / "held.jsonl").exists())
+
+    def test_disk_failure_sends_at_once(self):
+        c = FakeBimsClient()
+        c.send = ob.hold_bims_client(c, outbox=self.box)
+        self.flag.set("run-1", True, 15)
+        self.box.hold_if_needed = lambda *a, **k: (_ for _ in ()).throw(OSError("No space left on device"))
+        c.send("arm-1", {"event_type": "x"})
+        self.assertEqual(len(c.sent), 1)
+
+    def test_wrapping_twice_is_a_no_op(self):
+        c = FakeBimsClient()
+        c.send = ob.hold_bims_client(c, outbox=self.box)
+        first = c.send
+        self.assertIs(ob.hold_bims_client(c, outbox=self.box), first)
+
+
+class Installer(unittest.TestCase):
+    """install_outbox.py against the live arm-pi copies (fixtures/live_pi_2026-12-09)."""
+
+    FIX = Path(HERE) / "fixtures" / "live_pi_2026-12-09"
+
+    def setUp(self):
+        import shutil
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        (root / "scripts").mkdir()
+        self.server = root / "src" / "server"
+        self.server.mkdir(parents=True)
+        self.stage = root / "stage"
+        self.stage.mkdir()
+        shutil.copy2(Path(HERE, "..", "scripts", "install_outbox.py"), root / "scripts")
+        shutil.copy2(self.FIX / "app.py", self.server / "app.py")
+        shutil.copy2(self.FIX / "bims_client.py", self.server / "bims_client.py")
+        shutil.copy2(Path(SERVER, "step_run.py"), self.server / "step_run.py")
+        for m in ("outbox.py", "barcode.py"):
+            shutil.copy2(Path(SERVER, m), self.stage / m)
+        self.root = root
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_installer(self, *args):
+        import subprocess
+        r = subprocess.run([sys.executable, "-I", str(self.root / "scripts" / "install_outbox.py"), "--src", str(self.stage), *args],
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout
+
+    def test_live_shape_installs_the_bims_client_wrap_once(self):
+        rc, out = self.run_installer()
+        self.assertEqual(rc, 0, out)
+        app = (self.server / "app.py").read_text(encoding="utf-8")
+        self.assertIn("from . import outbox as pi_outbox\n", app)
+        self.assertTrue(app.endswith("pi_outbox.require_api_key = require_api_key\n"
+                                     "app.include_router(pi_outbox.router)\n"
+                                     "bims.send = pi_outbox.hold_bims_client(bims)\n"
+                                     "pi_outbox.start_flusher()\n"), app[-300:])
+        self.assertNotIn("_emit_to_bims", app)
+        self.assertEqual((self.server / "bims_client.py").read_bytes(), (self.FIX / "bims_client.py").read_bytes())
+        compile(app, "app.py", "exec")
+        rc, out = self.run_installer()  # re-run: nothing to do
+        self.assertEqual(rc, 0, out)
+        self.assertIn("nothing to do", out)
+
+    def test_unknown_bims_client_is_blocked(self):
+        with open(self.server / "bims_client.py", "a", encoding="utf-8") as f:
+            f.write("# changed on the Pi\n")
+        rc, out = self.run_installer()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("BLOCKED", out)
+        self.assertNotIn("pi_outbox", (self.server / "app.py").read_text(encoding="utf-8"))
+
+    def test_unknown_live_app_is_blocked(self):
+        with open(self.server / "app.py", "a", encoding="utf-8") as f:
+            f.write("\n# another installer ran\n")
+        rc, out = self.run_installer()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("BLOCKED", out)
+        rc, out = self.run_installer("--force")
+        self.assertEqual(rc, 0, out)
+
+
 if __name__ == "__main__":
     unittest.main()

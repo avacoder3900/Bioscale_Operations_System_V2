@@ -25,11 +25,20 @@ app.py edits (idempotent): `from . import outbox as pi_outbox` after the
 `from fastapi import` statement, and at the end of the module
     pi_outbox.require_api_key = require_api_key
     app.include_router(pi_outbox.router)
-    _emit_to_bims = pi_outbox.hold_webhooks(_emit_to_bims)   (only if app.py defines _emit_to_bims)
+    <webhook hold line>
     pi_outbox.start_flusher()
-Refuses if require_api_key does not exist. If app.py has no _emit_to_bims the
-session webhook is NOT held (the live Pi may send it from another module); the
-installer says so and the chute scans and /system/storage still install.
+The webhook hold line depends on app.py's shape:
+  * LIVE arm-pi (2026-12-09): app.py's _forward_to_bims logger handler calls
+    bims.send(run_id, record) on a BimsClient (src/server/bims_client.py) ->
+        bims.send = pi_outbox.hold_bims_client(bims)
+    bims_client.py is not edited; its md5 must be the 2026-12-09 copy (the held
+    POST copies BimsClient._post's shape), and app.py's md5 must be the
+    2026-12-09 copy or already carry this install. Anything else is BLOCKED
+    until a human diffs it (then --force). Copies of both live files are in
+    tests_local/fixtures/live_pi_2026-12-09/.
+  * repo app.py: _emit_to_bims = pi_outbox.hold_webhooks(_emit_to_bims)
+  * neither: the session webhook is NOT held; the installer says so.
+Refuses if require_api_key does not exist.
 
 Afterwards (KEY = ROBOT_ARM_API_KEY from .env):
     curl -s -H "x-api-key: $KEY" localhost:8000/system/storage
@@ -57,6 +66,9 @@ APP = SERVER / "app.py"
 
 # barcode.py as in the repo before this change (5d40511a, 2026-11-16).
 KNOWN_BEFORE = {"barcode.py": {"74ca4d259bac97bcdffc3da233a30cfb"}}
+# The live arm-pi files read on 2026-12-09 (copies in tests_local/fixtures/live_pi_2026-12-09/).
+KNOWN_LIVE_APP = {"23e0677b9cc6d0f0e165f1b5481f489a"}
+KNOWN_BIMS_CLIENT = {"89c5e3673fe796f2a1b7c903e129df1f"}
 GUARDED = ("barcode.py",)
 OWN_FILES = ("outbox.py",)
 
@@ -64,6 +76,8 @@ IMPORT_LINE = "from . import outbox as pi_outbox\n"
 INJECT_LINE = "pi_outbox.require_api_key = require_api_key\n"
 INCLUDE_LINE = "app.include_router(pi_outbox.router)\n"
 WRAP_LINE = "_emit_to_bims = pi_outbox.hold_webhooks(_emit_to_bims)\n"
+LIVE_WRAP_LINE = "bims.send = pi_outbox.hold_bims_client(bims)\n"
+LIVE_MARKERS = ("bims = BimsClient()", "def _forward_to_bims(", "bims.send(run_id, record)")
 START_LINE = "pi_outbox.start_flusher()\n"
 FASTAPI_IMPORT_RE = re.compile(r"^from fastapi import \([^)]*\)\n|^from fastapi import [^\n]*\n", re.M)
 
@@ -123,6 +137,26 @@ def main() -> int:
 
     app_src = APP.read_text(encoding="utf-8")
     original = app_src
+    live = all(m in app_src for m in LIVE_MARKERS)
+    if live:
+        print("[app.py] live arm-pi shape: _forward_to_bims -> BimsClient.send")
+        h_app = md5(APP)
+        if h_app not in KNOWN_LIVE_APP and IMPORT_LINE not in app_src:
+            if a.force:
+                print(f"[app.py] md5 {h_app} unknown; going on (--force)")
+            else:
+                print(f"[app.py] BLOCKED: md5 {h_app} is not the 2026-12-09 live copy; diff it, then --force")
+                blocked = True
+        bc_path = SERVER / "bims_client.py"
+        h_bc = md5(bc_path) if bc_path.exists() else "missing"
+        if h_bc not in KNOWN_BIMS_CLIENT:
+            if a.force and bc_path.exists():
+                print(f"[bims_client.py] md5 {h_bc} unknown; going on (--force)")
+            else:
+                print(f"[bims_client.py] BLOCKED: md5 {h_bc} is not the 2026-12-09 copy the held POST copies; diff it, then --force")
+                blocked = True
+        else:
+            print("[bims_client.py] = known 2026-12-09 version (not edited)")
     if "def require_api_key" not in app_src:
         print("app.py has no require_api_key; refusing to expose /system/storage unauthenticated")
         return 2
@@ -134,13 +168,14 @@ def main() -> int:
         app_src = app_src[: mm.end()] + IMPORT_LINE + app_src[mm.end():]
         print("[app.py] + import")
     has_emit = re.search(r"^def _emit_to_bims\(", app_src, re.M) is not None
-    tail = [INJECT_LINE, INCLUDE_LINE] + ([WRAP_LINE] if has_emit else []) + [START_LINE]
+    wrap = [LIVE_WRAP_LINE] if live else [WRAP_LINE] if has_emit else []
+    tail = [INJECT_LINE, INCLUDE_LINE] + wrap + [START_LINE]
     add = [ln for ln in tail if ln not in app_src]
     if add:
         app_src = app_src.rstrip("\n") + "\n" + "".join(add)
         print(f"[app.py] + {len(add)} line(s) at the end of the module")
-    if not has_emit:
-        print("[app.py] NOTE: no _emit_to_bims here, so session webhook events are NOT held; "
+    if not wrap:
+        print("[app.py] NOTE: neither BimsClient nor _emit_to_bims here, so session webhook events are NOT held; "
               "find where this Pi POSTs BIMS_WEBHOOK_URL before relying on it")
 
     if blocked:

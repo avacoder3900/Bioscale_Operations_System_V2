@@ -24,7 +24,8 @@ Rules:
     so a message never overtakes an older held one.
   * The flusher thread sends the head entry only while the flag is off, in
     order: 2xx = accepted (cursor moves on); 401/403/408/429, 5xx or no answer
-    = retry with backoff (1 s doubling to 60 s), the head stays put; any other
+    = retry with backoff (1 s doubling to 60 s), the head stays put (401/403 and a
+    missing key are logged loudly: nothing moves until they are fixed); any other
     4xx = parked with the reason, then the next. Nothing is dropped and there
     is no size cap. When everything is sent the files are removed.
   * A restart re-reads held.jsonl from held.cursor, so sending resumes where it
@@ -116,6 +117,7 @@ class Outbox:
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self.last_error = ""
+        self.last_status: Optional[int] = None
         self.dir.mkdir(parents=True, exist_ok=True)
         self._load()
 
@@ -260,6 +262,7 @@ class Outbox:
             return "retry"
         headers = {"content-type": "application/json", e.get("key_header") or "x-api-key": key}
         status, resp, err = self.sender(e.get("method") or "POST", url, headers, json.dumps(e["body"]).encode())
+        self.last_status = status
         if status is not None and 200 <= status < 300:
             if e.get("kind") == "chute_scans":
                 try:
@@ -294,7 +297,12 @@ class Outbox:
                 backoff = BACKOFF_START_S
                 continue
             if r == "retry":
-                print(f"[outbox] send failed, retry in {backoff:.0f} s: {self.last_error}", flush=True)
+                if self.last_status in (401, 403) or "not set" in self.last_error:
+                    # Never parked (entries must not be lost), so say it loudly: nothing moves until fixed.
+                    print(f"[outbox] !!! BIMS AUTH PROBLEM, {self._count} held message(s) blocked, "
+                          f"retry in {backoff:.0f} s: {self.last_error} !!!", flush=True)
+                else:
+                    print(f"[outbox] send failed, retry in {backoff:.0f} s: {self.last_error}", flush=True)
                 if sleep(backoff):
                     return
                 backoff = min(backoff * 2, BACKOFF_MAX_S)
@@ -370,6 +378,37 @@ def hold_webhooks(emit: Callable[[dict], None], outbox: Optional[Outbox] = None)
 
     held_emit._outbox_wrapped = True  # type: ignore[attr-defined]
     return held_emit
+
+
+
+def hold_bims_client(client, outbox: Optional[Outbox] = None) -> Callable[[str, dict], None]:
+    """Wrap the LIVE Pi's BimsClient.send (src/server/bims_client.py, fed by app.py's
+    _forward_to_bims logger handler): hold the record while a Step Program run is on.
+
+    Installed as `bims.send = pi_outbox.hold_bims_client(bims)`. The held entry is the
+    exact POST BimsClient._post makes: client.webhook_url, {"run_id", "event": record
+    with "type" defaulted from "event_type"}, header x-agent-api-key = $BIMS_API_KEY.
+    Streaming disabled (no webhook_url) stays a no-op, as before.
+    """
+    send = client.send
+    if getattr(send, "_outbox_wrapped", False):
+        return send
+
+    def held_send(run_id: str, record: dict) -> None:
+        if getattr(client, "webhook_url", ""):
+            ob = outbox or get_outbox()
+            try:
+                event = dict(record)
+                event.setdefault("type", record.get("event_type"))
+                if ob.hold_if_needed("webhook", client.webhook_url, {"run_id": run_id, "event": event},
+                                     "x-agent-api-key", "BIMS_API_KEY"):
+                    return
+            except Exception as exc:  # disk full etc.: send now rather than lose it
+                print(f"[outbox] could not hold webhook event {record.get('event_type')}: {exc}; sending now", flush=True)
+        send(run_id, record)
+
+    held_send._outbox_wrapped = True  # type: ignore[attr-defined]
+    return held_send
 
 
 # ---------------------------------------------------------------- route
