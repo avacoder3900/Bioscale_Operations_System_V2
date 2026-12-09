@@ -29942,3 +29942,19 @@ Deployment: production — Vercel GitHub integration on push of master (not watc
 Source: branch master @ commit 9dc56586
 Retrieve this exact code: git checkout master at commit 9dc56586
 What this deployment is for: No Tip Detected warning on the Run tab; Step Program run view on all browsers
+
+================================================================================
+2026-12-09 — feat/arm-video-bitrate-menu — arm camera Bitrate menu: Auto / 0.5 / 1 / 3 Mbit/s, default Auto
+================================================================================
+Asked (Alejandro): keep the bitrate choices to 0.5, 1 and 3 Mbit/s, put the bitrate on Auto, explain how Auto
+picks a bitrate, and look into screen tearing seen while two viewers (Mac + this laptop) watched at once.
+Change: src/lib/components/RobotArmCameraPanel.svelte BITRATE_OPTIONS [0, 500, 1000, 3000], default 0 (Auto).
+Saved bitrates from the old menu are dropped once (bitrateMenu marker in bims.armCamera.v1) so viewers start on Auto.
+No Pi change needed: video.py already accepts kbps 200..8000 and treats a missing kbps as Auto (CRF 25 under
+MAX_KBPS 480p 900 / 720p 1800 / 1080p 3500 kbit/s at 30 fps, scaled by fps).
+Tearing, from the Pi video log (GET /api/robot-arm/moves?device=video): 20:13-20:40 UTC two streams (tunnel +
+Tailscale), both 29.8 fps, 0 keyframe waits, no decode errors, Pi 55-61 °C, encoders 44 % each. So the Pi was not
+overloaded and no frames were lost. Leading suspect: -tune zerolatency turns on x264 sliced threads, and with
+VIDEO_X264_THREADS=2 every frame is two separately rate-controlled halves; at a fixed 1 Mbit/s with the arm moving
+the halves differ and the seam reads as a tear. Not changed yet: Pi-side, needs the user's go and an SSH install.
+npm run check: 14 errors, all in pre-existing files (none in the panel).

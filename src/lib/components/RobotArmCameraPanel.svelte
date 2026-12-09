@@ -58,7 +58,10 @@
 	const AUTO_RETRY_MS = 30_000;
 	// Video bitrate in kbit/s; 0 = Auto (constant quality under the Pi's
 	// per-resolution ceiling). A number is the target the Pi encodes at.
-	const BITRATE_OPTIONS: number[] = [0, 200, 350, 500, 1000, 6000];
+	// Auto, 0.5, 1, 3 Mbit/s, default Auto (Alejandro, 2026-12-09).
+	const BITRATE_OPTIONS: number[] = [0, 500, 1000, 3000];
+	// Saved bitrates from before 2026-12-09 are dropped once so every viewer starts on Auto.
+	const BITRATE_MENU_VERSION = 2;
 	const STORAGE_KEY = 'bims.armCamera.v1';
 	const PROBE_TIMEOUT_MS = 8000;
 
@@ -77,7 +80,7 @@
 	// a one-shot seed captures an empty list on first paint and never recovers.
 	let selected = $state('');
 	let directFps = $state<number>(30);
-	let bitrate = $state<number>(500);
+	let bitrate = $state<number>(0);
 	let size = $state<SizeKey>('M');
 	let resolution = $state<ResolutionKey>('480p');
 	let collapsed = $state(false);
@@ -182,7 +185,13 @@
 			const raw = localStorage.getItem(STORAGE_KEY);
 			if (!raw) return;
 			const saved = JSON.parse(raw);
-			if (typeof saved.bitrate === 'number' && BITRATE_OPTIONS.includes(saved.bitrate)) bitrate = saved.bitrate;
+			if (
+				saved.bitrateMenu === BITRATE_MENU_VERSION &&
+				typeof saved.bitrate === 'number' &&
+				BITRATE_OPTIONS.includes(saved.bitrate)
+			) {
+				bitrate = saved.bitrate;
+			}
 			if (typeof saved.directFps === 'number' && DIRECT_FPS_OPTIONS.includes(saved.directFps)) {
 				directFps = saved.directFps;
 			}
@@ -212,7 +221,7 @@
 	});
 
 	$effect(() => {
-		const snapshot = JSON.stringify({ directFps, bitrate, size, resolution, collapsed, selected });
+		const snapshot = JSON.stringify({ directFps, bitrate, bitrateMenu: BITRATE_MENU_VERSION, size, resolution, collapsed, selected });
 		try {
 			localStorage.setItem(STORAGE_KEY, snapshot);
 		} catch {
