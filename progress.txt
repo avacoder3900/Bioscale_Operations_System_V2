@@ -29637,3 +29637,26 @@ B07 desk check (2 carts): check OK; trips X+W (aspirate 20 = 16.8 + 3.2) then V 
 cart (~20 s each measured on run -kdb6x75AoQH0MAy1zUr5). Rollback without code: stepRunOptions.rowsPerTrip 1.
 Tests: BIMS step-program + robot-arm 740 OK, runner 220 OK, npm run check 14 (baseline). Merged into the 5180 tree.
 No runner change. Protocol mode untouched.
+
+================================================================================
+2026-12-09 — feat/step-runner-arrival-log (+ 4 branches) — Experimental mode: fewer cloud trips, Mac as local server
+================================================================================
+Audit (3 read-only agents + measurements): Protocol mode blocks on Vercel ~10x per cart (loop actions, arm
+motion lease + servo read + awaited Movement Log rows, OT-2 handshake via tunnel); Experimental mode blocks only on
+the live Check Cart fallback, but streamed ~700 events per 2 carts (~1/s), a 20 s control long-poll re-reading
+Mongo every 300 ms (~12,000 reads/h), a 10 s heartbeat, and B07's bridge kept its 0.5 s scanner-trigger poll.
+Decided with Alejandro: logs written during the run and sent at the end; storage check before each run; local
+Pause/Stop/Recover/Grab Tip via the lab iMac (iMac-28, 2017 i5, 16 GB, macOS 13.6.7, Node 20; holds no cloud key).
+Built (not pushed, not installed):
+- feat/control-stream 9a064c87: step-runner control + assignment long-polls wait on a change stream
+  (run-watch.ts); ~67 -> <=4 reads per 20 s call. Both pipelines opened against Atlas read-only: accepted.
+- feat/bridge-scan-pause 756a7882: bridge 1.7.2 skips the scanner-trigger poll while the runner's step-active
+  file is fresh (15 s cap); runner 0.4.2.
+- feat/arm-pi-hold-logs d4e6b551 + b404acf1: arm Pi outbox holds chute scans + webhook events (live Pi's
+  bims.send wrapped) during a step run, sends in order after; GET /system/storage; install_outbox.py md5-guarded.
+- feat/end-of-run-logs a91fc34a: runner 0.5.0 uploads the journal after the run; heartbeat carries run state;
+  late journals accepted after lease expiry; preflight storage checks (B07 + arm Pi). Follow-ups in progress.
+Arm Pi: after its reboot B07's Realtek cable adapter came up as a virtual CD (0bda:804f); switched with
+usb_modeswitch (Realtek message) -> eth1 back, /ot2/link cable; made permanent with
+/etc/usb_modeswitch.d/0bda:804f + /etc/udev/rules.d/41-ot2-cable-modeswitch.rules (sudo, user-permitted).
+npm run check: 14 errors (baseline) on each branch per agents.
