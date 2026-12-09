@@ -40,6 +40,11 @@ Configuration (env vars; run.sh sources .env):
   POLL_WAIT_MS              default 18000 (server-side long-poll hold)
   TRIGGER_POLL_INTERVAL_MS  default 500 (legacy trigger queue poll; paused
                             while a step run is active, 1.7.2)
+                            The command long-poll and the heartbeat POST are
+                            paused too while a step run is active (1.7.3); the
+                            heartbeat's link samples wait in
+                            BRIDGE_JOURNAL_DIR/held-samples.jsonl and go up
+                            after the run.
   STEP_RUN_MARKER           default /run/ot2-step-run-active (step runner marker)
   HEARTBEAT_INTERVAL_S      default 10
   SCAN_TIMEOUT_S            default 3 (max wait for serial response)
@@ -116,7 +121,7 @@ except ImportError:
 # read_scanner (trigger + read the scanner over serial, no maintenance run, no motion:
 # the protocol itself parks the gantry at the scan position) and write_file (the
 # instruction record /data/arm_loop.json the running protocol polls after each pause).
-VERSION = "ot2-bridge/1.7.2"  # 1.7.2: the scanner trigger poll pauses while a Step Program run is active (same local marker; protocol mode and idle unchanged); 1.7.1: the heartbeat skips GET /runs while a Step Program run is active (stepactive marker; otherwise unchanged); 1.7.0: OPTIONAL barcode over the arm Pi's USB cable (ARM_PI_URLS; unset = off, behaves as 1.6.0); 1.6.0: non-blocking robot-server restart + 'restarting' in the heartbeat (B14 restart storm 2026-11-03); 1.5.0: scan_at_pause (the arm loop's scan read the moment the run pauses at the scan position); 1.4.0: read_scanner + write_file
+VERSION = "ot2-bridge/1.7.3"  # 1.7.3: bridge quiet during a Step Program run: no command long-poll, no heartbeat POST; one link sample a minute held on disk (fsync) and sent in order after the run (protocol mode and idle unchanged); 1.7.2: the scanner trigger poll pauses while a Step Program run is active (same local marker; protocol mode and idle unchanged); 1.7.1: the heartbeat skips GET /runs while a Step Program run is active (stepactive marker; otherwise unchanged); 1.7.0: OPTIONAL barcode over the arm Pi's USB cable (ARM_PI_URLS; unset = off, behaves as 1.6.0); 1.6.0: non-blocking robot-server restart + 'restarting' in the heartbeat (B14 restart storm 2026-11-03); 1.5.0: scan_at_pause (the arm loop's scan read the moment the run pauses at the scan position); 1.4.0: read_scanner + write_file
 
 # Waveshare GM-class trigger command (returns decoded payload over serial).
 # 0x7E 0x00 0x08 0x01 0x00 0x02 0x01 0xAB 0xCD
@@ -452,6 +457,188 @@ class RetryQueue:
 
 _JOURNAL = ReportJournal(JOURNAL_PATH, JOURNAL_KEEP, JOURNAL_ROTATE_AT)
 _RETRY = RetryQueue(RETRY_PATH)
+
+
+# 1.7.3 — held link samples. While a step run keeps the bridge quiet, BIMS gets
+# no heartbeat and so writes no robot_link_samples row. Once every
+# HELD_SAMPLE_GAP_S (BIMS's own sampling gap) the heartbeat's link block is
+# appended here instead, one JSON line, flushed + fsynced. After the run, every
+# heartbeat that gets through also sends what is held, oldest first, in batches
+# to POST /api/agent/robot-link/samples as source 'daemon' rows carrying the
+# heartbeat metadata; BIMS stores them exactly as the live sampler would have,
+# stamped with the time they were taken. Nothing is ever dropped: a failed
+# batch (network error or any HTTP error) stays at the head and is retried with
+# backoff; a row BIMS refuses on its own (e.g. older than a day) moves to
+# held-samples.rejected.jsonl, never deleted. A BIMS that does not take held
+# rows yet (answers "paths must be ...") counts as a failure, so the rows wait.
+# Separate from RetryQueue on purpose: that one drops after 5 tries / 300 rows.
+HELD_SAMPLES_PATH = os.path.join(JOURNAL_DIR, "held-samples.jsonl")
+HELD_REJECTED_PATH = os.path.join(JOURNAL_DIR, "held-samples.rejected.jsonl")
+HELD_SAMPLE_GAP_S = 55.0
+HELD_SEND_BATCH = 100
+HELD_BACKOFF_MIN_S = 10.0
+HELD_BACKOFF_MAX_S = 300.0
+HELD_SAMPLES_ROUTE = "/api/agent/robot-link/samples"
+
+
+def _append_durable(path: str, lines: list) -> None:
+    with open(path, "a") as f:
+        for line in lines:
+            f.write(line + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _iso_utc(t: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".{:03d}Z".format(int((t % 1) * 1000))
+
+
+class HeldSampleOutbox:
+    """Link samples held on disk during a step run, sent in order afterwards.
+    Thread-safe. If the file cannot be written the rows are kept in memory
+    (one warning), so a dev box without /data still never drops one."""
+
+    def __init__(self, path: str, rejected_path: str):
+        self.path = path
+        self.rejected_path = rejected_path
+        self._lock = threading.Lock()
+        self._items = None  # None until the file is first read
+        self._file_ok = True
+        self._last_held = None  # time.monotonic() of the last held row
+        self._failures = 0
+        self._next_try = 0.0  # time.monotonic() before which flush() does nothing
+
+    def _ready(self) -> None:
+        if self._items is not None:
+            return
+        items = []
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            if os.path.exists(self.path):
+                bad = []
+                with open(self.path, "r") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            items.append(json.loads(line))
+                        except Exception:
+                            bad.append(line)  # a torn last line from a power cut
+                if bad:
+                    _append_durable(self.rejected_path, [json.dumps({"reason": "unreadable line", "line": b}) for b in bad])
+            if items:
+                log.info("held samples: %d link sample(s) held before this start", len(items))
+        except Exception as e:
+            self._file_ok = False
+            log.warning("held samples kept in memory only (%s: %s)", self.path, e)
+        self._items = items
+
+    def _rewrite(self) -> None:
+        if not self._file_ok:
+            return
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as f:
+            for it in self._items:
+                f.write(json.dumps(it, separators=(",", ":")) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.path)
+
+    def depth(self) -> int:
+        with self._lock:
+            self._ready()
+            return len(self._items)
+
+    def hold_due(self, now: Optional[float] = None) -> bool:
+        t = time.monotonic() if now is None else now
+        return self._last_held is None or t - self._last_held >= HELD_SAMPLE_GAP_S
+
+    def hold(self, row: dict, now: Optional[float] = None) -> None:
+        """Append one row (durable before this returns, when the file works)."""
+        with self._lock:
+            self._ready()
+            self._items.append(row)
+            self._last_held = time.monotonic() if now is None else now
+            if self._file_ok:
+                try:
+                    _append_durable(self.path, [json.dumps(row, separators=(",", ":"))])
+                except Exception as e:
+                    self._file_ok = False
+                    log.warning("held samples kept in memory only (%s: %s)", self.path, e)
+
+    def _failed(self, why: str) -> None:
+        self._failures += 1
+        wait = min(HELD_BACKOFF_MAX_S, HELD_BACKOFF_MIN_S * (2 ** (self._failures - 1)))
+        self._next_try = time.monotonic() + wait
+        log.warning("held samples: send failed (%s); %d held, next try in %.0f s", why, len(self._items), wait)
+
+    def flush(self) -> int:
+        """Heartbeat thread, after a heartbeat got through. Sends everything
+        held, oldest first; stops at the first failure. Returns rows sent."""
+        sent = 0
+        with self._lock:
+            self._ready()
+            if not self._items or time.monotonic() < self._next_try:
+                return 0
+            while self._items:
+                batch = self._items[:HELD_SEND_BATCH]
+                try:
+                    r = _bims_post("held_samples", BIMS_BASE_URL + HELD_SAMPLES_ROUTE, {"samples": batch}, timeout=15)
+                except Exception as e:
+                    self._failed("{}: {}".format(type(e).__name__, str(e)[:120]))
+                    break
+                if r.status_code >= 400:
+                    self._failed("HTTP {}".format(r.status_code))
+                    break
+                try:
+                    rejected = (r.json() or {}).get("rejected") or []
+                except Exception:
+                    rejected = []
+                if rejected and any(str(x.get("reason", "")).startswith("paths must be") for x in rejected):
+                    self._failed("BIMS does not take held samples yet")
+                    break
+                try:
+                    if rejected:
+                        lines = []
+                        for x in rejected:
+                            i = x.get("index")
+                            if isinstance(i, int) and 0 <= i < len(batch):
+                                lines.append(json.dumps({"reason": x.get("reason"), "row": batch[i]}))
+                        if lines and self._file_ok:
+                            _append_durable(self.rejected_path, lines)
+                        log.warning("held samples: BIMS refused %d row(s), kept in %s", len(rejected), self.rejected_path)
+                    del self._items[:len(batch)]
+                    self._rewrite()
+                except Exception as e:
+                    self._file_ok = False
+                    log.warning("held samples kept in memory only (%s: %s)", self.path, e)
+                sent += len(batch) - len(rejected)
+                self._failures = 0
+                self._next_try = 0.0
+        if sent:
+            log.info("held samples: sent %d link sample(s) held during a step run", sent)
+        return sent
+
+
+def held_sample_row(metadata: dict, at: float) -> dict:
+    """The row POST /api/agent/robot-link/samples stores like a live heartbeat
+    sample: only what daemonSampleFromHeartbeat reads."""
+    engine = metadata.get("engine") or {}
+    return {
+        "deviceId": BRIDGE_DEVICE_ID,
+        "at": _iso_utc(at),
+        "source": "daemon",
+        "metadata": {
+            "link": metadata.get("link") or {},
+            "engine": {"engineOk": engine.get("engineOk", True) is not False},
+            "health": bool(metadata.get("health")),
+            "version": metadata.get("version"),
+        },
+    }
+
+
+_HELD = HeldSampleOutbox(HELD_SAMPLES_PATH, HELD_REJECTED_PATH)
 
 
 def _journal_line(kind: str, url: str, status: Optional[int], ms: float, err: Optional[str],
@@ -900,19 +1087,53 @@ def step_run_pauses_triggers(now: Optional[float] = None) -> Optional[str]:
     return str(body.get("runId") or "?")
 
 
-def _trigger_poll_paused() -> bool:
-    """True = skip this trigger poll. Logs one line when the pause starts and
-    one when it ends, never per cycle."""
+def _step_run_pause(state: dict, what: str) -> bool:
+    """True = this loop skips its BIMS call now (step_run_pauses_triggers). Logs
+    one line when the pause starts and one when it ends, never per cycle. Each
+    loop keeps its own state dict, so each logs its own pause/resume."""
     run_id = step_run_pauses_triggers()
     if run_id is not None:
-        if not _TRIGGER_PAUSE["paused"]:
-            log.info("trigger poll paused: step run %s is active", run_id)
-        _TRIGGER_PAUSE["paused"], _TRIGGER_PAUSE["runId"] = True, run_id
+        if not state["paused"]:
+            log.info("%s paused: step run %s is active", what, run_id)
+        state["paused"], state["runId"] = True, run_id
         return True
-    if _TRIGGER_PAUSE["paused"]:
-        log.info("trigger poll resumed: step run %s ended", _TRIGGER_PAUSE["runId"])
-        _TRIGGER_PAUSE["paused"], _TRIGGER_PAUSE["runId"] = False, None
+    if state["paused"]:
+        log.info("%s resumed: step run %s ended", what, state["runId"])
+        state["paused"], state["runId"] = False, None
     return False
+
+
+def _trigger_poll_paused() -> bool:
+    """True = skip this trigger poll."""
+    return _step_run_pause(_TRIGGER_PAUSE, "trigger poll")
+
+
+# 1.7.3 — BRIDGE QUIET. While the same marker says a step run is active, the
+# daemon makes no routine cloud call at all: the command long-poll
+# (POST /api/agent/ot2/poll, held ~18 s) is not started, and the heartbeat is
+# built (the local /bridge/health cache stays live) but not POSTed. The step
+# runner drives the robot locally and talks to BIMS on its own wire
+# (/api/agent/step-runner/*); nothing in a step run goes through this queue.
+# A long-poll already in flight when the run starts is never cut: it returns
+# (or times out) on its own and its command runs as before; only the next one
+# waits. The pause is re-read every STEP_RUN_POLL_PAUSE_S, so both resume
+# within seconds of the marker going stale or away. BIMS reads the robot as
+# busy from the runner's own heartbeat meanwhile (health.ts stepRunHealth).
+# The history BIMS keeps from the heartbeat (robot_link_samples, ~1/min) is not
+# lost: HeldSampleOutbox below.
+STEP_RUN_POLL_PAUSE_S = 2.0
+_POLL_PAUSE = {"paused": False, "runId": None}
+_HB_PAUSE = {"paused": False, "runId": None}
+
+
+def _command_poll_paused() -> bool:
+    """True = do not start a command long-poll now."""
+    return _step_run_pause(_POLL_PAUSE, "command poll")
+
+
+def _heartbeat_quiet() -> bool:
+    """True = build the heartbeat but do not POST it; hold its link sample."""
+    return _step_run_pause(_HB_PAUSE, "heartbeat")
 
 
 def _engine_health_during_step_run() -> dict:
@@ -3595,6 +3816,9 @@ def command_poll_loop(work: WorkQueue, stop: threading.Event) -> None:
             continue
         if stop.is_set():
             break
+        if _command_poll_paused():  # 1.7.3: no long-poll during a step run
+            stop.wait(STEP_RUN_POLL_PAUSE_S)
+            continue
         try:
             cmd = _poll_command()
             if cmd:
@@ -3724,14 +3948,20 @@ def heartbeat_loop(port: ScannerPort, stop: threading.Event) -> None:
             # GET /bridge/health answers from this cache — instant, and the
             # same body BIMS sees — instead of re-probing the robot per request.
             _LAST_HEARTBEAT.update({"at": time.time(), "metadata": metadata})
-            if _post_event({
+            if _heartbeat_quiet():
+                # 1.7.3: a step run is active: no POST; hold one link sample a
+                # minute on disk, sent after the run (HeldSampleOutbox).
+                if _HELD.hold_due():
+                    _HELD.hold(held_sample_row(metadata, time.time()))
+            elif _post_event({
                 "deviceId": BRIDGE_DEVICE_ID,
                 "eventType": "heartbeat",
                 "metadata": metadata
             }):
                 # A heartbeat got through = the link is back: drain the job
-                # report retry queue (no-op when empty).
+                # report retry queue and the held link samples (no-op when empty).
                 _RETRY.replay()
+                _HELD.flush()
         except Exception as e:
             log.warning("heartbeat loop error: %s", e)
         stop.wait(HEARTBEAT_INTERVAL)

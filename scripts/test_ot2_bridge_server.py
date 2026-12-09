@@ -1114,11 +1114,211 @@ class TriggerPauseTests(unittest.TestCase):
         self.assertEqual(len(resumed), 1)
         self.assertIn("run-9", paused[0])
 
-    def test_other_loops_ignore_the_pause_flag(self):
-        # The pause is the trigger loop's alone: the command long-poll and heartbeat do not call it.
+    def test_other_loops_keep_their_own_pause_state(self):
+        # 1.7.3: the long-poll and heartbeat pause too, each with its own state/log line.
         import inspect
         for fn in (bridge.command_poll_loop, bridge.heartbeat_loop):
             self.assertNotIn("_trigger_poll_paused", inspect.getsource(fn))
+        self.assertIn("_command_poll_paused", inspect.getsource(bridge.command_poll_loop))
+        self.assertIn("_heartbeat_quiet", inspect.getsource(bridge.heartbeat_loop))
+
+
+class QuietBase(unittest.TestCase):
+    """1.7.3 shared setup: a temp marker + journal dir, a fake BIMS."""
+
+    SAVED = ("STEP_RUN_MARKER", "STEP_RUN_POLL_PAUSE_S", "BIMS_BASE_URL", "HEARTBEAT_INTERVAL",
+             "HELD_SAMPLE_GAP_S", "HELD_BACKOFF_MIN_S", "BRIDGE_DEVICE_ID", "_HELD",
+             "robot_health", "engine_health", "collect_link_telemetry")
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        self.saved = {k: getattr(bridge, k) for k in self.SAVED}
+        self.real_post = bridge.requests.post
+        bridge.STEP_RUN_MARKER = os.path.join(self.tmp, "ot2-step-run-active")
+        bridge.STEP_RUN_POLL_PAUSE_S = 0.01
+        bridge.BIMS_BASE_URL = "http://bims.test"
+        bridge.HEARTBEAT_INTERVAL = 0.02
+        bridge.HELD_SAMPLE_GAP_S = 0.0
+        bridge.HELD_BACKOFF_MIN_S = 10.0
+        bridge.BRIDGE_DEVICE_ID = "ot2-b07-bridge"
+        self.held_path = os.path.join(self.tmp, "held-samples.jsonl")
+        self.rej_path = os.path.join(self.tmp, "held-samples.rejected.jsonl")
+        bridge._HELD = bridge.HeldSampleOutbox(self.held_path, self.rej_path)
+        self.beat_n = [0]
+
+        def link():
+            self.beat_n[0] += 1
+            return {"n": self.beat_n[0]}
+        bridge.robot_health = lambda: {"name": "ot2"}
+        bridge.engine_health = lambda: {"engineOk": True}
+        bridge.collect_link_telemetry = link
+        for st in (bridge._POLL_PAUSE, bridge._HB_PAUSE):
+            st.update({"paused": False, "runId": None})
+        self.posts = []  # (url, body)
+        self.answer = lambda url, body: FakeResp(200, {"command": None} if url.endswith("/ot2/poll")
+                                                 else {"inserted": len(body.get("samples", [])), "rejected": []}
+                                                 if url.endswith("/robot-link/samples") else {"success": True})
+
+        def post(url, headers=None, data=None, timeout=None, **kw):
+            body = json.loads(data) if data else {}
+            self.posts.append((url, body))
+            return self.answer(url, body)
+        bridge.requests.post = post
+
+    def tearDown(self):
+        import shutil
+        for k, v in self.saved.items():
+            setattr(bridge, k, v)
+        bridge.requests.post = self.real_post
+        for st in (bridge._POLL_PAUSE, bridge._HB_PAUSE):
+            st.update({"paused": False, "runId": None})
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _activate(self, run_id="run-1"):
+        now = time.time()
+        with open(bridge.STEP_RUN_MARKER, "w") as f:
+            json.dump({"runId": run_id, "pid": 1, "at": now, "until": now + 15}, f)
+
+    def _urls(self, suffix):
+        return [b for u, b in self.posts if u.endswith(suffix)]
+
+    def _run(self, target, args, seconds, during=None):
+        stop = threading.Event()
+        th = threading.Thread(target=target, args=args + (stop,), daemon=True)
+        th.start()
+        time.sleep(seconds)
+        if during:
+            during()
+            time.sleep(seconds)
+        stop.set()
+        th.join(3)
+        self.assertFalse(th.is_alive())
+
+
+class CommandPollPauseTests(QuietBase):
+    def test_no_marker_polls_as_before(self):
+        self._run(bridge.command_poll_loop, (bridge.WorkQueue(),), 0.2)
+        self.assertGreater(len(self._urls("/api/agent/ot2/poll")), 2)
+
+    def test_active_marker_starts_no_poll_then_resumes(self):
+        self._activate()
+        seen = []
+        self._run(bridge.command_poll_loop, (bridge.WorkQueue(),), 0.2, during=lambda: (
+            seen.append(len(self._urls("/api/agent/ot2/poll"))), os.remove(bridge.STEP_RUN_MARKER)))
+        self.assertEqual(seen, [0])
+        self.assertGreater(len(self._urls("/api/agent/ot2/poll")), 2)
+
+    def test_in_flight_poll_is_not_cut(self):
+        work = bridge.WorkQueue()
+        gate = threading.Event()
+
+        def answer(url, body):
+            if url.endswith("/ot2/poll"):
+                gate.wait(2)  # the long-poll is held server-side
+                return FakeResp(200, {"command": {"_id": "c1", "kind": "http"}})
+            return FakeResp(200, {})
+        self.answer = answer
+        # The step run starts while the poll is held; the poll still returns its command.
+        self._run(bridge.command_poll_loop, (work,), 0.1, during=lambda: (self._activate(), gate.set()))
+        self.assertEqual(len(self._urls("/api/agent/ot2/poll")), 1)
+        self.assertEqual(work.describe()["waiting"], [{"source": "queue", "id": "c1", "kind": "http"}])
+
+
+class HeartbeatHoldTests(QuietBase):
+    def test_protocol_mode_unchanged_without_marker(self):
+        self._run(bridge.heartbeat_loop, (FakePort(),), 0.15)
+        beats = self._urls("/api/agent/scanner/event")
+        self.assertGreater(len(beats), 2)
+        self.assertEqual(beats[0]["eventType"], "heartbeat")
+        self.assertEqual(self._urls("/robot-link/samples"), [])
+        self.assertFalse(os.path.exists(self.held_path))
+
+    def test_samples_held_then_replayed_in_order(self):
+        self._activate("run-7")
+        held = []
+
+        def end_run():
+            self.assertEqual(self._urls("/api/agent/scanner/event"), [])
+            with open(self.held_path) as f:  # durable on disk while the run is on
+                held.extend(json.loads(l) for l in f if l.strip())
+            os.remove(bridge.STEP_RUN_MARKER)
+        self._run(bridge.heartbeat_loop, (FakePort(),), 0.15, during=end_run)
+        self.assertGreater(len(held), 2)
+        self.assertEqual([r["metadata"]["link"]["n"] for r in held], list(range(1, len(held) + 1)))
+        self.assertEqual(held[0]["source"], "daemon")
+        self.assertEqual(held[0]["deviceId"], "ot2-b07-bridge")
+        self.assertTrue(held[0]["at"].endswith("Z"))
+        self.assertEqual(held[0]["metadata"]["engine"], {"engineOk": True})
+        self.assertIs(held[0]["metadata"]["health"], True)
+        sent = [row for b in self._urls("/robot-link/samples") for row in b["samples"]]
+        self.assertEqual(sent[:len(held)], held)
+        self.assertEqual(bridge._HELD.depth(), 0)
+        with open(self.held_path) as f:
+            self.assertEqual(f.read().strip(), "")
+        self.assertGreater(len(self._urls("/api/agent/scanner/event")), 0)  # live heartbeat back
+
+    def test_hold_cadence_follows_the_gap(self):
+        bridge.HELD_SAMPLE_GAP_S = 3600.0
+        self._activate()
+        self._run(bridge.heartbeat_loop, (FakePort(),), 0.15)
+        self.assertEqual(bridge._HELD.depth(), 1)
+        self.assertEqual(self.posts, [])
+
+    def _hold(self, n):
+        for i in range(n):
+            bridge._HELD.hold(bridge.held_sample_row({"link": {"n": i}, "engine": {}, "health": None}, time.time()))
+
+    def test_failure_keeps_rows_and_backs_off(self):
+        self._hold(3)
+        self.answer = lambda url, body: FakeResp(503, {})
+        self.assertEqual(bridge._HELD.flush(), 0)
+        self.assertEqual(bridge._HELD.depth(), 3)
+        self.assertEqual(bridge._HELD.flush(), 0)  # inside the backoff: no second POST
+        self.assertEqual(len(self._urls("/robot-link/samples")), 1)
+        bridge._HELD._next_try = 0.0
+        self.answer = lambda url, body: (_ for _ in ()).throw(OSError("down"))
+        self.assertEqual(bridge._HELD.flush(), 0)
+        self.assertEqual(bridge._HELD.depth(), 3)
+        self.assertEqual(bridge._HELD._failures, 2)
+        bridge._HELD._next_try = 0.0
+        self.answer = lambda url, body: FakeResp(200, {"inserted": 3, "rejected": []})
+        self.assertEqual(bridge._HELD.flush(), 3)
+        last = self._urls("/robot-link/samples")[-1]["samples"]
+        self.assertEqual([r["metadata"]["link"]["n"] for r in last], [0, 1, 2])
+
+    def test_old_bims_keeps_rows(self):
+        self._hold(2)
+        self.answer = lambda url, body: FakeResp(200, {"inserted": 0, "rejected": [
+            {"index": 0, "reason": "paths must be a non-empty array"}, {"index": 1, "reason": "paths must be a non-empty array"}]})
+        self.assertEqual(bridge._HELD.flush(), 0)
+        self.assertEqual(bridge._HELD.depth(), 2)
+
+    def test_refused_rows_move_to_the_rejected_file(self):
+        self._hold(3)
+        self.answer = lambda url, body: FakeResp(200, {"inserted": 2, "rejected": [{"index": 1, "reason": "at must be within 1 day of now"}]})
+        self.assertEqual(bridge._HELD.flush(), 2)
+        self.assertEqual(bridge._HELD.depth(), 0)
+        with open(self.rej_path) as f:
+            rej = [json.loads(l) for l in f if l.strip()]
+        self.assertEqual(len(rej), 1)
+        self.assertEqual(rej[0]["row"]["metadata"]["link"]["n"], 1)
+
+    def test_batches_in_order(self):
+        saved = bridge.HELD_SEND_BATCH
+        bridge.HELD_SEND_BATCH = 2
+        try:
+            self._hold(5)
+            self.assertEqual(bridge._HELD.flush(), 5)
+        finally:
+            bridge.HELD_SEND_BATCH = saved
+        batches = [[r["metadata"]["link"]["n"] for r in b["samples"]] for b in self._urls("/robot-link/samples")]
+        self.assertEqual(batches, [[0, 1], [2, 3], [4]])
+
+    def test_restart_keeps_held_rows(self):
+        self._hold(2)
+        again = bridge.HeldSampleOutbox(self.held_path, self.rej_path)
+        self.assertEqual(again.depth(), 2)
 
 
 if __name__ == "__main__":
