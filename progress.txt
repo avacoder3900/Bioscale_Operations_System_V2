@@ -29958,3 +29958,11 @@ overloaded and no frames were lost. Leading suspect: -tune zerolatency turns on 
 VIDEO_X264_THREADS=2 every frame is two separately rate-controlled halves; at a fixed 1 Mbit/s with the arm moving
 the halves differ and the seam reads as a tear. Not changed yet: Pi-side, needs the user's go and an SSH install.
 npm run check: 14 errors, all in pre-existing files (none in the panel).
+Tearing, follow-up the same day (Alejandro saw the bottom half lag behind the top when moving the camera):
+recorded the 720p 1 Mbit/s stream through the tunnel and decoded it in a scratch venv. The encoder does split
+every frame into 2 slices (rows 0-367 / 368-719) with equal bytes, but that is not the tear. With a hand waving
+in front of the camera, every other frame (550, 552, 554, 1101, 1102 ...) has a hard horizontal cut: above it the
+newest picture, below it the picture from 2 frames earlier, and the cut moves down a little each torn frame
+(rows ~130 to ~500). 2 frames back = the old contents of the same V4L2 buffer (CAP_PROP_BUFFERSIZE 2), so the
+camera/driver hands over partly filled frames and OpenCV cannot see the error flag. Capture runs at 29.7 fps.
+Not caused by two viewers or by the bitrate. Next: Pi diagnostics over SSH (USB speed, uvcvideo errors in dmesg).
