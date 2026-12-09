@@ -148,6 +148,13 @@
 	}
 	const unsure = 'ring-2 ring-yellow-400';
 
+	// Test mode only: a made-up sticker code, so the flow can be walked through
+	// with no scanner and no stickers. Never offered on a live session.
+	function randomTestBarcode(): string {
+		const bytes = crypto.getRandomValues(new Uint8Array(4));
+		return 'TEST-' + [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+	}
+
 	let voidReason = $state('');
 
 	const kindLabel: Record<string, string> = { po: 'PO', packing_slip: 'Packing Slip', coc: 'COC', other: 'Other' };
@@ -287,7 +294,7 @@
 						<div class="text-xs font-semibold text-[var(--color-tron-text-secondary)]">PO Barcode</div>
 						<div class="font-mono text-sm text-[var(--color-tron-text)]">{po.poBarcode}</div>
 					{:else if isOpen}
-						<ScanBox label="Scan PO Barcode" onScan={async (code) => { await post('poBarcode', { poId: po.id, code }); }} />
+						<ScanBox label="Scan PO Barcode" onScan={async (code) => { await post('poBarcode', { poId: po.id, code }); }} testCode={data.test ? randomTestBarcode : undefined} />
 					{/if}
 				</div>
 			</div>
@@ -453,7 +460,7 @@
 							</div>
 							<div class="mt-3 flex flex-wrap items-end justify-between gap-3">
 								<!-- Always shown. Scanning before the line is matched and confirmed is refused with the reason. -->
-								<ScanBox class="w-full sm:w-80" label="Scan Lot Barcode" onScan={async (code) => { await post('scanLine', { poId: po.id, lineNo: line.lineNo, code }); }} />
+								<ScanBox class="w-full sm:w-80" label="Scan Lot Barcode" onScan={async (code) => { await post('scanLine', { poId: po.id, lineNo: line.lineNo, code }); }} testCode={data.test ? randomTestBarcode : undefined} />
 								<div class="flex gap-2">
 									<TronButton size="sm" class="!border !border-[var(--color-tron-cyan)]/70 !px-3 !py-1.5" onclick={() => openLineEdit(k, line)}>Edit Line</TronButton>
 									<TronButton size="sm" class="!border !border-red-400/70 !px-3 !py-1.5 !text-red-300" onclick={() => post('removeLine', { poId: po.id, lineNo: line.lineNo })}>Remove Line</TronButton>
@@ -482,7 +489,8 @@
 								{/if}
 								{#if isOpen && line.lot.inThisSession}
 									<div class="mt-3 grid gap-3 sm:grid-cols-2">
-										<ScanBox label="Scan Next Bag" onScan={async (code) => { await post('scanLine', { poId: po.id, lineNo: line.lineNo, code }); }} />
+										<ScanBox label="Scan Next Bag" onScan={async (code) => { await post('scanLine', { poId: po.id, lineNo: line.lineNo, code }); }}
+											testCode={data.test ? () => line.lot.lotBarcode : undefined} testLabel="Scan Same Lot Barcode Again" />
 										<div class="flex items-end gap-2">
 											<label class="block flex-1">
 												<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Storage Location</span>

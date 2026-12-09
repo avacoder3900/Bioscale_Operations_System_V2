@@ -30005,3 +30005,6 @@ Changed (same day), from the first real test reads:
 - The inline Change Part field is gone. BIMS Part is chosen inside Edit Line. Edit Line and Remove Line are small
   outlined buttons. Saving an edit with the part unchanged does not clear a best-guess flag.
 npm run check 14 errors (baseline 14); vitest src/lib/rog 25 pass.
+Added (same day): test mode only, Random Test Barcode under Scan PO Barcode and Scan Lot Barcode (makes TEST-XXXXXXXX
+and sends it like a scan) and Scan Same Lot Barcode Again under Scan Next Bag. Not rendered on live sessions.
+npm run check 14 errors (baseline 14).

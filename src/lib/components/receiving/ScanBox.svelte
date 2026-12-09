@@ -9,8 +9,14 @@
 		onScan: (code: string) => Promise<void>;
 		autofocus?: boolean;
 		class?: string;
+		/**
+		 * Test mode only: shows a button that types this code into the box and
+		 * sends it, exactly as a scanner would. Leave unset on live pages.
+		 */
+		testCode?: () => string;
+		testLabel?: string;
 	}
-	let { label, onScan, autofocus = false, class: className = '' }: Props = $props();
+	let { label, onScan, autofocus = false, class: className = '', testCode, testLabel = 'Random Test Barcode' }: Props = $props();
 
 	let value = $state('');
 	let pending = $state(0);
@@ -35,19 +41,33 @@
 		}
 	}
 
-	function onKeydown(e: KeyboardEvent) {
-		if (e.key !== 'Enter') return;
-		e.preventDefault();
-		const code = value.trim();
-		value = '';
+	function send(code: string) {
 		if (!code) return;
 		queue.push(code);
 		pending = queue.length;
 		void pump();
 	}
+
+	function onKeydown(e: KeyboardEvent) {
+		if (e.key !== 'Enter') return;
+		e.preventDefault();
+		const code = value.trim();
+		value = '';
+		send(code);
+	}
+
+	// Show the made-up code in the box for a moment, then send it like a scan.
+	let lastTest = $state('');
+	function useTestCode() {
+		if (!testCode) return;
+		const code = testCode();
+		lastTest = code;
+		send(code);
+	}
 </script>
 
-<label class="block {className}">
+<div class={className}>
+<label class="block">
 	<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">{label}</span>
 	<!-- svelte-ignore a11y_autofocus -->
 	<input
@@ -64,3 +84,18 @@
 		<span class="mt-1 block text-xs text-[var(--color-tron-text-secondary)]">Checking {pending}</span>
 	{/if}
 </label>
+{#if testCode}
+	<div class="mt-2 flex flex-wrap items-center gap-2">
+		<button
+			type="button"
+			class="rounded border border-yellow-400 px-3 py-1.5 text-xs font-semibold text-yellow-300 hover:bg-yellow-400/10"
+			onclick={useTestCode}
+		>
+			{testLabel}
+		</button>
+		{#if lastTest}
+			<span class="font-mono text-xs text-yellow-300">{lastTest}</span>
+		{/if}
+	</div>
+{/if}
+</div>
