@@ -824,6 +824,18 @@ describe('runner 0.5.0: heartbeat-carried run state, journal at the end', () => 
 		expect(M.StepProgramRun.get('r1')!.status).toBe('paused');
 	});
 
+	it('the pause reason is kept while paused and dropped on resume (heartbeat and event)', async () => {
+		seedRun({ status: 'running', assignedAt: new Date(), stateSeq: 2 });
+		await beat(summary({ state: 'paused', reason: 'No Tip Detected', seq: 3 }));
+		expect((await getStepRun('r1'))!.pauseReason).toBe('No Tip Detected');
+		await beat(summary({ state: 'running', seq: 4 }));
+		expect((await getStepRun('r1'))!.pauseReason).toBeNull();
+		await runnerEvents(DEVICE, 'r1', [{ seq: 5, at: new Date().toISOString(), track: 'runner', stepId: null, kind: 'run_state', ok: true, detail: { state: 'paused', reason: 'No Tip Detected' } }] as any);
+		expect((await getStepRun('r1'))!.pauseReason).toBe('No Tip Detected');
+		await runnerEvents(DEVICE, 'r1', [{ seq: 6, at: new Date().toISOString(), track: 'runner', stepId: null, kind: 'run_state', ok: true, detail: { state: 'running' } }] as any);
+		expect((await getStepRun('r1'))!.pauseReason).toBeNull();
+	});
+
 	it('a terminal state on the heartbeat is never taken: the end and its effects wait for the whole journal', async () => {
 		seedRun({ status: 'running', stateSeq: 2 });
 		await beat(summary({ state: 'completed', seq: 20 }), 'completed');

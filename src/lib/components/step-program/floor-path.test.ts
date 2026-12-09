@@ -34,6 +34,7 @@ const cloud = (over: Partial<StepRunView> = {}): StepRunView => ({
 	eventCount: 4,
 	links: { arm: true, bims: true },
 	error: null,
+	pauseReason: null,
 	startedBy: 'alejandro',
 	startedAt: '2026-12-09T09:59:00.000Z',
 	endedAt: null,
@@ -118,6 +119,12 @@ describe('mapFloorRun', () => {
 		expect(v.endedAt).toBeNull();
 		expect(v.error).toBeNull();
 	});
+	it('the pause reason the helper has, only while paused', () => {
+		expect(mapFloorRun(cloud(), floor({}, { reason: 'No Tip Detected' })).pauseReason).toBe('No Tip Detected');
+		expect(mapFloorRun(cloud({ pauseReason: 'No Tip Detected' }), floor({}, { reason: null })).pauseReason).toBe('No Tip Detected');
+		expect(mapFloorRun(cloud({ pauseReason: 'No Tip Detected' }), floor({}, { state: 'running', reason: null })).pauseReason).toBeNull();
+	});
+
 	it('a pending control shows, local or BIMS', () => {
 		const pending = floor({ controls: [{ seq: 2, action: 'retryTip:C4', at: T, by: { username: 'a' }, ackedAt: null }] });
 		expect(mapFloorRun(cloud(), pending).control).toEqual({ seq: 2, action: 'retryTip:C4', acked: false });

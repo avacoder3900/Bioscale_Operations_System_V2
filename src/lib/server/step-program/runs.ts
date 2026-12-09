@@ -76,6 +76,7 @@ export function runView(d: RunDoc): StepRunView {
 		eventCount: Number(d.eventCount) || 0,
 		links: { arm: typeof d.links?.arm === 'boolean' ? d.links.arm : null, bims: typeof d.links?.bims === 'boolean' ? d.links.bims : null },
 		error: d.error ?? (d.finalizeError ? `End Not Recorded: ${d.finalizeError}` : null),
+		pauseReason: d.status === 'paused' && typeof d.pauseReason === 'string' && d.pauseReason ? d.pauseReason : null,
 		startedBy: String(d.startedBy?.username ?? ''),
 		startedAt: iso(d.startedAt) ?? '',
 		endedAt: iso(d.endedAt),

@@ -33,7 +33,8 @@
 	} from './floor-path';
 
 	// recover: the page's Recover button, shown beside Stop only when something stops answering (2026-12-08).
-	let { panel, robotId, recover }: { panel: StepProgramPanelData; robotId: string | null; recover?: Snippet } = $props();
+	// liveRunId: the run the robot's runner says it is on (the page's /api/robot-arm/quiet poll), so every browser shows it.
+	let { panel, robotId, recover, liveRunId = null }: { panel: StepProgramPanelData; robotId: string | null; recover?: Snippet; liveRunId?: string | null } = $props();
 
 	// cloudRun: the run as BIMS has it. On the lab iMac the floor helper (floor-path.ts) lays the
 	// runner's live state over it and takes the controls; without the helper this is the run shown.
@@ -47,6 +48,28 @@
 			if (a) cloudRun = a;
 			else if (cloudRun && cloudRun.robot._id !== rid) cloudRun = null;
 		});
+	});
+
+	// The runner is on a run this browser is not showing (started from another computer): load it from BIMS once.
+	let liveTried: string | null = null;
+	$effect(() => {
+		const id = liveRunId;
+		const rid = robotId;
+		if (!id || !rid || id === liveTried) return;
+		if (untrack(() => cloudRun?._id) === id) return;
+		liveTried = id;
+		const abort = new AbortController();
+		void (async () => {
+			try {
+				const res = await fetch(`/api/robot-arm/step-runs/${encodeURIComponent(id)}`, { credentials: 'same-origin', signal: abort.signal });
+				const body = await res.json().catch(() => ({}));
+				if (res.ok && body?.run && (body.run as StepRunView).robot?._id === rid) cloudRun = body.run as StepRunView;
+				else liveTried = null;
+			} catch {
+				liveTried = null;
+			}
+		})();
+		return () => abort.abort();
 	});
 
 	let floor = $state<FloorRunResponse | null>(null);
@@ -308,6 +331,10 @@
 		<div class="flex flex-wrap gap-x-6 gap-y-1 text-[length:var(--step-detail)]" style="color: var(--color-tron-text-secondary)">
 			{#if pollError && !floorLive}<span class="text-red-300">{pollError}</span>{/if}
 		</div>
+
+		{#if run.status === 'paused' && run.pauseReason && run.pauseReason !== 'Operator Pause'}
+			<p class="rounded border border-yellow-500/60 bg-yellow-900/20 px-2 py-1 text-[length:var(--step-message)] font-semibold text-yellow-200">⚠ {run.pauseReason}</p>
+		{/if}
 
 		{#if run.error}<p class="text-[length:var(--step-message)] text-red-300">{run.error}</p>{/if}
 

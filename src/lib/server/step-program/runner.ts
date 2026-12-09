@@ -251,7 +251,7 @@ async function applyRunState(run: RunDoc, e: RunnerEvent, now: Date): Promise<vo
 	if (CONTROL_ACK[state]) await ackControls(runId, { action: CONTROL_ACK[state] }, now);
 	const terminal = isTerminal(state);
 	const reason = (typeof e.detail?.reason === 'string' && e.detail.reason) || e.error || null;
-	const set: Record<string, unknown> = { status: state, stateSeq: e.seq };
+	const set: Record<string, unknown> = { status: state, stateSeq: e.seq, pauseReason: state === 'paused' ? (reason ? String(reason).slice(0, 300) : null) : null };
 	if (terminal) {
 		set.endedAt = endedAtOf(run, e, now);
 		if (state !== 'completed') set.error = reason ?? `Run ${state}`;
@@ -615,12 +615,14 @@ async function applyHeartbeatRun(run: RunDoc, raw: Record<string, unknown>, now:
 		const at = typeof c.at === 'string' ? new Date(c.at) : null;
 		set[`current.${track}`] = { stepId, label: s(c.label, 200) ?? stepId, at: at && Number.isFinite(at.getTime()) ? at : now };
 	}
+	// Still paused: the reason the runner gives now (a heartbeat may carry it before the event does).
+	if (state === 'paused' && run.status === 'paused' && reason) set.pauseReason = reason;
 	await StepProgramRun.updateOne({ _id: runId }, { $set: set });
 	if (!state || !LIVE_STATES.has(state) || state === run.status) return;
 	const seqOk = seq !== null && Number.isInteger(seq) && seq > 0;
 	const r = await StepProgramRun.updateOne(
 		{ _id: runId, status: { $in: [...LIVE_STATES, 'queued'] }, ...(seqOk ? newerState(seq) : {}) },
-		{ $set: { status: state, ...(seqOk ? { stateSeq: seq } : {}) } }
+		{ $set: { status: state, pauseReason: state === 'paused' ? reason : null, ...(seqOk ? { stateSeq: seq } : {}) } }
 	);
 	if (!(r as { modifiedCount?: number }).modifiedCount) return;
 	run.status = state;
