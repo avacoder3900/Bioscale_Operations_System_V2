@@ -58,7 +58,10 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			}),
 			reads: (po.documentReads ?? []).map((r: any) => ({
 				readAt: r.readAt ?? null, readBy: r.readBy?.username ?? '', seconds: Math.round((r.durationMs ?? 0) / 100) / 10,
-				pages: r.pages ?? 0, lines: r.lines ?? 0, flagged: r.flagged ?? 0
+				pages: r.pages ?? 0, lines: r.lines ?? 0, flagged: r.flagged ?? 0, note: r.note ?? '',
+				issues: (r.issues ?? []).map((i: any) => ({
+					lineNo: i.lineNo ?? null, position: i.position ?? null, fields: i.fields ?? [], reason: i.reason ?? '', outcome: i.outcome ?? ''
+				}))
 			})),
 			sessions: sessions.map((s) => ({ id: String(s._id), sessionNumber: s.sessionNumber, status: s.status }))
 		}))

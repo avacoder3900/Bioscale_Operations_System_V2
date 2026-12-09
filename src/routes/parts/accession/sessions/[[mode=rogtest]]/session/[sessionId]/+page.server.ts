@@ -36,6 +36,9 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 		poBarcode: po.poBarcode ?? '',
 		status: po.status,
 		fromDocument: !!po.extractedRaw,
+		// Printed lines the reader could not turn into a PO line, from the latest read.
+		leftOff: (po.documentReads?.length ? po.documentReads[po.documentReads.length - 1].issues ?? [] : [])
+			.filter((i: any) => i.outcome === 'Left Off The PO').map((i: any) => ({ position: i.position, reason: i.reason })),
 		readSeconds: po.documentReads?.length ? Math.round((po.documentReads[po.documentReads.length - 1].durationMs ?? 0) / 1000) : null,
 		unreadable: po.extractedRaw?.unreadable ?? '',
 		documents: (po.documents ?? []).map((d: any) => ({
@@ -53,6 +56,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 				// A line with its lot issued has been through the receiver's hands already.
 				flags: line.lotId ? [] : lineFlags(line),
 				canClearFlags: !line.lotId && (line.reviewFlags ?? []).length > 0,
+				readNote: line.readNote ?? '',
 				qtyOrdered: line.qtyOrdered ?? 0,
 				qtyReceived: line.qtyReceived ?? null,
 				variance: lineVariance(line),
@@ -142,6 +146,7 @@ export const actions: Actions = {
 		const v = r.value;
 		const parts = [`PO ${v.poNumber} ${v.existing ? 'Rejoined' : 'Read'} In ${Math.round(durationMs / 1000)} s, ${v.lines} Lines`];
 		if (v.flagged) parts.push(`${v.flagged} Flagged To Check`);
+		if (v.leftOff) parts.push(`⚠ ${v.leftOff} Printed Lines Could Not Be Read And Are Not On The PO`);
 		if (docs.length < read.length) parts.push('Image Not Saved');
 		if (v.unreadable) parts.push(`Check: ${v.unreadable}`);
 		return { message: parts.join(' · ') };

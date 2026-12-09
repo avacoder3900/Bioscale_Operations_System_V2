@@ -328,6 +328,12 @@
 				{/if}
 			</div>
 
+			{#each po.leftOff as miss (miss.position)}
+				<div class="mt-3 rounded border-l-4 border-red-400 bg-red-400/10 p-3 text-sm text-red-200">
+					<span class="font-bold">⚠ Printed Line {miss.position} Is Not On This PO.</span> <span class="font-semibold">Reader:</span> {miss.reason}
+				</div>
+			{/each}
+
 			<div class="mt-4 space-y-3">
 				{#each po.lines as line (line.lineNo)}
 					{@const k = key(po.id, line.lineNo)}
@@ -341,6 +347,9 @@
 									<TronButton class="min-h-[44px] text-xs" onclick={() => post('checkLine', { poId: po.id, lineNo: line.lineNo })}>Mark Checked</TronButton>
 								{/if}
 							</div>
+						{/if}
+						{#if line.readNote && !line.lot}
+							<p class="mb-2 text-sm text-yellow-200"><span class="font-semibold">Reader:</span> {line.readNote}</p>
 						{/if}
 						<div class="flex flex-wrap items-start justify-between gap-2">
 							<div class="min-w-0">

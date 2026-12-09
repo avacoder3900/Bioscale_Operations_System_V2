@@ -29983,3 +29983,8 @@ showed no scan field. It is now on every open line without a lot; an early scan 
 Added (same day): each paperwork read is recorded on the PO (documentReads: when, who, durationMs of the model
 call, model, pages, lines, flagged). The result message and the PO card show the seconds; the PO page lists all reads.
 npm run check 14 errors (baseline 14).
+Added (same day): read log. The reader now gives a readNote per line saying why a field is unsure or unreadable
+(which field, what is wrong with the paper there, the possible readings). It is kept on the line (readNote) and in
+documentReads[].issues with the outcome: Flagged On The Line, Already On The PO, or Left Off The PO. A printed line
+with no readable part number or description is not put on the PO; it is logged and shown in red on the PO card.
+The PO page has a Read Log card per read. npm run check 14 errors (baseline 14); vitest src/lib/rog 23 pass.

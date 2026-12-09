@@ -10,6 +10,10 @@
 		open: 'Open', received_partial: 'Received Partial', received_complete: 'Received Complete',
 		in_progress: 'In Progress', accepted: 'Accepted', returned: 'Returned', other: 'Other'
 	};
+	const fieldLabel: Record<string, string> = {
+		supplierPartNumber: 'Supplier P/N', buyerPartNumber: 'Brevitest P/N', description: 'Description',
+		quantity: 'Quantity', unit: 'Unit', unitsPerPack: 'Units Per Pack'
+	};
 	const isImage = (name: string) => /\.(png|jpe?g|gif|webp|heic)$/i.test(name);
 </script>
 
@@ -122,6 +126,40 @@
 					{/each}
 				</tbody>
 			</table>
+		</TronCard>
+
+		<TronCard>
+			<h2 class="mb-3 text-sm font-semibold text-[var(--color-tron-text)]">Read Log</h2>
+			{#each po.reads as r, i (i)}
+				<div class="mb-4 last:mb-0">
+					<div class="text-xs text-[var(--color-tron-text-secondary)]">{r.readAt ? new Date(r.readAt).toLocaleString() : ''} · {r.readBy}</div>
+					{#if r.note}
+						<p class="mt-1 text-sm text-[var(--color-tron-text)]"><span class="font-semibold">Document:</span> {r.note}</p>
+					{/if}
+					{#if r.issues.length}
+						<div class="mt-2 overflow-x-auto">
+							<table class="w-full text-left text-sm">
+								<thead class="text-xs text-[var(--color-tron-text-secondary)]">
+									<tr><th class="py-2 pr-3">Printed Line</th><th class="py-2 pr-3">PO Line</th><th class="py-2 pr-3">Fields</th><th class="py-2 pr-3">Reason</th><th class="py-2 pr-3">Outcome</th></tr>
+								</thead>
+								<tbody>
+									{#each r.issues as issue, j (j)}
+										<tr class="border-t border-[var(--color-tron-border)]/40 align-top">
+											<td class="py-2 pr-3 font-mono text-[var(--color-tron-text)]">{issue.position ?? ''}</td>
+											<td class="py-2 pr-3 font-mono text-[var(--color-tron-text)]">{issue.lineNo ?? ''}</td>
+											<td class="py-2 pr-3 text-[var(--color-tron-text)]">{issue.fields.map((f: string) => fieldLabel[f] ?? f).join(', ')}</td>
+											<td class="py-2 pr-3 text-[var(--color-tron-text)]">{issue.reason}</td>
+											<td class="py-2 pr-3 {issue.outcome === 'Left Off The PO' ? 'font-semibold text-red-300' : 'text-[var(--color-tron-text-secondary)]'}">{issue.outcome}</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					{:else if !r.note}
+						<p class="mt-1 text-sm text-[var(--color-tron-text-secondary)]">Every line was read cleanly</p>
+					{/if}
+				</div>
+			{/each}
 		</TronCard>
 	{/if}
 

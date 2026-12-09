@@ -18,6 +18,8 @@ export interface ExtractedPoLine {
 	unitsPerPack: number | null;
 	/** Names of the fields above the reader could read but was not sure of. */
 	uncertain?: string[];
+	/** Why any field of this line is unsure or could not be read. */
+	readNote?: string | null;
 }
 
 export interface ExtractedPo {
@@ -49,7 +51,7 @@ const SCHEMA = {
 			items: {
 				type: 'object',
 				additionalProperties: false,
-				required: ['supplierPartNumber', 'buyerPartNumber', 'description', 'quantity', 'unit', 'unitsPerPack', 'uncertain'],
+				required: ['supplierPartNumber', 'buyerPartNumber', 'description', 'quantity', 'unit', 'unitsPerPack', 'uncertain', 'readNote'],
 				properties: {
 					supplierPartNumber: { ...nullable('string'), description: "The supplier's own part or catalogue number for the line." },
 					buyerPartNumber: { ...nullable('string'), description: "The buyer's own part number for the line if one is printed, for example PT-SPU-016." },
@@ -61,6 +63,10 @@ const SCHEMA = {
 						type: 'array',
 						description: 'The fields of this line you gave a value for but are not fully sure you read correctly. Empty when you are sure of all of them.',
 						items: { type: 'string', enum: ['supplierPartNumber', 'buyerPartNumber', 'description', 'quantity', 'unit', 'unitsPerPack'] }
+					},
+					readNote: {
+						...nullable('string'),
+						description: 'Null when every field of this line was read cleanly. Otherwise one or two plain sentences for the clerk: which field, what is physically wrong with the paper or image at that spot, and the readings it could be.'
 					}
 				}
 			}
@@ -74,6 +80,8 @@ const SYSTEM = `You transcribe purchase orders and packing slips for a receiving
 The clerk checks every line you return against the physical paper and the parts, and a wrong value that looks plausible is far worse than a flagged or blank one. So copy part numbers, PO numbers and quantities exactly as printed, character for character. Do not infer a value from context and do not correct what looks like a typo.
 
 For each field of a line, one of three things is true. You can read it clearly: give the value. You can make out a reading but a character or digit could be something else (a smudge, a fold, glare, handwriting, an O that might be a 0, a 1 that might be a 7): give your best reading and name the field in that line's "uncertain" list, so the clerk knows exactly where to look. It is missing, cut off, or unreadable: return null. Be honest in the uncertain list in both directions: listing a field you read clearly wastes the clerk's time, and leaving out one you half-guessed hides a risk.
+
+Whenever a line has a field in its uncertain list, or a field you returned as null because you could not read it (not because the document simply has no such column), explain it in that line's readNote. This note is logged and is how the clerk and the people maintaining this system learn why a read failed, so say what you actually see: for example "Quantity: the digit is under a fold and could be 5 or 6", "Supplier P/N: last three characters cut off by the edge of the photo", "Whole line blurred by glare from the lamp; only the description is legible". Name the cause (glare, blur, fold, crease, stain, handwriting over print, low resolution, cropped edge, stamp or sticker covering text, faint print). If a line is printed on the paper but you can read almost none of it, still return it with nulls and a readNote, so the clerk knows a line is there.
 
 Return one entry per line item, in the order printed. Leave out totals, tax, freight and other charges that are not goods. If several pages are supplied they belong to the same document.`;
 

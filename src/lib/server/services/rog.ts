@@ -482,15 +482,29 @@ export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, ext
 	let lineNo = Math.max(0, ...(po.lines ?? []).map((l: any) => Number(l.lineNo) || 0));
 	const known = new Set((po.lines ?? []).map((l: any) => supplierPartKey(l.supplierPartNumber)).filter(Boolean));
 	const lines: any[] = [];
+	// The log of what the reader could not read, and what became of each such line.
+	const issues: { lineNo?: number; position: number; fields: string[]; reason: string; outcome: string }[] = [];
 	let unmatched = 0;
 	let flagged = 0;
+	let position = 0;
 	for (const row of extracted.lines ?? []) {
+		position++;
 		const spn = row.supplierPartNumber?.trim() || undefined;
 		const buyerPn = row.buyerPartNumber?.trim() || undefined;
 		const description = row.description?.trim() || undefined;
-		if (!spn && !buyerPn && !description) continue;
+		const readNote = row.readNote?.trim() || undefined;
+		const unsure = Array.isArray(row.uncertain) ? row.uncertain.map(String) : [];
+		if (!spn && !buyerPn && !description) {
+			// Nothing to build a line from. It is not put on the PO, but it is logged
+			// so the receiver knows the paper has a line BIMS does not.
+			issues.push({ position, fields: unsure, reason: readNote ?? 'No part number or description could be read', outcome: 'Left Off The PO' });
+			continue;
+		}
 		// Re-reading the same PO must not double its lines.
-		if (spn && known.has(supplierPartKey(spn))) continue;
+		if (spn && known.has(supplierPartKey(spn))) {
+			if (readNote) issues.push({ position, fields: unsure, reason: readNote, outcome: 'Already On The PO' });
+			continue;
+		}
 
 		// The buyer's own part number on the paper is the strongest match.
 		const flags: string[] = [];
@@ -513,12 +527,15 @@ export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, ext
 			lineNo: ++lineNo,
 			// A line with no supplier number keeps the buyer's number there so it stays identifiable.
 			supplierPartNumber: spn ?? buyerPn, buyerPartNumber: buyerPn, description,
-			reviewFlags: flags.length ? flags : undefined,
+			reviewFlags: flags.length ? flags : undefined, readNote,
 			partId: part ? String(part._id) : undefined, partNumber: part?.partNumber, partName: part?.name,
 			qtyOrdered: Number.isFinite(qty) && qty > 0 ? qty : 0,
 			uom: row.unit?.trim() || 'ea', unitsPerPack: Number.isFinite(perPack) && perPack > 0 ? perPack : 1,
 			status: 'expected'
 		});
+		if (readNote || unsure.length) {
+			issues.push({ lineNo, position, fields: unsure, reason: readNote ?? 'The reader marked these fields unsure and gave no reason', outcome: 'Flagged On The Line' });
+		}
 		if (spn) known.add(supplierPartKey(spn));
 	}
 	if (lines.length) {
@@ -527,10 +544,16 @@ export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, ext
 	}
 	if (read) {
 		await ctx.Po.updateOne({ _id: poId }, {
-			$push: { documentReads: { readAt: new Date(), readBy: who(user), ...read, lines: lines.length, flagged } }
+			$push: {
+				documentReads: {
+					readAt: new Date(), readBy: who(user), ...read, lines: lines.length, flagged,
+					note: extracted.unreadable?.trim() || undefined, issues: issues.length ? issues : undefined
+				}
+			}
 		});
 	}
-	return { poId, poNumber, existing, lines: lines.length, unmatched, flagged, unreadable: extracted.unreadable?.trim() || '' };
+	const leftOff = issues.filter((i) => i.outcome === 'Left Off The PO').length;
+	return { poId, poNumber, existing, lines: lines.length, unmatched, flagged, leftOff, unreadable: extracted.unreadable?.trim() || '' };
 }
 
 // ---------------------------------------------------------------- lots

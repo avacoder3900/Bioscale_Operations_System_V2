@@ -17,6 +17,9 @@ const poLineSchema = new Schema({
 	// Things a person should check on this line: an unclear reading, a printed
 	// part number BIMS does not have, an ambiguous match. Cleared as they are dealt with.
 	reviewFlags: { type: [String], default: undefined },
+	// The reader's own words on why it could not read part of this line. Kept
+	// after the flags are cleared: it is the record of what the paper looked like.
+	readNote: String,
 	description: String,
 	partId: String, // PartDefinition._id, empty until the line is matched
 	partNumber: String,
@@ -60,7 +63,14 @@ export const purchaseOrderSchema = new Schema({
 			model: String,
 			pages: Number,
 			lines: Number,
-			flagged: Number
+			flagged: Number,
+			note: String, // the reader's note on the document as a whole
+			// Why the reader could not fully read a line, one entry per affected line.
+			// lineNo is empty for a printed line that was left off the PO.
+			issues: {
+				type: [{ _id: false, lineNo: Number, position: Number, fields: [String], reason: String, outcome: String }],
+				default: undefined
+			}
 		}],
 		default: undefined
 	},
