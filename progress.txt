@@ -30015,3 +30015,8 @@ Removed: Scan Next Bag, Bags Scanned, Storage Location (field, picker, close req
 storageLocation on receiving_lots, setLotLocation / knownLocations, the lotLocation action. Scanning a lot barcode
 on a confirmed line now finishes that line. A session closes once every PO has a barcode and every confirmed line
 has its lot. npm run check 14 errors (baseline 14); vitest src/lib/rog 25 pass.
+Added (same day): PO reads run side by side. Each photo taken (or each upload) is its own read with its own progress
+bar and its own result line, so the next PO can be photographed while earlier ones are still being read. Files chosen
+together in one upload are still the pages of one PO. What the reads found is written one read at a time
+(createPoFromExtraction queue) and a supplier met by two reads at once is created once.
+npm run check 14 errors (baseline 14); vitest src/lib/rog 25 pass.

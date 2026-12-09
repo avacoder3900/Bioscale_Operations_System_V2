@@ -213,9 +213,17 @@ async function findOrCreateSupplier(ctx: RogCtx, name: string, user: RogUser) {
 	if (!key) throw new RogError('Supplier is required');
 	const existing = await ctx.Supplier.findOne({ nameKey: key }).lean() as any;
 	if (existing) return existing;
-	const created = await ctx.Supplier.create({
-		_id: generateId(), name: name.trim().replace(/\s+/g, ' '), nameKey: key, createdBy: user.username
-	});
+	let created;
+	try {
+		created = await ctx.Supplier.create({
+			_id: generateId(), name: name.trim().replace(/\s+/g, ' '), nameKey: key, createdBy: user.username
+		});
+	} catch (err) {
+		// Two reads running side by side can both meet a new supplier: the second one uses the first one's record.
+		const other = (err as any)?.code === 11000 ? await ctx.Supplier.findOne({ nameKey: key }).lean() as any : null;
+		if (other) return other;
+		throw err;
+	}
 	await audit(ctx, 'suppliers', created._id, 'INSERT', user, { name: created.name });
 	return created.toObject() as any;
 }
@@ -482,7 +490,19 @@ export async function addDocument(ctx: RogCtx, sessionId: string, poId: string, 
  * Lines arrive `expected`: the receiver still confirms each quantity, and a
  * line that did not match a BIMS part cannot get a lot until it is matched.
  */
-export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, extracted: ExtractedPo, docs: PoDocumentInput[], user: RogUser,
+// Several photos are read side by side, but what they found is written one read
+// at a time, so two photos of the same PO join one record and number their
+// lines in turn instead of colliding.
+let poWrites: Promise<unknown> = Promise.resolve();
+
+export function createPoFromExtraction(ctx: RogCtx, sessionId: string, extracted: ExtractedPo, docs: PoDocumentInput[], user: RogUser,
+	read?: { durationMs: number; model: string; pages: number; rotated?: number }) {
+	const mine = poWrites.then(() => writePoFromExtraction(ctx, sessionId, extracted, docs, user, read));
+	poWrites = mine.catch(() => undefined);
+	return mine;
+}
+
+async function writePoFromExtraction(ctx: RogCtx, sessionId: string, extracted: ExtractedPo, docs: PoDocumentInput[], user: RogUser,
 	read?: { durationMs: number; model: string; pages: number; rotated?: number }) {
 	await requireOpenSession(ctx, sessionId);
 	const poNumber = extracted.poNumber?.trim();
