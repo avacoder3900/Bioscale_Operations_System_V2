@@ -103,7 +103,7 @@ describe('GET assignment', () => {
 		const res = await call(assignmentRoute.GET, get('assignment?deviceId=ot2-b14-steprunner&waitMs=15000'));
 		expect(res.status).toBe(204);
 		expect(await res.text()).toBe('');
-		expect(svc.runnerAssignment).toHaveBeenCalledWith('ot2-b14-steprunner', 15000);
+		expect(svc.runnerAssignment).toHaveBeenCalledWith('ot2-b14-steprunner', 15000, expect.any(AbortSignal));
 	});
 
 	it('answers 200 with the assignment', async () => {
@@ -111,13 +111,13 @@ describe('GET assignment', () => {
 		const res = await call(assignmentRoute.GET, get('assignment?deviceId=ot2-b14-steprunner'));
 		expect(res.status).toBe(200);
 		expect(await res.json()).toEqual({ runId: 'r1', stamp: 'abc' });
-		expect(svc.runnerAssignment).toHaveBeenCalledWith('ot2-b14-steprunner', 0);
+		expect(svc.runnerAssignment).toHaveBeenCalledWith('ot2-b14-steprunner', 0, expect.any(AbortSignal));
 	});
 
 	it('passes a missing deviceId through as empty for the service to refuse', async () => {
 		svc.runnerAssignment.mockRejectedValue(new StepProgramError(400, 'Device Required'));
 		const res = await call(assignmentRoute.GET, get('assignment'));
-		expect(svc.runnerAssignment).toHaveBeenCalledWith('', 0);
+		expect(svc.runnerAssignment).toHaveBeenCalledWith('', 0, expect.any(AbortSignal));
 		expect(res.status).toBe(400);
 		expect(await res.json()).toEqual({ error: 'Device Required' });
 	});
@@ -137,7 +137,7 @@ describe('GET control', () => {
 		svc.runnerControl.mockResolvedValue(null);
 		const res = await call(controlRoute.GET, get('control?deviceId=d1&runId=r1&after=3&waitMs=20000'));
 		expect(res.status).toBe(204);
-		expect(svc.runnerControl).toHaveBeenCalledWith('d1', 'r1', 3, 20000);
+		expect(svc.runnerControl).toHaveBeenCalledWith('d1', 'r1', 3, 20000, expect.any(AbortSignal));
 	});
 
 	it('answers 200 {seq, action}', async () => {
@@ -150,7 +150,7 @@ describe('GET control', () => {
 	it('defaults after and waitMs to 0', async () => {
 		svc.runnerControl.mockResolvedValue(null);
 		await call(controlRoute.GET, get('control?deviceId=d1&runId=r1'));
-		expect(svc.runnerControl).toHaveBeenCalledWith('d1', 'r1', 0, 0);
+		expect(svc.runnerControl).toHaveBeenCalledWith('d1', 'r1', 0, 0, expect.any(AbortSignal));
 	});
 
 	it('passes the service’s refusal through with its status', async () => {

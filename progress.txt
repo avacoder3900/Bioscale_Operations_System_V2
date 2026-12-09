@@ -29654,3 +29654,41 @@ change); Protocol mode untouched. Real B07 program desk-checked: check OK. Tests
 OK, npm run check 14 (baseline). Merged into the 5180 tree.
 Safe Height test run -kdb6x75AoQH0MAy1zUr5 (2 carts, 22:32–22:37 UTC): Alejandro saw nothing wrong; lifts to 140 took
 0.41–0.85 s vs Z homes 1.9–2.8 s.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step Program: two rows per wax trip; Safe Height the Experimental default
+================================================================================
+Alejandro asked for two rows per trip (two trips a cart) with a safe rise between the rows, and Safe Height as the
+Experimental default. plan.ts planTrips(holes, remainder, rowsPerTrip): rowsPerTrip 2 pairs two whole consecutive
+rows when they fit with >= 3 uL held back (MIN_TWO_ROW_REMAINDER_UL); that trip holds back min(remainder, 20 - both
+rows), the other trips keep the remainder. Batch.remainder sizes each aspirate (first batch in the park too). The row
+change inside a trip is the existing batch-start path: lift (toZ 140 in Safe Height) + planned arrive + Arrive Settle.
+CompileOptions.rowsPerTrip (default 1 = the .py; golden unchanged). stepRunOptions liftMode default 'safeHeight',
+rowsPerTrip default 2 (schema + STEP_RUN_OPTIONS_DEFAULT), no UI; startStepRunFromSetup passes both.
+B07 desk check (2 carts): check OK; trips X+W (aspirate 20 = 16.8 + 3.2) then V (19.9 = 8.4 + 11.5); 3 -> 2 trips a
+cart (~20 s each measured on run -kdb6x75AoQH0MAy1zUr5). Rollback without code: stepRunOptions.rowsPerTrip 1.
+Tests: BIMS step-program + robot-arm 740 OK, runner 220 OK, npm run check 14 (baseline). Merged into the 5180 tree.
+No runner change. Protocol mode untouched.
+
+================================================================================
+2026-12-09 — feat/step-runner-arrival-log (+ 4 branches) — Experimental mode: fewer cloud trips, Mac as local server
+================================================================================
+Audit (3 read-only agents + measurements): Protocol mode blocks on Vercel ~10x per cart (loop actions, arm
+motion lease + servo read + awaited Movement Log rows, OT-2 handshake via tunnel); Experimental mode blocks only on
+the live Check Cart fallback, but streamed ~700 events per 2 carts (~1/s), a 20 s control long-poll re-reading
+Mongo every 300 ms (~12,000 reads/h), a 10 s heartbeat, and B07's bridge kept its 0.5 s scanner-trigger poll.
+Decided with Alejandro: logs written during the run and sent at the end; storage check before each run; local
+Pause/Stop/Recover/Grab Tip via the lab iMac (iMac-28, 2017 i5, 16 GB, macOS 13.6.7, Node 20; holds no cloud key).
+Built (not pushed, not installed):
+- feat/control-stream 9a064c87: step-runner control + assignment long-polls wait on a change stream
+  (run-watch.ts); ~67 -> <=4 reads per 20 s call. Both pipelines opened against Atlas read-only: accepted.
+- feat/bridge-scan-pause 756a7882: bridge 1.7.2 skips the scanner-trigger poll while the runner's step-active
+  file is fresh (15 s cap); runner 0.4.2.
+- feat/arm-pi-hold-logs d4e6b551 + b404acf1: arm Pi outbox holds chute scans + webhook events (live Pi's
+  bims.send wrapped) during a step run, sends in order after; GET /system/storage; install_outbox.py md5-guarded.
+- feat/end-of-run-logs a91fc34a: runner 0.5.0 uploads the journal after the run; heartbeat carries run state;
+  late journals accepted after lease expiry; preflight storage checks (B07 + arm Pi). Follow-ups in progress.
+Arm Pi: after its reboot B07's Realtek cable adapter came up as a virtual CD (0bda:804f); switched with
+usb_modeswitch (Realtek message) -> eth1 back, /ot2/link cable; made permanent with
+/etc/usb_modeswitch.d/0bda:804f + /etc/udev/rules.d/41-ot2-cable-modeswitch.rules (sudo, user-permitted).
+npm run check: 14 errors (baseline) on each branch per agents.

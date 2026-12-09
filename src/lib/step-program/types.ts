@@ -575,8 +575,8 @@ export type RunnerEventKind =
 	| 'var' // detail {name, value}
 	| 'cart' // detail {cart, barcode?, decision?, outcome?, reason?, basis?: CartDecisionBasis (Pre-fetched steps only)}
 	| 'tips' // detail {used:[wellNames], nextTipIndex}
-	| 'link' // detail {peer:'arm'|'bims', up:boolean, rttMs?}
-	| 'note';
+	| 'link' // detail {peer:'arm'|'bims'|'floor', up:boolean, rttMs?} ('floor': the lab floor helper, runner 0.6.0)
+	| 'note'; // detail {text}; runner 0.6.0: a floor helper control adds detail.control {source:'local', seq, action, by:{username, _id?}, at?, state}
 
 export interface RunnerEvent {
 	/** 1, 2, 3 … per run, never reused; BIMS dedupes on (runId, seq). */

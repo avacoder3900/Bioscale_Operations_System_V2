@@ -2,6 +2,13 @@
  * Row validation for POST /api/agent/robot-link/samples (OT2-LOG-1 L2b): the
  * iMac link monitor's bulk upload, and the daemon's journal replay. Pure —
  * robotId resolution from deviceId happens in the route.
+ *
+ * Held heartbeat rows (ot2-bridge 1.7.3): while a Step Program run is active
+ * the bridge posts no heartbeat; once a minute it keeps the heartbeat's link
+ * block on disk and sends it here after the run as
+ *   { deviceId, at, source: 'daemon', metadata: { link, engine, health, version } }
+ * with no paths. The route turns `metadata` into the same document the live
+ * heartbeat sampler writes (daemonSampleFromHeartbeat), stamped with `at`.
  */
 export const MAX_SAMPLE_ROWS = 500;
 export const MAX_AT_SKEW_MS = 24 * 3600_000;
@@ -23,6 +30,8 @@ export interface ValidSampleRow {
 	at: Date;
 	source: (typeof SAMPLE_SOURCES)[number];
 	paths: ValidPath[];
+	/** A held heartbeat's metadata (source 'daemon', no paths); see above. */
+	metadata?: Record<string, unknown>;
 }
 
 export type RowResult = { ok: true; row: ValidSampleRow } | { ok: false; reason: string };
@@ -47,6 +56,12 @@ export function validateSampleRow(raw: unknown, now: Date): RowResult {
 
 	const source = raw.source;
 	if (source !== 'imac' && source !== 'daemon') return { ok: false, reason: "source must be 'imac' or 'daemon'" };
+
+	if (source === 'daemon' && raw.paths === undefined && isObj(raw.metadata)) {
+		if (!deviceId) return { ok: false, reason: 'deviceId is required for a held heartbeat row' };
+		if (!isObj(raw.metadata.link)) return { ok: false, reason: 'metadata.link must be an object' };
+		return { ok: true, row: { robotId, deviceId, at, source, paths: [], metadata: raw.metadata } };
+	}
 
 	if (!Array.isArray(raw.paths) || raw.paths.length === 0) return { ok: false, reason: 'paths must be a non-empty array' };
 	const paths: ValidPath[] = [];

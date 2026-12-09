@@ -977,8 +977,8 @@ export interface RunnerAssignment {
 	cartSnapshot?: CartSnapshot;
 }
 
-export async function runnerAssignment(deviceId: string, waitMs: number): Promise<RunnerAssignment | null> {
-	return runner.runnerAssignment(deviceId, waitMs);
+export async function runnerAssignment(deviceId: string, waitMs: number, signal?: AbortSignal): Promise<RunnerAssignment | null> {
+	return runner.runnerAssignment(deviceId, waitMs, signal);
 }
 /** Store events (dedupe on runId+seq), apply their effects, answer with the newest control. */
 export async function runnerEvents(
@@ -988,10 +988,16 @@ export async function runnerEvents(
 ): Promise<{ accepted: number; control: { seq: number; action: RunnerControlAction } | null }> {
 	return runner.runnerEvents(deviceId, runId, events);
 }
-export async function runnerControl(deviceId: string, runId: string, afterSeq: number, waitMs: number): Promise<{ seq: number; action: RunnerControlAction } | null> {
-	return runner.runnerControl(deviceId, runId, afterSeq, waitMs);
+export async function runnerControl(
+	deviceId: string,
+	runId: string,
+	afterSeq: number,
+	waitMs: number,
+	signal?: AbortSignal
+): Promise<{ seq: number; action: RunnerControlAction } | null> {
+	return runner.runnerControl(deviceId, runId, afterSeq, waitMs, signal);
 }
-export async function runnerHeartbeat(deviceId: string, body: unknown): Promise<{ ok: true; serverTime: string; cartRefresh?: runner.CartRefresh }> {
+export async function runnerHeartbeat(deviceId: string, body: unknown): ReturnType<typeof runner.runnerHeartbeat> {
 	return runner.runnerHeartbeat(deviceId, body);
 }
 export async function runnerCheckCart(deviceId: string, runId: string, cart: number, barcode: string): Promise<{ decision: 'fill' | 'skip'; reason: string | null }> {

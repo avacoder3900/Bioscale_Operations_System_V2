@@ -7,6 +7,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 const h = vi.hoisted(() => ({
 	settings: {
@@ -27,7 +28,9 @@ const h = vi.hoisted(() => ({
 	bucketRefusals: new Map<string, string>(),
 	/** The mocked attachCart moves an existing CartridgeRecord to wax_filling, as the real one does. */
 	attachMovesCart: false,
-	finalize: [] as any[]
+	finalize: [] as any[],
+	/** recordLateFill calls (runner 0.5.0: a fill reported after BIMS ended the run). */
+	late: [] as { barcode: string; waxRunId: string }[]
 }));
 
 vi.mock('$lib/server/db', async () => {
@@ -96,6 +99,11 @@ vi.mock('./cart-effects', () => {
 				await CartridgeRecord.updateOne({ _id: barcode }, { $set: { status: 'wax_filling', 'waxFilling.runId': waxRunId } });
 			}
 		}),
+		recordLateFill: vi.fn(async (_u: unknown, _run: unknown, waxRunId: string, barcode: string) => {
+			if (h.attachFail) throw new AttachError(h.attachFail);
+			h.late.push({ barcode, waxRunId });
+			return { advanced: 1 };
+		}),
 		finalizeWaxRun: vi.fn(async (_u: unknown, f: unknown) => {
 			h.finalize.push(f);
 			return { waxRun: 'w' };
@@ -134,7 +142,7 @@ import {
 	getStepModeSettings
 } from './service';
 import { stampOf } from './common';
-import { cartListHash } from './runner';
+import { cartListHash, localControlOf } from './runner';
 
 const M = db as unknown as Record<string, FakeModel>;
 const USER = { _id: 'u1', username: 'alejandro' };
@@ -190,6 +198,7 @@ beforeEach(() => {
 	h.bucketRefusals = new Map();
 	h.attachMovesCart = false;
 	h.finalize = [];
+	h.late = [];
 	vi.mocked(compileArmWaxLine).mockReset();
 	vi.mocked(checkProgram).mockReset();
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -429,6 +438,14 @@ describe('controls', () => {
 		expect(controlRefusal('running', 'pause', [{ action: 'stop', ackedAt: null }])).toBe('Stop Already Sent');
 		expect(controlRefusal('completed', 'stop', [])).toBe('Run Already Ended');
 		expect(controlRefusal('paused', 'stop', [])).toBeNull();
+	});
+
+	// The floor helper (services/floor-helper) ports controlRefusal; both run these same cases.
+	it('controlRefusal matches the floor helper cases', () => {
+		const file = new URL('../../../../services/floor-helper/test/refusal-cases.json', import.meta.url);
+		const cases = JSON.parse(readFileSync(file, 'utf8')) as { status: string; action: string; controls: { action: string; ackedAt: string | null }[]; expect: string | null }[];
+		expect(cases.length).toBeGreaterThan(10);
+		for (const c of cases) expect(controlRefusal(c.status, c.action as never, c.controls), `${c.status} ${c.action}`).toBe(c.expect);
 	});
 
 	it('numbers controls 1, 2, 3; the runner long-poll gets the newest after its seq; a run_state acks', async () => {
@@ -758,6 +775,183 @@ describe('runnerHeartbeat', () => {
 	});
 });
 
+// ── Runner 0.5.0: the journal uploads at the end; the heartbeat carries the run ───
+
+describe('runner 0.5.0: heartbeat-carried run state, journal at the end', () => {
+	const summary = (over: Record<string, unknown> = {}) => ({ runId: 'r1', state: 'running', reason: null, controlSeq: 0, seq: 2, current: { ot2: null, arm: null }, ...over });
+	const beat = (run: Record<string, unknown>, state = String(run.state)) => runnerHeartbeat(DEVICE, { deviceId: DEVICE, state, runId: 'r1', armLink: { up: true }, run });
+
+	it('the heartbeat moves the live status, answers controls, shows the current steps and carries the newest control', async () => {
+		seedRun({ status: 'queued', assignedAt: new Date() });
+		await beat(summary({ state: 'preflight', seq: 1 }));
+		expect(M.StepProgramRun.get('r1')!).toMatchObject({ status: 'preflight', stateSeq: 1, links: { bims: true } });
+		await beat(summary({ state: 'running', seq: 2, current: { ot2: { stepId: 'ot2.c1.move', label: 'Move To Scan', at: new Date().toISOString() }, arm: null } }));
+		const running = M.StepProgramRun.get('r1')!;
+		expect(running).toMatchObject({ status: 'running', stateSeq: 2 });
+		expect(running.current.ot2).toMatchObject({ stepId: 'ot2.c1.move', label: 'Move To Scan' });
+		expect(running.lastEventAt).toBeInstanceOf(Date);
+		expect(M.WaxFillingRun.get('w1')!.status).toBe('Running');
+		expect(M.RobotArmMove.all()).toHaveLength(0); // no Movement Log rows until the journal lands
+
+		await controlStepRun(USER, 'r1', 'pause');
+		const r = await beat(summary({ state: 'running', seq: 2 }));
+		expect(r.control).toEqual({ runId: 'r1', seq: 1, action: 'pause' });
+		expect((await getStepRun('r1'))!.control).toEqual({ seq: 1, action: 'pause', acked: false });
+		await beat(summary({ state: 'paused', reason: 'Operator Pause', controlSeq: 1, seq: 7 }));
+		const view = (await getStepRun('r1'))!;
+		expect(view.status).toBe('paused');
+		expect(view.control).toEqual({ seq: 1, action: 'pause', acked: true });
+		expect(M.AuditLog.all().filter((a: any) => a.action === 'step_program.run_state').map((a: any) => a.newData.state)).toEqual(['preflight', 'paused']);
+		// An older summary (a heartbeat that crossed a newer one) never moves it back.
+		await beat(summary({ state: 'running', seq: 5 }));
+		expect(M.StepProgramRun.get('r1')!.status).toBe('paused');
+	});
+
+	it('a terminal state on the heartbeat is never taken: the end and its effects wait for the whole journal', async () => {
+		seedRun({ status: 'running', stateSeq: 2 });
+		await beat(summary({ state: 'completed', seq: 20 }), 'completed');
+		expect(M.StepProgramRun.get('r1')!.status).toBe('running');
+		expect(M.StepProgramRun.get('r1')!.finalizedAt ?? null).toBeNull();
+		expect(h.finalize).toEqual([]);
+	});
+
+	it('the journal uploaded at the end replays without moving the status back, then ends and finalizes once', async () => {
+		seedRun({ status: 'queued' });
+		await beat(summary({ state: 'running', seq: 9 }));
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'run_state', { state: 'preflight' }), ev(2, 'run_state', { state: 'running' }), ev(7, 'run_state', { state: 'paused', controlSeq: 0 })] as any);
+		expect(M.StepProgramRun.get('r1')!).toMatchObject({ status: 'running', stateSeq: 9, eventCount: 3 });
+		await runnerEvents(DEVICE, 'r1', [
+			ev(9, 'run_state', { state: 'running' }),
+			ev(10, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }),
+			ev(11, 'cart', { cart: 1, outcome: 'filled' }),
+			ev(12, 'run_state', { state: 'completed' })
+		] as any);
+		expect(h.attach).toEqual([{ barcode: 'CART-A', waxRunId: 'w1' }]);
+		expect(M.StepProgramRun.get('r1')!.status).toBe('completed');
+		expect(h.finalize).toEqual([expect.objectContaining({ status: 'completed', filledBarcodes: ['CART-A'] })]);
+	});
+
+	it('a journal that lands after the lease expired is still accepted and finalized once, at the time the run ended', async () => {
+		const started = new Date(Date.now() - 3 * 3600_000);
+		const endAt = new Date(started.getTime() + 20 * 60_000);
+		seedRun({ status: 'running', startedAt: started, assignedAt: started, lastEventAt: new Date(started.getTime() + 15 * 60_000), stateSeq: 2 });
+		// The internet was down for hours: the lease ran out and someone else holds the arm now.
+		h.lease.holder = 'robot-arm:return-home';
+		// The runner comes back idle with the run's journal still to send: not lost.
+		await runnerHeartbeat(DEVICE, { deviceId: DEVICE, state: 'idle', runId: null, pendingRunIds: ['r1'] });
+		expect(M.StepProgramRun.get('r1')!.status).toBe('running');
+		const at = (seq: number) => new Date(endAt.getTime() - (20 - seq) * 1000).toISOString();
+		const late = (seq: number, kind: string, detail: Record<string, unknown>) => ({ ...ev(seq, kind, detail), at: at(seq) });
+		const first = await runnerEvents(DEVICE, 'r1', [late(3, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), late(4, 'cart', { cart: 1, outcome: 'filled' })] as any);
+		expect(first.accepted).toBe(2);
+		const last = [late(5, 'tips', { used: ['F1'], nextTipIndex: 6 }), late(20, 'run_state', { state: 'completed' })];
+		expect((await runnerEvents(DEVICE, 'r1', last as any)).accepted).toBe(2);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.status).toBe('completed');
+		expect(new Date(run.endedAt).toISOString()).toBe(endAt.toISOString());
+		expect(h.finalize).toEqual([expect.objectContaining({ status: 'completed', filledBarcodes: ['CART-A'] })]);
+		expect(h.lease.holder).toBe('robot-arm:return-home'); // never taken from its holder
+		// The same batch again (its answer was lost) and the next heartbeats: no second end.
+		expect((await runnerEvents(DEVICE, 'r1', last as any)).accepted).toBe(0);
+		await runnerHeartbeat(DEVICE, { deviceId: DEVICE, state: 'idle', runId: null, pendingRunIds: [] });
+		expect(h.finalize).toHaveLength(1);
+		expect(M.StepProgramRun.get('r1')!.status).toBe('completed');
+	});
+
+	it('a run BIMS ended while its runner was offline is not ended again when the journal lands', async () => {
+		const old = new Date(Date.now() - 10 * 60_000);
+		seedRun({ status: 'running', stateSeq: 2, lastEventAt: old });
+		M.StepProgramRunner.reset([{ _id: DEVICE, lastSeenAt: old }]);
+		const v = await controlStepRun(USER, 'r1', 'stop');
+		expect(v.status).toBe('stopped');
+		expect(h.finalize).toHaveLength(1);
+		await runnerEvents(DEVICE, 'r1', [ev(3, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(4, 'run_state', { state: 'completed' })] as any);
+		expect(M.StepProgramRun.get('r1')!.status).toBe('stopped');
+		expect(h.finalize).toHaveLength(1);
+		expect(h.attach).toEqual([]);
+	});
+
+	it('a run BIMS ended first: the full journal that lands later records every fill once, keeps the status', async () => {
+		seedRun({ status: 'running', stateSeq: 2, testMode: true });
+		await recoverStepRun(USER, 'robot-b14');
+		const ended = M.StepProgramRun.get('r1')!;
+		expect(ended.status).toBe('failed');
+		expect(h.finalize).toEqual([expect.objectContaining({ filledBarcodes: [] })]);
+		const journal = [
+			ev(1, 'run_state', { state: 'preflight' }),
+			ev(2, 'run_state', { state: 'running' }),
+			ev(3, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }),
+			ev(4, 'cart', { cart: 1, outcome: 'filled' }),
+			ev(5, 'cart', { cart: 2, barcode: 'CART-B', decision: 'fill' }),
+			ev(6, 'cart', { cart: 2, outcome: 'skipped' }),
+			ev(7, 'tips', { used: ['F1', 'F2'], nextTipIndex: 7 }),
+			ev(8, 'run_state', { state: 'stopped', reason: 'Recover' })
+		];
+		// Two batches, then the whole journal again (a lost answer; a runner that ran it already).
+		await runnerEvents(DEVICE, 'r1', journal.slice(0, 4) as any);
+		await runnerEvents(DEVICE, 'r1', journal.slice(4) as any);
+		await runnerEvents(DEVICE, 'r1', journal as any);
+		expect(h.late).toEqual([{ barcode: 'CART-A', waxRunId: 'w1' }]);
+		expect(h.attach).toEqual([]);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run).toMatchObject({ status: 'failed', error: ended.error, eventCount: 8 });
+		expect(new Date(run.endedAt).getTime()).toBe(new Date(ended.endedAt).getTime());
+		expect(run.cartOutcomes[0]).toMatchObject({ barcode: 'CART-A', decision: 'fill', outcome: 'filled', attached: true });
+		expect(run.cartOutcomes[0].lateRecordedAt).toBeInstanceOf(Date);
+		expect(run.cartOutcomes[1]).toMatchObject({ barcode: 'CART-B', outcome: 'skipped' });
+		expect(run.cartOutcomes[1].attached).toBeFalsy();
+		expect(M.WaxFillingRun.get('w1')!.pipetteTipState.after).toMatchObject({ nextTipIndex: 7 });
+		expect(h.finalize).toHaveLength(1);
+		expect(M.RobotArmMove.all()).toHaveLength(8);
+		expect(M.AuditLog.all().filter((a: any) => a.action === 'step_program.cart_late_recorded')).toHaveLength(1);
+	});
+
+	it('the same late fill uploaded twice concurrently (a reset appliedThroughSeq) is recorded once', async () => {
+		seedRun({ status: 'stopped', error: 'Stopped In BIMS: Runner Silent', finalizedAt: new Date(), endedAt: new Date() });
+		const batch = [ev(3, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(4, 'cart', { cart: 1, outcome: 'filled' })];
+		await Promise.all([runnerEvents(DEVICE, 'r1', batch as any), runnerEvents(DEVICE, 'r1', batch as any)]);
+		M.StepProgramRun.docs.get('r1')!.appliedThroughSeq = 0;
+		await runnerEvents(DEVICE, 'r1', batch as any);
+		expect(h.late).toEqual([{ barcode: 'CART-A', waxRunId: 'w1' }]);
+		expect(M.StepProgramRun.get('r1')!.status).toBe('stopped');
+	});
+
+	it('a late fill the cart side refuses is kept as Not Recorded; a database error lets the retry record it', async () => {
+		seedRun({ status: 'stopped', finalizedAt: new Date(), endedAt: new Date(), error: 'x' });
+		h.attachFail = 'Cartridge CART-A is at "wax_filled"';
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' })] as any);
+		expect(M.StepProgramRun.get('r1')!.cartOutcomes[0].reason).toBe('Not Recorded: Cartridge CART-A is at "wax_filled"');
+		h.attachFail = null;
+		seedRun({ status: 'stopped', finalizedAt: new Date(), endedAt: new Date(), error: 'x' });
+		const { recordLateFill } = await import('./cart-effects');
+		vi.mocked(recordLateFill).mockImplementationOnce(async () => {
+			throw new Error('db hiccup');
+		});
+		const batch = [ev(1, 'cart', { cart: 1, barcode: 'CART-B', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' })];
+		await expect(runnerEvents(DEVICE, 'r1', batch as any)).rejects.toThrow('db hiccup');
+		await runnerEvents(DEVICE, 'r1', batch as any);
+		expect(h.late).toEqual([{ barcode: 'CART-B', waxRunId: 'w1' }]);
+	});
+
+	it('a late fill for a run whose end effects are not recorded yet waits for them, then lands', async () => {
+		seedRun({ status: 'stopped', endedAt: new Date(), error: 'x', finalizedAt: null, finalizeClaimAt: new Date() });
+		const batch = [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' })];
+		expect(await refusal(runnerEvents(DEVICE, 'r1', batch as any))).toBe('503 Run End Still Being Recorded');
+		expect(h.late).toEqual([]);
+		M.StepProgramRun.docs.get('r1')!.finalizeClaimAt = null;
+		await runnerEvents(DEVICE, 'r1', batch as any);
+		expect(h.finalize).toHaveLength(1);
+		expect(h.late).toEqual([{ barcode: 'CART-A', waxRunId: 'w1' }]);
+	});
+
+	it('a runner uploading its journal at the end of a run is not idle: the run is never called lost', async () => {
+		seedRun({ status: 'running', assignedAt: new Date(Date.now() - 120_000), lastEventAt: new Date(Date.now() - 120_000) });
+		await runnerHeartbeat(DEVICE, { deviceId: DEVICE, state: 'uploading', runId: 'r1', pendingRunIds: ['r1'] });
+		expect(M.StepProgramRun.get('r1')!.status).toBe('running');
+		expect(M.StepProgramRunner.get(DEVICE)).toMatchObject({ state: 'uploading', runId: 'r1' });
+	});
+});
+
 // ── Recover and Cancel during a step run (spec §14.19, §14.20) ────────────────
 
 describe('recoverStepRun', () => {
@@ -1069,7 +1263,7 @@ describe('Cart Check Pre-fetched: BIMS re-checks every Pi decision', () => {
 		expect(M.BimsAnomaly.all()).toHaveLength(1);
 	});
 
-	it('a Pi fill that uploads after BIMS ended the run is flagged Not Recorded; a Pi skip then is not flagged', async () => {
+	it('a Pi fill that uploads after BIMS ended the run is still re-checked against live data (runner 0.5.0)', async () => {
 		seedRun({ status: 'stopped', endedAt: new Date(), error: 'Stopped In BIMS: Runner Silent', programJson: prefetchedProgramJson() });
 		M.CartridgeRecord.reset([
 			{ _id: 'CART-A', status: 'backing' },
@@ -1077,17 +1271,33 @@ describe('Cart Check Pre-fetched: BIMS re-checks every Pi decision', () => {
 		]);
 		await runnerEvents(DEVICE, 'r1', [
 			ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill', reason: null, basis: piBasis() }),
-			ev(2, 'cart', { cart: 2, barcode: 'CART-B', decision: 'skip', reason: 'No Barcode Read', basis: piBasis('no-barcode') })
+			ev(2, 'cart', { cart: 2, barcode: '', decision: 'skip', reason: 'No Barcode Read', basis: piBasis('no-barcode') })
 		] as any);
+		// A decision alone records nothing on the cart: only a reported fill does (see the late journal tests).
 		expect(h.attach).toEqual([]);
+		expect(h.late).toEqual([]);
 		const run = M.StepProgramRun.get('r1')!;
-		expect(run.cartOutcomes[0].recheck).toMatchObject({ decision: 'skip', reason: 'Run Ended In BIMS', agrees: false });
-		expect(run.cartOutcomes[0].reason).toBe('Not Recorded: Run Ended In BIMS');
+		expect(run.cartOutcomes[0].recheck).toMatchObject({ decision: 'fill', agrees: true });
 		expect(run.cartOutcomes[0].attached).toBeFalsy();
 		expect(run.cartOutcomes[1].recheck).toMatchObject({ decision: 'skip', agrees: true });
+		expect(run.checkDisagreements).toBeUndefined();
+		expect(M.BimsAnomaly.all()).toEqual([]);
+		expect(run.status).toBe('stopped');
+	});
+
+	it('a late Pi fill BIMS would have skipped is still flagged, and its fill is not recorded', async () => {
+		seedRun({ status: 'stopped', endedAt: new Date(), error: 'Stopped In BIMS: Runner Silent', finalizedAt: new Date(), programJson: prefetchedProgramJson() });
+		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'wax_filled' }]);
+		h.problem = 'Cartridge CART-A is at "wax_filled"';
+		await runnerEvents(DEVICE, 'r1', [
+			ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill', reason: null, basis: piBasis() }),
+			ev(2, 'cart', { cart: 1, outcome: 'filled' })
+		] as any);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.cartOutcomes[0].recheck).toMatchObject({ decision: 'skip', agrees: false });
+		expect(run.cartOutcomes[0].outcome).toBe('filled');
+		expect(h.late).toEqual([]);
 		expect(run.checkDisagreements).toBe(1);
-		expect(M.AuditLog.all().filter((r) => r.action === 'step_program.cart_check_disagrees')).toHaveLength(1);
-		expect(M.BimsAnomaly.all()).toEqual([expect.objectContaining({ targetId: 'r1:1', severity: 'warning' })]);
 	});
 
 	it('a Live fill event after the run ended is still neither attached nor flagged', async () => {
@@ -1115,5 +1325,77 @@ describe('Cart Check Pre-fetched: BIMS re-checks every Pi decision', () => {
 		expect(run.cartOutcomes[1]).not.toHaveProperty('basis');
 		expect(run.cartOutcomes[1]).not.toHaveProperty('recheck');
 		expect(M.AuditLog.all().filter((r) => r.action === 'step_program.cart_check_disagrees')).toEqual([]);
+	});
+});
+
+describe('runner 0.6.0: floor helper (local) controls from the journal', () => {
+	const local = (seq: number, localSeq: number, action: string, by: Record<string, unknown> = { username: 'sam' }, state = 'running') =>
+		ev(seq, 'note', { text: `Local Control: ${action}`, control: { source: 'local', seq: localSeq, action, by, at: Date.UTC(2026, 11, 4, 11, 59, localSeq), state } });
+	const audits = () => M.AuditLog.all().filter((a: any) => a.action === 'step_program.control');
+
+	it('reads only well-formed local control notes', () => {
+		expect(localControlOf(local(3, 1, 'pause') as any)).toMatchObject({ seq: 1, action: 'pause', by: { username: 'sam', _id: null }, state: 'running' });
+		expect(localControlOf(local(3, 2, 'retryTip:C4') as any)?.action).toBe('retryTip:C4');
+		expect(localControlOf(ev(3, 'note', { text: 'Grab Tip From C4' }) as any)).toBeNull();
+		expect(localControlOf(local(3, 1, 'retryTip:Z9') as any)).toBeNull();
+		expect(localControlOf(local(3, 0, 'pause') as any)).toBeNull();
+		expect(localControlOf(ev(3, 'note', { control: { source: 'bims', seq: 1, action: 'pause' } }) as any)).toBeNull();
+		expect(localControlOf(ev(3, 'run_state', { control: { source: 'local', seq: 1, action: 'pause' } }) as any)).toBeNull();
+	});
+
+	it('each local control gets the audit row a cloud control gets, once, and stays out of the BIMS control list', async () => {
+		seedRun({ status: 'running' });
+		await controlStepRun(USER, 'r1', 'pause'); // a cloud control: seq 1
+		const batch = [
+			ev(1, 'run_state', { state: 'running', controlSeq: 0, localControlSeq: 0 }),
+			local(2, 1, 'resume', { username: 'sam', _id: 'u2' }),
+			ev(3, 'run_state', { state: 'running', controlSeq: 0, localControlSeq: 1 }),
+			local(4, 2, 'stop'),
+			ev(5, 'run_state', { state: 'stopping', reason: 'Operator Stop', controlSeq: 0, localControlSeq: 2 })
+		];
+		await runnerEvents(DEVICE, 'r1', batch as any);
+		const rows = audits();
+		// The cloud one, then the two local ones, by the operators who pressed them.
+		expect(rows).toHaveLength(3);
+		expect(rows[1]).toMatchObject({ tableName: 'step_program_runs', recordId: 'r1', changedBy: 'sam', newData: { action: 'resume', seq: null, localSeq: 1, source: 'local', status: 'running', userId: 'u2', eventSeq: 2 } });
+		expect(rows[2]).toMatchObject({ changedBy: 'sam', newData: { action: 'stop', localSeq: 2, source: 'local', userId: 'floor-helper' } });
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.localControls.map((c: any) => [c.seq, c.action, c.by.username, c.eventSeq])).toEqual([
+			[1, 'resume', 'sam', 2],
+			[2, 'stop', 'sam', 4]
+		]);
+		expect(run.localControlSeq).toBe(2);
+		// The BIMS control list and its seq are untouched; local seq 1 never acked BIMS seq 1 (only the action-matching stop/pause rules apply).
+		expect(run.controlSeq).toBe(1);
+		expect(run.control).toHaveLength(1);
+		expect(run.control[0]).toMatchObject({ seq: 1, action: 'pause', ackedAt: null });
+		// The runner's long-poll is never handed a local control.
+		expect(await runnerControl(DEVICE, 'r1', 1, 0)).toBeNull();
+		// Movement Log rows show them as notes.
+		expect(M.RobotArmMove.get('sp-r1-2')).toMatchObject({ device: 'link', kind: 'step_runner_note', line: 'Note  Local Control: resume' });
+
+		// The same batch again, and a re-applied one (appliedThroughSeq reset, a concurrent upload): no second row.
+		await runnerEvents(DEVICE, 'r1', batch as any);
+		await M.StepProgramRun.updateOne({ _id: 'r1' }, { $set: { appliedThroughSeq: 0 } });
+		await runnerEvents(DEVICE, 'r1', batch as any);
+		expect(audits()).toHaveLength(3);
+		expect(M.StepProgramRun.get('r1')!.localControls).toHaveLength(2);
+	});
+
+	it('a heartbeat localControlSeq never acks a BIMS control', async () => {
+		seedRun({ status: 'running', stateSeq: 1 });
+		await controlStepRun(USER, 'r1', 'pause');
+		await controlStepRun(USER, 'r1', 'stop').catch(() => null);
+		await runnerHeartbeat(DEVICE, { deviceId: DEVICE, state: 'running', runId: 'r1', armLink: { up: true }, run: { runId: 'r1', state: 'running', reason: null, controlSeq: 0, localControlSeq: 5, seq: 2, current: { ot2: null, arm: null }, carts: [], tips: null } });
+		expect(M.StepProgramRun.get('r1')!.control.every((c: any) => c.ackedAt === null)).toBe(true);
+		expect((await getStepRun('r1'))!.control).toMatchObject({ acked: false });
+	});
+
+	it('a late journal (run ended in BIMS) still records its local controls', async () => {
+		seedRun({ status: 'failed', error: 'Recover', finalizedAt: new Date() });
+		await runnerEvents(DEVICE, 'r1', [local(1, 1, 'abort', { username: 'alejandro' }, 'paused')] as any);
+		expect(audits()).toHaveLength(1);
+		expect(audits()[0]).toMatchObject({ changedBy: 'alejandro', newData: { action: 'abort', localSeq: 1, source: 'local', status: 'paused' } });
+		expect(M.StepProgramRun.get('r1')!.status).toBe('failed');
 	});
 });

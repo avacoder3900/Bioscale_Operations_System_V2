@@ -3,6 +3,10 @@
 then uploaded to BIMS in batches of up to 200 with retry and backoff. What was
 accepted is kept in journal-<runId>.state.json {uploadedThrough}. A journal
 survives a reboot; pending uploads resume when the runner starts.
+
+0.5.0: a run's journal is uploaded once the run has ended, not while it runs
+(runner.py pauses the uploader for the run; what BIMS shows live rides the
+heartbeat). Journals left from earlier runs upload whenever no run is active.
 """
 import glob
 import json
@@ -286,6 +290,9 @@ class Uploader(threading.Thread):
         self._retry_at = 0.0
         self.bims_up = None
         self.parked = []
+        self._paused = False
+        self.abort = None
+        self.abort_grace_s = 0.0
 
     def add(self, journal, first=False):
         """first: the live run's journal, uploaded before any left from earlier."""
@@ -297,6 +304,20 @@ class Uploader(threading.Thread):
             else:
                 self._journals.append(journal)
             self._cond.notify_all()
+
+    def pause(self):
+        """0.5.0: no uploads while a run is active; its journal goes at the end."""
+        with self._cond:
+            self._paused = True
+
+    def resume(self):
+        with self._cond:
+            self._paused = False
+            self._cond.notify_all()
+
+    @property
+    def paused(self):
+        return self._paused
 
     def poke(self):
         with self._cond:
@@ -383,8 +404,16 @@ class Uploader(threading.Thread):
         return not journal.has_pending()
 
     def flush(self, journal, timeout_s):
+        """Wait for the uploader thread to send all of `journal` (it retries with its backoff).
+        True when BIMS has all of it; False at the timeout or at stop(). Once `abort` (an
+        Event the runner sets at shutdown) is set, it waits at most abort_grace_s more."""
         deadline = self._clock() + timeout_s
-        while journal.has_pending() and self._clock() < deadline:
+        cut = False
+        while journal.has_pending() and self._clock() < deadline and not self._stop:
+            if not cut and self.abort is not None and self.abort.is_set():
+                cut = True
+                deadline = min(deadline, self._clock() + self.abort_grace_s)
+                continue
             self.poke()
             time.sleep(0.05)
         return not journal.has_pending()
@@ -401,7 +430,9 @@ class Uploader(threading.Thread):
             self._journals = keep
 
     def _ready(self):
-        """Seconds until some journal may be uploaded: 0 = now, None = nothing pending."""
+        """Seconds until some journal may be uploaded: 0 = now, None = nothing pending (or paused)."""
+        if self._paused:
+            return None
         now = self._clock()
         best = None
         for j in self._journals:

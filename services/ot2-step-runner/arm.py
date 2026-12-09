@@ -80,6 +80,17 @@ class ArmClient(object):
             return None
         return r.json if r.ok and isinstance(r.json, dict) else None
 
+    def system_storage(self):
+        """0.5.0 pre-run storage check: GET /system/storage -> {'free_bytes', 'held_bytes'}.
+        None when the Pi lacks the route (404: not updated yet). Raises LinkError when the
+        Pi does not answer and ArmError for any other refusal."""
+        r = self.call('GET', '/system/storage', timeout=5.0)
+        if r.status == 404:
+            return None
+        if not r.ok or not isinstance(r.json, dict):
+            raise ArmError('Arm Storage Unreadable (HTTP %s)' % r.status)
+        return r.json
+
     def step_run(self, run_id, active, ttl_s):
         """stepactive.Keeper: tell the Pi a step run is (or no longer is) active, so its
         command streamer stops reading the robot's run list. A Pi without the route
