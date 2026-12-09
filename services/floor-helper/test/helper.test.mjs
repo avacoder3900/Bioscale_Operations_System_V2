@@ -170,7 +170,7 @@ test('runner control long-poll: next control after its seq, 204 at timeout', asy
 		assert.equal(c1.seq, 1);
 		assert.equal(c1.action, 'pause');
 		assert.equal(c1.by.username, 'alejandro');
-		assert.equal(c1.by._id, undefined);
+		assert.equal(c1.by._id, 'u1'); // the operator's id reaches the runner, so the audit row names the user
 		assert.ok(typeof c1.at === 'number');
 
 		await h.control('run1', 'stop');

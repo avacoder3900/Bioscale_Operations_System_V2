@@ -156,7 +156,7 @@ export function createFloorHelper({ config, stateFile = null, now = () => Date.n
 	}
 	const statusOf = (r) => String(r?.state?.state ?? 'queued');
 	const pendingControls = (r) => r.controls.filter((c) => !c.ackedAt);
-	const runnerControl = (c) => ({ seq: c.seq, action: c.action, by: { username: c.by?.username ?? '' }, at: c.at });
+	const runnerControl = (c) => ({ seq: c.seq, action: c.action, by: { _id: c.by?._id ?? '', username: c.by?.username ?? '' }, at: c.at });
 
 	/** POST /runner/state */
 	function runnerState(body) {
