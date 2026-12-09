@@ -77,7 +77,7 @@
 									<a href="/parts/{line.partId}" class="font-mono text-[var(--color-tron-cyan)] hover:underline">{line.partNumber}</a>
 									<div class="text-xs text-[var(--color-tron-text-secondary)]">{line.partName}</div>
 								{:else}
-									<span class="text-yellow-300">Part Not Matched</span>
+									<span class="text-yellow-300">No BIMS Part</span>
 								{/if}
 							</td>
 							<td class="py-2 pr-3 font-mono text-[var(--color-tron-text)]">{line.qtyOrdered} {line.uom}</td>

@@ -58,7 +58,6 @@
 
 	// Per-line inputs, keyed by PO and line
 	let received = $state<Record<string, string>>({});
-	let partPick = $state<Record<string, string>>({});
 	let locationPick = $state<Record<string, string>>({});
 	const key = (poId: string, lineNo: number) => `${poId}:${lineNo}`;
 	// The datalist shows "PT-123  Name"; the part number is the first word.
@@ -132,9 +131,22 @@
 
 	// Corrections to what was read or typed
 	type PoEdit = { poNumber: string; supplierName: string };
-	type LineEdit = { supplierPartNumber: string; description: string; qtyOrdered: string; uom: string; unitsPerPack: string };
+	type LineEdit = { partPick: string; supplierPartNumber: string; description: string; qtyOrdered: string; uom: string; unitsPerPack: string };
 	let poEdit = $state<Record<string, PoEdit | undefined>>({});
 	let lineEdit = $state<Record<string, LineEdit | undefined>>({});
+	function openLineEdit(k: string, line: any) {
+		lineEdit[k] = {
+			partPick: line.matched ? `${line.partNumber}  ${line.partName}` : '',
+			supplierPartNumber: line.supplierPartNumber, description: line.description,
+			qtyOrdered: String(line.qtyOrdered), uom: line.uom, unitsPerPack: String(line.unitsPerPack)
+		};
+	}
+	// The field names inside an "Unclear On Paper: Quantity, Units Per Pack" flag.
+	function unclearFields(line: any): string[] {
+		const flag = (line.flags as string[]).find((f) => f.startsWith('Unclear On Paper'));
+		return flag ? flag.slice(flag.indexOf(':') + 1).split(',').map((x) => x.trim()) : [];
+	}
+	const unsure = 'ring-2 ring-yellow-400';
 
 	let voidReason = $state('');
 
@@ -343,6 +355,9 @@
 								{#each line.flags as flag (flag)}
 									<span class="rounded bg-yellow-400 px-2 py-1 text-xs font-bold text-black">⚠ {flag}</span>
 								{/each}
+								{#if isOpen && !line.lot}
+									<TronButton variant="primary" class="min-h-[44px] text-xs" onclick={() => openLineEdit(k, line)}>Correct Line</TronButton>
+								{/if}
 								{#if isOpen && line.canClearFlags}
 									<TronButton class="min-h-[44px] text-xs" onclick={() => post('checkLine', { poId: po.id, lineNo: line.lineNo })}>Mark Checked</TronButton>
 								{/if}
@@ -350,6 +365,44 @@
 						{/if}
 						{#if line.readNote && !line.lot}
 							<p class="mb-2 text-sm text-yellow-200"><span class="font-semibold">Reader:</span> {line.readNote}</p>
+						{/if}
+						{#if lineEdit[k] && isOpen && !line.lot}
+							{@const le = lineEdit[k]!}
+							{@const uf = unclearFields(line)}
+							<form class="mt-3 grid grid-cols-2 gap-3 border-t border-[var(--color-tron-border)] pt-3 sm:grid-cols-6" onsubmit={async (e) => {
+								e.preventDefault();
+								const { partPick, ...fields } = le;
+								if (await post('editLine', { poId: po.id, lineNo: line.lineNo, partNumber: pickedPartNumber(partPick), ...fields })) { lineEdit[k] = undefined; received[k] = le.qtyOrdered; }
+							}}>
+								<label class="col-span-2 block sm:col-span-6">
+									<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">BIMS Part</span>
+									<input class="tron-input min-h-[44px] w-full text-sm {line.matched ? '' : unsure}" list="rog-parts" bind:value={le.partPick} autocomplete="off" />
+								</label>
+								<label class="col-span-2 block">
+									<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Supplier P/N</span>
+									<input class="tron-input min-h-[44px] w-full font-mono text-sm {uf.includes('Supplier P/N') ? unsure : ''}" bind:value={le.supplierPartNumber} autocomplete="off" />
+								</label>
+								<label class="col-span-2 block sm:col-span-4">
+									<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Description</span>
+									<input class="tron-input min-h-[44px] w-full text-sm {uf.includes('Description') ? unsure : ''}" bind:value={le.description} autocomplete="off" />
+								</label>
+								<label class="block">
+									<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Quantity Ordered</span>
+									<input class="tron-input min-h-[44px] w-full font-mono text-sm {uf.includes('Quantity') ? unsure : ''}" type="number" min="0" step="any" inputmode="decimal" bind:value={le.qtyOrdered} />
+								</label>
+								<label class="block">
+									<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Unit</span>
+									<input class="tron-input min-h-[44px] w-full text-sm {uf.includes('Unit') ? unsure : ''}" bind:value={le.uom} autocomplete="off" />
+								</label>
+								<label class="block">
+									<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Units Per Pack</span>
+									<input class="tron-input min-h-[44px] w-full font-mono text-sm {uf.includes('Units Per Pack') ? unsure : ''}" type="number" min="1" step="any" inputmode="decimal" bind:value={le.unitsPerPack} />
+								</label>
+								<div class="col-span-2 flex items-end gap-2 sm:col-span-3">
+									<TronButton type="submit" variant="primary" class="min-h-[44px]">Save Line</TronButton>
+									<TronButton class="min-h-[44px]" onclick={() => (lineEdit[k] = undefined)}>Cancel</TronButton>
+								</div>
+							</form>
 						{/if}
 						<div class="flex flex-wrap items-start justify-between gap-2">
 							<div class="min-w-0">
@@ -363,7 +416,7 @@
 										<span class="ml-2 text-[var(--color-tron-text)]">{line.partName}</span>
 									</div>
 								{:else}
-									<div class="text-sm font-semibold text-yellow-300">Part Not Matched</div>
+									<div class="text-sm font-semibold text-yellow-300">No BIMS Part Yet</div>
 								{/if}
 								{#if line.description}
 									<div class="text-xs text-[var(--color-tron-text-secondary)]">{line.description}</div>
@@ -386,15 +439,6 @@
 							<div class="mt-3 grid gap-3 sm:grid-cols-2">
 								<div class="flex items-end gap-2">
 									<label class="block flex-1">
-										<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">{line.matched ? 'Change Part' : 'BIMS Part'}</span>
-										<input class="tron-input min-h-[44px] w-full text-sm" list="rog-parts" bind:value={() => partPick[k] ?? '', (v) => (partPick[k] = v)} />
-									</label>
-									<TronButton class="min-h-[44px]" disabled={!partPick[k]} onclick={async () => {
-										if (await post('linePart', { poId: po.id, lineNo: line.lineNo, partNumber: pickedPartNumber(partPick[k]) })) partPick[k] = '';
-									}}>Match Part</TronButton>
-								</div>
-								<div class="flex items-end gap-2">
-									<label class="block flex-1">
 										<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Quantity Received ({line.uom})</span>
 										<input
 											class="tron-input min-h-[44px] w-full font-mono text-base"
@@ -411,45 +455,10 @@
 								<!-- Always shown. Scanning before the line is matched and confirmed is refused with the reason. -->
 								<ScanBox class="w-full sm:w-80" label="Scan Lot Barcode" onScan={async (code) => { await post('scanLine', { poId: po.id, lineNo: line.lineNo, code }); }} />
 								<div class="flex gap-2">
-									<TronButton variant="ghost" class="min-h-[44px] text-xs" onclick={() => (lineEdit[k] = {
-										supplierPartNumber: line.supplierPartNumber, description: line.description,
-										qtyOrdered: String(line.qtyOrdered), uom: line.uom, unitsPerPack: String(line.unitsPerPack)
-									})}>Edit Line</TronButton>
-									<TronButton variant="ghost" class="min-h-[44px] text-xs" onclick={() => post('removeLine', { poId: po.id, lineNo: line.lineNo })}>Remove Line</TronButton>
+									<TronButton size="sm" class="!border !border-[var(--color-tron-cyan)]/70 !px-3 !py-1.5" onclick={() => openLineEdit(k, line)}>Edit Line</TronButton>
+									<TronButton size="sm" class="!border !border-red-400/70 !px-3 !py-1.5 !text-red-300" onclick={() => post('removeLine', { poId: po.id, lineNo: line.lineNo })}>Remove Line</TronButton>
 								</div>
 							</div>
-							{@const le = lineEdit[k]}
-							{#if le}
-								<form class="mt-3 grid grid-cols-2 gap-3 border-t border-[var(--color-tron-border)] pt-3 sm:grid-cols-6" onsubmit={async (e) => {
-									e.preventDefault();
-									if (await post('editLine', { poId: po.id, lineNo: line.lineNo, ...le })) { lineEdit[k] = undefined; received[k] = le.qtyOrdered; }
-								}}>
-									<label class="col-span-2 block">
-										<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Supplier P/N</span>
-										<input class="tron-input min-h-[44px] w-full font-mono text-sm" bind:value={le.supplierPartNumber} autocomplete="off" />
-									</label>
-									<label class="col-span-2 block sm:col-span-4">
-										<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Description</span>
-										<input class="tron-input min-h-[44px] w-full text-sm" bind:value={le.description} autocomplete="off" />
-									</label>
-									<label class="block">
-										<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Quantity Ordered</span>
-										<input class="tron-input min-h-[44px] w-full font-mono text-sm" type="number" min="0" step="any" inputmode="decimal" bind:value={le.qtyOrdered} />
-									</label>
-									<label class="block">
-										<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Unit</span>
-										<input class="tron-input min-h-[44px] w-full text-sm" bind:value={le.uom} autocomplete="off" />
-									</label>
-									<label class="block">
-										<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Units Per Pack</span>
-										<input class="tron-input min-h-[44px] w-full font-mono text-sm" type="number" min="1" step="any" inputmode="decimal" bind:value={le.unitsPerPack} />
-									</label>
-									<div class="col-span-2 flex items-end gap-2 sm:col-span-3">
-										<TronButton type="submit" variant="primary" class="min-h-[44px]">Save Line</TronButton>
-										<TronButton class="min-h-[44px]" onclick={() => (lineEdit[k] = undefined)}>Cancel</TronButton>
-									</div>
-								</form>
-							{/if}
 						{/if}
 
 						{#if line.lot}

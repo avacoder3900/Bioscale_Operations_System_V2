@@ -40,14 +40,19 @@ describe('line flags', () => {
 		expect(unclearFlag(['nonsense'])).toBeNull();
 	});
 	it('flags an unmatched line and a missing quantity without storing anything', () => {
-		expect(lineFlags({ lineNo: 1, qtyOrdered: 0 })).toEqual(['Part Not Matched', 'Quantity Ordered Missing']);
+		expect(lineFlags({ lineNo: 1, qtyOrdered: 0 })).toEqual(['No Part Number On This Line', 'Quantity Ordered Missing']);
+		expect(lineFlags({ lineNo: 1, qtyOrdered: 5, supplierPartNumber: 'TFS-DP-3X10' })).toEqual(['Supplier P/N TFS-DP-3X10 Matches No BIMS Record']);
 	});
 	it('is empty for a clean matched line', () => {
 		expect(lineFlags({ lineNo: 1, partId: 'p1', qtyOrdered: 5 })).toEqual([]);
 	});
 	it('keeps stored flags after the live ones', () => {
 		expect(lineFlags({ lineNo: 1, qtyOrdered: 5, reviewFlags: ['Unclear On Paper: Quantity'] }))
-			.toEqual(['Part Not Matched', 'Unclear On Paper: Quantity']);
+			.toEqual(['No Part Number On This Line', 'Unclear On Paper: Quantity']);
+	});
+	it('does not repeat the reason when the read already gave one', () => {
+		expect(lineFlags({ lineNo: 1, qtyOrdered: 5, supplierPartNumber: 'X1', reviewFlags: ['Part Check: Part Number Could Not Be Read, Nothing In BIMS Fits The Description'] }))
+			.toEqual(['Part Check: Part Number Could Not Be Read, Nothing In BIMS Fits The Description']);
 	});
 });
 

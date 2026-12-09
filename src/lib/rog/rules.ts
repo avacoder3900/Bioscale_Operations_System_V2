@@ -8,6 +8,7 @@ export type PoLineStatus = 'expected' | 'confirmed' | 'lot_issued' | 'rejected';
 export interface PoLineLike {
 	lineNo: number;
 	partId?: string | null;
+	supplierPartNumber?: string | null;
 	reviewFlags?: string[] | null;
 	qtyOrdered?: number | null;
 	qtyReceived?: number | null;
@@ -72,7 +73,12 @@ export function unclearFlag(fields: unknown): string | null {
  */
 export function lineFlags(line: PoLineLike): string[] {
 	const flags = [...(line.reviewFlags ?? [])];
-	if (!line.partId) flags.unshift('Part Not Matched');
+	// A line read from paperwork already carries the exact reason it has no part.
+	// A typed line gets it here.
+	if (!line.partId && !flags.some((f) => f.startsWith(FLAG_PART))) {
+		const spn = String(line.supplierPartNumber ?? '').trim();
+		flags.unshift(spn ? `Supplier P/N ${spn} Matches No BIMS Record` : 'No Part Number On This Line');
+	}
 	if (!(Number(line.qtyOrdered ?? 0) > 0)) flags.push('Quantity Ordered Missing');
 	return flags;
 }
@@ -93,9 +99,9 @@ export function lotQuantity(line: PoLineLike): number {
 export function lotIssueBlocker(line: PoLineLike): string | null {
 	if (line.lotId || line.status === 'lot_issued') return `Line ${line.lineNo} already has a lot`;
 	if (line.status === 'rejected') return `Line ${line.lineNo} was rejected`;
-	if (!line.partId) return `Line ${line.lineNo} is not matched to a BIMS part. Match Part first.`;
+	if (!line.partId) return `Line ${line.lineNo} is not matched to a BIMS part. Choose one in Edit Line first.`;
 	if ((line.reviewFlags ?? []).some((f) => f.startsWith(FLAG_GUESS))) {
-		return `Line ${line.lineNo} part is a best guess. Check it against the part, then press Mark Checked or Match Part.`;
+		return `Line ${line.lineNo} part is a best guess. Check it against the part, then press Mark Checked or change it in Edit Line.`;
 	}
 	if (line.status !== 'confirmed') return `Line ${line.lineNo} quantity is not confirmed. Press Confirm Quantity first.`;
 	if (!(lotQuantity(line) > 0)) return `Line ${line.lineNo} received quantity is zero`;

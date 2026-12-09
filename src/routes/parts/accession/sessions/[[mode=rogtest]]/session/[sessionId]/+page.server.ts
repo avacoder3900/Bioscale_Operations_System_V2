@@ -202,19 +202,28 @@ export const actions: Actions = {
 			unitsPerPack: Number(text(form, 'unitsPerPack') || 1)
 		}, locals.user as any));
 		if (!r.ok) return r.failure;
-		return { message: r.value.matched ? `Line ${r.value.lineNo} Added` : `Line ${r.value.lineNo} Added, Part Not Matched` };
+		return { message: r.value.matched ? `Line ${r.value.lineNo} Added` : `Line ${r.value.lineNo} Added, Supplier P/N Matches No BIMS Record` };
 	},
 
 	editLine: async ({ request, locals, params }) => {
 		requirePermission(locals.user, 'inventory:write');
 		const form = await request.formData();
-		const r = await run(() => updateLine(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'), Number(text(form, 'lineNo')), {
-			supplierPartNumber: text(form, 'supplierPartNumber'),
-			description: text(form, 'description'),
-			qtyOrdered: Number(text(form, 'qtyOrdered')),
-			uom: text(form, 'uom'),
-			unitsPerPack: Number(text(form, 'unitsPerPack') || 1)
-		}, locals.user as any));
+		const ctx = rogCtx(params.mode === 'test');
+		const poId = text(form, 'poId');
+		const lineNo = Number(text(form, 'lineNo'));
+		// The part is chosen in the same form. Set it first, so a line with no
+		// supplier number can still be saved once it has a part.
+		const partNumber = text(form, 'partNumber');
+		const r = await run(async () => {
+			if (partNumber) await setLinePart(ctx, params.sessionId, poId, lineNo, partNumber, locals.user as any, { onlyIfChanged: true });
+			await updateLine(ctx, params.sessionId, poId, lineNo, {
+				supplierPartNumber: text(form, 'supplierPartNumber'),
+				description: text(form, 'description'),
+				qtyOrdered: Number(text(form, 'qtyOrdered')),
+				uom: text(form, 'uom'),
+				unitsPerPack: Number(text(form, 'unitsPerPack') || 1)
+			}, locals.user as any);
+		});
 		return r.ok ? { message: 'Line Saved' } : r.failure;
 	},
 

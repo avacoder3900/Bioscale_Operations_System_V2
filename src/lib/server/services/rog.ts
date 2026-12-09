@@ -400,11 +400,15 @@ export async function updateLine(ctx: RogCtx, sessionId: string, poId: string, l
 	});
 }
 
-export async function setLinePart(ctx: RogCtx, sessionId: string, poId: string, lineNo: number, partNumber: string, user: RogUser) {
+export async function setLinePart(ctx: RogCtx, sessionId: string, poId: string, lineNo: number, partNumber: string, user: RogUser,
+	opts: { onlyIfChanged?: boolean } = {}) {
 	await requireOpenSession(ctx, sessionId);
 	const po = await requirePoInSession(ctx, sessionId, poId);
 	const line = findLine(po, lineNo);
 	if (line.lotId) throw new RogError(`Line ${lineNo} already has a lot`);
+	// Saving an edit with the part left as it was is not a fresh confirmation of
+	// the part: a best-guess flag must stay until Mark Checked or a real change.
+	if (opts.onlyIfChanged && line.partNumber && line.partNumber === partNumber.trim()) return;
 	const part = await partByNumber(partNumber);
 	if (!part) throw new RogError(`No BIMS part ${partNumber.trim()}`);
 	await ctx.Po.updateOne({ _id: poId, 'lines.lineNo': lineNo }, {
@@ -504,8 +508,15 @@ export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, ext
 		const spn = row.supplierPartNumber?.trim() || undefined;
 		const buyerPn = row.buyerPartNumber?.trim() || undefined;
 		const description = row.description?.trim() || undefined;
-		const readNote = row.readNote?.trim() || undefined;
-		const unsure = Array.isArray(row.uncertain) ? row.uncertain.map(String) : [];
+		let readNote = row.readNote?.trim() || undefined;
+		let unsure = Array.isArray(row.uncertain) ? row.uncertain.map(String) : [];
+		// The description only helps confirm which part a line is. When a part
+		// number was read clearly, a doubtful description is not worth a flag.
+		const clearPartNumber = (!!spn && !unsure.includes('supplierPartNumber')) || (!!buyerPn && !unsure.includes('buyerPartNumber'));
+		if (clearPartNumber && unsure.includes('description')) {
+			unsure = unsure.filter((f) => f !== 'description');
+			if (unsure.length === 0) readNote = undefined; // the note was only about the description
+		}
 		if (!spn && !buyerPn && !description) {
 			// Nothing to build a line from. It is not put on the PO, but it is logged
 			// so the receiver knows the paper has a line BIMS does not.
@@ -520,26 +531,45 @@ export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, ext
 
 		// The buyer's own part number on the paper is the strongest match.
 		const flags: string[] = [];
-		const unclear = unclearFlag(row.uncertain);
+		const unclear = unclearFlag(unsure);
 		if (unclear) flags.push(unclear);
 		let part = buyerPn ? await partByNumber(buyerPn) : null;
-		if (buyerPn && !part) flags.push(`${FLAG_PART}: Brevitest P/N ${buyerPn} On Paper Is Not In BIMS`);
+		let ambiguous = false;
 		if (!part && spn) {
 			const found = await matchPartDetail(ctx, po.supplierId, spn);
 			part = found.part;
-			if (found.candidates.length > 1) flags.push(`${FLAG_PART}: Supplier P/N Fits ${found.candidates.join(', ')}`);
+			if (found.candidates.length > 1) {
+				ambiguous = true;
+				flags.push(`${FLAG_PART}: Supplier P/N ${spn} Fits Several BIMS Parts: ${found.candidates.join(', ')}`);
+			}
 			// The paper named one part and the supplier number points at another: say so.
-			if (part && buyerPn) flags.push(`${FLAG_PART}: Matched By Supplier P/N To ${part.partNumber}, Paper Says ${buyerPn}`);
+			if (part && buyerPn) flags.push(`${FLAG_PART}: Brevitest P/N ${buyerPn} Matches No BIMS Record, Matched By Supplier P/N To ${part.partNumber}`);
 		}
-		// Nothing matched outright. Take the reader's best guess from the parts list
-		// if it named a real part, and make the receiver check it before any lot.
-		const likely = row.likelyPartNumber?.trim();
-		if (!part && likely) {
-			const guess = await partByNumber(likely);
-			if (guess) {
-				part = guess;
-				guessed++;
-				flags.push(`${FLAG_GUESS} ${guess.partNumber} From A Partial Reading, Double Check`);
+		if (!part && !ambiguous) {
+			// Two different situations, and the receiver needs to know which.
+			if (clearPartNumber) {
+				// The number is legible and BIMS simply has no such part. No guessing:
+				// the paper is clear, so the answer is a missing or mistyped record.
+				const read = [
+					buyerPn && !unsure.includes('buyerPartNumber') ? `Brevitest P/N ${buyerPn}` : '',
+					spn && !unsure.includes('supplierPartNumber') ? `Supplier P/N ${spn}` : ''
+				].filter(Boolean);
+				flags.push(`${FLAG_PART}: ${read.join(' And ')} ${read.length > 1 ? 'Match' : 'Matches'} No BIMS Record`);
+			} else {
+				// The number could not be read. Take the reader's best guess from the
+				// description and what is legible, if it named a real part, and make the
+				// receiver check it before any lot.
+				const likely = row.likelyPartNumber?.trim();
+				const guess = likely ? await partByNumber(likely) : null;
+				const reading = spn ?? buyerPn;
+				const what = reading ? `Part Number Not Read Clearly (${reading})` : 'Part Number Could Not Be Read';
+				if (guess) {
+					part = guess;
+					guessed++;
+					flags.push(`${FLAG_GUESS} ${guess.partNumber} From The Description, ${what}, Double Check`);
+				} else {
+					flags.push(`${FLAG_PART}: ${what}, Nothing In BIMS Fits The Description`);
+				}
 			}
 		}
 		if (!part) unmatched++;

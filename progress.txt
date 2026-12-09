@@ -29996,3 +29996,12 @@ half-legible line most likely is (likelyPartNumber). It never rewrites the trans
 when nothing matched outright, flags the line Part Check: Best Guess ..., and refuses a lot on that line until
 Mark Checked or Match Part. documentReads records rotated and guessed. maxDuration 180 s.
 npm run check 14 errors (baseline 14); vitest src/lib/rog 24 pass. Not run against a real photo.
+Changed (same day), from the first real test reads:
+- Flagged lines have a Correct Line button beside the chips; it opens the edit form with the unsure fields ringed.
+- Description is no longer flagged or noted when a part number on the line was read clearly.
+- The unmatched flag says which case it is: '<number> Matches No BIMS Record' when the number was legible, or
+  'Part Number Could Not Be Read / Not Read Clearly' when it was not. Only the second case takes the reader's
+  best guess, made mainly from the description; a legible number that matches nothing is never guessed around.
+- The inline Change Part field is gone. BIMS Part is chosen inside Edit Line. Edit Line and Remove Line are small
+  outlined buttons. Saving an edit with the part unchanged does not clear a best-guess flag.
+npm run check 14 errors (baseline 14); vitest src/lib/rog 25 pass.
