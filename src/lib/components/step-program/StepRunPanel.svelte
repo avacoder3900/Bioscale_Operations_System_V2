@@ -11,7 +11,7 @@
 	import { page } from '$app/state';
 	import { untrack, type Snippet } from 'svelte';
 	import type { StepRunView } from '$lib/server/step-program/service';
-	import { STEP_RUN_STATUS_LABEL, isTerminalStepRun, type StepProgramPanelData } from './step-view';
+	import { STEP_RUN_STATUS_LABEL, isTerminalStepRun, runButtons, type StepProgramPanelData } from './step-view';
 	import {
 		CLOUD_POLL_FLOOR_MS,
 		CLOUD_POLL_MS,
@@ -208,6 +208,8 @@
 					? 'bg-amber-900/30 text-amber-300'
 					: 'bg-[var(--color-tron-cyan)]/20 text-[var(--color-tron-cyan)]';
 	const mainBtn = 'rounded border px-4 py-2 text-[length:var(--step-main-button)] font-bold disabled:opacity-40';
+	// Only the buttons that work right now are shown (2026-12-09): a button that is sent hides until the robot answers.
+	const shown = $derived(run ? runButtons(run.status, pending, runnerSilent) : { pause: false, resume: false, grabTip: false, stop: false });
 </script>
 
 {#if run}
@@ -217,22 +219,27 @@
 			<h3 class="text-[length:var(--step-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Run</h3>
 			<div class="flex items-center gap-4">
 				{#if pending}<span class="text-[length:var(--step-detail)] font-semibold text-amber-300">{sentText(pending)}</span>{/if}
-				{#if run.status === 'paused'}
-					<button type="button" onclick={() => void control('resume')} disabled={busy || pending === 'resume' || pending === 'stop'}
+				{#if shown.resume}
+					<button type="button" onclick={() => void control('resume')} disabled={busy}
 						class="{mainBtn} border-[var(--color-tron-cyan)]/60 text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/15">Resume</button>
-				{:else}
-					<button type="button" onclick={() => void control('pause')} disabled={busy || run.status === 'queued' || run.status === 'stopping' || pending === 'pause' || pending === 'stop'}
+				{/if}
+				{#if shown.pause}
+					<button type="button" onclick={() => void control('pause')} disabled={busy}
 						class="{mainBtn} border-amber-500/60 bg-amber-900/15 text-amber-300 hover:bg-amber-900/25">Pause</button>
 				{/if}
-				<span class="flex items-stretch overflow-hidden rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15">
-					<button type="button" onclick={() => void retryTip()} disabled={busy || (run.status !== 'running' && run.status !== 'paused') || pending === 'stop' || (!!pending && pending.startsWith('retryTip:'))}
-						class="px-4 py-2 text-[length:var(--step-main-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/15 disabled:opacity-40">Grab Tip From:</button>
-					<select bind:value={retryWell} disabled={busy} aria-label="Tip Slot" class="border-0 border-l border-[var(--color-tron-cyan)]/60 bg-[var(--color-tron-cyan)]/10 px-2 py-2 font-mono font-bold text-[length:var(--step-main-button)] text-[var(--color-tron-cyan)] focus:outline-none">
-						{#each TIP_WELLS as w (w)}<option value={w}>{w}</option>{/each}
-					</select>
-				</span>
-				<button type="button" onclick={() => void control('stop')} disabled={busy || ((run.status === 'stopping' || pending === 'stop') && !runnerSilent)}
-					class="{mainBtn} border-red-500 bg-red-600 text-white hover:bg-red-500">Stop</button>
+				{#if shown.grabTip}
+					<span class="flex items-stretch overflow-hidden rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15">
+						<button type="button" onclick={() => void retryTip()} disabled={busy}
+							class="px-4 py-2 text-[length:var(--step-main-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/15 disabled:opacity-40">Grab Tip From:</button>
+						<select bind:value={retryWell} disabled={busy} aria-label="Tip Slot" class="border-0 border-l border-[var(--color-tron-cyan)]/60 bg-[var(--color-tron-cyan)]/10 px-2 py-2 font-mono font-bold text-[length:var(--step-main-button)] text-[var(--color-tron-cyan)] focus:outline-none">
+							{#each TIP_WELLS as w (w)}<option value={w}>{w}</option>{/each}
+						</select>
+					</span>
+				{/if}
+				{#if shown.stop}
+					<button type="button" onclick={() => void control('stop')} disabled={busy}
+						class="{mainBtn} border-red-500 bg-red-600 text-white hover:bg-red-500">Stop</button>
+				{/if}
 				{@render recover?.()}
 			</div>
 		</div>
