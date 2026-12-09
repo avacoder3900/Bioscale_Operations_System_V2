@@ -29924,3 +29924,21 @@ HALT_ON_STOP=0 turns the halt off; a line not in its normal state falls back to 
 B07 test: a full home failed 0.65 s after the pulse; robot-server logged "Recovering from halt"; the delete was OK.
 B07 test: a fresh full home then succeeded in 19.5 s.
 Runner tests: 269 pass. Installed on B07 (backups *.bak-pre-0.6.1); the log shows 0.6.1 starting; halt line check OK.
+
+================================================================================
+2026-12-09 — feat/run-everywhere -> master — Pause reason warning; live run on every browser
+================================================================================
+A run paused with "No Tip Detected" showed only the PAUSED badge: BIMS audited the runner's
+pause reason but never stored it. StepProgramRun.pauseReason is now set from run_state events and
+heartbeats while paused and cleared otherwise (runner.ts applyRunState/applyHeartbeatRun);
+StepRunView carries it (runs.ts runView), the floor helper's reason lays over it (floor-path.ts),
+and StepRunPanel shows it as a yellow "⚠ <reason>" line (not for Operator Pause).
+The progress view showed only on the lab Mac (its helper spots new runs). /api/robot-arm/quiet,
+already polled every 3 s by the Run tab, now returns runner.runId; StepRunPanel loads that run
+from BIMS when it is not the one shown, so every browser picks up a run started anywhere.
+Tests: service.test.ts pause reason kept/cleared; floor-path.test.ts mapping. npm run check 14
+errors (baseline). Merged to master 9dc56586; localhost 5180 fast-forwarded.
+Deployment: production — Vercel GitHub integration on push of master (not watched, per Alejandro)
+Source: branch master @ commit 9dc56586
+Retrieve this exact code: git checkout master at commit 9dc56586
+What this deployment is for: No Tip Detected warning on the Run tab; Step Program run view on all browsers
