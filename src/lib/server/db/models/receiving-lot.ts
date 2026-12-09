@@ -58,23 +58,13 @@ export const receivingLotSchema = new Schema({
 	disposedAt: Date,
 	disposedBy: { _id: String, username: String },
 	status: { type: String, enum: ['in_progress', 'accepted', 'rejected', 'returned', 'other'], default: 'in_progress' },
-	// ROG sessions: the PO line this lot came from (one line, one lot), the
-	// session it was received in, and where it was put away.
+	// ROG sessions: the PO line this lot came from (one line, one lot) and the
+	// session it was received in. One lot is one bag with one sticker.
 	purchaseOrderId: String,
 	poLineNo: Number,
 	rogSessionId: String,
 	supplierId: String,
 	uom: String,
-	storageLocation: String,
-	// One entry per bag sticker scanned. Every bag of a lot carries the lot barcode.
-	bagScans: {
-		type: [{
-			_id: false,
-			scannedAt: Date,
-			scannedBy: { type: { _id: String, username: String }, _id: false }
-		}],
-		default: undefined
-	},
 	waxMelt: {
 		type: new Schema({
 			startedAt: Date,

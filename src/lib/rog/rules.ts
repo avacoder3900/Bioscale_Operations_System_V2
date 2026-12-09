@@ -119,17 +119,8 @@ export function poReceiptStatus(lines: PoLineLike[]): 'open' | 'received_partial
 	return complete ? 'received_complete' : 'received_partial';
 }
 
-export interface LotLike {
-	lotNumber?: string | null;
-	status?: string | null;
-	storageLocation?: string | null;
-}
-
 /** Everything that stops a session from closing. Empty means it may close. */
-export function closeBlockers(
-	pos: { poNumber: string; poBarcode?: string | null; lines: PoLineLike[] }[],
-	lots: LotLike[]
-): string[] {
+export function closeBlockers(pos: { poNumber: string; poBarcode?: string | null; lines: PoLineLike[] }[]): string[] {
 	const out: string[] = [];
 	if (pos.length === 0) out.push('The session has no purchase orders');
 	for (const po of pos) {
@@ -138,11 +129,6 @@ export function closeBlockers(
 			if (line.status === 'confirmed' && !line.lotId) {
 				out.push(`PO ${po.poNumber} line ${line.lineNo} is confirmed but has no lot`);
 			}
-		}
-	}
-	for (const lot of lots) {
-		if (lot.status === 'in_progress' && !String(lot.storageLocation ?? '').trim()) {
-			out.push(`Lot ${lot.lotNumber ?? ''} has no storage location`.replace('  ', ' '));
 		}
 	}
 	return out;

@@ -114,15 +114,11 @@ describe('PO status', () => {
 
 describe('closing a session', () => {
 	const po = { poNumber: '4471', poBarcode: 'aa01', lines: [{ lineNo: 1, status: 'lot_issued' as const, lotId: 'l1' }] };
-	it('closes when every lot has a location', () => {
-		expect(closeBlockers([po], [{ lotNumber: 'LOT-1', status: 'in_progress', storageLocation: 'Big Bin 2' }])).toEqual([]);
+	it('closes once every confirmed line has its lot', () => {
+		expect(closeBlockers([po])).toEqual([]);
 	});
-	it('needs a PO, a PO barcode, a lot for each confirmed line, and a location', () => {
-		expect(closeBlockers([], [])).toHaveLength(1);
-		const blockers = closeBlockers(
-			[{ poNumber: '4471', poBarcode: '', lines: [{ lineNo: 1, status: 'confirmed' }] }],
-			[{ lotNumber: 'LOT-1', status: 'in_progress', storageLocation: ' ' }]
-		);
-		expect(blockers).toHaveLength(3);
+	it('needs a PO, a PO barcode, and a lot for each confirmed line', () => {
+		expect(closeBlockers([])).toHaveLength(1);
+		expect(closeBlockers([{ poNumber: '4471', poBarcode: '', lines: [{ lineNo: 1, status: 'confirmed' }] }])).toHaveLength(2);
 	});
 });

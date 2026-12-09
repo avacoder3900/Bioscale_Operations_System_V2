@@ -4,7 +4,7 @@ import { PartDefinition } from '$lib/server/db';
 import { uploadToR2 } from '$lib/server/services/r2';
 import {
 	loadSession, addPurchaseOrder, updatePurchaseOrder, setPoBarcode, addLine, updateLine, setLinePart, confirmLine,
-	clearLineFlags, removeLine, addDocument, createPoFromExtraction, addSamplePo, scanLine, setLotLocation, knownLocations,
+	clearLineFlags, removeLine, addDocument, createPoFromExtraction, addSamplePo, scanLine,
 	closeSession, voidSession, partHints, rogCtx, RogError, type RogCtx, type PoDocumentInput
 } from '$lib/server/services/rog';
 import { extractPurchaseOrder, PO_READ_MODEL, type PoFile } from '$lib/server/services/rog-extract';
@@ -20,13 +20,12 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 	const isOpen = session.status === 'open';
 
 	// The pickers are only needed while the session can still be edited.
-	const [parts, suppliers, locations] = isOpen
+	const [parts, suppliers] = isOpen
 		? await Promise.all([
 			PartDefinition.find({ isActive: { $ne: false } }).select('partNumber name').sort({ partNumber: 1 }).lean() as Promise<any[]>,
-			ctx.Supplier.find({}).select('name').sort({ name: 1 }).lean() as Promise<any[]>,
-			knownLocations(ctx)
+			ctx.Supplier.find({}).select('name').sort({ name: 1 }).lean() as Promise<any[]>
 		])
-		: [[], [], []];
+		: [[], []];
 
 	const lotById = new Map(lots.map((l) => [String(l._id), l]));
 	const view = pos.map((po) => ({
@@ -67,11 +66,10 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 				lot: lot
 					? {
 						id: String(lot._id), lotNumber: lot.lotNumber ?? '', lotBarcode: lot.lotId ?? '',
-						quantity: lot.quantity ?? 0, bags: lot.bagScans?.length ?? 0,
-						storageLocation: lot.storageLocation ?? '', status: lot.status, inThisSession: true
+						quantity: lot.quantity ?? 0, status: lot.status, inThisSession: true
 					}
 					: line.lotId
-						? { id: String(line.lotId), lotNumber: '', lotBarcode: '', quantity: 0, bags: 0, storageLocation: '', status: '', inThisSession: false }
+						? { id: String(line.lotId), lotNumber: '', lotBarcode: '', quantity: 0, status: '', inThisSession: false }
 						: null
 			};
 		})
@@ -86,10 +84,9 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			closedAt: session.closedAt ?? null, closedBy: session.closedBy?.username ?? '', notes: session.notes ?? ''
 		})),
 		pos: JSON.parse(JSON.stringify(view)),
-		closeBlockers: isOpen ? closeBlockers(pos, lots) : [],
+		closeBlockers: isOpen ? closeBlockers(pos) : [],
 		parts: parts.map((p) => ({ partNumber: p.partNumber ?? '', name: p.name ?? '' })),
-		suppliers: suppliers.map((s) => s.name as string),
-		locations
+		suppliers: suppliers.map((s) => s.name as string)
 	};
 };
 
@@ -262,14 +259,7 @@ export const actions: Actions = {
 		const form = await request.formData();
 		const r = await run(() => scanLine(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'), Number(text(form, 'lineNo')), text(form, 'code'), locals.user as any));
 		if (!r.ok) return r.failure;
-		return { message: r.value.issued ? `Lot ${r.value.lotNumber} Issued` : `Lot ${r.value.lotNumber} Bag ${r.value.bags} Scanned` };
-	},
-
-	lotLocation: async ({ request, locals, params }) => {
-		requirePermission(locals.user, 'inventory:write');
-		const form = await request.formData();
-		const r = await run(() => setLotLocation(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'lotId'), text(form, 'location'), locals.user as any));
-		return r.ok ? { message: 'Location Saved' } : r.failure;
+		return { message: `Lot ${r.value.lotNumber} Issued` };
 	},
 
 	upload: async ({ request, locals, params }) => {

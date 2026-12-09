@@ -16,7 +16,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 
 	const [lots, sessions] = await Promise.all([
 		ctx.Lot.find({ purchaseOrderId: String(po._id) })
-			.select('lotId lotNumber quantity status storageLocation bagScans poLineNo createdAt').lean() as Promise<any[]>,
+			.select('lotId lotNumber quantity status poLineNo createdAt').lean() as Promise<any[]>,
 		ctx.Session.find({ _id: { $in: po.rogSessionIds ?? [] } }).select('sessionNumber status openedAt').sort({ openedAt: 1 }).lean() as Promise<any[]>
 	]);
 	const lotById = new Map(lots.map((l) => [String(l._id), l]));
@@ -51,7 +51,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 					lot: lot
 						? {
 							id: String(lot._id), lotNumber: lot.lotNumber ?? '', lotBarcode: lot.lotId ?? '', quantity: lot.quantity ?? 0,
-							status: lot.status ?? '', storageLocation: lot.storageLocation ?? '', bags: lot.bagScans?.length ?? 0
+							status: lot.status ?? ''
 						}
 						: null
 				};

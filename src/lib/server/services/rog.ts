@@ -155,7 +155,7 @@ export async function loadSession(ctx: RogCtx, sessionId: string) {
 	const [pos, lots] = await Promise.all([
 		ctx.Po.find({ rogSessionIds: sessionId }).sort({ createdAt: 1 }).lean(),
 		ctx.Lot.find({ rogSessionId: sessionId })
-			.select('lotId lotNumber part quantity uom status storageLocation bagScans purchaseOrderId poLineNo createdAt')
+			.select('lotId lotNumber part quantity uom status purchaseOrderId poLineNo createdAt')
 			.lean()
 	]);
 	return { session, pos: pos as any[], lots: lots as any[] };
@@ -617,26 +617,17 @@ async function nextLotNumber(ctx: RogCtx): Promise<string> {
 }
 
 /**
- * A scan on a line. The first scan assigns that sticker to the line and issues
- * its lot; every later scan must be the same code and records one more bag.
+ * The scan on a line: it assigns that sticker to the line and issues its lot.
+ * One lot is one bag with one sticker (several bags that arrive are put into
+ * one larger bag first), so there is nothing more to scan after this.
  */
 export async function scanLine(ctx: RogCtx, sessionId: string, poId: string, lineNo: number, rawCode: unknown, user: RogUser):
-	Promise<{ issued: boolean; lotNumber: string; bags: number }> {
+	Promise<{ lotNumber: string }> {
 	await requireOpenSession(ctx, sessionId);
 	const po = await requirePoInSession(ctx, sessionId, poId);
 	const line = findLine(po, lineNo);
 	const code = normalizeCode(rawCode);
 	if (!code) throw new RogError('Scan one lot barcode');
-
-	if (line.lotId) {
-		const lot = await ctx.Lot.findById(line.lotId).select('lotId lotNumber').lean() as any;
-		if (!lot) throw new RogError(`Line ${lineNo} points at a lot that no longer exists`);
-		if (lot.lotId !== code) throw new RogError(`Wrong sticker: line ${lineNo} is lot barcode ${lot.lotId}`);
-		const updated = await ctx.Lot.findByIdAndUpdate(lot._id,
-			{ $push: { bagScans: { scannedAt: new Date(), scannedBy: who(user) } } },
-			{ new: true }).select('bagScans').lean() as any;
-		return { issued: false, lotNumber: lot.lotNumber, bags: updated?.bagScans?.length ?? 0 };
-	}
 
 	const blocker = lotIssueBlocker(line);
 	if (blocker) throw new RogError(blocker);
@@ -662,36 +653,18 @@ export async function scanLine(ctx: RogCtx, sessionId: string, poId: string, lin
 			inspectionPathway: 'coc', // Phase 1: no incoming inspection, a documented gap (spec §9)
 			poReference: po.poNumber, supplier: po.supplierName, supplierId: po.supplierId,
 			purchaseOrderId: String(po._id), poLineNo: lineNo, rogSessionId: sessionId,
-			bagScans: [{ scannedAt: new Date(), scannedBy: who(user) }],
 			status: 'in_progress'
 		});
 		await audit(ctx, 'receiving_lot', lotDocId, 'INSERT', user,
 			{ lotId: code, lotNumber, partNumber: line.partNumber, quantity: lotQuantity(line), poNumber: po.poNumber, poLineNo: lineNo, sessionId },
 			'Lot issued in ROG session');
-		return { issued: true, lotNumber, bags: 1 };
+		return { lotNumber };
 	} catch (err: any) {
 		await ctx.Po.updateOne({ _id: poId, lines: { $elemMatch: { lineNo, lotId: lotDocId } } },
 			{ $set: { 'lines.$.status': 'confirmed' }, $unset: { 'lines.$.lotId': '' } });
 		if (err?.code === 11000) throw new RogError(`Barcode ${code} is already a lot`);
 		throw err;
 	}
-}
-
-export async function setLotLocation(ctx: RogCtx, sessionId: string, lotDocId: string, location: string, user: RogUser) {
-	await requireOpenSession(ctx, sessionId);
-	const value = location.trim();
-	if (!value) throw new RogError('Storage location is required');
-	const lot = await ctx.Lot.findOneAndUpdate({ _id: lotDocId, rogSessionId: sessionId },
-		{ $set: { storageLocation: value } }).select('storageLocation lotNumber').lean() as any;
-	if (!lot) throw new RogError('Lot is not in this session');
-	await audit(ctx, 'receiving_lot', lotDocId, 'UPDATE', user, { storageLocation: value }, undefined, { storageLocation: lot.storageLocation ?? null });
-}
-
-/** Locations already in use, for the picker. */
-export async function knownLocations(ctx: RogCtx): Promise<string[]> {
-	await connectDB();
-	const values = await ctx.Lot.distinct('storageLocation', { storageLocation: { $nin: [null, ''] } }) as string[];
-	return values.sort((a, b) => a.localeCompare(b));
 }
 
 // ---------------------------------------------------------------- close
@@ -718,7 +691,7 @@ async function syncManufacturingMaterial(partId: string, quantity: number, lotNu
 export async function closeSession(ctx: RogCtx, sessionId: string, user: RogUser) {
 	const session = await requireOpenSession(ctx, sessionId);
 	const loaded = await loadSession(ctx, sessionId);
-	const blockers = closeBlockers(loaded!.pos, loaded!.lots);
+	const blockers = closeBlockers(loaded!.pos);
 	if (blockers.length) throw new RogError(blockers.join('. '));
 
 	let posted = 0;

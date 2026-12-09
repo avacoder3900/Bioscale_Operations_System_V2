@@ -57,14 +57,6 @@
 						{:else}—{/if}
 					</dd>
 				</div>
-				<div>
-					<dt class="text-gray-500">Storage Location</dt>
-					<dd class="mt-1 text-gray-900">{lot.storageLocation || '—'}</dd>
-				</div>
-				<div>
-					<dt class="text-gray-500">Bags Scanned</dt>
-					<dd class="mt-1 font-mono text-gray-900">{lot.bagScans?.length ?? 0}</dd>
-				</div>
 			</dl>
 		</div>
 	{/if}

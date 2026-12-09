@@ -63,7 +63,6 @@
 						<th class="py-2 pr-3">Received</th>
 						<th class="py-2 pr-3">Variance</th>
 						<th class="py-2 pr-3">Lot</th>
-						<th class="py-2 pr-3">Location</th>
 						<th class="py-2 pr-3">Status</th>
 					</tr>
 				</thead>
@@ -92,14 +91,13 @@
 									{:else}
 										<a href="/parts/accession/{line.lot.id}" class="font-mono text-[var(--color-tron-cyan)] hover:underline">{line.lot.lotNumber}</a>
 									{/if}
-									<div class="font-mono text-xs text-[var(--color-tron-text-secondary)]">{line.lot.lotBarcode} · {line.lot.bags} Bags</div>
+									<div class="font-mono text-xs text-[var(--color-tron-text-secondary)]">{line.lot.lotBarcode}</div>
 								{/if}
 							</td>
-							<td class="py-2 pr-3 text-[var(--color-tron-text)]">{line.lot?.storageLocation ?? ''}</td>
 							<td class="py-2 pr-3 text-[var(--color-tron-text-secondary)]">{statusLabel[line.lot?.status || line.status] ?? line.status}</td>
 						</tr>
 					{:else}
-						<tr><td colspan="9" class="py-2 text-[var(--color-tron-text-secondary)]">No lines</td></tr>
+						<tr><td colspan="8" class="py-2 text-[var(--color-tron-text-secondary)]">No lines</td></tr>
 					{/each}
 				</tbody>
 			</table>

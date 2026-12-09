@@ -58,7 +58,6 @@
 
 	// Per-line inputs, keyed by PO and line
 	let received = $state<Record<string, string>>({});
-	let locationPick = $state<Record<string, string>>({});
 	const key = (poId: string, lineNo: number) => `${poId}:${lineNo}`;
 	// The datalist shows "PT-123  Name"; the part number is the first word.
 	const pickedPartNumber = (value: string) => value.trim().split(/\s+/)[0] ?? '';
@@ -179,11 +178,6 @@
 <datalist id="rog-suppliers">
 	{#each data.suppliers as s (s)}
 		<option value={s}></option>
-	{/each}
-</datalist>
-<datalist id="rog-locations">
-	{#each data.locations as l (l)}
-		<option value={l}></option>
 	{/each}
 </datalist>
 
@@ -481,30 +475,8 @@
 									{#if line.lot.inThisSession}
 										<span class="font-mono text-xs text-[var(--color-tron-text-secondary)]">{line.lot.lotBarcode}</span>
 										<span class="text-[var(--color-tron-text)]">Quantity <span class="font-mono">{line.lot.quantity}</span></span>
-										<span class="text-[var(--color-tron-text)]">Bags Scanned <span class="font-mono">{line.lot.bags}</span></span>
 									{/if}
 								</div>
-								{#if line.lot.inThisSession && !isOpen && line.lot.storageLocation}
-									<div class="mt-1 text-sm text-[var(--color-tron-text)]">Location {line.lot.storageLocation}</div>
-								{/if}
-								{#if isOpen && line.lot.inThisSession}
-									<div class="mt-3 grid gap-3 sm:grid-cols-2">
-										<ScanBox label="Scan Next Bag" onScan={async (code) => { await post('scanLine', { poId: po.id, lineNo: line.lineNo, code }); }}
-											testCode={data.test ? () => line.lot.lotBarcode : undefined} testLabel="Scan Same Lot Barcode Again" />
-										<div class="flex items-end gap-2">
-											<label class="block flex-1">
-												<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Storage Location</span>
-												<input
-													class="tron-input min-h-[44px] w-full text-sm" list="rog-locations"
-													bind:value={() => locationPick[k] ?? line.lot.storageLocation, (v) => (locationPick[k] = v)}
-												/>
-											</label>
-											<TronButton class="min-h-[44px]" disabled={!(locationPick[k] ?? line.lot.storageLocation)} onclick={() =>
-												post('lotLocation', { lotId: line.lot.id, location: locationPick[k] ?? line.lot.storageLocation })
-											}>Save Location</TronButton>
-										</div>
-									</div>
-								{/if}
 							</div>
 						{/if}
 

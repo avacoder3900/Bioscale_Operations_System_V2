@@ -145,17 +145,15 @@
 		<li>Use Edit Line on any line to change a quantity or supplier P/N, as you would after a misread photo, then confirm the remaining lines.</li>
 	</ol>
 
-	<h3>Lots And Bags</h3>
+	<h3>Lots</h3>
 	<ol start="8">
-		<li>Scan a new sticker into Scan Lot Barcode on a confirmed line. A lot number appears with Bags Scanned 1.</li>
-		<li>Scan the same sticker into Scan Next Bag. Bags Scanned becomes 2.</li>
-		<li>Scan a different sticker into Scan Next Bag. It should be refused as the wrong sticker.</li>
+		<li>Scan a new sticker into Scan Lot Barcode on a confirmed line (or press Random Test Barcode). A lot number appears with its quantity. That line is done: if the parts came in several bags, put them in one larger bag with this one sticker.</li>
 		<li>Scan a PO barcode, or a sticker already used for another lot, into Scan Lot Barcode on another line. It should be refused as already in use.</li>
 	</ol>
 
 	<h3>Close</h3>
-	<ol start="12">
-		<li>Close Session stays unavailable while Before Close lists anything. Give every lot a Storage Location and finish or remove unfinished lines.</li>
+	<ol start="10">
+		<li>Close Session stays unavailable while Before Close lists anything. Give every PO a barcode and finish or remove unfinished lines.</li>
 		<li>Add a photo of anything as a line COC with Add Line COC.</li>
 		<li>Press Close Test Session. The message should say the test lots were accepted and nothing was posted.</li>
 		<li>On the Receiving Sessions page, scan a PO barcode, then a lot barcode. Each should open its own record.</li>

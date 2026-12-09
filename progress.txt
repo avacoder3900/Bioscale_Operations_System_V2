@@ -30008,3 +30008,10 @@ npm run check 14 errors (baseline 14); vitest src/lib/rog 25 pass.
 Added (same day): test mode only, Random Test Barcode under Scan PO Barcode and Scan Lot Barcode (makes TEST-XXXXXXXX
 and sends it like a scan) and Scan Same Lot Barcode Again under Scan Next Bag. Not rendered on live sessions.
 npm run check 14 errors (baseline 14).
+Decided by Alejandro 2026-12-09 (departs from ROG spec v0.1 rule R2, step 5d/5e and section 5.4):
+- No per-bag scanning. If a lot arrives in several bags they go into one larger bag with one QR sticker.
+- No storage location on a lot.
+Removed: Scan Next Bag, Bags Scanned, Storage Location (field, picker, close requirement), bagScans and
+storageLocation on receiving_lots, setLotLocation / knownLocations, the lotLocation action. Scanning a lot barcode
+on a confirmed line now finishes that line. A session closes once every PO has a barcode and every confirmed line
+has its lot. npm run check 14 errors (baseline 14); vitest src/lib/rog 25 pass.
