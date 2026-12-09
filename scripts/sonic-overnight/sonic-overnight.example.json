@@ -1,0 +1,7 @@
+{
+  "spus": ["0202", "0211", "0212"],
+  "runsPerSpu": 3,
+  "micName": "",
+  "label": "Overnight Sonic baseline 2026-12-09",
+  "outDir": "C:/Users/pewme/Documents/Brevitest/Sonic Fingerprint Validation/2026-12-09-overnight"
+}

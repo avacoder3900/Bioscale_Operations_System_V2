@@ -29521,3 +29521,32 @@ Retrieve this exact code: git checkout master at commit 5e9903d6
 What this deployment is for: Build SPUs — sub-assembly steps close on a badge scan, sections
   confirm on a second operator's badge (Setup exempt), DHR serial asked as soon as its part is
   scanned, step photos in a lightbox.
+
+================================================================================
+2026-12-09 — feat/sonic-overnight-remote — Unattended overnight Sonic recording: remote start + agent upload
+================================================================================
+Set up the overnight Sonic Fingerprint baseline (≥ 18 trusted SPUs × 3 runs, laptop + Dayton iMM-6C,
+nobody at the bench). Nobody can scan SONIC- at night, so runs are started remotely.
+
+- Remote start: POST /api/agent/validation/sonic/run {spu, note} checks get_state (idle) then calls
+  run_screen("2,1,A78C7989") — level 2 = assay motion, 1 rep, Sonic assay. GET ?spu= returns the device
+  mode (0 = idle). Every attempt → AuditLog (sonic_remote_run_requested / _failed) + SPU journal.
+  Note: level 2 waits for the heater, and on v108+ homes after each oscillation block, so these runs
+  are the SONIC moves plus those homes (not identical to barcode-started runs). Also creates the usual
+  level-2 screen session via the webhook.
+- Upload: PUT /api/agent/validation/sonic/upload?uploadId=&part= (≤ 4 MB parts, Vercel cap) into the
+  sonic_upload_parts collection; POST {uploadId, parts, size, sha256, spu, fileName, notes} joins,
+  checks size + SHA-256, stores (R2 via Worker, same as the page) + MongoDB copy, records the session
+  (via 'agent', assay SONIC), analyzes. Independent of SONIC_DIRECT_UPLOAD. Stale parts swept after 24 h.
+- Storage/session code moved unchanged from validation/sonic/+page.server.ts into
+  $lib/server/sonic/recording-store.ts so the page and the agent path share it.
+- Laptop script scripts/sonic-overnight/sonic_overnight.py (devices / check / run [--start-at] / upload):
+  WAV 48 kHz mono 16-bit streamed to disk, rounds interleave the SPUs, retries not-ready units 3×, keeps
+  every WAV locally, failed uploads queued for `upload`. start-overnight.ps1 launches it detached.
+  Run copy + venv (sounddevice, numpy): C:\Users\pewme\Documents\Brevitest\sonic-overnight.
+  Tested end to end against a local fake BIMS (busy→idle, refusal, multi-part checksum).
+- Files: src/lib/server/sonic/{remote-run,agent-upload,recording-store}.ts, agent-upload.test.ts,
+  src/routes/api/agent/validation/sonic/{run,upload}/+server.ts, validation/sonic/+page.server.ts,
+  scripts/sonic-overnight/*.
+- npm run check: 14 errors = baseline 14 (unrelated files). vitest src/lib/server/sonic: 6 files,
+  49 pass (1 skipped, as before). Merged to master on request (Alejandro, 2026-12-09).
