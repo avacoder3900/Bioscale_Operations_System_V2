@@ -29973,3 +29973,8 @@ models/index.ts, both keep-both).
 Not tested on hardware: both SPUs still need the metrology-base firmware, and no Pi is set up.
 Checked: npm run check 14 errors, same pre-existing files, none in metrology files; vitest
 src/lib/server/metrology.test.ts 9 pass. Not yet looked at in a browser.
+Deployment: preview — https://bioscale-operations-system-mongodb-jkhc1k32d-brevitest.vercel.app
+Source: branch feat/metrology-tool @ commit 7f68aa860
+Retrieve this exact code: git checkout feat/metrology-tool at commit 7f68aa860
+  (or: git log feat/metrology-tool --oneline to find it if the branch has since moved on)
+What this deployment is for: first pass of the Validation -> Metrology test bench and laser path
