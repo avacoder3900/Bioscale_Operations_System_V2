@@ -6,27 +6,58 @@
  * (lot history, the lot page, lot scan checks, lot-remaining) sees session lots
  * with no change. A lot is created `in_progress` when its barcode is scanned and
  * is posted to inventory when the session closes.
+ *
+ * Every function takes a context. The live context works on the real
+ * collections. The test context (`rogCtx(true)`) runs the same code on four
+ * throwaway collections and never writes anywhere else: no receiving_lots, no
+ * inventory, no audit log. It only reads the parts list, to match lines.
  */
+import type { Model } from 'mongoose';
 import {
 	connectDB, RogSession, PurchaseOrder, Supplier, ReceivingLot, PartDefinition, AuditLog,
+	RogTestSession, RogTestPurchaseOrder, RogTestSupplier, RogTestLot,
 	ManufacturingMaterial, ManufacturingMaterialTransaction, generateId, generateLotNumber
 } from '$lib/server/db';
 import { recordTransaction } from '$lib/server/services/inventory-transaction';
+import { RogError } from '$lib/server/services/rog-error';
+import type { ExtractedPo } from '$lib/server/services/rog-extract';
 import {
 	nextSessionNumber, normalizeCode, supplierKey, supplierPartKey, lotQuantity,
-	lotIssueBlocker, poReceiptStatus, closeBlockers
+	lotIssueBlocker, poReceiptStatus, closeBlockers, rogBase
 } from '$lib/rog/rules';
 
+export { RogError };
 export interface RogUser { _id: string; username: string }
 
-/** A refusal the operator should read. Routes turn it into a 400. */
-export class RogError extends Error {}
+export interface RogCtx {
+	test: boolean;
+	base: string;
+	sessionPrefix: string;
+	Session: Model<any>;
+	Po: Model<any>;
+	Supplier: Model<any>;
+	Lot: Model<any>;
+}
+
+const LIVE: RogCtx = {
+	test: false, base: rogBase(false), sessionPrefix: 'ROG',
+	Session: RogSession, Po: PurchaseOrder, Supplier, Lot: ReceivingLot
+};
+const TEST: RogCtx = {
+	test: true, base: rogBase(true), sessionPrefix: 'TEST-ROG',
+	Session: RogTestSession, Po: RogTestPurchaseOrder, Supplier: RogTestSupplier, Lot: RogTestLot
+};
+export function rogCtx(test: boolean): RogCtx {
+	return test ? TEST : LIVE;
+}
 
 function who(user: RogUser) {
 	return { _id: String(user._id), username: user.username };
 }
 
-async function audit(tableName: string, recordId: string, action: string, user: RogUser, newData: unknown, reason?: string, oldData?: unknown) {
+/** Test mode leaves no trace in the audit log: it is not a quality record. */
+async function audit(ctx: RogCtx, tableName: string, recordId: string, action: string, user: RogUser, newData: unknown, reason?: string, oldData?: unknown) {
+	if (ctx.test) return;
 	await AuditLog.create({
 		_id: generateId(), tableName, recordId, action,
 		oldData: oldData ?? null, newData,
@@ -39,48 +70,56 @@ async function audit(tableName: string, recordId: string, action: string, user: 
 /**
  * BIMS does not build indexes on boot (PERF-01 BM-05), and normally someone runs
  * scripts/ensure-indexes.ts by hand. ROG builds its own instead, once per server
- * process, the first time a session is opened: three collections only BIMS uses,
- * plus the two new lookups on receiving_lots. createIndex is a no-op when the
- * index is already there. Never syncIndexes(). A failure is logged and receiving
+ * process, the first time a session is opened: collections only ROG uses, plus
+ * the two new lookups on receiving_lots. createIndex is a no-op when the index
+ * is already there. Never syncIndexes(). A failure is logged and receiving
  * carries on: every uniqueness rule is also checked in code.
  */
-let indexesReady: Promise<void> | null = null;
-export function ensureRogIndexes(): Promise<void> {
-	indexesReady ??= (async () => {
-		try {
-			await Promise.all([
-				RogSession.createIndexes(),
-				PurchaseOrder.createIndexes(),
-				Supplier.createIndexes(),
-				ReceivingLot.collection.createIndex({ rogSessionId: 1 }, { sparse: true }),
-				ReceivingLot.collection.createIndex({ purchaseOrderId: 1, poLineNo: 1 }, { sparse: true })
-			]);
-		} catch (err) {
-			indexesReady = null; // try again on the next session
-			console.error('[rog] index build failed:', err);
-		}
-	})();
-	return indexesReady;
+const indexesReady = new Map<boolean, Promise<void>>();
+export function ensureRogIndexes(ctx: RogCtx): Promise<void> {
+	let ready = indexesReady.get(ctx.test);
+	if (!ready) {
+		ready = (async () => {
+			try {
+				await Promise.all([
+					ctx.Session.createIndexes(),
+					ctx.Po.createIndexes(),
+					ctx.Supplier.createIndexes(),
+					ctx.test
+						? ctx.Lot.createIndexes()
+						: Promise.all([
+							ctx.Lot.collection.createIndex({ rogSessionId: 1 }, { sparse: true }),
+							ctx.Lot.collection.createIndex({ purchaseOrderId: 1, poLineNo: 1 }, { sparse: true })
+						])
+				]);
+			} catch (err) {
+				indexesReady.delete(ctx.test); // try again on the next session
+				console.error('[rog] index build failed:', err);
+			}
+		})();
+		indexesReady.set(ctx.test, ready);
+	}
+	return ready;
 }
 
 // ---------------------------------------------------------------- sessions
 
-export async function openSession(user: RogUser, notes?: string) {
+export async function openSession(ctx: RogCtx, user: RogUser, notes?: string) {
 	await connectDB();
-	await ensureRogIndexes();
+	await ensureRogIndexes(ctx);
 	const year = new Date().getFullYear();
 	// The unique index on sessionNumber settles two people starting at once: the
 	// loser's insert fails and takes the next number.
 	for (let attempt = 0; attempt < 5; attempt++) {
-		const latest = await RogSession.findOne({ sessionNumber: { $regex: `^ROG-${year}-` } })
+		const latest = await ctx.Session.findOne({ sessionNumber: { $regex: `^${ctx.sessionPrefix}-${year}-` } })
 			.select('sessionNumber').sort({ sessionNumber: -1 }).lean() as any;
-		const sessionNumber = nextSessionNumber(year, latest?.sessionNumber);
+		const sessionNumber = nextSessionNumber(year, latest?.sessionNumber, ctx.sessionPrefix);
 		try {
-			const session = await RogSession.create({
+			const session = await ctx.Session.create({
 				_id: generateId(), sessionNumber, status: 'open',
 				openedAt: new Date(), openedBy: who(user), notes: notes || undefined, updatedBy: who(user)
 			});
-			await audit('rog_sessions', session._id, 'INSERT', user, { sessionNumber });
+			await audit(ctx, 'rog_sessions', session._id, 'INSERT', user, { sessionNumber });
 			return { _id: String(session._id), sessionNumber };
 		} catch (err: any) {
 			if (err?.code !== 11000) throw err;
@@ -89,16 +128,16 @@ export async function openSession(user: RogUser, notes?: string) {
 	throw new RogError('Could not issue a session number. Try again.');
 }
 
-async function requireOpenSession(sessionId: string) {
+async function requireOpenSession(ctx: RogCtx, sessionId: string) {
 	await connectDB();
-	const session = await RogSession.findById(sessionId).lean() as any;
+	const session = await ctx.Session.findById(sessionId).lean() as any;
 	if (!session) throw new RogError('Session not found');
 	if (session.status !== 'open') throw new RogError(`Session ${session.sessionNumber} is ${session.status}`);
 	return session;
 }
 
-async function requirePoInSession(sessionId: string, poId: string) {
-	const po = await PurchaseOrder.findOne({ _id: poId, rogSessionIds: sessionId }).lean() as any;
+async function requirePoInSession(ctx: RogCtx, sessionId: string, poId: string) {
+	const po = await ctx.Po.findOne({ _id: poId, rogSessionIds: sessionId }).lean() as any;
 	if (!po) throw new RogError('Purchase order is not in this session');
 	return po;
 }
@@ -109,13 +148,13 @@ function findLine(po: any, lineNo: number) {
 	return line;
 }
 
-export async function loadSession(sessionId: string) {
+export async function loadSession(ctx: RogCtx, sessionId: string) {
 	await connectDB();
-	const session = await RogSession.findById(sessionId).lean() as any;
+	const session = await ctx.Session.findById(sessionId).lean() as any;
 	if (!session) return null;
 	const [pos, lots] = await Promise.all([
-		PurchaseOrder.find({ rogSessionIds: sessionId }).sort({ createdAt: 1 }).lean(),
-		ReceivingLot.find({ rogSessionId: sessionId })
+		ctx.Po.find({ rogSessionIds: sessionId }).sort({ createdAt: 1 }).lean(),
+		ctx.Lot.find({ rogSessionId: sessionId })
 			.select('lotId lotNumber part quantity uom status storageLocation bagScans purchaseOrderId poLineNo createdAt')
 			.lean()
 	]);
@@ -126,14 +165,17 @@ export async function loadSession(sessionId: string) {
 
 /**
  * Refuse a sticker that already means something. One scan must resolve to
- * exactly one record of one type (spec §6).
+ * exactly one record of one type (spec §6). Test mode only checks test records,
+ * so a real sticker can be reused for a test without touching the real one.
  */
-async function assertCodeFree(code: string, opts: { exceptPoId?: string } = {}) {
+async function assertCodeFree(ctx: RogCtx, code: string, opts: { exceptPoId?: string } = {}) {
 	const [po, lot, part] = await Promise.all([
-		PurchaseOrder.findOne({ poBarcode: code, ...(opts.exceptPoId ? { _id: { $ne: opts.exceptPoId } } : {}) })
-			.select('poNumber').lean() as any,
-		ReceivingLot.findOne({ $or: [{ lotId: code }, { bagBarcode: code }] }).select('lotNumber').lean() as any,
-		PartDefinition.findOne({ $or: [{ barcode: code }, { altBarcodes: code.toLowerCase() }] }).select('partNumber').lean() as any
+		ctx.Po.findOne({ poBarcode: code, ...(opts.exceptPoId ? { _id: { $ne: opts.exceptPoId } } : {}) })
+			.select('poNumber').lean() as Promise<any>,
+		ctx.Lot.findOne({ $or: [{ lotId: code }, { bagBarcode: code }] }).select('lotNumber').lean() as Promise<any>,
+		ctx.test
+			? Promise.resolve(null)
+			: PartDefinition.findOne({ $or: [{ barcode: code }, { altBarcodes: code.toLowerCase() }] }).select('partNumber').lean() as Promise<any>
 	]);
 	if (po) throw new RogError(`Barcode ${code} is already on PO ${po.poNumber}`);
 	if (lot) throw new RogError(`Barcode ${code} is already lot ${lot.lotNumber ?? ''}`.trim());
@@ -141,37 +183,44 @@ async function assertCodeFree(code: string, opts: { exceptPoId?: string } = {}) 
 }
 
 /** Scan any code, get the record it belongs to (spec §11 step 1). */
-export async function resolveCode(raw: unknown): Promise<{ type: 'po' | 'lot' | 'part' | 'session'; href: string; label: string } | null> {
+export async function resolveCode(ctx: RogCtx, raw: unknown): Promise<{ type: 'po' | 'lot' | 'part' | 'session'; href: string; label: string } | null> {
 	const code = normalizeCode(raw);
 	if (!code) return null;
 	await connectDB();
 	const [po, lot, part, session] = await Promise.all([
-		PurchaseOrder.findOne({ poBarcode: code }).select('poNumber').lean() as any,
-		ReceivingLot.findOne({ $or: [{ lotId: code }, { bagBarcode: code }] }).select('lotNumber lotId').lean() as any,
-		PartDefinition.findOne({ $or: [{ barcode: code }, { altBarcodes: code.toLowerCase() }] }).select('partNumber').lean() as any,
-		RogSession.findOne({ sessionNumber: code.toUpperCase() }).select('sessionNumber').lean() as any
+		ctx.Po.findOne({ poBarcode: code }).select('poNumber').lean() as Promise<any>,
+		ctx.Lot.findOne({ $or: [{ lotId: code }, { bagBarcode: code }] }).select('lotNumber lotId purchaseOrderId').lean() as Promise<any>,
+		ctx.test
+			? Promise.resolve(null)
+			: PartDefinition.findOne({ $or: [{ barcode: code }, { altBarcodes: code.toLowerCase() }] }).select('partNumber').lean() as Promise<any>,
+		ctx.Session.findOne({ sessionNumber: code.toUpperCase() }).select('sessionNumber').lean() as Promise<any>
 	]);
-	if (po) return { type: 'po', href: `/parts/receiving/po/${po._id}`, label: `PO ${po.poNumber}` };
-	if (lot) return { type: 'lot', href: `/parts/accession/${lot._id}`, label: `Lot ${lot.lotNumber ?? lot.lotId}` };
+	if (po) return { type: 'po', href: `${ctx.base}/po/${po._id}`, label: `PO ${po.poNumber}` };
+	if (lot) {
+		// A test lot has no lot page of its own; its PO page shows it.
+		const href = ctx.test ? `${ctx.base}/po/${lot.purchaseOrderId}` : `/parts/accession/${lot._id}`;
+		return { type: 'lot', href, label: `Lot ${lot.lotNumber ?? lot.lotId}` };
+	}
 	if (part) return { type: 'part', href: `/parts/${part._id}`, label: part.partNumber };
-	if (session) return { type: 'session', href: `/parts/receiving/${session._id}`, label: session.sessionNumber };
+	if (session) return { type: 'session', href: `${ctx.base}/session/${session._id}`, label: session.sessionNumber };
 	return null;
 }
 
 // ---------------------------------------------------------------- suppliers and parts
 
-async function findOrCreateSupplier(name: string, user: RogUser) {
+async function findOrCreateSupplier(ctx: RogCtx, name: string, user: RogUser) {
 	const key = supplierKey(name);
 	if (!key) throw new RogError('Supplier is required');
-	const existing = await Supplier.findOne({ $or: [{ nameKey: key }, { aliases: key }] }).lean() as any;
+	const existing = await ctx.Supplier.findOne({ nameKey: key }).lean() as any;
 	if (existing) return existing;
-	const created = await Supplier.create({
+	const created = await ctx.Supplier.create({
 		_id: generateId(), name: name.trim().replace(/\s+/g, ' '), nameKey: key, createdBy: user.username
 	});
-	await audit('suppliers', created._id, 'INSERT', user, { name: created.name });
+	await audit(ctx, 'suppliers', created._id, 'INSERT', user, { name: created.name });
 	return created.toObject() as any;
 }
 
+/** Read-only lookup in the real parts list, in both modes. */
 async function partByNumber(partNumber: string) {
 	const pn = partNumber.trim();
 	if (!pn) return null;
@@ -180,11 +229,11 @@ async function partByNumber(partNumber: string) {
 }
 
 /** The BIMS part a supplier part number means, when BIMS can tell on its own. */
-async function matchPart(supplierId: string | undefined, supplierPartNumber: string) {
+async function matchPart(ctx: RogCtx, supplierId: string | undefined, supplierPartNumber: string) {
 	const key = supplierPartKey(supplierPartNumber);
 	if (!key) return null;
 	if (supplierId) {
-		const supplier = await Supplier.findById(supplierId).select('partNumberMap').lean() as any;
+		const supplier = await ctx.Supplier.findById(supplierId).select('partNumberMap').lean() as any;
 		const learned = (supplier?.partNumberMap ?? []).find((m: any) => supplierPartKey(m.supplierPartNumber) === key);
 		if (learned?.partId) {
 			const part = await PartDefinition.findById(learned.partId).select('partNumber name').lean() as any;
@@ -199,11 +248,11 @@ async function matchPart(supplierId: string | undefined, supplierPartNumber: str
 	return hits.length === 1 ? hits[0] : null; // two candidates is a question for the receiver
 }
 
-async function learnMapping(supplierId: string | undefined, supplierPartNumber: string | undefined, part: any, user: RogUser) {
+async function learnMapping(ctx: RogCtx, supplierId: string | undefined, supplierPartNumber: string | undefined, part: any, user: RogUser) {
 	const key = supplierPartKey(supplierPartNumber);
 	if (!supplierId || !key) return;
-	await Supplier.updateOne({ _id: supplierId }, { $pull: { partNumberMap: { supplierPartNumber: key } } });
-	await Supplier.updateOne({ _id: supplierId }, {
+	await ctx.Supplier.updateOne({ _id: supplierId }, { $pull: { partNumberMap: { supplierPartNumber: key } } });
+	await ctx.Supplier.updateOne({ _id: supplierId }, {
 		$push: {
 			partNumberMap: {
 				supplierPartNumber: key, partId: String(part._id), partNumber: part.partNumber,
@@ -215,45 +264,68 @@ async function learnMapping(supplierId: string | undefined, supplierPartNumber: 
 
 // ---------------------------------------------------------------- purchase orders
 
-export async function addPurchaseOrder(sessionId: string, input: { poNumber: string; supplierName: string }, user: RogUser) {
-	await requireOpenSession(sessionId);
+export async function addPurchaseOrder(ctx: RogCtx, sessionId: string, input: { poNumber: string; supplierName: string; extractedRaw?: unknown }, user: RogUser) {
+	await requireOpenSession(ctx, sessionId);
 	const poNumber = input.poNumber.trim();
 	if (!poNumber) throw new RogError('PO number is required');
-	const supplier = await findOrCreateSupplier(input.supplierName, user);
+	const supplier = await findOrCreateSupplier(ctx, input.supplierName, user);
 
 	// The same PO coming back (a later shipment) rejoins its record.
-	const existing = await PurchaseOrder.findOne({ poNumber, supplierId: String(supplier._id) }).lean() as any;
+	const existing = await ctx.Po.findOne({ poNumber, supplierId: String(supplier._id) }).lean() as any;
 	if (existing) {
-		await PurchaseOrder.updateOne({ _id: existing._id }, { $addToSet: { rogSessionIds: sessionId }, $set: { updatedBy: who(user) } });
-		await audit('purchase_orders', existing._id, 'UPDATE', user, { addedToSession: sessionId });
+		await ctx.Po.updateOne({ _id: existing._id }, { $addToSet: { rogSessionIds: sessionId }, $set: { updatedBy: who(user) } });
+		await audit(ctx, 'purchase_orders', existing._id, 'UPDATE', user, { addedToSession: sessionId });
 		return { _id: String(existing._id), existing: true };
 	}
-	const po = await PurchaseOrder.create({
+	const po = await ctx.Po.create({
 		_id: generateId(), poNumber, supplierId: String(supplier._id), supplierName: supplier.name,
-		rogSessionIds: [sessionId], status: 'open', createdBy: who(user), updatedBy: who(user)
+		rogSessionIds: [sessionId], status: 'open', extractedRaw: input.extractedRaw,
+		createdBy: who(user), updatedBy: who(user)
 	});
-	await audit('purchase_orders', po._id, 'INSERT', user, { poNumber, supplier: supplier.name, sessionId });
+	await audit(ctx, 'purchase_orders', po._id, 'INSERT', user, { poNumber, supplier: supplier.name, sessionId });
 	return { _id: String(po._id), existing: false };
 }
 
-export async function setPoBarcode(sessionId: string, poId: string, rawCode: unknown, user: RogUser) {
-	await requireOpenSession(sessionId);
-	const po = await requirePoInSession(sessionId, poId);
+/** Correct a PO number or supplier, for example after a misread photo. */
+export async function updatePurchaseOrder(ctx: RogCtx, sessionId: string, poId: string, input: { poNumber: string; supplierName: string }, user: RogUser) {
+	await requireOpenSession(ctx, sessionId);
+	const po = await requirePoInSession(ctx, sessionId, poId);
+	const poNumber = input.poNumber.trim();
+	if (!poNumber) throw new RogError('PO number is required');
+	const supplier = await findOrCreateSupplier(ctx, input.supplierName, user);
+	const clash = await ctx.Po.findOne({ poNumber, supplierId: String(supplier._id), _id: { $ne: poId } }).select('_id').lean();
+	if (clash) throw new RogError(`PO ${poNumber} from ${supplier.name} already exists`);
+	await ctx.Po.updateOne({ _id: poId }, { $set: { poNumber, supplierId: String(supplier._id), supplierName: supplier.name, updatedBy: who(user) } });
+	// Lots already issued carry the PO number and supplier as text; keep them in step.
+	await ctx.Lot.updateMany({ purchaseOrderId: poId }, { $set: { poReference: poNumber, supplier: supplier.name, supplierId: String(supplier._id) } });
+	await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { poNumber, supplier: supplier.name }, 'PO corrected',
+		{ poNumber: po.poNumber, supplier: po.supplierName });
+}
+
+export async function setPoBarcode(ctx: RogCtx, sessionId: string, poId: string, rawCode: unknown, user: RogUser) {
+	await requireOpenSession(ctx, sessionId);
+	const po = await requirePoInSession(ctx, sessionId, poId);
 	const code = normalizeCode(rawCode);
 	if (!code) throw new RogError('Scan one PO barcode');
 	if (po.poBarcode === code) return;
 	if (po.poBarcode) throw new RogError(`PO ${po.poNumber} already has barcode ${po.poBarcode}`);
-	await assertCodeFree(code, { exceptPoId: poId });
-	await PurchaseOrder.updateOne({ _id: poId }, { $set: { poBarcode: code, updatedBy: who(user) } });
-	await audit('purchase_orders', poId, 'UPDATE', user, { poBarcode: code });
+	await assertCodeFree(ctx, code, { exceptPoId: poId });
+	await ctx.Po.updateOne({ _id: poId }, { $set: { poBarcode: code, updatedBy: who(user) } });
+	await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { poBarcode: code });
 }
 
-export async function addLine(sessionId: string, poId: string, input: {
-	supplierPartNumber?: string; description?: string; partNumber?: string;
-	qtyOrdered: number; uom?: string; unitsPerPack?: number;
-}, user: RogUser) {
-	await requireOpenSession(sessionId);
-	const po = await requirePoInSession(sessionId, poId);
+export interface LineInput {
+	supplierPartNumber?: string;
+	description?: string;
+	partNumber?: string;
+	qtyOrdered: number;
+	uom?: string;
+	unitsPerPack?: number;
+}
+
+export async function addLine(ctx: RogCtx, sessionId: string, poId: string, input: LineInput, user: RogUser) {
+	await requireOpenSession(ctx, sessionId);
+	const po = await requirePoInSession(ctx, sessionId, poId);
 	if (!(input.qtyOrdered > 0)) throw new RogError('Quantity ordered must be above zero');
 	const unitsPerPack = input.unitsPerPack && input.unitsPerPack > 0 ? input.unitsPerPack : 1;
 	const spn = input.supplierPartNumber?.trim() || undefined;
@@ -262,9 +334,9 @@ export async function addLine(sessionId: string, poId: string, input: {
 	if (input.partNumber?.trim()) {
 		part = await partByNumber(input.partNumber);
 		if (!part) throw new RogError(`No BIMS part ${input.partNumber.trim()}`);
-		if (spn) await learnMapping(po.supplierId, spn, part, user);
+		if (spn) await learnMapping(ctx, po.supplierId, spn, part, user);
 	} else if (spn) {
-		part = await matchPart(po.supplierId, spn);
+		part = await matchPart(ctx, po.supplierId, spn);
 	}
 	if (!spn && !part) throw new RogError('Enter a supplier part number or a BIMS part');
 
@@ -274,83 +346,175 @@ export async function addLine(sessionId: string, poId: string, input: {
 		partId: part ? String(part._id) : undefined, partNumber: part?.partNumber, partName: part?.name,
 		qtyOrdered: input.qtyOrdered, uom: input.uom?.trim() || 'ea', unitsPerPack, status: 'expected'
 	};
-	await PurchaseOrder.updateOne({ _id: poId }, { $push: { lines: line }, $set: { updatedBy: who(user) } });
-	await audit('purchase_orders', poId, 'UPDATE', user, { lineAdded: line });
+	await ctx.Po.updateOne({ _id: poId }, { $push: { lines: line }, $set: { updatedBy: who(user) } });
+	await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { lineAdded: line });
 	return { lineNo, matched: !!part };
 }
 
-export async function setLinePart(sessionId: string, poId: string, lineNo: number, partNumber: string, user: RogUser) {
-	await requireOpenSession(sessionId);
-	const po = await requirePoInSession(sessionId, poId);
+/** Correct what a line says was ordered. Not allowed once the line has a lot. */
+export async function updateLine(ctx: RogCtx, sessionId: string, poId: string, lineNo: number, input: {
+	supplierPartNumber?: string; description?: string; qtyOrdered: number; uom?: string; unitsPerPack?: number;
+}, user: RogUser) {
+	await requireOpenSession(ctx, sessionId);
+	const po = await requirePoInSession(ctx, sessionId, poId);
+	const line = findLine(po, lineNo);
+	if (line.lotId) throw new RogError(`Line ${lineNo} already has a lot`);
+	if (!(input.qtyOrdered > 0)) throw new RogError('Quantity ordered must be above zero');
+	const spn = input.supplierPartNumber?.trim() || undefined;
+	if (!spn && !line.partId) throw new RogError('Enter a supplier part number or match a BIMS part first');
+	const next = {
+		supplierPartNumber: spn, description: input.description?.trim() || undefined, qtyOrdered: input.qtyOrdered,
+		uom: input.uom?.trim() || 'ea', unitsPerPack: input.unitsPerPack && input.unitsPerPack > 0 ? input.unitsPerPack : 1
+	};
+	await ctx.Po.updateOne({ _id: poId, 'lines.lineNo': lineNo }, {
+		$set: {
+			'lines.$.supplierPartNumber': next.supplierPartNumber, 'lines.$.description': next.description,
+			'lines.$.qtyOrdered': next.qtyOrdered, 'lines.$.uom': next.uom, 'lines.$.unitsPerPack': next.unitsPerPack,
+			updatedBy: who(user)
+		}
+	});
+	await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { lineNo, ...next }, 'Line corrected', {
+		lineNo, supplierPartNumber: line.supplierPartNumber, description: line.description,
+		qtyOrdered: line.qtyOrdered, uom: line.uom, unitsPerPack: line.unitsPerPack
+	});
+}
+
+export async function setLinePart(ctx: RogCtx, sessionId: string, poId: string, lineNo: number, partNumber: string, user: RogUser) {
+	await requireOpenSession(ctx, sessionId);
+	const po = await requirePoInSession(ctx, sessionId, poId);
 	const line = findLine(po, lineNo);
 	if (line.lotId) throw new RogError(`Line ${lineNo} already has a lot`);
 	const part = await partByNumber(partNumber);
 	if (!part) throw new RogError(`No BIMS part ${partNumber.trim()}`);
-	await PurchaseOrder.updateOne({ _id: poId, 'lines.lineNo': lineNo }, {
+	await ctx.Po.updateOne({ _id: poId, 'lines.lineNo': lineNo }, {
 		$set: {
 			'lines.$.partId': String(part._id), 'lines.$.partNumber': part.partNumber,
 			'lines.$.partName': part.name, updatedBy: who(user)
 		}
 	});
-	await learnMapping(po.supplierId, line.supplierPartNumber, part, user);
-	await audit('purchase_orders', poId, 'UPDATE', user, { lineNo, partNumber: part.partNumber }, 'Line matched to part',
+	await learnMapping(ctx, po.supplierId, line.supplierPartNumber, part, user);
+	await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { lineNo, partNumber: part.partNumber }, 'Line matched to part',
 		{ lineNo, partNumber: line.partNumber ?? null });
 }
 
-export async function confirmLine(sessionId: string, poId: string, lineNo: number, qtyReceived: number, user: RogUser) {
-	await requireOpenSession(sessionId);
-	const po = await requirePoInSession(sessionId, poId);
+export async function confirmLine(ctx: RogCtx, sessionId: string, poId: string, lineNo: number, qtyReceived: number, user: RogUser) {
+	await requireOpenSession(ctx, sessionId);
+	const po = await requirePoInSession(ctx, sessionId, poId);
 	const line = findLine(po, lineNo);
 	if (line.lotId) throw new RogError(`Line ${lineNo} already has a lot`);
 	if (!Number.isFinite(qtyReceived) || qtyReceived < 0) throw new RogError('Quantity received must be zero or more');
-	await PurchaseOrder.updateOne({ _id: poId, 'lines.lineNo': lineNo }, {
+	await ctx.Po.updateOne({ _id: poId, 'lines.lineNo': lineNo }, {
 		$set: {
 			'lines.$.qtyReceived': qtyReceived, 'lines.$.status': 'confirmed',
 			'lines.$.confirmedAt': new Date(), 'lines.$.confirmedBy': who(user), updatedBy: who(user)
 		}
 	});
-	await audit('purchase_orders', poId, 'UPDATE', user, { lineNo, qtyReceived, qtyOrdered: line.qtyOrdered },
+	await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { lineNo, qtyReceived, qtyOrdered: line.qtyOrdered },
 		'Line quantity confirmed', { lineNo, qtyReceived: line.qtyReceived ?? null });
 }
 
-export async function removeLine(sessionId: string, poId: string, lineNo: number, user: RogUser) {
-	await requireOpenSession(sessionId);
-	const po = await requirePoInSession(sessionId, poId);
+export async function removeLine(ctx: RogCtx, sessionId: string, poId: string, lineNo: number, user: RogUser) {
+	await requireOpenSession(ctx, sessionId);
+	const po = await requirePoInSession(ctx, sessionId, poId);
 	const line = findLine(po, lineNo);
 	if (line.lotId) throw new RogError(`Line ${lineNo} already has a lot`);
-	await PurchaseOrder.updateOne({ _id: poId }, { $pull: { lines: { lineNo } }, $set: { updatedBy: who(user) } });
-	await audit('purchase_orders', poId, 'UPDATE', user, null, 'Line removed', { lineRemoved: line });
+	await ctx.Po.updateOne({ _id: poId }, { $pull: { lines: { lineNo } }, $set: { updatedBy: who(user) } });
+	await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, null, 'Line removed', { lineRemoved: line });
 }
 
-export async function addDocument(sessionId: string, poId: string, doc: {
-	kind: 'po' | 'packing_slip' | 'coc' | 'other'; lineNo?: number; r2Key: string; fileUrl: string; fileName: string;
-}, user: RogUser) {
-	await requireOpenSession(sessionId);
-	await requirePoInSession(sessionId, poId);
+export interface PoDocumentInput {
+	kind: 'po' | 'packing_slip' | 'coc' | 'other';
+	lineNo?: number;
+	r2Key: string;
+	fileUrl: string;
+	fileName: string;
+}
+
+export async function addDocument(ctx: RogCtx, sessionId: string, poId: string, doc: PoDocumentInput, user: RogUser) {
+	await requireOpenSession(ctx, sessionId);
+	await requirePoInSession(ctx, sessionId, poId);
 	const entry = { _id: generateId(), ...doc, uploadedAt: new Date(), uploadedBy: who(user) };
-	await PurchaseOrder.updateOne({ _id: poId }, { $push: { documents: entry }, $set: { updatedBy: who(user) } });
-	await audit('purchase_orders', poId, 'UPDATE', user, { documentAdded: { kind: doc.kind, fileName: doc.fileName, lineNo: doc.lineNo } });
+	await ctx.Po.updateOne({ _id: poId }, { $push: { documents: entry }, $set: { updatedBy: who(user) } });
+	await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { documentAdded: { kind: doc.kind, fileName: doc.fileName, lineNo: doc.lineNo } });
+}
+
+// ---------------------------------------------------------------- PO from a photo
+
+/**
+ * Build a PO and its expected lines from what was read off the paperwork.
+ * Lines arrive `expected`: the receiver still confirms each quantity, and a
+ * line that did not match a BIMS part cannot get a lot until it is matched.
+ */
+export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, extracted: ExtractedPo, docs: PoDocumentInput[], user: RogUser) {
+	await requireOpenSession(ctx, sessionId);
+	const poNumber = extracted.poNumber?.trim();
+	const supplierName = extracted.supplierName?.trim();
+	if (!poNumber || !supplierName) {
+		throw new RogError(`Could not read the ${!poNumber ? 'PO number' : 'supplier'} from this document. Add the PO by hand, then attach the photo.`);
+	}
+	const { _id: poId, existing } = await addPurchaseOrder(ctx, sessionId, { poNumber, supplierName, extractedRaw: extracted }, user);
+	for (const doc of docs) await addDocument(ctx, sessionId, poId, doc, user);
+
+	const po = await ctx.Po.findById(poId).lean() as any;
+	let lineNo = Math.max(0, ...(po.lines ?? []).map((l: any) => Number(l.lineNo) || 0));
+	const known = new Set((po.lines ?? []).map((l: any) => supplierPartKey(l.supplierPartNumber)).filter(Boolean));
+	const lines: any[] = [];
+	let unmatched = 0;
+	for (const row of extracted.lines ?? []) {
+		const spn = row.supplierPartNumber?.trim() || undefined;
+		const buyerPn = row.buyerPartNumber?.trim() || undefined;
+		const description = row.description?.trim() || undefined;
+		if (!spn && !buyerPn && !description) continue;
+		// Re-reading the same PO must not double its lines.
+		if (spn && known.has(supplierPartKey(spn))) continue;
+
+		// The buyer's own part number on the paper is the strongest match.
+		const part = (buyerPn ? await partByNumber(buyerPn) : null) ?? (spn ? await matchPart(ctx, po.supplierId, spn) : null);
+		if (!part) unmatched++;
+		const qty = Number(row.quantity);
+		const perPack = Number(row.unitsPerPack);
+		lines.push({
+			lineNo: ++lineNo,
+			// A line with no supplier number keeps the buyer's number there so it stays identifiable.
+			supplierPartNumber: spn ?? buyerPn, description,
+			partId: part ? String(part._id) : undefined, partNumber: part?.partNumber, partName: part?.name,
+			qtyOrdered: Number.isFinite(qty) && qty > 0 ? qty : 0,
+			uom: row.unit?.trim() || 'ea', unitsPerPack: Number.isFinite(perPack) && perPack > 0 ? perPack : 1,
+			status: 'expected'
+		});
+		if (spn) known.add(supplierPartKey(spn));
+	}
+	if (lines.length) {
+		await ctx.Po.updateOne({ _id: poId }, { $push: { lines: { $each: lines } }, $set: { updatedBy: who(user) } });
+		await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { linesFromDocument: lines.length }, 'Lines read from PO document');
+	}
+	return { poId, poNumber, existing, lines: lines.length, unmatched, unreadable: extracted.unreadable?.trim() || '' };
 }
 
 // ---------------------------------------------------------------- lots
+
+async function nextLotNumber(ctx: RogCtx): Promise<string> {
+	const lotNumber = await generateLotNumber(ctx.Lot);
+	return ctx.test ? `TEST-${lotNumber}-${generateId(4).toUpperCase()}` : lotNumber;
+}
 
 /**
  * A scan on a line. The first scan assigns that sticker to the line and issues
  * its lot; every later scan must be the same code and records one more bag.
  */
-export async function scanLine(sessionId: string, poId: string, lineNo: number, rawCode: unknown, user: RogUser):
+export async function scanLine(ctx: RogCtx, sessionId: string, poId: string, lineNo: number, rawCode: unknown, user: RogUser):
 	Promise<{ issued: boolean; lotNumber: string; bags: number }> {
-	await requireOpenSession(sessionId);
-	const po = await requirePoInSession(sessionId, poId);
+	await requireOpenSession(ctx, sessionId);
+	const po = await requirePoInSession(ctx, sessionId, poId);
 	const line = findLine(po, lineNo);
 	const code = normalizeCode(rawCode);
 	if (!code) throw new RogError('Scan one lot barcode');
 
 	if (line.lotId) {
-		const lot = await ReceivingLot.findById(line.lotId).select('lotId lotNumber').lean() as any;
+		const lot = await ctx.Lot.findById(line.lotId).select('lotId lotNumber').lean() as any;
 		if (!lot) throw new RogError(`Line ${lineNo} points at a lot that no longer exists`);
 		if (lot.lotId !== code) throw new RogError(`Wrong sticker: line ${lineNo} is lot barcode ${lot.lotId}`);
-		const updated = await ReceivingLot.findByIdAndUpdate(lot._id,
+		const updated = await ctx.Lot.findByIdAndUpdate(lot._id,
 			{ $push: { bagScans: { scannedAt: new Date(), scannedBy: who(user) } } },
 			{ new: true }).select('bagScans').lean() as any;
 		return { issued: false, lotNumber: lot.lotNumber, bags: updated?.bagScans?.length ?? 0 };
@@ -358,20 +522,20 @@ export async function scanLine(sessionId: string, poId: string, lineNo: number, 
 
 	const blocker = lotIssueBlocker(line);
 	if (blocker) throw new RogError(blocker);
-	await assertCodeFree(code);
+	await assertCodeFree(ctx, code);
 
 	// Claim the line first. The filter only matches while the line has no lot, so
 	// two tablets scanning the same line cannot both issue one.
 	const lotDocId = generateId();
-	const claim = await PurchaseOrder.updateOne(
+	const claim = await ctx.Po.updateOne(
 		{ _id: poId, lines: { $elemMatch: { lineNo, status: 'confirmed', lotId: { $in: [null, ''] } } } },
 		{ $set: { 'lines.$.lotId': lotDocId, 'lines.$.status': 'lot_issued', updatedBy: who(user) } }
 	);
 	if (claim.modifiedCount !== 1) throw new RogError(`Line ${lineNo} already has a lot`);
 
 	try {
-		const lotNumber = await generateLotNumber(ReceivingLot);
-		await ReceivingLot.create({
+		const lotNumber = await nextLotNumber(ctx);
+		await ctx.Lot.create({
 			_id: lotDocId,
 			lotId: code, bagBarcode: code, lotNumber,
 			part: { _id: line.partId, partNumber: line.partNumber ?? '', name: line.partName ?? '' },
@@ -383,32 +547,32 @@ export async function scanLine(sessionId: string, poId: string, lineNo: number, 
 			bagScans: [{ scannedAt: new Date(), scannedBy: who(user) }],
 			status: 'in_progress'
 		});
-		await audit('receiving_lot', lotDocId, 'INSERT', user,
+		await audit(ctx, 'receiving_lot', lotDocId, 'INSERT', user,
 			{ lotId: code, lotNumber, partNumber: line.partNumber, quantity: lotQuantity(line), poNumber: po.poNumber, poLineNo: lineNo, sessionId },
 			'Lot issued in ROG session');
 		return { issued: true, lotNumber, bags: 1 };
 	} catch (err: any) {
-		await PurchaseOrder.updateOne({ _id: poId, lines: { $elemMatch: { lineNo, lotId: lotDocId } } },
+		await ctx.Po.updateOne({ _id: poId, lines: { $elemMatch: { lineNo, lotId: lotDocId } } },
 			{ $set: { 'lines.$.status': 'confirmed' }, $unset: { 'lines.$.lotId': '' } });
 		if (err?.code === 11000) throw new RogError(`Barcode ${code} is already a lot`);
 		throw err;
 	}
 }
 
-export async function setLotLocation(sessionId: string, lotDocId: string, location: string, user: RogUser) {
-	await requireOpenSession(sessionId);
+export async function setLotLocation(ctx: RogCtx, sessionId: string, lotDocId: string, location: string, user: RogUser) {
+	await requireOpenSession(ctx, sessionId);
 	const value = location.trim();
 	if (!value) throw new RogError('Storage location is required');
-	const lot = await ReceivingLot.findOneAndUpdate({ _id: lotDocId, rogSessionId: sessionId },
+	const lot = await ctx.Lot.findOneAndUpdate({ _id: lotDocId, rogSessionId: sessionId },
 		{ $set: { storageLocation: value } }).select('storageLocation lotNumber').lean() as any;
 	if (!lot) throw new RogError('Lot is not in this session');
-	await audit('receiving_lot', lotDocId, 'UPDATE', user, { storageLocation: value }, undefined, { storageLocation: lot.storageLocation ?? null });
+	await audit(ctx, 'receiving_lot', lotDocId, 'UPDATE', user, { storageLocation: value }, undefined, { storageLocation: lot.storageLocation ?? null });
 }
 
 /** Locations already in use, for the picker. */
-export async function knownLocations(): Promise<string[]> {
+export async function knownLocations(ctx: RogCtx): Promise<string[]> {
 	await connectDB();
-	const values = await ReceivingLot.distinct('storageLocation', { storageLocation: { $nin: [null, ''] } }) as string[];
+	const values = await ctx.Lot.distinct('storageLocation', { storageLocation: { $nin: [null, ''] } }) as string[];
 	return values.sort((a, b) => a.localeCompare(b));
 }
 
@@ -429,10 +593,13 @@ async function syncManufacturingMaterial(partId: string, quantity: number, lotNu
 	});
 }
 
-/** Post every lot of the session to inventory and lock the session. */
-export async function closeSession(sessionId: string, user: RogUser) {
-	const session = await requireOpenSession(sessionId);
-	const loaded = await loadSession(sessionId);
+/**
+ * Post every lot of the session to inventory and lock the session. In test mode
+ * the lots are only marked accepted: nothing is posted anywhere.
+ */
+export async function closeSession(ctx: RogCtx, sessionId: string, user: RogUser) {
+	const session = await requireOpenSession(ctx, sessionId);
+	const loaded = await loadSession(ctx, sessionId);
 	const blockers = closeBlockers(loaded!.pos, loaded!.lots);
 	if (blockers.length) throw new RogError(blockers.join('. '));
 
@@ -440,11 +607,13 @@ export async function closeSession(sessionId: string, user: RogUser) {
 	for (const lot of loaded!.lots) {
 		// Only the call that flips in_progress to accepted posts the receipt, so a
 		// retried or doubled close cannot count a lot twice.
-		const flipped = await ReceivingLot.findOneAndUpdate(
+		const flipped = await ctx.Lot.findOneAndUpdate(
 			{ _id: lot._id, status: 'in_progress' },
 			{ $set: { status: 'accepted', dispositionType: 'accepted', disposedAt: new Date(), disposedBy: who(user) } }
 		).lean() as any;
 		if (!flipped) continue;
+		posted++;
+		if (ctx.test) continue;
 		const partId = String(flipped.part?._id ?? '');
 		await recordTransaction({
 			transactionType: 'receipt', partDefinitionId: partId || undefined, lotId: flipped.lotId,
@@ -452,28 +621,74 @@ export async function closeSession(sessionId: string, user: RogUser) {
 			notes: `Received lot ${flipped.lotNumber} in ${session.sessionNumber}`
 		});
 		if (partId) await syncManufacturingMaterial(partId, Number(flipped.quantity ?? 0), flipped.lotNumber, user);
-		await audit('receiving_lot', String(flipped._id), 'UPDATE', user, { status: 'accepted' },
+		await audit(ctx, 'receiving_lot', String(flipped._id), 'UPDATE', user, { status: 'accepted' },
 			`Posted to inventory on close of ${session.sessionNumber}`, { status: 'in_progress' });
-		posted++;
 	}
 
 	for (const po of loaded!.pos) {
 		const status = poReceiptStatus(po.lines ?? []);
-		if (status !== po.status) await PurchaseOrder.updateOne({ _id: po._id }, { $set: { status, updatedBy: who(user) } });
+		if (status !== po.status) await ctx.Po.updateOne({ _id: po._id }, { $set: { status, updatedBy: who(user) } });
 	}
-	await RogSession.updateOne({ _id: sessionId, status: 'open' },
+	await ctx.Session.updateOne({ _id: sessionId, status: 'open' },
 		{ $set: { status: 'closed', closedAt: new Date(), closedBy: who(user), updatedBy: who(user) } });
-	await audit('rog_sessions', sessionId, 'UPDATE', user, { status: 'closed', lotsPosted: posted }, undefined, { status: 'open' });
+	await audit(ctx, 'rog_sessions', sessionId, 'UPDATE', user, { status: 'closed', lotsPosted: posted }, undefined, { status: 'open' });
 	return { posted };
 }
 
 /** Abandon a session that issued no lots. */
-export async function voidSession(sessionId: string, reason: string, user: RogUser) {
-	await requireOpenSession(sessionId);
+export async function voidSession(ctx: RogCtx, sessionId: string, reason: string, user: RogUser) {
+	await requireOpenSession(ctx, sessionId);
 	if (!reason.trim()) throw new RogError('A reason is required');
-	const lots = await ReceivingLot.countDocuments({ rogSessionId: sessionId });
+	const lots = await ctx.Lot.countDocuments({ rogSessionId: sessionId });
 	if (lots > 0) throw new RogError('This session has lots and cannot be voided');
-	await PurchaseOrder.updateMany({ rogSessionIds: sessionId }, { $pull: { rogSessionIds: sessionId } });
-	await RogSession.updateOne({ _id: sessionId }, { $set: { status: 'voided', closedAt: new Date(), closedBy: who(user), notes: reason.trim(), updatedBy: who(user) } });
-	await audit('rog_sessions', sessionId, 'UPDATE', user, { status: 'voided' }, reason.trim(), { status: 'open' });
+	await ctx.Po.updateMany({ rogSessionIds: sessionId }, { $pull: { rogSessionIds: sessionId } });
+	await ctx.Session.updateOne({ _id: sessionId }, { $set: { status: 'voided', closedAt: new Date(), closedBy: who(user), notes: reason.trim(), updatedBy: who(user) } });
+	await audit(ctx, 'rog_sessions', sessionId, 'UPDATE', user, { status: 'voided' }, reason.trim(), { status: 'open' });
+}
+
+// ---------------------------------------------------------------- test mode only
+
+/** The two POs printed in docs/rog/test-data, so a test needs no paper and no photo reading. */
+const SAMPLE_POS: Record<string, { poNumber: string; supplierName: string; lines: LineInput[] }> = {
+	'1001': {
+		poNumber: 'TEST-PO-1001', supplierName: 'Test Fastener Supply Co.',
+		lines: [
+			{ supplierPartNumber: 'TFS-SHCS-M3X40', partNumber: 'PT-SPU-002', description: 'M3 x 40 mm SHCS', qtyOrdered: 5, uom: 'pack', unitsPerPack: 100 },
+			{ supplierPartNumber: 'TFS-SLW-M3', partNumber: 'PT-SPU-006', description: 'M3 split lock washer', qtyOrdered: 2, uom: 'pack', unitsPerPack: 100 },
+			{ supplierPartNumber: 'TFS-HHN-M3', partNumber: 'PT-SPU-007', description: 'M3 High Hex Nut', qtyOrdered: 200, uom: 'ea', unitsPerPack: 1 },
+			{ supplierPartNumber: 'TFS-DP-3X10', description: 'Dowel Pin, 3 mm x 10 mm, hardened steel', qtyOrdered: 4, uom: 'pack', unitsPerPack: 50 }
+		]
+	},
+	'1002': {
+		poNumber: 'TEST-PO-1002', supplierName: 'Test Motion Components',
+		lines: [
+			{ supplierPartNumber: 'TMC-STEP-08', partNumber: 'PT-SPU-016', description: 'Stepper Motor', qtyOrdered: 40, uom: 'ea', unitsPerPack: 1 },
+			{ supplierPartNumber: 'TMC-MAG-CYL', partNumber: 'PT-SPU-009', description: 'Support Magnet - Cylindrical', qtyOrdered: 250, uom: 'ea', unitsPerPack: 1 },
+			{ supplierPartNumber: 'TMC-MAG-BAR', partNumber: 'PT-SPU-010', description: 'Holding Magnet - Bar', qtyOrdered: 40, uom: 'ea', unitsPerPack: 1 }
+		]
+	}
+};
+
+export async function addSamplePo(ctx: RogCtx, sessionId: string, which: string, user: RogUser) {
+	if (!ctx.test) throw new RogError('Sample POs are only for test mode');
+	const sample = SAMPLE_POS[which];
+	if (!sample) throw new RogError('Unknown sample PO');
+	// Same path a photographed PO takes, so the test exercises the real matching.
+	return createPoFromExtraction(ctx, sessionId, {
+		poNumber: sample.poNumber, supplierName: sample.supplierName, unreadable: null,
+		lines: sample.lines.map((l) => ({
+			supplierPartNumber: l.supplierPartNumber ?? null, buyerPartNumber: l.partNumber ?? null,
+			description: l.description ?? null, quantity: l.qtyOrdered, unit: l.uom ?? null, unitsPerPack: l.unitsPerPack ?? null
+		}))
+	}, [], user);
+}
+
+/** Delete every test session, PO, supplier and lot. Refuses to run on live data. */
+export async function wipeTestData(ctx: RogCtx) {
+	if (!ctx.test) throw new RogError('Only test data can be deleted this way');
+	await connectDB();
+	const [sessions, pos, suppliers, lots] = await Promise.all([
+		ctx.Session.deleteMany({}), ctx.Po.deleteMany({}), ctx.Supplier.deleteMany({}), ctx.Lot.deleteMany({})
+	]);
+	return { sessions: sessions.deletedCount, pos: pos.deletedCount, suppliers: suppliers.deletedCount, lots: lots.deletedCount };
 }

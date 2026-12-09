@@ -1,7 +1,7 @@
 import mongoose, { Schema } from 'mongoose';
 import { generateId } from '../utils.js';
 
-const receivingLotSchema = new Schema({
+export const receivingLotSchema = new Schema({
 	_id: { type: String, default: () => generateId() },
 	lotId: { type: String, required: true }, // scanned barcode value (unique)
 	lotNumber: String, // system-generated LOT-YYYYMMDD-XXXX

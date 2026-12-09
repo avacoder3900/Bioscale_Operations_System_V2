@@ -128,21 +128,21 @@
 <div class="page">
 	<div class="test">TEST DOCUMENT · ROG RECEIVING TEST STEPS</div>
 	<h1>What To Try</h1>
-	<p>You need: these two printed POs, about ten unused stickers from the barcode roll, and a scanner. Each step lists what should happen.</p>
+	<p>You need: these two printed POs, about ten unused stickers from the barcode roll, and a scanner. Each step lists what should happen. Do this in Test Mode: nothing there reaches inventory or real lots, and the stickers stay usable afterwards.</p>
 
 	<h3>Session And POs</h3>
 	<ol>
-		<li>Open <span class="mono">/parts/receiving</span> and press Start Session. A session number such as ROG-2026-0001 appears.</li>
-		<li>Add PO <span class="mono">TEST-PO-1001</span>, supplier Test Fastener Supply Co. Stick a barcode on the page and scan it into Scan PO Barcode.</li>
-		<li>Add PO <span class="mono">TEST-PO-1002</span>, supplier Test Motion Components, in the same session, with its own barcode.</li>
+		<li>Open ROG, press Receiving Sessions, then Test Mode, then Start Test Session. A session number such as TEST-ROG-2026-0001 appears under a yellow Test Mode banner.</li>
+		<li>Press Take Photo and photograph the TEST-PO-1001 page (or Upload Photo Or PDF). After about half a minute the PO appears with its four lines. Check the PO number, supplier and every line against the paper. Then stick a barcode on the page and scan it into Scan PO Barcode.</li>
+		<li>Do the same for <span class="mono">TEST-PO-1002</span> in the same session, with its own barcode. To skip the photo, press Load Sample PO 1002, or use Add PO By Hand.</li>
 	</ol>
 
 	<h3>Lines</h3>
 	<ol start="4">
-		<li>PO 1001 line 1: enter the supplier P/N and the Brevitest P/N, quantity 5, unit pack, 100 per pack. Confirm 5. After the lot is issued its quantity should read 500.</li>
-		<li>PO 1001 line 4 (dowel pins): enter the supplier P/N only. It should show Part Not Matched and offer no lot scan until you match a part.</li>
+		<li>PO 1001 line 1 should read 5 pack × 100 and be matched to PT-SPU-002. Confirm 5. After the lot is issued its quantity should read 500.</li>
+		<li>PO 1001 line 4 (dowel pins) has no Brevitest P/N. It should show Part Not Matched and offer no lot scan until you match a part.</li>
 		<li>PO 1002 line 2 (magnets): confirm 240 instead of 250. The line should show a variance of -10 and still let you issue a lot.</li>
-		<li>Enter the remaining lines as printed.</li>
+		<li>Use Edit Line on any line to change a quantity or supplier P/N, as you would after a misread photo, then confirm the remaining lines.</li>
 	</ol>
 
 	<h3>Lots And Bags</h3>
@@ -156,13 +156,13 @@
 	<h3>Close</h3>
 	<ol start="12">
 		<li>Close Session stays unavailable while Before Close lists anything. Give every lot a Storage Location and finish or remove unfinished lines.</li>
-		<li>Add a photo of this page as a PO document and a photo of anything as a line COC.</li>
-		<li>Press Close Session. The message should give the number of lots posted to inventory.</li>
+		<li>Add a photo of anything as a line COC with Add Line COC.</li>
+		<li>Press Close Test Session. The message should say the test lots were accepted and nothing was posted.</li>
 		<li>On the Receiving Sessions page, scan a PO barcode, then a lot barcode. Each should open its own record.</li>
-		<li>Check a part's inventory count: it should have risen by the lot quantity (500 for line 1 of PO 1001).</li>
+		<li>Check a part's inventory count: it should be unchanged, because this was Test Mode.</li>
 	</ol>
 
-	<p class="foot">Closing a test session adds real receipts to inventory for the parts above. Count them back out afterwards, or test where that does not matter.</p>
+	<p class="foot">When finished, Delete All Test Data on the Test Receiving Sessions page clears every test session, PO and lot. Outside Test Mode, closing a session adds real receipts to inventory.</p>
 </div>
 
 </body>

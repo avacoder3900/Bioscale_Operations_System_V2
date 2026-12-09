@@ -38,7 +38,7 @@ const poDocumentSchema = new Schema({
 	uploadedBy: userRef
 });
 
-const purchaseOrderSchema = new Schema({
+export const purchaseOrderSchema = new Schema({
 	_id: { type: String, default: () => generateId() },
 	poNumber: { type: String, required: true },
 	supplierId: String,

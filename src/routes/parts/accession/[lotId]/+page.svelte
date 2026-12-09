@@ -42,24 +42,24 @@
 				<div>
 					<dt class="text-gray-500">Purchase Order</dt>
 					<dd class="mt-1">
-						<a href="/parts/receiving/po/{lot.purchaseOrderId}" class="font-mono text-blue-600 hover:text-blue-800">PO {lot.poReference || ''} Line {lot.poLineNo ?? ''}</a>
+						<a href="/parts/accession/sessions/po/{lot.purchaseOrderId}" class="font-mono text-blue-600 hover:text-blue-800">PO {lot.poReference || ''} Line {lot.poLineNo ?? ''}</a>
 					</dd>
 				</div>
 				<div>
 					<dt class="text-gray-500">Supplier</dt>
-					<dd class="mt-1 text-gray-900">{lot.supplier || '—'}</dd>
+					<dd class="mt-1 text-gray-900">{lot.supplier || 'â€”'}</dd>
 				</div>
 				<div>
 					<dt class="text-gray-500">Receiving Session</dt>
 					<dd class="mt-1">
 						{#if lot.rogSessionId}
-							<a href="/parts/receiving/{lot.rogSessionId}" class="text-blue-600 hover:text-blue-800">Open Session</a>
-						{:else}—{/if}
+							<a href="/parts/accession/sessions/session/{lot.rogSessionId}" class="text-blue-600 hover:text-blue-800">Open Session</a>
+						{:else}â€”{/if}
 					</dd>
 				</div>
 				<div>
 					<dt class="text-gray-500">Storage Location</dt>
-					<dd class="mt-1 text-gray-900">{lot.storageLocation || '—'}</dd>
+					<dd class="mt-1 text-gray-900">{lot.storageLocation || 'â€”'}</dd>
 				</div>
 				<div>
 					<dt class="text-gray-500">Bags Scanned</dt>

@@ -15,16 +15,21 @@ export interface PoLineLike {
 	status?: PoLineStatus | null;
 }
 
-/** ROG-2026-0001 */
-export function formatSessionNumber(year: number, seq: number): string {
-	return `ROG-${year}-${String(seq).padStart(4, '0')}`;
+/** ROG-2026-0001, or TEST-ROG-2026-0001 in test mode */
+export function formatSessionNumber(year: number, seq: number, prefix = 'ROG'): string {
+	return `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
 }
 
-/** The session number after `latest` (the highest one of `year`, or null). */
-export function nextSessionNumber(year: number, latest: string | null | undefined): string {
-	const m = latest ? /^ROG-(\d{4})-(\d+)$/.exec(latest) : null;
-	const seq = m && Number(m[1]) === year ? Number(m[2]) + 1 : 1;
-	return formatSessionNumber(year, seq);
+/** The session number after `latest` (the highest one of `year` with this prefix, or null). */
+export function nextSessionNumber(year: number, latest: string | null | undefined, prefix = 'ROG'): string {
+	const m = latest ? /^(.+)-(\d{4})-(\d+)$/.exec(latest) : null;
+	const seq = m && m[1] === prefix && Number(m[2]) === year ? Number(m[3]) + 1 : 1;
+	return formatSessionNumber(year, seq, prefix);
+}
+
+/** Where the session pages live. Test mode has its own address and its own data. */
+export function rogBase(test: boolean): string {
+	return test ? '/parts/accession/sessions/test' : '/parts/accession/sessions';
 }
 
 /** A scanned code as BIMS stores it: trimmed, case kept. Empty when not a usable code. */

@@ -1,0 +1,281 @@
+import { error, fail } from '@sveltejs/kit';
+import { requirePermission } from '$lib/server/permissions';
+import { PartDefinition } from '$lib/server/db';
+import { uploadToR2 } from '$lib/server/services/r2';
+import {
+	loadSession, addPurchaseOrder, updatePurchaseOrder, setPoBarcode, addLine, updateLine, setLinePart, confirmLine,
+	removeLine, addDocument, createPoFromExtraction, addSamplePo, scanLine, setLotLocation, knownLocations,
+	closeSession, voidSession, rogCtx, RogError, type RogCtx, type PoDocumentInput
+} from '$lib/server/services/rog';
+import { extractPurchaseOrder, type PoFile } from '$lib/server/services/rog-extract';
+import { lineVariance, closeBlockers } from '$lib/rog/rules';
+import type { Actions, PageServerLoad } from './$types';
+
+export const load: PageServerLoad = async ({ locals, params }) => {
+	requirePermission(locals.user, 'inventory:read');
+	const ctx = rogCtx(params.mode === 'test');
+	const loaded = await loadSession(ctx, params.sessionId);
+	if (!loaded) throw error(404, 'Session not found');
+	const { session, pos, lots } = loaded;
+	const isOpen = session.status === 'open';
+
+	// The pickers are only needed while the session can still be edited.
+	const [parts, suppliers, locations] = isOpen
+		? await Promise.all([
+			PartDefinition.find({ isActive: { $ne: false } }).select('partNumber name').sort({ partNumber: 1 }).lean() as Promise<any[]>,
+			ctx.Supplier.find({}).select('name').sort({ name: 1 }).lean() as Promise<any[]>,
+			knownLocations(ctx)
+		])
+		: [[], [], []];
+
+	const lotById = new Map(lots.map((l) => [String(l._id), l]));
+	const view = pos.map((po) => ({
+		id: String(po._id),
+		poNumber: po.poNumber,
+		supplierName: po.supplierName ?? '',
+		poBarcode: po.poBarcode ?? '',
+		status: po.status,
+		fromDocument: !!po.extractedRaw,
+		unreadable: po.extractedRaw?.unreadable ?? '',
+		documents: (po.documents ?? []).map((d: any) => ({
+			id: String(d._id), kind: d.kind, lineNo: d.lineNo ?? null, fileUrl: d.fileUrl, fileName: d.fileName
+		})),
+		lines: (po.lines ?? []).map((line: any) => {
+			const lot = line.lotId ? lotById.get(String(line.lotId)) : null;
+			return {
+				lineNo: line.lineNo,
+				supplierPartNumber: line.supplierPartNumber ?? '',
+				description: line.description ?? '',
+				partNumber: line.partNumber ?? '',
+				partName: line.partName ?? '',
+				matched: !!line.partId,
+				qtyOrdered: line.qtyOrdered ?? 0,
+				qtyReceived: line.qtyReceived ?? null,
+				variance: lineVariance(line),
+				uom: line.uom ?? 'ea',
+				unitsPerPack: line.unitsPerPack ?? 1,
+				status: line.status ?? 'expected',
+				// A PO rejoining a later session still shows its earlier lots, read-only.
+				lot: lot
+					? {
+						id: String(lot._id), lotNumber: lot.lotNumber ?? '', lotBarcode: lot.lotId ?? '',
+						quantity: lot.quantity ?? 0, bags: lot.bagScans?.length ?? 0,
+						storageLocation: lot.storageLocation ?? '', status: lot.status, inThisSession: true
+					}
+					: line.lotId
+						? { id: String(line.lotId), lotNumber: '', lotBarcode: '', quantity: 0, bags: 0, storageLocation: '', status: '', inThisSession: false }
+						: null
+			};
+		})
+	}));
+
+	return {
+		test: ctx.test,
+		base: ctx.base,
+		session: JSON.parse(JSON.stringify({
+			id: String(session._id), sessionNumber: session.sessionNumber, status: session.status,
+			openedAt: session.openedAt ?? null, openedBy: session.openedBy?.username ?? '',
+			closedAt: session.closedAt ?? null, closedBy: session.closedBy?.username ?? '', notes: session.notes ?? ''
+		})),
+		pos: JSON.parse(JSON.stringify(view)),
+		closeBlockers: isOpen ? closeBlockers(pos, lots) : [],
+		parts: parts.map((p) => ({ partNumber: p.partNumber ?? '', name: p.name ?? '' })),
+		suppliers: suppliers.map((s) => s.name as string),
+		locations
+	};
+};
+
+/** Run a service call; an operator-facing refusal becomes a 400 with its message. */
+async function run<T>(fn: () => Promise<T>) {
+	try {
+		return { ok: true as const, value: await fn() };
+	} catch (err) {
+		if (err instanceof RogError) return { ok: false as const, failure: fail(400, { error: err.message }) };
+		throw err;
+	}
+}
+
+const text = (form: FormData, key: string) => form.get(key)?.toString().trim() ?? '';
+const files = (form: FormData, key: string) => (form.getAll(key) as File[]).filter((f) => f && typeof f !== 'string' && f.size > 0);
+
+/** Store an uploaded file. Test uploads go under their own prefix. */
+async function store(ctx: RogCtx, folder: string, kind: PoDocumentInput['kind'], file: File, data: Buffer, lineNo?: number): Promise<PoDocumentInput> {
+	const ext = (file.name.split('.').pop() ?? 'bin').toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin';
+	const r2Key = `${ctx.test ? 'rog-test' : 'rog'}/${folder}/${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+	await uploadToR2(data, r2Key, file.type || 'application/octet-stream');
+	return { kind, lineNo, r2Key, fileUrl: `/api/r2/files/${r2Key}`, fileName: file.name };
+}
+
+export const actions: Actions = {
+	/** Photograph or upload the paperwork: read it, build the PO and its lines, keep the image. */
+	readPo: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const ctx = rogCtx(params.mode === 'test');
+		const form = await request.formData();
+		const kind = text(form, 'kind') === 'packing_slip' ? 'packing_slip' : 'po';
+		const uploads = files(form, 'file');
+		if (uploads.length === 0) return fail(400, { error: 'Choose a photo or PDF of the PO' });
+
+		const read: { file: File; po: PoFile }[] = [];
+		for (const file of uploads) {
+			read.push({ file, po: { data: Buffer.from(await file.arrayBuffer()), mediaType: file.type, fileName: file.name } });
+		}
+		const extracted = await run(() => extractPurchaseOrder(read.map((r) => r.po)));
+		if (!extracted.ok) return extracted.failure;
+
+		const docs: PoDocumentInput[] = [];
+		try {
+			for (const r of read) docs.push(await store(ctx, `session/${params.sessionId}`, kind, r.file, r.po.data));
+		} catch (err) {
+			// The lines are worth more than the picture: keep going and say so.
+			console.error('[rog] PO image upload failed:', err);
+		}
+		const r = await run(() => createPoFromExtraction(ctx, params.sessionId, extracted.value, docs, locals.user as any));
+		if (!r.ok) return r.failure;
+		const v = r.value;
+		const parts = [`PO ${v.poNumber} ${v.existing ? 'Rejoined' : 'Read'}, ${v.lines} Lines`];
+		if (v.unmatched) parts.push(`${v.unmatched} Not Matched`);
+		if (docs.length < read.length) parts.push('Image Not Saved');
+		if (v.unreadable) parts.push(`Check: ${v.unreadable}`);
+		return { message: parts.join(' · ') };
+	},
+
+	samplePo: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const form = await request.formData();
+		const r = await run(() => addSamplePo(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'which'), locals.user as any));
+		return r.ok ? { message: `PO ${r.value.poNumber} Loaded, ${r.value.lines} Lines` } : r.failure;
+	},
+
+	addPo: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const form = await request.formData();
+		const r = await run(() => addPurchaseOrder(rogCtx(params.mode === 'test'), params.sessionId,
+			{ poNumber: text(form, 'poNumber'), supplierName: text(form, 'supplierName') }, locals.user as any));
+		return r.ok ? { message: r.value.existing ? 'PO Rejoined' : 'PO Added' } : r.failure;
+	},
+
+	editPo: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const form = await request.formData();
+		const r = await run(() => updatePurchaseOrder(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'),
+			{ poNumber: text(form, 'poNumber'), supplierName: text(form, 'supplierName') }, locals.user as any));
+		return r.ok ? { message: 'PO Saved' } : r.failure;
+	},
+
+	poBarcode: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const form = await request.formData();
+		const r = await run(() => setPoBarcode(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'), text(form, 'code'), locals.user as any));
+		return r.ok ? { message: 'PO Barcode Linked' } : r.failure;
+	},
+
+	addLine: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const form = await request.formData();
+		const r = await run(() => addLine(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'), {
+			supplierPartNumber: text(form, 'supplierPartNumber'),
+			description: text(form, 'description'),
+			partNumber: text(form, 'partNumber'),
+			qtyOrdered: Number(text(form, 'qtyOrdered')),
+			uom: text(form, 'uom'),
+			unitsPerPack: Number(text(form, 'unitsPerPack') || 1)
+		}, locals.user as any));
+		if (!r.ok) return r.failure;
+		return { message: r.value.matched ? `Line ${r.value.lineNo} Added` : `Line ${r.value.lineNo} Added, Part Not Matched` };
+	},
+
+	editLine: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const form = await request.formData();
+		const r = await run(() => updateLine(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'), Number(text(form, 'lineNo')), {
+			supplierPartNumber: text(form, 'supplierPartNumber'),
+			description: text(form, 'description'),
+			qtyOrdered: Number(text(form, 'qtyOrdered')),
+			uom: text(form, 'uom'),
+			unitsPerPack: Number(text(form, 'unitsPerPack') || 1)
+		}, locals.user as any));
+		return r.ok ? { message: 'Line Saved' } : r.failure;
+	},
+
+	linePart: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const form = await request.formData();
+		const r = await run(() => setLinePart(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'), Number(text(form, 'lineNo')), text(form, 'partNumber'), locals.user as any));
+		return r.ok ? { message: 'Part Matched' } : r.failure;
+	},
+
+	confirmLine: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const form = await request.formData();
+		const qty = text(form, 'qtyReceived');
+		if (qty === '') return fail(400, { error: 'Quantity received is required' });
+		const r = await run(() => confirmLine(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'), Number(text(form, 'lineNo')), Number(qty), locals.user as any));
+		return r.ok ? { message: 'Quantity Confirmed' } : r.failure;
+	},
+
+	removeLine: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const form = await request.formData();
+		const r = await run(() => removeLine(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'), Number(text(form, 'lineNo')), locals.user as any));
+		return r.ok ? { message: 'Line Removed' } : r.failure;
+	},
+
+	scanLine: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const form = await request.formData();
+		const r = await run(() => scanLine(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'), Number(text(form, 'lineNo')), text(form, 'code'), locals.user as any));
+		if (!r.ok) return r.failure;
+		return { message: r.value.issued ? `Lot ${r.value.lotNumber} Issued` : `Lot ${r.value.lotNumber} Bag ${r.value.bags} Scanned` };
+	},
+
+	lotLocation: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const form = await request.formData();
+		const r = await run(() => setLotLocation(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'lotId'), text(form, 'location'), locals.user as any));
+		return r.ok ? { message: 'Location Saved' } : r.failure;
+	},
+
+	upload: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const ctx = rogCtx(params.mode === 'test');
+		const form = await request.formData();
+		const poId = text(form, 'poId');
+		const kind = text(form, 'kind') as PoDocumentInput['kind'];
+		if (!['po', 'packing_slip', 'coc', 'other'].includes(kind)) return fail(400, { error: 'Unknown document type' });
+		const lineNo = text(form, 'lineNo') ? Number(text(form, 'lineNo')) : undefined;
+		const uploads = files(form, 'file');
+		if (!poId || uploads.length === 0) return fail(400, { error: 'Choose a file' });
+
+		for (const file of uploads) {
+			let doc: PoDocumentInput;
+			try {
+				doc = await store(ctx, `po/${poId}`, kind, file, Buffer.from(await file.arrayBuffer()), lineNo);
+			} catch (err) {
+				console.error('[rog] upload failed:', err);
+				return fail(500, { error: `Upload failed: ${err instanceof Error ? err.message : 'unknown error'}` });
+			}
+			const r = await run(() => addDocument(ctx, params.sessionId, poId, doc, locals.user as any));
+			if (!r.ok) return r.failure;
+		}
+		return { message: uploads.length === 1 ? 'Document Saved' : `${uploads.length} Documents Saved` };
+	},
+
+	close: async ({ locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const ctx = rogCtx(params.mode === 'test');
+		const r = await run(() => closeSession(ctx, params.sessionId, locals.user as any));
+		if (!r.ok) return r.failure;
+		return { message: ctx.test ? `Test Session Closed, ${r.value.posted} Test Lots Accepted, Nothing Posted` : `Session Closed, ${r.value.posted} Lots Posted To Inventory` };
+	},
+
+	void: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const form = await request.formData();
+		const r = await run(() => voidSession(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'reason'), locals.user as any));
+		return r.ok ? { message: 'Session Voided' } : r.failure;
+	}
+};
+
+// Reading a PO photo is one model call that can take half a minute.
+export const config = { maxDuration: 120 };

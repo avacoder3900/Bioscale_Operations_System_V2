@@ -18,8 +18,13 @@
 </svelte:head>
 
 <div class="mx-auto max-w-5xl space-y-4 px-3 py-4 sm:px-4 sm:py-6">
+	{#if data.test}
+		<div class="rounded border-2 border-yellow-400 bg-yellow-400/10 px-4 py-3 text-sm font-semibold text-yellow-300">
+			Test Mode · Nothing Here Reaches Inventory Or Real Lots
+		</div>
+	{/if}
 	<div>
-		<a href="/parts/receiving" class="text-sm text-[var(--color-tron-cyan)] hover:underline">&larr; Receiving Sessions</a>
+		<a href={data.base} class="text-sm text-[var(--color-tron-cyan)] hover:underline">&larr; {data.test ? 'Test Receiving Sessions' : 'Receiving Sessions'}</a>
 		<h1 class="mt-1 font-mono text-xl font-bold text-[var(--color-tron-text)]">PO {po.poNumber}</h1>
 		<p class="text-sm text-[var(--color-tron-text)]">{po.supplierName}</p>
 		<p class="text-xs text-[var(--color-tron-text-secondary)]">
@@ -32,7 +37,7 @@
 		<h2 class="mb-3 text-sm font-semibold text-[var(--color-tron-text)]">Sessions</h2>
 		<div class="flex flex-wrap gap-2">
 			{#each po.sessions as s (s.id)}
-				<a href="/parts/receiving/{s.id}" class="rounded border border-[var(--color-tron-border)] px-3 py-2 font-mono text-sm text-[var(--color-tron-cyan)] hover:underline">
+				<a href="{data.base}/session/{s.id}" class="rounded border border-[var(--color-tron-border)] px-3 py-2 font-mono text-sm text-[var(--color-tron-cyan)] hover:underline">
 					{s.sessionNumber}
 				</a>
 			{:else}
@@ -78,7 +83,11 @@
 							</td>
 							<td class="py-2 pr-3">
 								{#if line.lot}
-									<a href="/parts/accession/{line.lot.id}" class="font-mono text-[var(--color-tron-cyan)] hover:underline">{line.lot.lotNumber}</a>
+									{#if data.test}
+										<span class="font-mono text-[var(--color-tron-cyan)]">{line.lot.lotNumber}</span>
+									{:else}
+										<a href="/parts/accession/{line.lot.id}" class="font-mono text-[var(--color-tron-cyan)] hover:underline">{line.lot.lotNumber}</a>
+									{/if}
 									<div class="font-mono text-xs text-[var(--color-tron-text-secondary)]">{line.lot.lotBarcode} · {line.lot.bags} Bags</div>
 								{/if}
 							</td>

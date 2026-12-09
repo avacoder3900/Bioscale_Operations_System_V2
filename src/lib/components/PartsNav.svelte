@@ -4,7 +4,6 @@
 	const tabs = [
 		{ href: '/cartridge-admin', label: 'Cartridge Admin' },
 		{ href: '/parts/accession', label: 'ROG' },
-		{ href: '/parts/receiving', label: 'Receiving Sessions' },
 		{ href: '/manufacturing/consumables', label: 'Consumables' },
 		{ href: '/bom/settings/mapping', label: 'BOM Mapping' }
 	];

@@ -1,25 +1,29 @@
 import { error } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
-import { connectDB, PurchaseOrder, ReceivingLot, RogSession } from '$lib/server/db';
+import { connectDB } from '$lib/server/db';
+import { rogCtx } from '$lib/server/services/rog';
 import { lineVariance } from '$lib/rog/rules';
 import type { PageServerLoad } from './$types';
 
 /** The PO record a PO barcode opens: paperwork, lines, and every lot received on it. */
 export const load: PageServerLoad = async ({ locals, params }) => {
 	requirePermission(locals.user, 'inventory:read');
+	const ctx = rogCtx(params.mode === 'test');
 	await connectDB();
 
-	const po = await PurchaseOrder.findById(params.poId).lean() as any;
+	const po = await ctx.Po.findById(params.poId).lean() as any;
 	if (!po) throw error(404, 'Purchase order not found');
 
 	const [lots, sessions] = await Promise.all([
-		ReceivingLot.find({ purchaseOrderId: String(po._id) })
+		ctx.Lot.find({ purchaseOrderId: String(po._id) })
 			.select('lotId lotNumber quantity status storageLocation bagScans poLineNo createdAt').lean() as Promise<any[]>,
-		RogSession.find({ _id: { $in: po.rogSessionIds ?? [] } }).select('sessionNumber status openedAt').sort({ openedAt: 1 }).lean() as Promise<any[]>
+		ctx.Session.find({ _id: { $in: po.rogSessionIds ?? [] } }).select('sessionNumber status openedAt').sort({ openedAt: 1 }).lean() as Promise<any[]>
 	]);
 	const lotById = new Map(lots.map((l) => [String(l._id), l]));
 
 	return {
+		test: ctx.test,
+		base: ctx.base,
 		po: JSON.parse(JSON.stringify({
 			id: String(po._id),
 			poNumber: po.poNumber,

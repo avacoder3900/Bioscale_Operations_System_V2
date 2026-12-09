@@ -6,7 +6,7 @@ import { generateId } from '../utils.js';
  * `partNumberMap` grows each time a receiver confirms which BIMS part a supplier
  * part number is, so the next receipt matches without help.
  */
-const supplierSchema = new Schema({
+export const supplierSchema = new Schema({
 	_id: { type: String, default: () => generateId() },
 	name: { type: String, required: true },
 	nameKey: { type: String, required: true }, // lower-case, single-spaced name

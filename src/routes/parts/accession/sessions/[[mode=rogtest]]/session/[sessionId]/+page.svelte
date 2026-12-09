@@ -63,13 +63,51 @@
 	// The datalist shows "PT-123  Name"; the part number is the first word.
 	const pickedPartNumber = (value: string) => value.trim().split(/\s+/)[0] ?? '';
 
-	let uploadKind = $state<Record<string, string>>({});
-	async function upload(poId: string, input: HTMLInputElement, kind: string, lineNo?: number) {
+	// Tablet photos are several MB and the server takes about 4 MB per request,
+	// so photos are scaled to 2200 px JPEG in the browser before they are sent.
+	async function shrink(file: File): Promise<File> {
+		if (!file.type.startsWith('image/')) return file;
+		try {
+			const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+			const scale = Math.min(1, 2200 / Math.max(bitmap.width, bitmap.height));
+			const canvas = document.createElement('canvas');
+			canvas.width = Math.round(bitmap.width * scale);
+			canvas.height = Math.round(bitmap.height * scale);
+			canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+			bitmap.close();
+			const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+			if (!blob || blob.size >= file.size) return file;
+			return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' });
+		} catch {
+			return file; // a format the browser cannot draw goes up as it is
+		}
+	}
+	async function picked(input: HTMLInputElement): Promise<File[]> {
 		const files = [...(input.files ?? [])];
 		input.value = '';
+		return Promise.all(files.map(shrink));
+	}
+
+	let uploadKind = $state<Record<string, string>>({});
+	async function upload(poId: string, input: HTMLInputElement, kind: string, lineNo?: number) {
+		const files = await picked(input);
 		if (!files.length) return;
 		await post('upload', { poId, kind, file: files, ...(lineNo ? { lineNo } : {}) });
 	}
+
+	// Photograph or upload the paperwork; BIMS reads it into a PO and its lines.
+	let readKind = $state('po');
+	async function readPo(input: HTMLInputElement) {
+		const files = await picked(input);
+		if (!files.length) return;
+		await post('readPo', { kind: readKind, file: files });
+	}
+
+	// Corrections to what was read or typed
+	type PoEdit = { poNumber: string; supplierName: string };
+	type LineEdit = { supplierPartNumber: string; description: string; qtyOrdered: string; uom: string; unitsPerPack: string };
+	let poEdit = $state<Record<string, PoEdit | undefined>>({});
+	let lineEdit = $state<Record<string, LineEdit | undefined>>({});
 
 	let voidReason = $state('');
 
@@ -104,9 +142,14 @@
 </datalist>
 
 <div class="mx-auto max-w-5xl space-y-4 px-3 py-4 sm:px-4 sm:py-6">
+	{#if data.test}
+		<div class="rounded border-2 border-yellow-400 bg-yellow-400/10 px-4 py-3 text-sm font-semibold text-yellow-300">
+			Test Mode · Nothing Here Reaches Inventory Or Real Lots
+		</div>
+	{/if}
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<div>
-			<a href="/parts/receiving" class="text-sm text-[var(--color-tron-cyan)] hover:underline">&larr; Receiving Sessions</a>
+			<a href={data.base} class="text-sm text-[var(--color-tron-cyan)] hover:underline">&larr; {data.test ? 'Test Receiving Sessions' : 'Receiving Sessions'}</a>
 			<h1 class="mt-1 font-mono text-xl font-bold text-[var(--color-tron-text)]">{data.session.sessionNumber}</h1>
 			<p class="text-xs text-[var(--color-tron-text-secondary)]">
 				{statusLabel[data.session.status]} · {data.session.openedBy} · {when(data.session.openedAt)}
@@ -120,7 +163,7 @@
 				disabled={data.closeBlockers.length > 0 || busy === 'close'}
 				onclick={() => post('close', {})}
 			>
-				Close Session
+				{data.test ? 'Close Test Session' : 'Close Session'}
 			</TronButton>
 		{/if}
 	</div>
@@ -147,12 +190,42 @@
 		</TronCard>
 	{/if}
 
+	{#if isOpen}
+		<TronCard>
+			<h2 class="mb-3 text-sm font-semibold text-[var(--color-tron-text)]">Read PO From Paperwork</h2>
+			<div class="flex flex-wrap items-center gap-3">
+				<select class="tron-input min-h-[48px] text-sm" bind:value={readKind} aria-label="Paperwork Type">
+					<option value="po">Purchase Order</option>
+					<option value="packing_slip">Packing Slip</option>
+				</select>
+				<label class="tron-button-primary flex min-h-[48px] cursor-pointer items-center px-6 text-base">
+					Take Photo
+					<input type="file" class="hidden" accept="image/*" capture="environment" onchange={(e) => readPo(e.currentTarget)} />
+				</label>
+				<label class="tron-button flex min-h-[48px] cursor-pointer items-center px-6 text-base">
+					Upload Photo Or PDF
+					<input type="file" class="hidden" accept="image/*,application/pdf" multiple onchange={(e) => readPo(e.currentTarget)} />
+				</label>
+				{#if data.test}
+					<TronButton class="min-h-[48px]" onclick={() => post('samplePo', { which: '1001' })}>Load Sample PO 1001</TronButton>
+					<TronButton class="min-h-[48px]" onclick={() => post('samplePo', { which: '1002' })}>Load Sample PO 1002</TronButton>
+				{/if}
+			</div>
+			{#if busy === 'readPo'}
+				<p class="mt-3 text-sm text-[var(--color-tron-cyan)]" role="status">Reading PO, About Half A Minute</p>
+			{/if}
+		</TronCard>
+	{/if}
+
 	{#each data.pos as po (po.id)}
 		<TronCard>
 			<div class="flex flex-wrap items-start justify-between gap-3">
 				<div>
-					<a href="/parts/receiving/po/{po.id}" class="font-mono text-lg font-bold text-[var(--color-tron-cyan)] hover:underline">PO {po.poNumber}</a>
+					<a href="{data.base}/po/{po.id}" class="font-mono text-lg font-bold text-[var(--color-tron-cyan)] hover:underline">PO {po.poNumber}</a>
 					<div class="text-sm text-[var(--color-tron-text)]">{po.supplierName}</div>
+					{#if po.fromDocument}
+						<div class="text-xs font-semibold text-yellow-300">Read From Paperwork · Check Every Line{#if po.unreadable} · {po.unreadable}{/if}</div>
+					{/if}
 					<div class="text-xs text-[var(--color-tron-text-secondary)]">
 						{po.lines.filter((l: any) => l.status === 'lot_issued').length} Of {po.lines.length} Lines Received
 					</div>
@@ -166,6 +239,28 @@
 					{/if}
 				</div>
 			</div>
+
+			{#if isOpen}
+				{@const pe = poEdit[po.id]}
+				{#if pe}
+					<form class="mt-3 grid gap-3 sm:grid-cols-3" onsubmit={async (e) => { e.preventDefault(); if (await post('editPo', { poId: po.id, ...pe })) poEdit[po.id] = undefined; }}>
+						<label class="block">
+							<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">PO Number</span>
+							<input class="tron-input min-h-[44px] w-full font-mono text-sm" bind:value={pe.poNumber} autocomplete="off" />
+						</label>
+						<label class="block">
+							<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Supplier</span>
+							<input class="tron-input min-h-[44px] w-full text-sm" list="rog-suppliers" bind:value={pe.supplierName} autocomplete="off" />
+						</label>
+						<div class="flex items-end gap-2">
+							<TronButton type="submit" variant="primary" class="min-h-[44px]">Save PO</TronButton>
+							<TronButton class="min-h-[44px]" onclick={() => (poEdit[po.id] = undefined)}>Cancel</TronButton>
+						</div>
+					</form>
+				{:else}
+					<TronButton variant="ghost" class="mt-2 min-h-[44px] text-xs" onclick={() => (poEdit[po.id] = { poNumber: po.poNumber, supplierName: po.supplierName })}>Edit PO</TronButton>
+				{/if}
+			{/if}
 
 			<div class="mt-3 flex flex-wrap items-center gap-2">
 				{#each po.documents.filter((d: any) => !d.lineNo) as d (d.id)}
@@ -216,7 +311,7 @@
 								{/if}
 							</div>
 							<div class="text-right text-sm text-[var(--color-tron-text)]">
-								<div>Ordered <span class="font-mono">{line.qtyOrdered}</span> {line.uom}{#if line.unitsPerPack > 1} × <span class="font-mono">{line.unitsPerPack}</span>{/if}</div>
+								<div class={line.qtyOrdered > 0 ? '' : 'font-semibold text-yellow-300'}>Ordered <span class="font-mono">{line.qtyOrdered}</span> {line.uom}{#if line.unitsPerPack > 1} × <span class="font-mono">{line.unitsPerPack}</span>{/if}</div>
 								{#if line.qtyReceived !== null}
 									<div>
 										Received <span class="font-mono">{line.qtyReceived}</span>
@@ -259,16 +354,58 @@
 								{:else}
 									<span></span>
 								{/if}
-								<TronButton variant="ghost" class="min-h-[44px] text-xs" onclick={() => post('removeLine', { poId: po.id, lineNo: line.lineNo })}>Remove Line</TronButton>
+								<div class="flex gap-2">
+									<TronButton variant="ghost" class="min-h-[44px] text-xs" onclick={() => (lineEdit[k] = {
+										supplierPartNumber: line.supplierPartNumber, description: line.description,
+										qtyOrdered: String(line.qtyOrdered), uom: line.uom, unitsPerPack: String(line.unitsPerPack)
+									})}>Edit Line</TronButton>
+									<TronButton variant="ghost" class="min-h-[44px] text-xs" onclick={() => post('removeLine', { poId: po.id, lineNo: line.lineNo })}>Remove Line</TronButton>
+								</div>
 							</div>
+							{@const le = lineEdit[k]}
+							{#if le}
+								<form class="mt-3 grid grid-cols-2 gap-3 border-t border-[var(--color-tron-border)] pt-3 sm:grid-cols-6" onsubmit={async (e) => {
+									e.preventDefault();
+									if (await post('editLine', { poId: po.id, lineNo: line.lineNo, ...le })) { lineEdit[k] = undefined; received[k] = le.qtyOrdered; }
+								}}>
+									<label class="col-span-2 block">
+										<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Supplier P/N</span>
+										<input class="tron-input min-h-[44px] w-full font-mono text-sm" bind:value={le.supplierPartNumber} autocomplete="off" />
+									</label>
+									<label class="col-span-2 block sm:col-span-4">
+										<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Description</span>
+										<input class="tron-input min-h-[44px] w-full text-sm" bind:value={le.description} autocomplete="off" />
+									</label>
+									<label class="block">
+										<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Quantity Ordered</span>
+										<input class="tron-input min-h-[44px] w-full font-mono text-sm" type="number" min="0" step="any" inputmode="decimal" bind:value={le.qtyOrdered} />
+									</label>
+									<label class="block">
+										<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Unit</span>
+										<input class="tron-input min-h-[44px] w-full text-sm" bind:value={le.uom} autocomplete="off" />
+									</label>
+									<label class="block">
+										<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Units Per Pack</span>
+										<input class="tron-input min-h-[44px] w-full font-mono text-sm" type="number" min="1" step="any" inputmode="decimal" bind:value={le.unitsPerPack} />
+									</label>
+									<div class="col-span-2 flex items-end gap-2 sm:col-span-3">
+										<TronButton type="submit" variant="primary" class="min-h-[44px]">Save Line</TronButton>
+										<TronButton class="min-h-[44px]" onclick={() => (lineEdit[k] = undefined)}>Cancel</TronButton>
+									</div>
+								</form>
+							{/if}
 						{/if}
 
 						{#if line.lot}
 							<div class="mt-3 rounded bg-[var(--color-tron-cyan)]/10 p-3">
 								<div class="flex flex-wrap items-center justify-between gap-2 text-sm">
-									<a href="/parts/accession/{line.lot.id}" class="font-mono font-semibold text-[var(--color-tron-cyan)] hover:underline">
-										{line.lot.lotNumber || 'Lot From An Earlier Session'}
-									</a>
+									{#if data.test}
+										<span class="font-mono font-semibold text-[var(--color-tron-cyan)]">{line.lot.lotNumber || 'Lot From An Earlier Session'}</span>
+									{:else}
+										<a href="/parts/accession/{line.lot.id}" class="font-mono font-semibold text-[var(--color-tron-cyan)] hover:underline">
+											{line.lot.lotNumber || 'Lot From An Earlier Session'}
+										</a>
+									{/if}
 									{#if line.lot.inThisSession}
 										<span class="font-mono text-xs text-[var(--color-tron-text-secondary)]">{line.lot.lotBarcode}</span>
 										<span class="text-[var(--color-tron-text)]">Quantity <span class="font-mono">{line.lot.quantity}</span></span>
@@ -330,7 +467,7 @@
 
 	{#if isOpen}
 		<TronCard>
-			<h2 class="mb-3 text-sm font-semibold text-[var(--color-tron-text)]">Add PO</h2>
+			<h2 class="mb-3 text-sm font-semibold text-[var(--color-tron-text)]">Add PO By Hand</h2>
 			<form class="grid gap-3 sm:grid-cols-3" onsubmit={(e) => { e.preventDefault(); void addPo(); }}>
 				<label class="block">
 					<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">PO Number</span>

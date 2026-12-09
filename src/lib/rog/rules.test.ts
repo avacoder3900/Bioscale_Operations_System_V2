@@ -12,6 +12,11 @@ describe('session numbers', () => {
 	it('counts up within the year', () => {
 		expect(nextSessionNumber(2026, 'ROG-2026-0009')).toBe('ROG-2026-0010');
 	});
+	it('numbers test sessions on their own', () => {
+		expect(nextSessionNumber(2026, null, 'TEST-ROG')).toBe('TEST-ROG-2026-0001');
+		expect(nextSessionNumber(2026, 'TEST-ROG-2026-0003', 'TEST-ROG')).toBe('TEST-ROG-2026-0004');
+		expect(nextSessionNumber(2026, 'ROG-2026-0003', 'TEST-ROG')).toBe('TEST-ROG-2026-0001');
+	});
 });
 
 describe('codes and keys', () => {

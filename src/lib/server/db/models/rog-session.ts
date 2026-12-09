@@ -9,7 +9,7 @@ import { generateId } from '../utils.js';
  */
 const userRef = { type: { _id: String, username: String }, _id: false };
 
-const rogSessionSchema = new Schema({
+export const rogSessionSchema = new Schema({
 	_id: { type: String, default: () => generateId() },
 	sessionNumber: { type: String, required: true }, // ROG-YYYY-NNNN
 	status: { type: String, enum: ['open', 'closed', 'voided'], default: 'open' },
