@@ -565,8 +565,12 @@ class TestCommandReadRetry(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertEqual(r.read_retries, 2)
 
-    def test_gives_up_after_30_s_of_silence(self):
+    def test_a_34_s_silence_is_ridden_out(self):
+        r, calls = self.robot(4)  # B07 2026-12-09: no answer for 34 s, then answers
+        self.assertEqual(r.get_command('cmd-1')['status'], 'succeeded')
+
+    def test_gives_up_after_120_s_of_silence(self):
         r, calls = self.robot(100)
         with self.assertRaises(LinkError):
             r.get_command('cmd-1')
-        self.assertEqual(len(calls), 3)  # no answer at 10, 20.5 and 31 s: silent 30 s, gives up
+        self.assertEqual(len(calls), 12)  # no answer at 10, 20.5 ... 125.5 s: silent 120 s, gives up
