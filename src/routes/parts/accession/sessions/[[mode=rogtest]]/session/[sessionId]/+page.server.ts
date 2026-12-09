@@ -7,7 +7,7 @@ import {
 	clearLineFlags, removeLine, addDocument, createPoFromExtraction, addSamplePo, scanLine, setLotLocation, knownLocations,
 	closeSession, voidSession, rogCtx, RogError, type RogCtx, type PoDocumentInput
 } from '$lib/server/services/rog';
-import { extractPurchaseOrder, type PoFile } from '$lib/server/services/rog-extract';
+import { extractPurchaseOrder, PO_READ_MODEL, type PoFile } from '$lib/server/services/rog-extract';
 import { lineVariance, lineFlags, closeBlockers } from '$lib/rog/rules';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -36,6 +36,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 		poBarcode: po.poBarcode ?? '',
 		status: po.status,
 		fromDocument: !!po.extractedRaw,
+		readSeconds: po.documentReads?.length ? Math.round((po.documentReads[po.documentReads.length - 1].durationMs ?? 0) / 1000) : null,
 		unreadable: po.extractedRaw?.unreadable ?? '',
 		documents: (po.documents ?? []).map((d: any) => ({
 			id: String(d._id), kind: d.kind, lineNo: d.lineNo ?? null, fileUrl: d.fileUrl, fileName: d.fileName
@@ -123,7 +124,9 @@ export const actions: Actions = {
 		for (const file of uploads) {
 			read.push({ file, po: { data: Buffer.from(await file.arrayBuffer()), mediaType: file.type, fileName: file.name } });
 		}
+		const started = Date.now();
 		const extracted = await run(() => extractPurchaseOrder(read.map((r) => r.po)));
+		const durationMs = Date.now() - started;
 		if (!extracted.ok) return extracted.failure;
 
 		const docs: PoDocumentInput[] = [];
@@ -133,10 +136,11 @@ export const actions: Actions = {
 			// The lines are worth more than the picture: keep going and say so.
 			console.error('[rog] PO image upload failed:', err);
 		}
-		const r = await run(() => createPoFromExtraction(ctx, params.sessionId, extracted.value, docs, locals.user as any));
+		const r = await run(() => createPoFromExtraction(ctx, params.sessionId, extracted.value, docs, locals.user as any,
+			{ durationMs, model: PO_READ_MODEL, pages: read.length }));
 		if (!r.ok) return r.failure;
 		const v = r.value;
-		const parts = [`PO ${v.poNumber} ${v.existing ? 'Rejoined' : 'Read'}, ${v.lines} Lines`];
+		const parts = [`PO ${v.poNumber} ${v.existing ? 'Rejoined' : 'Read'} In ${Math.round(durationMs / 1000)} s, ${v.lines} Lines`];
 		if (v.flagged) parts.push(`${v.flagged} Flagged To Check`);
 		if (docs.length < read.length) parts.push('Image Not Saved');
 		if (v.unreadable) parts.push(`Check: ${v.unreadable}`);

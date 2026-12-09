@@ -467,7 +467,8 @@ export async function addDocument(ctx: RogCtx, sessionId: string, poId: string, 
  * Lines arrive `expected`: the receiver still confirms each quantity, and a
  * line that did not match a BIMS part cannot get a lot until it is matched.
  */
-export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, extracted: ExtractedPo, docs: PoDocumentInput[], user: RogUser) {
+export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, extracted: ExtractedPo, docs: PoDocumentInput[], user: RogUser,
+	read?: { durationMs: number; model: string; pages: number }) {
 	await requireOpenSession(ctx, sessionId);
 	const poNumber = extracted.poNumber?.trim();
 	const supplierName = extracted.supplierName?.trim();
@@ -523,6 +524,11 @@ export async function createPoFromExtraction(ctx: RogCtx, sessionId: string, ext
 	if (lines.length) {
 		await ctx.Po.updateOne({ _id: poId }, { $push: { lines: { $each: lines } }, $set: { updatedBy: who(user) } });
 		await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { linesFromDocument: lines.length }, 'Lines read from PO document');
+	}
+	if (read) {
+		await ctx.Po.updateOne({ _id: poId }, {
+			$push: { documentReads: { readAt: new Date(), readBy: who(user), ...read, lines: lines.length, flagged } }
+		});
 	}
 	return { poId, poNumber, existing, lines: lines.length, unmatched, flagged, unreadable: extracted.unreadable?.trim() || '' };
 }

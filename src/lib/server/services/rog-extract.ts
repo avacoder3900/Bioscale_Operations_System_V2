@@ -33,7 +33,7 @@ export interface PoFile {
 	fileName: string;
 }
 
-const MODEL = 'claude-opus-5-5';
+export const PO_READ_MODEL = 'claude-opus-5-5';
 
 const nullable = (type: string) => ({ type: [type, 'null'] });
 
@@ -114,7 +114,7 @@ export async function extractPurchaseOrder(files: PoFile[]): Promise<ExtractedPo
 	let response: Anthropic.Message;
 	try {
 		response = await anthropic.messages.create({
-			model: MODEL,
+			model: PO_READ_MODEL,
 			max_tokens: 16000,
 			system: SYSTEM,
 			output_config: { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } },

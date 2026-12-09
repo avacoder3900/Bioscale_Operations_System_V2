@@ -259,7 +259,7 @@
 					<a href="{data.base}/po/{po.id}" class="font-mono text-lg font-bold text-[var(--color-tron-cyan)] hover:underline">PO {po.poNumber}</a>
 					<div class="text-sm text-[var(--color-tron-text)]">{po.supplierName}</div>
 					{#if po.fromDocument}
-						<div class="text-xs font-semibold text-yellow-300">Read From Paperwork · Check Every Line{#if po.unreadable} · {po.unreadable}{/if}</div>
+						<div class="text-xs font-semibold text-yellow-300">Read From Paperwork{#if po.readSeconds !== null} In {po.readSeconds} s{/if} · Check Every Line{#if po.unreadable} · {po.unreadable}{/if}</div>
 					{/if}
 					<div class="text-xs text-[var(--color-tron-text-secondary)]">
 						{po.lines.filter((l: any) => l.status === 'lot_issued').length} Of {po.lines.length} Lines Received

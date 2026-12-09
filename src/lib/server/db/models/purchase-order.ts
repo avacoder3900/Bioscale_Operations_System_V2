@@ -50,6 +50,20 @@ export const purchaseOrderSchema = new Schema({
 	poBarcode: String, // sticker on the paperwork (rule R4)
 	documents: { type: [poDocumentSchema], default: [] },
 	extractedRaw: Schema.Types.Mixed, // raw extraction output, kept for traceability
+	// One entry per time the paperwork was read by the model: who, when, how long it took.
+	documentReads: {
+		type: [{
+			_id: false,
+			readAt: Date,
+			readBy: userRef,
+			durationMs: Number, // the model call alone
+			model: String,
+			pages: Number,
+			lines: Number,
+			flagged: Number
+		}],
+		default: undefined
+	},
 	lines: { type: [poLineSchema], default: [] },
 	rogSessionIds: { type: [String], default: [] },
 	status: { type: String, enum: ['open', 'received_partial', 'received_complete'], default: 'open' },
