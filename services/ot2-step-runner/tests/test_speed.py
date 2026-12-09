@@ -19,6 +19,7 @@ import program as prog  # noqa: E402
 import programs  # noqa: E402
 import robot_state  # noqa: E402
 from harness import Harness  # noqa: E402
+from http_util import LinkError  # noqa: E402
 from robot import CommandFailed, Robot, RunGone  # noqa: E402
 
 CLEAN = {'runId': 'run-0', 'startedAt': '2026-12-08T10:00:00.000Z', 'endedAt': '2026-12-08T10:05:00.000Z',
@@ -536,3 +537,36 @@ class TestLookahead3(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestCommandReadRetry(unittest.TestCase):
+    """0.6.2: a status read with no answer is asked again until the robot is silent 30 s."""
+
+    def robot(self, fails):
+        clock = {'t': 0.0}
+        calls = []
+
+        def http(method, url, body_=None, headers=None, timeout=5.0):
+            calls.append(url)
+            if len(calls) <= fails:
+                clock['t'] += timeout
+                raise LinkError('GET %s: timed out' % url)
+            return fakes._resp(200, {'data': {'id': 'cmd-1', 'status': 'succeeded'}})
+
+        def sleep(s):
+            clock['t'] += s
+        r = Robot('http://r', http=http, sleep=sleep, clock=lambda: clock['t'])
+        r.run_id = 'mrun-1'
+        return r, calls
+
+    def test_a_silent_robot_is_asked_again(self):
+        r, calls = self.robot(2)
+        self.assertEqual(r.get_command('cmd-1')['status'], 'succeeded')
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(r.read_retries, 2)
+
+    def test_gives_up_after_30_s_of_silence(self):
+        r, calls = self.robot(100)
+        with self.assertRaises(LinkError):
+            r.get_command('cmd-1')
+        self.assertEqual(len(calls), 3)  # no answer at 10, 20.5 and 31 s: silent 30 s, gives up
