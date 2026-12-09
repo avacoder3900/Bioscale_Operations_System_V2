@@ -216,7 +216,7 @@ export const stepAnchor = (stepId: string) => `step-${stepId.replace(/[^A-Za-z0-
 
 export const STEP_RUN_STATUS_LABEL: Record<StepRunStatus, string> = {
 	queued: 'Queued',
-	preflight: 'Preflight',
+	preflight: 'Starting',
 	running: 'Running',
 	paused: 'Paused',
 	stopping: 'Stopping',
@@ -238,4 +238,25 @@ export interface StepProgramPanelData {
 	/** The Step Program run's own settings (Run Mode, shown only in Step Program mode). */
 	options: StepRunOptions;
 	activeRun: StepRunView | null;
+}
+
+export type RunButtons = { pause: boolean; resume: boolean; grabTip: boolean; stop: boolean };
+
+/**
+ * Which run buttons work right now (2026-12-09: show only what works, hide the rest).
+ * Queued / Starting: Stop only. Running: Pause, Grab Tip From, Stop. Paused: Resume, Grab Tip From, Stop.
+ * Stopping or ended: none. A sent control hides its button until the runner answers; a sent Stop hides all.
+ * Stop comes back while Stopping / Stop Sent only when the runner has gone silent (another Stop ends it in BIMS).
+ */
+export function runButtons(status: StepRunStatus, pending: string | null, runnerSilent: boolean): RunButtons {
+	const none: RunButtons = { pause: false, resume: false, grabTip: false, stop: false };
+	if (status === 'completed' || status === 'stopped' || status === 'failed') return none;
+	const stopSent = pending === 'stop';
+	const live = status === 'running' || status === 'paused';
+	return {
+		pause: status === 'running' && !stopSent && pending !== 'pause',
+		resume: status === 'paused' && !stopSent && pending !== 'resume',
+		grabTip: live && !stopSent && !(pending ?? '').startsWith('retryTip:'),
+		stop: (status !== 'stopping' && !stopSent) || runnerSilent
+	};
 }
