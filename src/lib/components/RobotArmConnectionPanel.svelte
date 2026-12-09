@@ -45,7 +45,8 @@
 		baseUrl = null,
 		lastConnected = null,
 		armReachable = false,
-		thermal = null
+		thermal = null,
+		cableLink = null
 	}: {
 		preflight?: Preflight | null;
 		preflightError?: string | null;
@@ -55,6 +56,8 @@
 		armReachable?: boolean;
 		/** The Pi's temperature / throttle state at page load; the chip polls from there. */
 		thermal?: ArmThermal | null;
+		/** During a step run: the runner's cable link to the arm, the link the run uses (2026-12-09). */
+		cableLink?: { up: boolean | null; rttMs: number | null; robotName: string | null; seenAt: string } | null;
 	} = $props();
 
 	let refreshing = $state(false);
@@ -123,12 +126,32 @@
 
 	// NB: do not name this `state` — `$state` would then parse as a store
 	// subscription rather than the rune, and svelte-check rejects it.
-	const panelState = $derived(!reachable ? 'unreachable' : armOk ? 'ok' : 'degraded');
+	// During a step run the runner's cable link decides up or down; this page's own internet
+	// reach (preflight) only decides it with no run going.
+	const panelState = $derived(
+		cableLink?.up === false
+			? 'cable-down'
+			: !reachable
+				? cableLink?.up === true
+					? 'cable'
+					: 'unreachable'
+				: armOk
+					? 'ok'
+					: 'degraded'
+	);
 	const dotColor = $derived(
-		panelState === 'ok' ? '#22c55e' : panelState === 'degraded' ? '#f59e0b' : '#ef4444'
+		panelState === 'ok' || panelState === 'cable' ? '#22c55e' : panelState === 'degraded' ? '#f59e0b' : '#ef4444'
 	);
 	const label = $derived(
-		panelState === 'ok' ? 'ONLINE' : panelState === 'degraded' ? 'NEEDS ATTENTION' : 'UNREACHABLE'
+		panelState === 'ok'
+			? 'ONLINE'
+			: panelState === 'cable'
+				? 'CONNECTED BY CABLE'
+				: panelState === 'cable-down'
+					? 'CABLE LINK DOWN'
+					: panelState === 'degraded'
+						? 'NEEDS ATTENTION'
+						: 'UNREACHABLE'
 	);
 
 	const portRows = $derived(
@@ -200,7 +223,26 @@
 		</div>
 	</div>
 
-	{#if !reachable}
+	{#if panelState === 'cable'}
+		<div
+			class="mt-2 rounded border p-2 text-[length:var(--status-arm-text,12px)]"
+			style="border-color: var(--color-tron-border); color: var(--color-tron-text)"
+		>
+			<p class="font-semibold">Step Run In Progress · Arm Connected By Cable{#if cableLink?.rttMs != null} · {Math.round(cableLink.rttMs)} ms{/if}</p>
+			<p class="mt-1" style="color: var(--color-tron-text-secondary)">
+				The run is not affected. This page's internet view of the arm is down, so the camera and arm buttons wait until it is back.
+			</p>
+			<p class="mt-1" style="color: var(--color-tron-text-secondary)">Runner Heartbeat {relativeTime(cableLink?.seenAt ?? null)}</p>
+		</div>
+	{:else if panelState === 'cable-down'}
+		<div
+			class="mt-2 rounded border p-2 text-[length:var(--status-arm-text,12px)]"
+			style="border-color: #ef4444; background: rgba(239,68,68,0.08); color: var(--color-tron-text)"
+		>
+			<p class="font-semibold">The Step Runner Lost Its Cable Link To The Arm</p>
+			<p class="mt-1" style="color: var(--color-tron-text-secondary)">Runner Heartbeat {relativeTime(cableLink?.seenAt ?? null)}</p>
+		</div>
+	{:else if !reachable}
 		<div
 			class="mt-2 rounded border p-2 text-[length:var(--status-arm-text,12px)]"
 			style="border-color: #ef4444; background: rgba(239,68,68,0.08); color: var(--color-tron-text)"

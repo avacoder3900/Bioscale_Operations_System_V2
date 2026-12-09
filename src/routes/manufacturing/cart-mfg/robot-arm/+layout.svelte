@@ -20,6 +20,8 @@
 	import RobotArmConnectionPanel from '$lib/components/RobotArmConnectionPanel.svelte';
 	import { armTextStyle } from '$lib/robot-arm/text-sizes';
 	import type { CameraStatus, ArmPreflight, ArmThermal } from '$lib/server/robot-arm-client';
+	import type { RunnerArmLink } from '$lib/server/step-program/arm-link';
+	import { onMount } from 'svelte';
 
 	interface Props {
 		children: Snippet;
@@ -31,6 +33,8 @@
 				baseUrl: string | null;
 				/** ISO timestamp of the most recent successful reach, from the connection log. */
 				lastConnected: string | null;
+				/** During a step run: the runner's cable link to the arm (null: no active run). */
+				runnerLink: RunnerArmLink | null;
 			};
 			cameras: CameraStatus[];
 			camerasError: string | null;
@@ -64,6 +68,31 @@
 		}
 	];
 	const maintenanceHref = `${BASE}/maintenance`;
+
+	// During a step run the arm status shown is the runner's cable link, the link the run
+	// uses (2026-12-09). The page's own internet reach to the Pi (data.arm.reachable) still
+	// gates the controls and the camera, but a blip there no longer reads as "Arm Unreachable".
+	let polledLink = $state<{ link: RunnerArmLink | null } | null>(null);
+	const cableLink = $derived(polledLink ? polledLink.link : data.arm.runnerLink);
+	const cableUp = $derived(cableLink?.up === true);
+	const cableDown = $derived(cableLink?.up === false);
+	const cableRobot = $derived(cableLink?.robotName?.match(/[A-Z]\d{2}$/)?.[0] ?? cableLink?.deviceId?.match(/ot2-([a-z]\d{2})-/i)?.[1]?.toUpperCase() ?? 'the OT-2');
+	onMount(() => {
+		let stopped = false;
+		const poll = async () => {
+			try {
+				const res = await fetch('/api/robot-arm/arm-link', { credentials: 'same-origin', cache: 'no-store' });
+				if (res.ok && !stopped) polledLink = { link: ((await res.json()) as { link: RunnerArmLink | null }).link };
+			} catch {
+				/* keep the last answer */
+			}
+		};
+		const t = setInterval(poll, 5000);
+		return () => {
+			stopped = true;
+			clearInterval(t);
+		};
+	});
 
 	let currentPath = $derived($page.url.pathname);
 	let maintActive = $derived(currentPath.startsWith(maintenanceHref));
@@ -141,7 +170,25 @@
 		{/each}
 		<span class="grow"></span>
 		<span class="flex items-center gap-2 text-[length:var(--arm-text-small)]">
-			{#if data.arm.reachable}
+			{#if cableLink}
+				<span class="flex items-center gap-1.5" title="Step run in progress: the arm link shown is the runner's cable link on {cableRobot}">
+					{#if cableUp}
+						<span class="h-2 w-2 rounded-full bg-green-500"></span>
+						<span class="text-green-400">Arm Connected · Cable{#if cableLink.rttMs != null} · {Math.round(cableLink.rttMs)} ms{/if}</span>
+					{:else if cableDown}
+						<span class="h-2 w-2 rounded-full bg-red-500"></span>
+						<span class="text-red-400">Arm Cable Link Down</span>
+					{:else}
+						<span class="h-2 w-2 rounded-full bg-gray-400"></span>
+						<span style="color: var(--color-tron-text-secondary)">Arm Link Unknown</span>
+					{/if}
+				</span>
+				{#if data.arm.reachable && dryRun === true}
+					<span class="rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-px text-amber-300">
+						DRY RUN
+					</span>
+				{/if}
+			{:else if data.arm.reachable}
 				{#if dryRun === true}
 					<span class="rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-px text-amber-300">
 						DRY RUN
@@ -195,7 +242,18 @@
 		</button>
 	</div>
 
-	{#if !data.arm.reachable && data.arm.error}
+	{#if cableDown}
+		<div class="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-[length:var(--arm-text-body)]">
+			<p class="text-red-300">The step runner on {cableRobot} lost its cable link to the arm.</p>
+		</div>
+	{:else if cableUp && !data.arm.reachable}
+		<div class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-tertiary)] px-3 py-1.5 text-[length:var(--arm-text-body)]">
+			<p style="color: var(--color-tron-text-secondary)">
+				The run is fine: the arm is connected to {cableRobot} by cable. This page's internet view of the arm is down,
+				so the camera and arm buttons here wait until it is back. No action needed.
+			</p>
+		</div>
+	{:else if !cableLink && !data.arm.reachable && data.arm.error}
 		<div class="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-[length:var(--arm-text-body)]">
 			<p class="text-red-300">Cannot reach the robot-arm Pi: {data.arm.error}</p>
 		</div>
@@ -220,11 +278,13 @@
 					lastConnected={data.arm.lastConnected}
 					armReachable={data.arm.reachable}
 					thermal={data.thermal}
+					{cableLink}
 				/>
 				<RobotArmCameraPanel
 					cameras={data.cameras}
 					camerasError={data.camerasError}
 					armReachable={data.arm.reachable}
+					cableUp={cableUp}
 				/>
 			</div>
 			</div>

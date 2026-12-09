@@ -38,17 +38,22 @@ import {
 	type ArmThermal,
 	type CameraStatus
 } from '$lib/server/robot-arm-client';
+import { getRunnerArmLink } from '$lib/server/step-program/arm-link';
 import type { LayoutServerLoad } from './$types';
 
 export const load: LayoutServerLoad = async ({ locals }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
 
-	const [preflightResult, camerasResult, thermalResult] = await Promise.allSettled([
+	// runnerLink: during a step run, the arm link that matters is the runner's cable link
+	// (one small findOne, soft); the page polls /api/robot-arm/arm-link to keep it fresh.
+	const [preflightResult, camerasResult, thermalResult, runnerLinkResult] = await Promise.allSettled([
 		robotArm.preflight({ timeoutMs: 3000 }),
 		robotArm.listCameras(),
-		robotArm.getThermal({ timeoutMs: 3000 })
+		robotArm.getThermal({ timeoutMs: 3000 }),
+		getRunnerArmLink()
 	]);
+	const runnerLink = runnerLinkResult.status === 'fulfilled' ? runnerLinkResult.value : null;
 
 	const preflight: ArmPreflight | null =
 		preflightResult.status === 'fulfilled' ? preflightResult.value : null;
@@ -114,7 +119,8 @@ export const load: LayoutServerLoad = async ({ locals }) => {
 			// Operator-facing diagnostic text, no key in it: the single most useful
 			// string when the arm is misconfigured.
 			baseUrl: currentArmRoute(),
-			lastConnected
+			lastConnected,
+			runnerLink
 		},
 		cameras,
 		camerasError,

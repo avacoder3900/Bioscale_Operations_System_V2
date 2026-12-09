@@ -37,11 +37,13 @@
 		cameras: CameraStatus[];
 		camerasError: string | null;
 		armReachable: boolean;
+		/** During a step run: the runner's cable link to the arm is up, so only the camera's internet view is down. */
+		cableUp?: boolean;
 	}
 
 	// Pi heat / Wi-Fi, servo temperatures and Torque moved to the ARM
 	// CONNECTION panel on 2026-10-28; this card is the picture only.
-	let { cameras, camerasError, armReachable }: Props = $props();
+	let { cameras, camerasError, armReachable, cableUp = false }: Props = $props();
 
 	// Deliberately not `as const`: these are compared against and bound to
 	// values that arrive as plain number/string from localStorage and <select>,
@@ -701,7 +703,14 @@
 
 	{#if !collapsed}
 		<div class="px-3 pb-3">
-			{#if !armReachable}
+			{#if !armReachable && cableUp}
+				<div
+					class="rounded border p-3 text-[length:var(--status-camera-text-large,12px)]"
+					style="border-color: var(--color-tron-border); color: var(--color-tron-text-secondary)"
+				>
+					Camera view paused: this page cannot reach the arm over the internet right now. The run is not affected.
+				</div>
+			{:else if !armReachable}
 				<div
 					class="rounded border border-red-500/40 bg-red-500/10 p-3 text-[length:var(--status-camera-text-large,12px)]"
 					style="color: var(--color-tron-text)"
