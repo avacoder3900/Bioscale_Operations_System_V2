@@ -108,7 +108,8 @@ const SETUP_FIELDS: { field: string; key: string; hardware: 'ot2' | 'stage' | 'n
 	{ field: 'chainGrab', key: 'setup.chain_grab', hardware: 'gripper' },
 	{ field: 'grabDuringProbe', key: 'setup.grab_during_probe', hardware: 'gripper' },
 	{ field: 'useArmLink', key: 'setup.use_arm_link', hardware: 'network' },
-	{ field: 'scanPresenceOnly', key: 'setup.scan_presence_only', hardware: 'stage' }
+	{ field: 'scanPresenceOnly', key: 'setup.scan_presence_only', hardware: 'stage' },
+	{ field: 'skipTipCalError', key: 'setup.skip_tip_cal_error', hardware: 'ot2' }
 ];
 
 /** The labelled changes one audit row stands for; [] when it is not an arm change. */

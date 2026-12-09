@@ -27,11 +27,11 @@ from arm import ArmError, ArmNotReady
 from bims import BimsError
 from http_util import LinkError
 from journal import now_iso as journal_now
-from probe import ProbeRejected, calibrate_tip
+from probe import ProbeRejected, StandInSwitch, calibrate_tip, stand_in_hits
 from robot import CLIENT_KEY, CommandFailed, RobotError, RunGone, duration_ms
 from stallwatch import WATCH
 
-RUNNER_VERSION = 'ot2-step-runner/0.6.1'  # 0.6.1: Stop halts the OT-2 mid-move (halt.py, GPIO 18), then a full home and the Safe Stop; heartbeat carries floorLink (Mac Helper Off). Includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
+RUNNER_VERSION = 'ot2-step-runner/0.6.3'  # 0.6.3: Skip Tip Calibration Error (assignment skipTipCalError): the probe's switches are stood in for at the last real calibration. 0.6.2: a command status read that gets no answer is asked again for up to 30 s (robot.py). 0.6.1: Stop halts the OT-2 mid-move (halt.py, GPIO 18), then a full home and the Safe Stop; heartbeat carries floorLink (Mac Helper Off). Includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
 
 # 0.5.0 pre-run storage check (preflight, before any motion). The journal is written all
 # run long and uploaded at the end, so it must fit on the Pi even if the internet is down
@@ -311,6 +311,7 @@ class Executor(object):
         self.loaded = 0.0
         self.source_volume = 0.0
         self.adjust = None
+        self.adjust_stood_in = False  # 0.6.3: Skip Tip Calibration Error stood in for the switches
         self.pending = []
         # True inside probeTip: every move waits until done (no lookahead),
         # because each calibrator read must follow the 0.1 mm step it checks.
@@ -1040,7 +1041,9 @@ class Executor(object):
         clean = end_state == 'completed' and self.tip_dropped and not self.has_tip
         state = {'runId': self.run_id, 'startedAt': self.started_at, 'endedAt': journal_now(), 'endState': end_state,
                  'reason': reason, 'clean': bool(clean), 'tipDropped': bool(self.tip_dropped and not self.has_tip),
-                 'position': self.end_position if clean else None, 'probeAdjust': self.adjust,
+                 'position': self.end_position if clean else None,
+                 # A stood-in calibration is not a reading: the last real one is kept.
+                 'probeAdjust': (self.last_state or {}).get('probeAdjust') if self.adjust_stood_in else self.adjust,
                  'pipette': {'name': pip.get('name'), 'mount': pip.get('mount')}}
         if not robot_state.save(self.state_path, state):
             self._log('robot state not written: %s' % self.state_path)
@@ -1637,6 +1640,8 @@ class Executor(object):
 
             def move(self, x, y, z, direct, speed):
                 ex._move_to(sid, x, y, z, direct, speed)
+                if stand_in is not None:
+                    stand_in.at(x, y)
 
             def pause(self, reason):
                 ex.flush('ot2', sid)
@@ -1659,7 +1664,17 @@ class Executor(object):
             def comment(self, text):
                 ex.note('ot2', sid, text)
 
-        ser = self.calibrator.ser if (self.calibrator is not None and step.get('enabled')) else None
+        stand_in = None
+        if step.get('enabled') and self.assignment.get('skipTipCalError'):
+            # 0.6.3 Skip Tip Calibration Error: the same moves, the switches stood in for at the last real calibration.
+            last = (self.last_state or {}).get('probeAdjust')
+            hx, hy = stand_in_hits(self.baseline or (0.0, 0.0), last)
+            cal = step['calibrator']
+            stand_in = StandInSwitch(float(cal['x']), float(cal['y']), hx, hy)
+            self.adjust_stood_in = True
+            self.note('ot2', sid, 'Skip Tip Calibration Error: Switches Stood In At %s' % (
+                'Last Calibration x=%s, y=%s' % (last.get('x'), last.get('y')) if isinstance(last, dict) else 'Adjust Nearest 0 (No Earlier Calibration)'))
+        ser = stand_in if stand_in is not None else (self.calibrator.ser if (self.calibrator is not None and step.get('enabled')) else None)
         self.flush('ot2', sid)
         self._sync_only = True
         try:

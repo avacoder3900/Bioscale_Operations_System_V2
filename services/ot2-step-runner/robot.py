@@ -5,6 +5,7 @@ Every request carries `opentrons-version: *`. Commands go to
 POST /maintenance_runs/{id}/commands {data:{commandType, params, intent:'setup'}};
 the robot answers 201 even for a failed command, so data.status is read.
 """
+import logging
 import time
 
 from http_util import LinkError, error_text, urllib_http
@@ -12,6 +13,13 @@ from http_util import LinkError, error_text, urllib_http
 TERMINAL_RUN = ('succeeded', 'failed', 'stopped')
 CMD_DONE = ('succeeded', 'failed')
 COMMAND_TIMEOUT_MS = 120000
+log = logging.getLogger('ot2-step-runner')
+# A command status read is only a read: one that gets no answer is asked again
+# until the robot has been silent this long (0.6.2; B07 2026-12-09: the robot
+# server answered nothing for ~10 s while the SD card was backed up, and a single
+# 10 s timeout failed the run).
+READ_SILENT_LIMIT_S = 30.0
+READ_RETRY_PAUSE_S = 0.5
 
 
 class RobotError(RuntimeError):
@@ -59,6 +67,7 @@ class Robot(object):
         self._sleep = sleep or time.sleep
         self._clock = clock or time.time
         self.run_id = None
+        self.read_retries = 0
 
     # ── raw ──────────────────────────────────────────────────────────────
     def _req(self, method, path, body=None, timeout=10.0):
@@ -200,7 +209,18 @@ class Robot(object):
         return cmd
 
     def get_command(self, command_id):
-        r = self._req('GET', '/maintenance_runs/%s/commands/%s' % (self.run_id, command_id))
+        path = '/maintenance_runs/%s/commands/%s' % (self.run_id, command_id)
+        first = self._clock()
+        while True:
+            try:
+                r = self._req('GET', path)
+                break
+            except LinkError:
+                if self._clock() - first >= READ_SILENT_LIMIT_S:
+                    raise
+                self.read_retries += 1
+                log.warning('robot slow to answer a command read (%.1f s so far), asking again', self._clock() - first)
+                self._sleep(READ_RETRY_PAUSE_S)
         if not r.ok:
             if _run_gone(r):
                 raise RunGone('getCommand', error_text(r, 'robot returned %d' % r.status), r.status, _error_id(r))

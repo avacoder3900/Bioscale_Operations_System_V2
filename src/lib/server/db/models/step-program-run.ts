@@ -107,6 +107,8 @@ const stepProgramRunSchema = new Schema(
 		/** Settings at start: barcode present only (nothing looked up or recorded) and test mode (synthesised carts). */
 		scanPresenceOnly: { type: Boolean, default: false },
 		testMode: { type: Boolean, default: false },
+		/** Setup's Skip Tip Calibration Error at start: the runner stands in for the probe's switches. */
+		skipTipCalError: { type: Boolean, default: false },
 		/** Settings' cartPosition at start, stamped on attached carts like the Protocol mode's loop does. */
 		cartPosition: { type: Number, default: 1 },
 		control: { type: [controlSchema], default: [] },

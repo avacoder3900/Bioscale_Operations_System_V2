@@ -197,7 +197,8 @@ export const actions: Actions = {
 				// Wax per gate is no longer on Setup (2026-11-24): a form without the volume boxes keeps the saved volumes.
 				gateVolumes: d.has('volGate1') ? { g1: field(d, 'volGate1'), g2: field(d, 'volGate2'), g3: field(d, 'volGate3'), g4: field(d, 'volGate4') } : undefined,
 				// Chain withdraw + next grab, cable link and Pi driver are always on (2026-11-24): left out, saveSetup saves them on.
-				scanPresenceOnly: checked(d, 'scanPresenceOnly')
+				scanPresenceOnly: checked(d, 'scanPresenceOnly'),
+				skipTipCalError: checked(d, 'skipTipCalError')
 			});
 		} catch (err) {
 			return failFrom(err);

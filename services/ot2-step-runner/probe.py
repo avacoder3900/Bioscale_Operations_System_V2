@@ -171,6 +171,63 @@ def probe_once(ops, ser, cal_x, cal_y, z_cal, baseline, max_adjust):
     return adj, True, ''
 
 
+class StandInSwitch(object):
+    """Skip Tip Calibration Error (2026-12-09): stands in for the calibrator's
+    serial port. The probe makes every move it makes on a real tip; this
+    'switch' clicks when the tip reaches the step the last real calibration
+    tripped at, so the run takes the same path and the same time and fills
+    with that calibration. The executor reports each move with at(x, y).
+
+    X sweeps run from cal_x - 0.6 toward -x, Y sweeps from cal_y - 7.5 toward
+    -y (probe_once). Like the calibrator, it answers once per arming."""
+
+    def __init__(self, cal_x, cal_y, x_hit, y_hit):
+        self.x_hit, self.y_hit = x_hit, y_hit
+        self.trip_x = cal_x - 0.6 - shift_at(x_hit)
+        self.trip_y = cal_y - 7.5 - shift_at(y_hit)
+        self.armed = None
+        self.pos = None
+        self.timeout = None
+
+    def at(self, x, y):
+        self.pos = (float(x), float(y))
+
+    def reset_input_buffer(self):
+        pass
+
+    def write(self, data):
+        self.armed = bytes(data)
+
+    def flush(self):
+        pass
+
+    def read(self, n=1):
+        if self.armed is None or self.pos is None:
+            return b''
+        x, y = self.pos
+        hit = ((self.armed == b'X' and x <= self.trip_x + 1e-6) or
+               (self.armed == b'Y' and y <= self.trip_y + 1e-6))
+        if not hit:
+            return b''
+        byte, self.armed = self.armed, None
+        return byte
+
+
+def stand_in_hits(baseline, adjust):
+    """The X and Y steps a real probe trips at to give `adjust` (the .py's
+    offset = baseline - shift(step + 1)), kept to steps 1..LAST_READ. No
+    earlier calibration: the steps nearest an adjust of 0."""
+    target = adjust if isinstance(adjust, dict) else {'x': 0.0, 'y': 0.0}
+    out = []
+    for i, k in ((0, 'x'), (1, 'y')):
+        try:
+            n = int(round((float(baseline[i]) - float(target[k])) / FINE_STEP_MM)) - 1
+        except (KeyError, TypeError, ValueError, IndexError):
+            n = 1
+        out.append(min(max(n, 1), LAST_READ))
+    return out[0], out[1]
+
+
 def no_tip_prompt(ops, cal_x, cal_y, z_cal, attempt, why):
     ops.lift()
     ops.move(cal_x + 2.0, cal_y + 1.0, z_cal + 60, False, 20)  # planned: XY at the top, then down to the hover
