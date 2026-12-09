@@ -29994,3 +29994,7 @@ Finding: at CRF 20 the still scene already costs ~3 Mbit/s, so Auto runs at its 
 camera (the grain costs bits at High). Not yet done: moving-camera recording to confirm no tearing; Change Log
 row for this Pi install (copied by hand, not through an install script).
 npm run check: 14 errors, all in pre-existing files. vitest video-events + h264-stream: 20/20.
+Motion test, 2026-12-09 21:21-21:22 UTC (Alejandro moving the camera): 60 s through the tunnel, 720p 30 fps
+Auto ceiling 3000, 3.05 Mbit/s. 1,651 of 1,776 frames had motion; 3 had 64+ rows identical to the previous
+frame, and on inspection those are blown-out white areas, not tears (whole picture moves together).
+Old recording (1 Mbit/s, 2 slices): 64 torn frames in 659 moving frames. Tearing fixed.
