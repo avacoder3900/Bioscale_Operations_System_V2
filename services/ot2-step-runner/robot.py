@@ -17,8 +17,10 @@ log = logging.getLogger('ot2-step-runner')
 # A command status read is only a read: one that gets no answer is asked again
 # until the robot has been silent this long (0.6.2; B07 2026-12-09: the robot
 # server answered nothing for ~10 s while the SD card was backed up, and a single
-# 10 s timeout failed the run).
-READ_SILENT_LIMIT_S = 30.0
+# 10 s timeout failed the run). 0.6.5: 120 s, the same as a command's own limit
+# (B07 2026-12-09 21:47: the system log stalled 34 s on the SD card and the robot
+# server, which writes every line to it, froze with it, then answered again).
+READ_SILENT_LIMIT_S = 120.0
 READ_RETRY_PAUSE_S = 0.5
 
 

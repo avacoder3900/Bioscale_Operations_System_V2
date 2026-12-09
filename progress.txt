@@ -30088,3 +30088,34 @@ compiler: with Safe Height every lift gets toZ except ot2.start.lift and the Saf
 Runner 0.6.4 (live guard scan only). ORDER: install runner 0.6.4 on B07 before running a program compiled after this deploy,
 or the old runner's live guard stops it with "Collision Guard: Arm Moving". Existing compiled programs keep their homes until recompiled.
 vitest step-program (19 files, 415 tests) pass; safe-height.json vector regenerated; runner unittest 274 OK; npm run check 16 errors (baseline).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/7PSNeEmx2qxdxkzFJndiLgNrbo3G
+Source: branch master @ commit b5ca32b2
+Retrieve this exact code: git checkout master at commit b5ca32b2
+What this deployment is for: collision rule covers only the barcode scanner; Safe Height on every lift except the first and the Safe Stop
+
+================================================================================
+2026-12-09 — fix/runner-silence-120 + feat/skip-tip-cal-protocol — runner 0.6.5; Skip Tip Cal in Protocol mode
+================================================================================
+Run IX1FnoJYXD3BLLNFG3E77 (B07, 21:40-21:48, 0.6.3) failed with Robot Not Answering after the 30 s
+retry: at 21:47:40 the robot server sent G28.2 A and then NOTHING on B07 logged for 34 s (robot
+server, runner, everything came out at 21:48:14), i.e. journald stalled on the SD card and the robot
+server, which logs every line to it, froze with it. Runner 0.6.5 (first installed as a conflicting 0.6.4): READ_SILENT_LIMIT_S 120 (the
+command limit). Installed on B07 (backups *.bak-pre-0.6.4), 276 runner tests pass.
+Protocol mode Skip Tip Calibration Error: Wax_Filling_GEN7_ArmStage.py RTP skip_tip_cal_error;
+stand_in_trip / last_real_tip_adjust helpers; _switch/_arm_switch in the probe; every real
+calibration writes /data/last_tip_adjust_<host>.json; the stand-in uses the newest of that and the
+step runner's state. arm-wax-fill.ts loopRunForm sends param_skip_tip_cal_error (computeRunParameters
+reads only declared RTPs). protocols/tests/* pass (new test_skip_tip_cal.py). npm run check 14;
+914 unit tests pass. The new .py reaches B07 through Run tab Add To Library + Deploy To Robot.
+
+================================================================================
+2026-12-09 — feat/step-run-carts-panel — Step Run panel: Carts box of its own, six rows tall and scrolling
+================================================================================
+Asked (user): a dedicated, scrollable section for the Cart / Barcode / Decision / Outcome / Cart Check table, sized for 6 carts.
+New component StepRunCarts.svelte holds the table, taken out of the status box. Same columns and colours, "<n> of <carts> Filled" count, pinned header, max height 6 rows then scrolls.
+The current cart is parsed from current.ot2/arm stepId (ot2.c4.… / arm.c4.…); while the run is active it is outlined and kept in view. Long barcodes truncate, with the full value on hover.
+vitest components/step-program 50/50. npm run check: 16 errors (baseline).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/4jRX3Y3fourTiV6YB7448wL9WMC6
+Source: branch master @ commit b6d9c22f
+Retrieve this exact code: git checkout master at commit b6d9c22f
+What this deployment is for: Step Run panel Carts box (6 rows visible, scrolls, current cart highlighted)
