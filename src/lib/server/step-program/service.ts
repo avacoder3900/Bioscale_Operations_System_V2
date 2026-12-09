@@ -506,12 +506,17 @@ export async function getStepModeSettings(robotId: string): Promise<{ mode: RunM
 /**
  * Before a start, the BIMS tip cursor must still be the program's first tip, taken
  * exactly (2026-12-09: the tip BIMS shows is the tip the run takes). Null = fine.
+ * startStepRunFromSetup rebuilds the program and tries again on either answer.
  */
+export const TIP_MOVED = 'Next Tip Changed While Starting';
+export const TIP_UNREAD = 'Next Tip Not Read';
+
 export async function tipCursorProblem(robotId: string, setup: StepProgram['setup']): Promise<string | null> {
 	const tipName = setup.labware.find((l) => l.role === 'tiprack')?.loadName;
 	if (!tipName) return null;
 	const cur = await nextStudioTipWell(robotId, profileForTiprack(tipName));
-	if (!setup.tipIndexExact || cur.index !== setup.firstTipIndex) return 'Next Tip Changed Since Compile, Recompile';
+	if (!setup.tipIndexExact) return TIP_UNREAD;
+	if (cur.index !== setup.firstTipIndex) return TIP_MOVED;
 	return null;
 }
 
@@ -768,19 +773,27 @@ export async function startStepRunFromSetup(user: User, input: { robotId: string
 		touchTipRadius: o.touchTipRadius
 	};
 	const name = `${carts} Cart${carts === 1 ? '' : 's'}`;
-	const program = await compileStepProgram(user, { robotId, name, options });
-	if (!program.check.ok) {
-		await setStepProgramArchived(user, program._id, true);
-		const msgs = (program.check.errors ?? []).map((e) => e.message).filter(Boolean);
-		throw new StepProgramError(409, msgs.length ? `Check Failed: ${msgs.slice(0, 3).join(' · ')}${msgs.length > 3 ? ` (+${msgs.length - 3})` : ''}` : 'Check Failed');
-	}
-	try {
-		return await startStepRun(user, { programId: program._id, tiprackRefilled: input?.tiprackRefilled === true });
-	} catch (e) {
-		await setStepProgramArchived(user, program._id, true).catch(() => null);
-		throw e;
+	// 2026-12-09: a Next Tip that moved (or could not be read) between the build and the start is
+	// never the operator's to fix: the program is built again from the cursor and started.
+	for (let attempt = 1; ; attempt++) {
+		const program = await compileStepProgram(user, { robotId, name, options });
+		if (!program.check.ok) {
+			await setStepProgramArchived(user, program._id, true);
+			const msgs = (program.check.errors ?? []).map((e) => e.message).filter(Boolean);
+			throw new StepProgramError(409, msgs.length ? `Check Failed: ${msgs.slice(0, 3).join(' · ')}${msgs.length > 3 ? ` (+${msgs.length - 3})` : ''}` : 'Check Failed');
+		}
+		try {
+			return await startStepRun(user, { programId: program._id, tiprackRefilled: input?.tiprackRefilled === true });
+		} catch (e) {
+			await setStepProgramArchived(user, program._id, true).catch(() => null);
+			const tipRace = e instanceof StepProgramError && (e.message === TIP_MOVED || e.message === TIP_UNREAD);
+			if (!tipRace || attempt >= START_TIP_ATTEMPTS) throw e;
+		}
 	}
 }
+
+/** How many times Start builds the program again when the Next Tip moved under it. */
+const START_TIP_ATTEMPTS = 3;
 
 /** Why a run in `status` refuses `action`, or null. Pure; exported for tests. */
 export function controlRefusal(status: string, action: RunnerControlAction, controls: { action: string; ackedAt?: unknown }[]): string | null {

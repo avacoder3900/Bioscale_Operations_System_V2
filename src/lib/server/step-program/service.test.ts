@@ -295,6 +295,19 @@ describe('Step run options and the Run card start', () => {
 		expect(row.options).toMatchObject({ carts: 3, fluid: 'wax', liftMode: 'safeHeight', safeTravelZ: 140, rowsPerTrip: 2, finalHome: false, chainGrab: true, scanSource: 'ot2-scanner', lookahead: 3, cartCheck: 'prefetched', cartCheckMaxAgeS: 1800, touchTipSpeed: 60, touchTipRadius: 1 });
 		expect(M.StepProgramRun.all()).toHaveLength(0);
 	});
+	it('builds the program again when the Next Tip moved under the start, up to 3 times', async () => {
+		stepMode();
+		freshRunner();
+		vi.mocked(compileArmWaxLine).mockReturnValue(tinyProgram());
+		vi.mocked(checkProgram).mockReturnValue(OK_CHECK);
+		// The compiled program starts at index 5; the cursor says 7 on every read: three builds, then the answer.
+		h.tip = { well: 'H1', index: 7, source: 'run', at: null };
+		expect(await refusal(startStepRunFromSetup(USER, { robotId: 'robot-b14', carts: 1, tiprackRefilled: false }))).toBe('409 Next Tip Changed While Starting');
+		expect(M.StepProgram.all()).toHaveLength(3);
+		expect(M.StepProgram.all().every((p) => p.archived === true)).toBe(true);
+		expect(M.StepProgramRun.all()).toHaveLength(0);
+		h.tip = { well: 'F1', index: 5, source: 'run', at: null };
+	});
 	it('starts the compiled program', async () => {
 		stepMode();
 		freshRunner();
@@ -376,11 +389,12 @@ describe('startStepRun', () => {
 		h.conflict = null;
 		expect(await refusal(start())).toBe('409 Runner Offline');
 		freshRunner();
-		// 2026-12-09: the tip BIMS shows is the tip the run takes: any move of the cursor since compile refuses.
+		// 2026-12-09: the tip BIMS shows is the tip the run takes: a cursor that moved since the build refuses
+		// (startStepRunFromSetup builds again and retries on this answer).
 		h.tip = { well: 'H2', index: 15, source: 'studio', at: null };
-		expect(await refusal(start())).toBe('409 Next Tip Changed Since Compile, Recompile');
+		expect(await refusal(start())).toBe('409 Next Tip Changed While Starting');
 		h.tip = { well: 'E1', index: 4, source: 'manual', at: null };
-		expect(await refusal(start())).toBe('409 Next Tip Changed Since Compile, Recompile');
+		expect(await refusal(start())).toBe('409 Next Tip Changed While Starting');
 		h.tip = { well: 'F1', index: 5, source: 'run', at: null };
 		h.lease.holder = 'return:x';
 		expect(await refusal(start())).toBe('409 Arm Busy: Return Home');
