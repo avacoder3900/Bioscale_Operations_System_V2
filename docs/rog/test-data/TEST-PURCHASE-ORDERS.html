@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TEST Purchase Orders For ROG Receiving</title>
+<style>
+	@page { size: Letter; margin: 0.6in; }
+	* { box-sizing: border-box; }
+	body { font-family: Arial, Helvetica, sans-serif; color: #111; font-size: 11pt; margin: 0; }
+	.page { page-break-after: always; position: relative; min-height: 9.4in; padding: 0.2in; }
+	.page:last-child { page-break-after: auto; }
+	.test { border: 3px solid #b00020; color: #b00020; font-weight: bold; text-align: center; padding: 6px; letter-spacing: 1px; margin-bottom: 18px; }
+	.head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 18px; }
+	h1 { font-size: 22pt; margin: 0 0 4px; }
+	.meta td { padding: 2px 0 2px 14px; text-align: right; }
+	.meta td:first-child { color: #555; }
+	.po { font-family: "Courier New", monospace; font-size: 16pt; font-weight: bold; }
+	.cols { display: flex; gap: 24px; margin-bottom: 18px; }
+	.box { flex: 1; border: 1px solid #999; padding: 10px; }
+	.box h2 { font-size: 9pt; text-transform: uppercase; color: #555; margin: 0 0 6px; }
+	table.lines { width: 100%; border-collapse: collapse; }
+	table.lines th { background: #eee; text-align: left; font-size: 9pt; padding: 6px; border: 1px solid #999; }
+	table.lines td { padding: 8px 6px; border: 1px solid #999; vertical-align: top; }
+	.mono { font-family: "Courier New", monospace; }
+	.num { text-align: right; }
+	.sticker { margin-top: 26px; width: 2.4in; height: 1.1in; border: 2px dashed #777; color: #777; display: flex; align-items: center; justify-content: center; font-size: 10pt; }
+	.foot { margin-top: 16px; font-size: 9pt; color: #555; }
+	ol li, ul li { margin-bottom: 7px; }
+	h3 { margin: 18px 0 6px; }
+</style>
+</head>
+<body>
+
+<!-- ================= PO 1 ================= -->
+<div class="page">
+	<div class="test">TEST DOCUMENT · NOT A REAL ORDER · FOR ROG RECEIVING TESTS ONLY</div>
+	<div class="head">
+		<div>
+			<h1>Purchase Order</h1>
+			<div><strong>Brevitest</strong></div>
+			<div>Receiving Test</div>
+		</div>
+		<table class="meta">
+			<tr><td>PO Number</td><td class="po">TEST-PO-1001</td></tr>
+			<tr><td>PO Date</td><td>December 1, 2026</td></tr>
+			<tr><td>Ship Via</td><td>Ground</td></tr>
+			<tr><td>Page</td><td>1 of 1</td></tr>
+		</table>
+	</div>
+	<div class="cols">
+		<div class="box">
+			<h2>Supplier</h2>
+			<strong>Test Fastener Supply Co.</strong><br>
+			100 Example Street<br>
+			Testville, TX 00000
+		</div>
+		<div class="box">
+			<h2>Ship To</h2>
+			<strong>Brevitest</strong><br>
+			Receiving (ROG Area)
+		</div>
+	</div>
+	<table class="lines">
+		<thead>
+			<tr>
+				<th>Line</th><th>Supplier P/N</th><th>Brevitest P/N</th><th>Description</th>
+				<th class="num">Qty</th><th>Unit</th><th class="num">Units Per Pack</th>
+			</tr>
+		</thead>
+		<tbody>
+			<tr><td>1</td><td class="mono">TFS-SHCS-M3X40</td><td class="mono">PT-SPU-002</td><td>M3 x 40 mm SHCS</td><td class="num">5</td><td>pack</td><td class="num">100</td></tr>
+			<tr><td>2</td><td class="mono">TFS-SLW-M3</td><td class="mono">PT-SPU-006</td><td>M3 split lock washer</td><td class="num">2</td><td>pack</td><td class="num">100</td></tr>
+			<tr><td>3</td><td class="mono">TFS-HHN-M3</td><td class="mono">PT-SPU-007</td><td>M3 High Hex Nut</td><td class="num">200</td><td>ea</td><td class="num">1</td></tr>
+			<tr><td>4</td><td class="mono">TFS-DP-3X10</td><td class="mono"></td><td>Dowel Pin, 3 mm x 10 mm, hardened steel</td><td class="num">4</td><td>pack</td><td class="num">50</td></tr>
+		</tbody>
+	</table>
+	<div class="sticker">Place PO Barcode Here</div>
+	<div class="foot">Certificate of Conformance required with shipment.</div>
+</div>
+
+<!-- ================= PO 2 ================= -->
+<div class="page">
+	<div class="test">TEST DOCUMENT · NOT A REAL ORDER · FOR ROG RECEIVING TESTS ONLY</div>
+	<div class="head">
+		<div>
+			<h1>Purchase Order</h1>
+			<div><strong>Brevitest</strong></div>
+			<div>Receiving Test</div>
+		</div>
+		<table class="meta">
+			<tr><td>PO Number</td><td class="po">TEST-PO-1002</td></tr>
+			<tr><td>PO Date</td><td>December 3, 2026</td></tr>
+			<tr><td>Ship Via</td><td>Ground</td></tr>
+			<tr><td>Page</td><td>1 of 1</td></tr>
+		</table>
+	</div>
+	<div class="cols">
+		<div class="box">
+			<h2>Supplier</h2>
+			<strong>Test Motion Components</strong><br>
+			200 Sample Avenue<br>
+			Testville, TX 00000
+		</div>
+		<div class="box">
+			<h2>Ship To</h2>
+			<strong>Brevitest</strong><br>
+			Receiving (ROG Area)
+		</div>
+	</div>
+	<table class="lines">
+		<thead>
+			<tr>
+				<th>Line</th><th>Supplier P/N</th><th>Brevitest P/N</th><th>Description</th>
+				<th class="num">Qty</th><th>Unit</th><th class="num">Units Per Pack</th>
+			</tr>
+		</thead>
+		<tbody>
+			<tr><td>1</td><td class="mono">TMC-STEP-08</td><td class="mono">PT-SPU-016</td><td>Stepper Motor</td><td class="num">40</td><td>ea</td><td class="num">1</td></tr>
+			<tr><td>2</td><td class="mono">TMC-MAG-CYL</td><td class="mono">PT-SPU-009</td><td>Support Magnet - Cylindrical</td><td class="num">250</td><td>ea</td><td class="num">1</td></tr>
+			<tr><td>3</td><td class="mono">TMC-MAG-BAR</td><td class="mono">PT-SPU-010</td><td>Holding Magnet - Bar</td><td class="num">40</td><td>ea</td><td class="num">1</td></tr>
+		</tbody>
+	</table>
+	<div class="sticker">Place PO Barcode Here</div>
+	<div class="foot">Certificate of Conformance required with shipment.</div>
+</div>
+
+<!-- ================= Test steps ================= -->
+<div class="page">
+	<div class="test">TEST DOCUMENT · ROG RECEIVING TEST STEPS</div>
+	<h1>What To Try</h1>
+	<p>You need: these two printed POs, about ten unused stickers from the barcode roll, and a scanner. Each step lists what should happen.</p>
+
+	<h3>Session And POs</h3>
+	<ol>
+		<li>Open <span class="mono">/parts/receiving</span> and press Start Session. A session number such as ROG-2026-0001 appears.</li>
+		<li>Add PO <span class="mono">TEST-PO-1001</span>, supplier Test Fastener Supply Co. Stick a barcode on the page and scan it into Scan PO Barcode.</li>
+		<li>Add PO <span class="mono">TEST-PO-1002</span>, supplier Test Motion Components, in the same session, with its own barcode.</li>
+	</ol>
+
+	<h3>Lines</h3>
+	<ol start="4">
+		<li>PO 1001 line 1: enter the supplier P/N and the Brevitest P/N, quantity 5, unit pack, 100 per pack. Confirm 5. After the lot is issued its quantity should read 500.</li>
+		<li>PO 1001 line 4 (dowel pins): enter the supplier P/N only. It should show Part Not Matched and offer no lot scan until you match a part.</li>
+		<li>PO 1002 line 2 (magnets): confirm 240 instead of 250. The line should show a variance of -10 and still let you issue a lot.</li>
+		<li>Enter the remaining lines as printed.</li>
+	</ol>
+
+	<h3>Lots And Bags</h3>
+	<ol start="8">
+		<li>Scan a new sticker into Scan Lot Barcode on a confirmed line. A lot number appears with Bags Scanned 1.</li>
+		<li>Scan the same sticker into Scan Next Bag. Bags Scanned becomes 2.</li>
+		<li>Scan a different sticker into Scan Next Bag. It should be refused as the wrong sticker.</li>
+		<li>Scan a PO barcode, or a sticker already used for another lot, into Scan Lot Barcode on another line. It should be refused as already in use.</li>
+	</ol>
+
+	<h3>Close</h3>
+	<ol start="12">
+		<li>Close Session stays unavailable while Before Close lists anything. Give every lot a Storage Location and finish or remove unfinished lines.</li>
+		<li>Add a photo of this page as a PO document and a photo of anything as a line COC.</li>
+		<li>Press Close Session. The message should give the number of lots posted to inventory.</li>
+		<li>On the Receiving Sessions page, scan a PO barcode, then a lot barcode. Each should open its own record.</li>
+		<li>Check a part's inventory count: it should have risen by the lot quantity (500 for line 1 of PO 1001).</li>
+	</ol>
+
+	<p class="foot">Closing a test session adds real receipts to inventory for the parts above. Count them back out afterwards, or test where that does not matter.</p>
+</div>
+
+</body>
+</html>

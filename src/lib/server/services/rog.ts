@@ -442,7 +442,7 @@ export async function closeSession(sessionId: string, user: RogUser) {
 		// retried or doubled close cannot count a lot twice.
 		const flipped = await ReceivingLot.findOneAndUpdate(
 			{ _id: lot._id, status: 'in_progress' },
-			{ $set: { status: 'accepted', dispositionType: 'accepted', disposedAt: new Date(), disposedBy: who(user), cocMeetsStandards: undefined } }
+			{ $set: { status: 'accepted', dispositionType: 'accepted', disposedAt: new Date(), disposedBy: who(user) } }
 		).lean() as any;
 		if (!flipped) continue;
 		const partId = String(flipped.part?._id ?? '');

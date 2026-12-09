@@ -29937,3 +29937,9 @@ supplier, receiving-lot.ts, routes parts/receiving/**, api/rog/resolve, componen
 RogAddLineForm.svelte, PartsNav.svelte, parts/accession/[lotId]/+page.svelte.
 Checks: npm run check 14 errors (baseline 14, none in these files); vitest src/lib/rog 18 tests pass.
 Not exercised against a database: this workstation has no Mongo credentials.
+Test data: docs/rog/test-data/TEST-PURCHASE-ORDERS.pdf (and .html source): two clearly marked test POs from two made-up suppliers, plus a page of test steps.
+Deployment: preview — https://vercel.com/brevitest/bioscale-operations-system-mongodb/3PNamC8nRTYbsCf4UbcZ1nn4SqxA
+Source: branch feat/rog-receiving-sessions @ commit a5dfac46
+Retrieve this exact code: git checkout feat/rog-receiving-sessions at commit a5dfac46
+  (or: git log feat/rog-receiving-sessions --oneline to find it if the branch has since moved on)
+What this deployment is for: first try of ROG receiving sessions (build succeeded; flow not yet exercised).
