@@ -2,6 +2,7 @@
  * Step runner assignment long-poll (STEP-PROGRAM-1 §8):
  * GET ?deviceId=ot2-<slot>-steprunner&waitMs=≤20000 → 200 RunnerAssignment, or
  * 204 when no run is queued for this device within waitMs. AGENT_API_KEY.
+ * The request's abort signal ends the wait (and closes its change stream).
  */
 import { json } from '@sveltejs/kit';
 import { requireAgentApiKey } from '$lib/server/api-auth';
@@ -14,7 +15,7 @@ export const GET: RequestHandler = async ({ request, url }) => {
 	try {
 		const deviceId = url.searchParams.get('deviceId') ?? '';
 		const waitMs = Number(url.searchParams.get('waitMs') ?? 0);
-		const a = await runnerAssignment(deviceId, waitMs);
+		const a = await runnerAssignment(deviceId, waitMs, request.signal);
 		return a ? json(a) : noContent();
 	} catch (e) {
 		return stepRunnerError(e, 'assignment');

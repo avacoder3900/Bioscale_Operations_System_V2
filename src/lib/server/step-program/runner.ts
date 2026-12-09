@@ -3,13 +3,15 @@
  * control long-polls, event ingestion and its effects, the heartbeat, and the
  * check-cart decision. Called by /api/agent/step-runner/* (AGENT_API_KEY).
  *
- * Long-polls poll the database inside the request (≤ 20 s, every 300–500 ms):
- * every Vercel request is its own instance, so there is nothing to wake.
+ * Long-polls wait inside the request (≤ 20 s) on a change stream of
+ * step_program_runs (run-watch.ts): a waiting call reads once, then again only
+ * on a matching change or a 5 s safety tick (2.5 s polling when no stream).
  */
 import crypto from 'node:crypto';
 import { connectDB, RobotArmMove, StepProgramRun, StepProgramRunner, WaxFillingRun } from '$lib/server/db';
 import type { RunnerControlAction, RunnerEvent, StepProgram } from '$lib/step-program/types';
-import { STEP_RUNNER_USER, auditQuiet, clampWait, isActive, isTerminal, sleep } from './common';
+import { STEP_RUNNER_USER, auditQuiet, clampWait, isActive, isTerminal } from './common';
+import { assignmentPipeline, controlPipeline, waitOnRuns } from './run-watch';
 import { cleanEvents, eventRowId, eventToMoveRow } from './events';
 import { AttachError, attachCart, cartScanProblem } from './cart-effects';
 import { RUNNER_FRESH_MS, ensureFinalized, endRunInBims, reapStaleQueued, renewRunLease } from './runs';
@@ -19,8 +21,6 @@ import { StepProgramError, type RunnerAssignment } from './service';
 import { prefetchMaxAgeOf } from '$lib/step-program/cart-check';
 import { buildCartSnapshot, cleanBasis, flagDisagreement, liveCartVerdict, recheckOf, type CartRecheck } from './prefetch';
 
-const ASSIGN_POLL_MS = 500;
-const CONTROL_POLL_MS = 300;
 const RUN_STATES = new Set(['preflight', 'running', 'paused', 'stopping', 'completed', 'stopped', 'failed']);
 
 type RunDoc = Record<string, any>;
@@ -43,35 +43,39 @@ async function runForDevice(deviceId: string, runId: string, select?: string): P
 
 // ── assignment ────────────────────────────────────────────────────────────
 
-export async function runnerAssignment(deviceId: string, waitMs: number): Promise<RunnerAssignment | null> {
+export async function runnerAssignment(deviceId: string, waitMs: number, signal?: AbortSignal): Promise<RunnerAssignment | null> {
 	requireDevice(deviceId);
 	await connectDB();
 	const deadline = Date.now() + clampWait(waitMs);
 	await reapStaleQueued({ deviceId });
-	for (;;) {
-		const run = (await StepProgramRun.findOne({ deviceId, status: 'queued' })
-			.sort({ createdAt: 1 })
-			.select('_id programJson stamp tiprackRefilled controlSeq assignedAt fluid scanPresenceOnly testMode')
-			.lean()) as RunDoc | null;
-		if (run) {
-			if (!run.assignedAt) {
-				await StepProgramRun.updateOne({ _id: run._id, assignedAt: null }, { $set: { assignedAt: new Date() } });
-				await auditQuiet(STEP_RUNNER_USER, 'step_program.run_assigned', 'step_program_runs', String(run._id), { deviceId });
-			}
-			const assignment: RunnerAssignment = {
-				runId: String(run._id),
-				programJson: String(run.programJson),
-				stamp: String(run.stamp),
-				tiprackRefilled: !!run.tiprackRefilled,
-				controlSeq: Number(run.controlSeq) || 0
-			};
-			const snapshot = await snapshotFor(run);
-			if (snapshot) assignment.cartSnapshot = snapshot;
-			return assignment;
+	const run = await waitOnRuns<RunDoc>({
+		label: 'assignment',
+		pipeline: assignmentPipeline(deviceId),
+		deadline,
+		signal,
+		check: async () => {
+			const r = (await StepProgramRun.findOne({ deviceId, status: 'queued' })
+				.sort({ createdAt: 1 })
+				.select('_id programJson stamp tiprackRefilled controlSeq assignedAt fluid scanPresenceOnly testMode')
+				.lean()) as RunDoc | null;
+			return r ? { value: r } : null;
 		}
-		if (Date.now() + ASSIGN_POLL_MS > deadline) return null;
-		await sleep(ASSIGN_POLL_MS);
+	});
+	if (!run) return null;
+	if (!run.assignedAt) {
+		await StepProgramRun.updateOne({ _id: run._id, assignedAt: null }, { $set: { assignedAt: new Date() } });
+		await auditQuiet(STEP_RUNNER_USER, 'step_program.run_assigned', 'step_program_runs', String(run._id), { deviceId });
 	}
+	const assignment: RunnerAssignment = {
+		runId: String(run._id),
+		programJson: String(run.programJson),
+		stamp: String(run.stamp),
+		tiprackRefilled: !!run.tiprackRefilled,
+		controlSeq: Number(run.controlSeq) || 0
+	};
+	const snapshot = await snapshotFor(run);
+	if (snapshot) assignment.cartSnapshot = snapshot;
+	return assignment;
 }
 
 /**
@@ -131,17 +135,32 @@ export function newestControlAfter(controls: { seq: number; action: RunnerContro
 	return best;
 }
 
-export async function runnerControl(deviceId: string, runId: string, afterSeq: number, waitMs: number): Promise<{ seq: number; action: RunnerControlAction } | null> {
+export async function runnerControl(
+	deviceId: string,
+	runId: string,
+	afterSeq: number,
+	waitMs: number,
+	signal?: AbortSignal
+): Promise<{ seq: number; action: RunnerControlAction } | null> {
 	const after = Number.isFinite(Number(afterSeq)) ? Number(afterSeq) : 0;
 	const deadline = Date.now() + clampWait(waitMs);
-	for (;;) {
-		const run = await runForDevice(deviceId, runId, 'deviceId status control');
-		const c = newestControlAfter(run.control, after);
-		if (c) return c;
-		if (isTerminal(run.status)) return null;
-		if (Date.now() + CONTROL_POLL_MS > deadline) return null;
-		await sleep(CONTROL_POLL_MS);
-	}
+	// Refusals and the connection before the stream opens (runForDevice repeats them per read).
+	requireDevice(deviceId);
+	if (!runId || typeof runId !== 'string') throw new StepProgramError(400, 'Run Id Required');
+	await connectDB();
+	return waitOnRuns<{ seq: number; action: RunnerControlAction } | null>({
+		label: 'control',
+		pipeline: controlPipeline(String(runId)),
+		deadline,
+		signal,
+		check: async () => {
+			const run = await runForDevice(deviceId, runId, 'deviceId status control');
+			const c = newestControlAfter(run.control, after);
+			if (c) return { value: c };
+			if (isTerminal(run.status)) return { value: null };
+			return null;
+		}
+	});
 }
 
 // ── events ────────────────────────────────────────────────────────────────
