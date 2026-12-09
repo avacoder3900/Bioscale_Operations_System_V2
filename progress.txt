@@ -29942,3 +29942,21 @@ Deployment: production — Vercel GitHub integration on push of master (not watc
 Source: branch master @ commit 9dc56586
 Retrieve this exact code: git checkout master at commit 9dc56586
 What this deployment is for: No Tip Detected warning on the Run tab; Step Program run view on all browsers
+
+================================================================================
+2026-12-09 — feat/runner-read-retry — Runner 0.6.2: a silent robot is asked again; B07 SD write load found
+================================================================================
+Run 01BddcBWqwSItDMFAKEnM (5 carts, B07) failed at 20:25:55 after a pause (laptop) and resume
+(Mac) that both worked: the Blow Out's status read (GET maintenance_runs/../commands/..) got no
+answer in 10 s and one timeout failed the run; the Safe Stop then dropped the tip. The robot
+server answered nothing from 20:25:45.8 to 20:25:55.9 while the SD card had 150+ writes queued.
+Fix: robot.py get_command retries a LinkError every 0.5 s until the robot has been silent 30 s
+(READ_SILENT_LIMIT_S), logging each retry. RUNNER_VERSION 0.6.2. Tests: test_speed.py
+TestCommandReadRetry; 271 runner tests pass. Installed on B07 /data/ot2-step-runner (robot.py,
+executor.py; backups *.bak-pre-0.6.2), service restarted while idle, reports 0.6.2.
+SD write load (read only): journald is the only big writer (1.3 MB/min idle). In the failed run
+the robot server logged 8,773 lines / 1.2 MB; 926 of them were tracebacks (865 KB, ~70%) from its
+notifier looking up a deleted protocol run (ff6dd3db, created/deleted 18:25-18:28 by the halt
+investigation; before that 43d1657e from 2026-12-07), two per command change. The card is a
+2019 SC16G averaging ~59 ms per write. Both carts in the run (f52dd85c, 12d11e6d) were already
+status scrapped; the run did not attach them. Not merged to master.
