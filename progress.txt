@@ -29944,6 +29944,7 @@ Retrieve this exact code: git checkout master at commit 9dc56586
 What this deployment is for: No Tip Detected warning on the Run tab; Step Program run view on all browsers
 
 ================================================================================
+<<<<<<< HEAD
 2026-12-09 — feat/runner-read-retry — Runner 0.6.2: a silent robot is asked again; B07 SD write load found
 ================================================================================
 Run 01BddcBWqwSItDMFAKEnM (5 carts, B07) failed at 20:25:55 after a pause (laptop) and resume
@@ -29990,3 +29991,63 @@ leave) through the same saveSetup action (BIMS storage + audit unchanged). One s
 change made during a save is sent after it. Saving / Saved / Not Saved: <error> beside the Setup
 heading; the page's green banner is not used. Files: run/+page.svelte (saveSetupNow,
 setupEnhance), RunModeSection.svelte and arm-wax-fill-settings.ts comments. npm run check 14.
+=======
+2026-12-09 — feat/arm-video-bitrate-menu — arm camera Bitrate menu: Auto / 0.5 / 1 / 3 Mbit/s, default Auto
+================================================================================
+Asked (Alejandro): keep the bitrate choices to 0.5, 1 and 3 Mbit/s, put the bitrate on Auto, explain how Auto
+picks a bitrate, and look into screen tearing seen while two viewers (Mac + this laptop) watched at once.
+Change: src/lib/components/RobotArmCameraPanel.svelte BITRATE_OPTIONS [0, 500, 1000, 3000], default 0 (Auto).
+Saved bitrates from the old menu are dropped once (bitrateMenu marker in bims.armCamera.v1) so viewers start on Auto.
+No Pi change needed: video.py already accepts kbps 200..8000 and treats a missing kbps as Auto (CRF 25 under
+MAX_KBPS 480p 900 / 720p 1800 / 1080p 3500 kbit/s at 30 fps, scaled by fps).
+Tearing, from the Pi video log (GET /api/robot-arm/moves?device=video): 20:13-20:40 UTC two streams (tunnel +
+Tailscale), both 29.8 fps, 0 keyframe waits, no decode errors, Pi 55-61 °C, encoders 44 % each. So the Pi was not
+overloaded and no frames were lost. Leading suspect: -tune zerolatency turns on x264 sliced threads, and with
+VIDEO_X264_THREADS=2 every frame is two separately rate-controlled halves; at a fixed 1 Mbit/s with the arm moving
+the halves differ and the seam reads as a tear. Not changed yet: Pi-side, needs the user's go and an SSH install.
+npm run check: 14 errors, all in pre-existing files (none in the panel).
+Tearing, follow-up the same day (Alejandro saw the bottom half lag behind the top when moving the camera):
+recorded the 720p 1 Mbit/s stream through the tunnel and decoded it in a scratch venv. The encoder does split
+every frame into 2 slices (rows 0-367 / 368-719) with equal bytes, but that is not the tear. With a hand waving
+in front of the camera, every other frame (550, 552, 554, 1101, 1102 ...) has a hard horizontal cut: above it the
+newest picture, below it the picture from 2 frames earlier, and the cut moves down a little each torn frame
+(rows ~130 to ~500). 2 frames back = the old contents of the same V4L2 buffer (CAP_PROP_BUFFERSIZE 2), so the
+camera/driver hands over partly filled frames and OpenCV cannot see the error flag. Capture runs at 29.7 fps.
+Not caused by two viewers or by the bitrate. Next: Pi diagnostics over SSH (USB speed, uvcvideo errors in dmesg).
+Correction, same day: the camera is NOT sending partial frames. arm-pi: D415 on USB 3 (5000M), uvcvideo debugfs
+stats 362,836 frames, 0 errors, 0 invalid. The torn rows are exact copies of the previous decoded frame (pixel diff
+< 0.05), and the torn frames are tiny (top slice 1-4 KB, bottom slice 130-500 bytes; a 1 Mbit/s budget is ~4.2 KB a
+frame, a keyframe is up to 64 KB every 2 s). So at 1 Mbit/s 720p ultrafast the encoder runs out of bits during
+motion and skips the rest of the frame (copies the old picture), separately in each half. Fix candidates (Pi
+video.py, not changed yet): bigger VBV buffer, no sliced threads, cheaper keyframes; or simply 3 Mbit/s / Auto.
+
+================================================================================
+2026-12-09 — feat/arm-video-bitrate-menu — arm video: one slice per frame, Auto Ceiling menu, Auto quality High (CRF 20)
+================================================================================
+Asked (Alejandro): do the encoder changes, add an Auto Ceiling to the Auto bitrate, Auto quality High (20).
+His test: a fixed 6 Mbit/s stopped the tearing but added a strong delay (more than the route carries).
+Pi services/robot-arm/src/server/video.py:
+  - one encoder thread, x264 sliced-threads=0:slices=1 (was 2 sliced threads = 2 halves per frame);
+  - VBV buffer 2 s of the rate (was 1 s), env VIDEO_VBV_SECONDS;
+  - keyframe every 4 s (was 2 s), env VIDEO_KEYFRAME_S;
+  - Auto CRF 20 (was 25), env VIDEO_CRF;
+  - ?ceiling=500..8000 kbit/s on video.h264 and video.ws: Auto's ceiling (else the old per-resolution default);
+    ceiling_setting in the stream log rows and samples.
+BIMS: RobotArmCameraPanel Auto Ceiling menu (Ceiling 2 / 3 / 4 Mbit/s, default 3, shown only on Auto Bitrate,
+sent as &ceiling=); video-events.ts settingsText adds "Ceiling N Mbit/s" to Auto rows (+2 test cases).
+Installed on arm-pi 21:19 UTC by copy (backup video.py.bak-pre-onepiece, md5 7b92196f -> a8f5bb45), restarted
+with /sessions/active null. Checked through the tunnel, 720p Auto ceiling 3000: 1 slice per frame, keyframes at
+0/120/240/360/480, 29.6-29.8 fps, encoder 42 % of a core (old 2-slice 6 Mbit/s: 44-46 %), 56-60 °C.
+Finding: at CRF 20 the still scene already costs ~3 Mbit/s, so Auto runs at its ceiling all the time with this
+camera (the grain costs bits at High). Not yet done: moving-camera recording to confirm no tearing; Change Log
+row for this Pi install (copied by hand, not through an install script).
+npm run check: 14 errors, all in pre-existing files. vitest video-events + h264-stream: 20/20.
+Motion test, 2026-12-09 21:21-21:22 UTC (Alejandro moving the camera): 60 s through the tunnel, 720p 30 fps
+Auto ceiling 3000, 3.05 Mbit/s. 1,651 of 1,776 frames had motion; 3 had 64+ rows identical to the previous
+frame, and on inspection those are blown-out white areas, not tears (whole picture moves together).
+Old recording (1 Mbit/s, 2 slices): 64 torn frames in 659 moving frames. Tearing fixed.
+>>>>>>> feat/arm-video-bitrate-menu
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/A2xUm272MQFz1bak94C7FJFDy198
+Source: branch master @ commit 2cc2b028 (merge of feat/setup-autosave)
+Retrieve this exact code: git checkout master at commit 2cc2b028
+What this deployment is for: Run tab Setup saves each change; Save Setup button removed
