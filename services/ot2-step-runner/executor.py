@@ -31,7 +31,7 @@ from probe import ProbeRejected, calibrate_tip
 from robot import CLIENT_KEY, CommandFailed, RobotError, RunGone, duration_ms
 from stallwatch import WATCH
 
-RUNNER_VERSION = 'ot2-step-runner/0.6.0'  # includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
+RUNNER_VERSION = 'ot2-step-runner/0.6.1'  # 0.6.1: Stop halts the OT-2 mid-move (halt.py, GPIO 18), no Safe Stop after; heartbeat carries floorLink (Mac Helper Off). Includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
 
 # 0.5.0 pre-run storage check (preflight, before any motion). The journal is written all
 # run long and uploaded at the end, so it must fit on the Pi even if the internet is down
@@ -253,11 +253,12 @@ class Control(object):
 
 class Executor(object):
     def __init__(self, assignment, robot, arm, journal, bims=None, scanner=None, calibrator=None, tracker_factory=None,
-                 watchdog_factory=None, log=None, config=None, state_path=None):
+                 watchdog_factory=None, log=None, config=None, state_path=None, halt_line=None):
         """assignment: the RunnerAssignment dict. arm: ArmClient whose on_call
         this executor sets. tracker_factory(total) -> TipTracker.
         config: {'delay_scale', 'control_poll', 'wait_poll_s'} (tests).
-        state_path: the robot-state file (robot_state.py); None = always home and clear."""
+        state_path: the robot-state file (robot_state.py); None = always home and clear.
+        halt_line: halt.HaltLine (0.6.1): an operator Stop pulls the OT-2's halt line; None = Safe Stop."""
         self.assignment = assignment
         self.run_id = str(assignment.get('runId'))
         self.robot = robot
@@ -327,6 +328,9 @@ class Executor(object):
         self._filled_barcodes = set()
         # 0.3.12 Home only when needed (robot_state.py).
         self.state_path = state_path
+        # 0.6.1 Stop halts the OT-2 at once (halt.py): no Safe Stop after it, the next run homes.
+        self.halt_line = halt_line
+        self.halted = False
         self.last_state = None         # the state file as setup read it
         self.home_skipped = False      # setup skipped the full home and the tip clear
         self._probe_rechecked = False  # the first probe after a skipped home was compared
@@ -520,6 +524,7 @@ class Executor(object):
                 self._emit_run_state(self.state, self.control.reason)
         elif action == 'stop':
             if self.control.stop():
+                self._halt_robot()
                 self._emit_run_state('stopping', 'Operator Stop')
             else:
                 self._emit_run_state(self.state, self.control.reason)
@@ -535,6 +540,21 @@ class Executor(object):
         else:
             # An action this runner does not know: answered with the current state, so it is not left pending.
             self._emit_run_state(self.state, self.control.reason)
+
+    def _halt_robot(self):
+        """0.6.1: an operator Stop halts the OT-2 mid-move (halt.py). Only while our maintenance
+        run exists (before it, nothing of ours moves the robot). A halt that cannot be pulsed
+        leaves the run to the Safe Stop, as before 0.6.1."""
+        if self.halt_line is None or not self.robot_run_id or self.halted:
+            return False
+        try:
+            ms = self.halt_line.pulse()
+        except Exception as e:
+            self.note('runner', None, 'Robot Not Halted: %s' % e)
+            return False
+        self.halted = True
+        self.emit('runner', None, 'note', True, {'text': 'Robot Halted: Operator Stop', 'haltMs': ms})
+        return True
 
     def _handle_retry(self, well):
         """0.3.9 Try Again At <well> (the operator saw the pick-up miss). Taken from a pick-up
@@ -640,14 +660,12 @@ class Executor(object):
             self.setup()
         except SetupStopped:
             pass  # handled just below, as a Stop before any program step
-        except Refused as e:
-            self._teardown_robot_run()
-            self._close_calibrator()
-            return self._finish('failed', str(e))
         except Exception as e:
-            self._teardown_robot_run()
-            self._close_calibrator()
-            return self._finish('failed', 'Setup Failed: %s' % e)
+            if not self.halted:
+                self._teardown_robot_run()
+                self._close_calibrator()
+                return self._finish('failed', str(e) if isinstance(e, Refused) else 'Setup Failed: %s' % e)
+            # 0.6.1: the command the halt cut short failed; that is the Stop, handled just below.
 
         if self.control.stop_requested:
             # Stopped during preflight / setup: no program step ran. Setup's own moves
@@ -687,6 +705,11 @@ class Executor(object):
                 # Recover: the robot is left where it is; BIMS force-resets it.
                 end_state, reason = 'failed', self.control.failure or ABORT_REASON
                 self.note('runner', None, 'Safe Stop Skipped: Ended By Recover')
+            elif self.halted:
+                # 0.6.1: Stop halted the robot: nothing moves after it. The halt cut short the command
+                # in progress, so its failure is the Stop's, not the run's; the next run homes.
+                end_state, reason = 'stopped', self.control.stop_reason or 'Operator Stop'
+                self.note('runner', None, 'Safe Stop Skipped: Robot Halted')
             else:
                 try:
                     self.safe_stop()
@@ -729,7 +752,7 @@ class Executor(object):
         try:
             current = self.robot.current_maintenance_run()
             if current == self.robot_run_id:
-                self.robot.delete_maintenance_run(self.robot_run_id)
+                self._delete_robot_run()
         except Exception as e:
             self.note('runner', None, 'Maintenance Run Not Deleted: %s' % e)
             self.robot_run_id = None
@@ -737,6 +760,21 @@ class Executor(object):
         self.robot_run_id = None
         # The journal's record that no maintenance run of ours is left (journal.recover reads it).
         self.emit('runner', None, 'note', True, {'text': 'Maintenance Run Deleted', 'robotRunId': None})
+
+    def _delete_robot_run(self):
+        """0.6.1: after a halt the robot may still be failing the cut-short and queued commands
+        (refused as not idle): retried for up to halt_delete_wait_s."""
+        wait_s = float(self.config.get('halt_delete_wait_s', 20.0)) if self.halted else 0.0
+        poll_s = float(self.config.get('halt_delete_poll_s', 0.5))
+        t0 = time.monotonic()
+        while True:
+            try:
+                self.robot.delete_maintenance_run(self.robot_run_id)
+                return
+            except Exception:
+                if time.monotonic() - t0 >= wait_s:
+                    raise
+                time.sleep(poll_s)
 
     # ── preflight (§7.1.4) ───────────────────────────────────────────────
     def _cart_count(self):
@@ -1130,6 +1168,8 @@ class Executor(object):
         except RunStopped:
             pass
         except Exception as e:
+            if self.halted and track == 'ot2':
+                return  # 0.6.1: the command the halt cut short (the finally below still settles the queue)
             reason = self._reason(e, track)
             self._log('%s track failed: %s' % (track, reason))
             self.control.fail(reason)
@@ -1139,7 +1179,8 @@ class Executor(object):
                 try:
                     self.flush('ot2', None)
                 except Exception as e:
-                    self.control.fail(self._reason(e))
+                    if not self.halted:
+                        self.control.fail(self._reason(e))
 
     def _reason(self, e, track=None):
         if isinstance(e, (RunFailed, ArmError, ProbeRejected, tube_model.TubeModelError)):
