@@ -9,145 +9,123 @@ import collections
 import bisect
 import time
 
-# Wax_Filling_GEN7_ArmStage_Rehearsal_p300 — the stage wax fill, REHEARSED on
-# the p300 with 200 uL tips and NO WAX.
+# Reagent_Filling_GEN7_ArmStage — ONE cartridge on the robot-arm's elevated stage, REAGENTS.
 #
-# A development copy of Wax_Filling_GEN7_ArmStage.py for a robot-arm OT-2 that
-# is not kitted out with a p20. It walks every station of the real fill in the
-# real order — tip rack, calibrator probe, wax tube, the cart on the stage (12
-# holes, row by row, batched per aspirate trip), trash, home — so the arm loop
-# (grab → scan → fill → withdraw) can be rehearsed end to end, but:
+# The reagent twin of Wax_Filling_GEN7_ArmStage.py (same stage, same loop, same
+# LIFT RULE) for the arm's p300 (BIMS Stage page, Pipette Size p300). The fill
+# recipe is the typical Opentrons reagent procedure (Reagent_Filling_GEN7.py) for
+# one cart: the standard 24-tube rack in slot 10 with tubes D3-D6, the Biotix
+# 200 uL tips in slot 11, the p300 on the LEFT mount, a fresh probed tip for each
+# reagent, the same tube height table, aspirate cover, disposal volume, touch tip,
+# drip back, dispense 2 mm above the well rim and blow out 2.4 mm off the bottom.
 #
-#   * the pipette is the p300 on the 200 uL rack (slot 11), not the p20;
-#   * the volumes are AIR: every gate "dispenses" 20 uL (the p300's minimum) and
-#     each trip aspirates up to 200 uL, so the plunger moves the way the p300
-#     allows; the tube in A3 should be EMPTY (or absent);
-#   * the calibrator probe uses the REAGENT recipe (the p300 / 200 uL tip
-#     approach offsets and probe Z from Reagent_Filling_GEN7.py), because the
-#     200 uL tip meets the fixture differently from the 20 uL wax tip;
-#   * the per-tip probe Z is its own RTP (z_cal_p300, default 40.8) so BIMS's
-#     wax-process injection of the p20's z_cal cannot land on the p300.
+#   tube D3  beads    -> column 7 of every filled row (well_2)
+#   tube D4  tracer   -> column 5 (well_3)
+#   tube D5  wash     -> column 3 (well_4)
+#   tube D6  elution  -> column 1 (well_5)
 #
-# Everything else — the taught cart (arm_cart_x/y/z + rotation + the 36 per-
-# hole corrections from the Stage Calibration Studio), tip tracking, the probe
-# retry rules, the aspirate height model, the batch-per-row dispense loop, the
-# mid-run tip swap, the calibration-check tour and the final home — is the
-# stage protocol's, line for line where the pipette allows it.
+# BIMS sends the TAUGHT, TIP-NEUTRAL rim of the cart's FIRST REAGENT WELL (row X,
+# column 1 - the reagent well paired with the first wax hole X2) as arm_cart_x/y/z.
+# The 12 reagent wells are laid out from it on the same 6 x 9 mm lattice as the wax
+# holes, turned by the same cart rotation. This calibration is the arm line's own:
+# it never reads or writes the normal reagent fill's deck calibration.
 #
-# This file NEVER fills a cart. A cart location taught with the p300 is marked
-# 'reagent' in BIMS and must be re-taught with the p20 before a production
-# fill; the production file is Wax_Filling_GEN7_ArmStage.py.
+# LIFT RULE: the pipette goes ALL THE WAY UP (a Z-only home) before every move
+# between stations; see Wax_Filling_GEN7_ArmStage.py.
 #
-# TEACHING CONVENTION (the BIMS page enforces it): the cart location is TIP-
-# NEUTRAL, exactly like the deck holes taught in the Deck Calibration Studio.
-# The operator picks up a tip, probes it on the calibrator, jogs onto the rim
-# of the first wax hole, and BIMS stores (live − that tip's probe adjust).
-# Every fill then probes ITS tip and adds that adjust back.
-#
-# LIFT RULE (the robot-arm line only): the pipette goes ALL THE WAY UP — a
-# Z-only home to the top of its travel — before EVERY move between stations:
-# the tip rack, the calibrator, the wax tube, the trash and the cart on the
-# stage, and between the cart's rows. The arm and its stage stand far above
-# anything the motion planner knows about (it only sees the labware on the
-# deck), so a planned arc or a direct move at any lower height can hit them.
-# lift() does the home; every move after it is a PLANNED move (no
-# force_direct), which the engine runs as XY at the current — top — height and
-# then straight down at the target, never a diagonal. Only the hops between
-# the holes of one row stay low (5 mm over the cart, inside its own footprint).
-#
-# ARM-WAX-LOOP-B (2026-10-29): ONE run serves a whole loop of carts. BIMS drives
-# it cart by cart through /data/arm_loop.json (written by the bridge daemon) and
-# the run pauses between carts with 'ARM PARKED <i>' — the tip idling IN the wax
-# tube, holding the next cart's first batch so the wax stays warm — and at the
-# scan position with 'ARM AT_SCAN <i>'. One tip, probed once, for the whole loop.
-# The arm may move while the run is parked; never while it is at the calibrator
-# or over the stage. See docs/prds/ARM-WAX-LOOP-B-ONE-RUN-PER-LOOP.md §5.
+# ARM LOOP: the same instruction channel and markers as the wax stage protocol
+# (ARM PROBING / CALIBRATED / PARKED / AT_SCAN / CLEAR / LOOP END). Between carts
+# the run parks with a freshly probed tip at the top of the first tube (no liquid
+# held). A cart's fill visits the calibrator for each new reagent tip, so the arm
+# must stay clear of the deck from the fill instruction until 'ARM CLEAR <i>'.
 
 metadata = {
     'author': 'Brevitest',
-    'description': 'REHEARSAL ONLY - the robot-arm stage wax fill walked through on the p300 with 200 uL tips and AIR (no wax). Same stations, order, taught cart, probe/retry rules, batching, lift rule and one-run-per-loop pauses (ARM-WAX-LOOP-B) as Wax_Filling_GEN7_ArmStage.py; never fills a cart.',
+    'description': 'Robot-arm stage, reagents: fills the reagent wells of the carts of one robot-arm loop at the taught arm_cart_x/y/z (no deck). Same recipe as Reagent_Filling_GEN7 (tubes D3-D6, p300, a probed tip per reagent); the pipette goes all the way up before every move between stations.',
 }
 
 requirements = {"robotType": "OT-2", "apiLevel": "2.19"}
 
-# ── Rehearsal constants ──────────────────────────────────────────────────────
-# The p300 GEN2's working range is 20-300 uL; its 200 uL tip caps a trip at 200.
-REHEARSAL_PIPETTE = 'p300_single_gen2'
-REHEARSAL_TIPRACK = 'cosmas_and_damian_biotix_96_200ul_tiprack'
-REHEARSAL_MIN_VOLUME_UL = 20.0
-REHEARSAL_MAX_PER_ASPIRATION_UL = 200
-REHEARSAL_TIP_CAPACITY_UL = 210
+# ── Single-cart geometry ─────────────────────────────────────────────────────
+# The reagent wells sit in the odd deck columns (1,3,5,7) of rows X,W,V, each
+# +3.301 mm x / +2.099 mm y from the wax hole it pairs with (cart frame, before
+# rotation) - so on the same 6.0 mm (-x) by 9.0 mm (-y) lattice.
+STAGE_COLS = ('1', '3', '5', '7')          # first reagent well (paired with wax gate 4) -> last
+STAGE_ROWS = ('X', 'W', 'V')               # row 1 -> row 3
+COL_PITCH_X = -6.0
+ROW_PITCH_Y = -9.0
+STAGE_WELL_NAMES = [r + c for r in STAGE_ROWS for c in STAGE_COLS]  # X1 X3 X5 X7 W1 ... V7
+# Where a reagent well sits from the wax hole it pairs with (stage-geometry.ts REAGENT_HOLE_OFFSET).
+REAGENT_FROM_WAX = (3.301, 2.099)
 
-# ── p20 timing mimic ─────────────────────────────────────────────────────────
-# The rehearsal moves AIR volumes the p300 accepts, but every PLUNGER action is
-# paced to take as long as the p20's does in production, so a rehearsed cart is
-# TIMED like a filled one (the moves, lifts and fixed delays are already the
-# same code). Opentrons GEN2 single-channel default flow rates, uL/s:
-#   p20 GEN2    7.56 aspirate / 7.56 dispense / 7.56 blow-out
-#   p300 GEN2  92.86 for all three
-# The production recipe (Wax_Filling_GEN7_ArmStage.py defaults): 1.6 uL per
-# gate, an 11.5 uL remainder per trip, and a 0.25 uL drip-back at half speed.
-# The test pins these to the production file's RTP defaults.
-P20_FLOW_UL_S = 7.56
-P300_DEFAULT_FLOW_UL_S = 92.86
-P20_GATE_UL = 1.6
-P20_REMAINDER_UL = 11.5
-P20_DRIP_UL = 0.25
-P20_DRIP_RATE = 0.5
-#: How long the p20's drip-back takes; the rehearsal pauses that long instead
-#: (the p300 cannot move a quarter microlitre).
-P20_DRIP_S = P20_DRIP_UL / (P20_FLOW_UL_S * P20_DRIP_RATE)
-# Blow-out: both GEN2 singles travel the same 4.5 mm from the plunger bottom to
-# the blow-out stop (model specs: p20 bottom -8.5 / blowOut -13.0, p300 bottom
-# -14.5 / blowOut -19.0), so the time is that stroke in uL-equivalents over the
-# flow rate. Nominal uL per mm = capacity over the 28 / 34 mm working stroke.
-# The fill profile (Wax fill tab) is the check; the first production run is the truth.
-P20_UL_PER_MM = 20.0 / 28.0
-P300_UL_PER_MM = 300.0 / 34.0
-
-
-def p20_aspirate_flow(air_volume_ul, holes):
-    """p300 aspirate flow rate (uL/s) so a rehearsal trip of `air_volume_ul`
-    takes as long as the p20's trip for the same `holes`: holes x 1.6 uL plus
-    the 11.5 uL remainder, at 7.56 uL/s."""
-    p20_volume = holes * P20_GATE_UL + P20_REMAINDER_UL
-    return float(air_volume_ul) * P20_FLOW_UL_S / p20_volume
-
-
-def p20_dispense_flow(air_volume_ul):
-    """p300 dispense flow rate (uL/s) so one hole's `air_volume_ul` takes as
-    long as the p20's 1.6 uL. The gate's rate multiplier applies to both, so
-    it cancels."""
-    return float(air_volume_ul) * P20_FLOW_UL_S / P20_GATE_UL
-
-
-def p20_blow_out_flow():
-    """p300 blow-out flow rate (uL/s) so its blow-out stroke takes as long as the p20's."""
-    return P20_FLOW_UL_S * P300_UL_PER_MM / P20_UL_PER_MM
-
-# ── Single-cart geometry (verbatim from the stage protocol) ──────────────────
-# From gen4deck_gen7cartridge_001 (BIMS live definition, 2026-08-19): within
-# one cartridge the four wax holes of a row (deck columns 2,4,6,8 = gates
-# 4,3,2,1) sit 6.0mm apart along −x, and the three rows (deck rows X,W,V) sit
-# 9.0mm apart along −y. The well names below are the ones cartridge 1 has on
-# a full deck, so BIMS logs and the gate mapping read the same as a deck fill.
-STAGE_COLS = ('2', '4', '6', '8')          # gate 4 → gate 1
-STAGE_ROWS = ('X', 'W', 'V')               # row 1 → row 3
-COL_PITCH_X = -6.0                         # mm per column step (gate 4 → gate 1)
-ROW_PITCH_Y = -9.0                         # mm per row step (row 1 → row 3)
-STAGE_WELL_NAMES = [r + c for r in STAGE_ROWS for c in STAGE_COLS]  # X2 X4 X6 X8 W2 … V8
-
-# Column -> gate mapping (same as the carriage protocol's first carrier).
-COLUMN_GATE = {'2': 'wax_gate4', '4': 'wax_gate3', '6': 'wax_gate2', '8': 'wax_gate1'}
+# The four reagents, in the typical procedure's fill order: RTP, tube, column.
+REAGENTS = (
+    ('well_2', 'D3', '7', 'Beads'),
+    ('well_3', 'D4', '5', 'Tracer'),
+    ('well_4', 'D5', '3', 'Wash'),
+    ('well_5', 'D6', '1', 'Elution'),
+)
 
 # Stage row -> the channel checkbox that fills it (C, B, A; the carriage line's RTP names).
 STAGE_ROW_CHANNEL = {'X': 'row_pattern_0', 'W': 'row_pattern_1', 'V': 'row_pattern_2'}
 
+# The typical reagent procedure's constants (Reagent_Filling_GEN7.py, standard rack).
+TUBE_RIM_HEIGHT = 89.0            # deck mm to the 2 mL tube rim
+TUBE_BOTTOM_HEIGHT = 48.20        # deck mm to the tube's inner bottom
+ASPIRATE_COVER = 2.0              # tip this far below the liquid left after the aspirate
+DISPOSAL_VOLUME = 10.0
+ASPIRATE_REMAINDER = 1.979
+MAXIMUM_VOLUME_PER_ASPIRATION = 200.0
+PIPETTE_TIP_CAPACITY = 210.0
+DEAD_VOLUME = 50.0
+BLOW_OUT_ABOVE_BOTTOM = 2.4
+DISPENSE_RATE = 0.325
+LOOKUP_TABLE = (
+    (50, 0.01), (100, 0.02), (150, 0.03), (200, 1.27), (300, 2.41), (400, 4.60),
+    (500, 5.80), (750, 9.71), (1000, 13.82), (1500, 22.03), (2000, 28.30), (2250, 31.76),
+)
+
+
+def liquid_height(volume):
+    """Liquid height above the tube's inner bottom (mm) for `volume` uL: the
+    typical procedure's table, interpolated, clamped to its ends."""
+    vols = [v for v, _ in LOOKUP_TABLE]
+    hs = [h for _, h in LOOKUP_TABLE]
+    if volume <= vols[0]:
+        return hs[0]
+    if volume >= vols[-1]:
+        return hs[-1]
+    i = bisect.bisect_left(vols, volume)
+    f = (volume - vols[i - 1]) / (vols[i] - vols[i - 1])
+    return hs[i - 1] + (hs[i] - hs[i - 1]) * f
+
+
+def aspirate_depth_below_rim(source_volume, aspirate_volume, min_tip_clearance):
+    """How far below the tube rim the tip end aspirates: aspirate_cover under the
+    liquid left after the aspirate, never closer than min_tip_clearance to the
+    bottom (the typical procedure's tip position equation, HEIGHT_ADJUST 0)."""
+    target = TUBE_BOTTOM_HEIGHT + liquid_height(source_volume - aspirate_volume) - ASPIRATE_COVER
+    floor = TUBE_BOTTOM_HEIGHT + float(min_tip_clearance)
+    return TUBE_RIM_HEIGHT - max(target, floor)
+
+
+def plan_trips(n_wells, well_volume):
+    """Wells per aspiration (the typical procedure's floor((200 - remainder) / volume))
+    and the trips one reagent of one cart takes: a list of well counts."""
+    per = int(math.floor((MAXIMUM_VOLUME_PER_ASPIRATION - ASPIRATE_REMAINDER) / float(well_volume)))
+    if per <= 0:
+        raise RuntimeError(f'ARM REAGENT: {well_volume} uL per well does not fit one aspiration.')
+    trips = []
+    left = n_wells
+    while left > 0:
+        trips.append(min(per, left))
+        left -= per
+    return trips
+
 
 def channel_rows(params):
     """The stage rows this run fills, from the channel checkboxes, in fill
-    order. Every box off means all three (a run that fills nothing is a mistake,
-    not a choice — the carriage line reads it the same way)."""
+    order. Every box off means all three."""
     rows = [r for r in STAGE_ROWS if bool(getattr(params, STAGE_ROW_CHANNEL[r], True))]
     return rows or list(STAGE_ROWS)
 
@@ -158,9 +136,8 @@ MIN_TAUGHT_MM = 1.0
 
 # ── ARM-WAX-LOOP-B: one run per loop, driven by BIMS through an instruction file ──
 # (docs/prds/ARM-WAX-LOOP-B-ONE-RUN-PER-LOOP.md §5). The bridge daemon writes
-# /data/arm_loop.json for BIMS; this protocol reads it after every pause. ONE tip
-# serves the whole loop; between carts it idles IN the wax tube (keeps the wax in
-# the tip warm) at the aspirate height, holding the next cart's first batch.
+# /data/arm_loop.json for BIMS; this protocol reads it after every pause. Between
+# carts the run parks at the top of the first tube with the next cart's probed tip.
 ARM_LOOP_FILE = '/data/arm_loop.json'
 ARM_LOOP_ACTIONS = ('scan', 'fill', 'skip', 'end')
 ARM_LOOP_POLL_S = 0.5
@@ -359,10 +336,10 @@ class ArmLoopInstructions:
 def _resolve_lift(pipette):
     """Build lift(): a Z-only home of the pipette's mount, sent through the
     protocol engine — what InstrumentContext.home() does inside (opentrons 8.7,
-    API 2.19: InstrumentCore.home), minus the plunger. The public API has no
-    other way up: move_to(minimum_z_height=) needs the top height as a number
-    the protocol cannot read, and the engine rejects a minimum above the
-    pipette's reach.
+    API 2.19: InstrumentCore.home), minus the plunger, which must not move with
+    reagent in the tip. The public API has no other way up: move_to(minimum_z_height=)
+    needs the top height as a number the protocol cannot read, and the engine
+    rejects a minimum above the pipette's reach.
 
     Resolved BEFORE any motion. If a future robot-server keeps the hook elsewhere
     the run refuses to start instead of travelling low over the arm."""
@@ -396,23 +373,13 @@ def _resolve_lift(pipette):
 
 
 def stage_targets(x0, y0, z0, rotation_deg=0.0, offsets=None):
-    """The 12 wax-hole rim points of ONE cartridge whose FIRST wax hole (row 1,
-    gate 4 - deck well X2) has its rim at (x0, y0, z0), deck frame, mm.
+    """The 12 reagent-well rim points of ONE cartridge whose FIRST reagent well
+    (row X, column 1 - paired with wax hole X2) has its rim at (x0, y0, z0),
+    deck frame, mm, turned rotation_deg CCW from above about that well (the same
+    rotation as the wax holes), each then moved by its correction.
 
-    rotation_deg turns the cartridge about that first hole, counter-clockwise
-    seen from above, for a stage that holds the cart in a different orientation
-    from a carriage slot (0 = as on the carriage: gates run toward -x, rows
-    toward -y; 180 = the cart turned end for end).
-
-    offsets, when given, is a list of 12 (dx, dy, dz) per-hole corrections in
-    fill order, added AFTER the rotation - what the Stage Calibration Studio
-    teaches per hole, the way the Deck Calibration Studio moves one deck well.
-
-    Returns [(well_name, x, y, z), ...] in fill order: row 1 gates 4->1, row 2,
-    row 3 - the order the carriage protocol fills cartridge 1 in.
-
-    Module-level and pure ON PURPOSE (no protocol context) so it can be unit
-    tested and so analysis never has to execute the fill.
+    Returns [(well_name, x, y, z), ...] in lattice order: row X columns 1,3,5,7,
+    then rows W and V. Module-level and pure so it can be unit tested.
     """
     th = math.radians(float(rotation_deg or 0.0))
     c, s = math.cos(th), math.sin(th)
@@ -452,45 +419,31 @@ def get_well_row(well_name):
 
 def add_parameters(parameters: protocol_api.Parameters):
     parameters.add_bool(
-        variable_name="wax",
-        display_name="Rehearse the dispense",
-        description="ON = walk the tube + 12-hole dispense motion with air. OFF = calibrate a tip and home only.",
+        variable_name="reagent",
+        display_name="Reagent",
+        description="Determines whether reagent is dispensed (off = the same moves with no plunger).",
         default=True
     )
 
-    # ── Which mount carries the p300 ─────────────────────────────────────────
-    # The reagent line keeps its p300 on the LEFT; the wax p20 lives on the right.
-    # The lift rule homes whichever Z axis this names.
-    parameters.add_str(
-        variable_name="pipette_mount",
-        display_name="p300 mount",
-        description="The mount the p300 is on. Left is where the reagent line keeps it.",
-        choices=[
-            {"display_name": "Left", "value": "left"},
-            {"display_name": "Right", "value": "right"},
-        ],
-        default="left",
-    )
-
-    # ── The cart on the arm's stage (verbatim from the stage protocol) ───────
-    # BIMS sends the taught, TIP-NEUTRAL rim of the cart's first wax hole (row 1,
-    # gate 4). Defaults are 0 = "not taught" and the run refuses to move on them.
+    # ── The cart on the arm's stage ───────────────────────────────────────────
+    # BIMS sends the taught, TIP-NEUTRAL rim of the cart's first reagent well
+    # (row X, column 1). Defaults are 0 = "not taught" and the run refuses to move.
     parameters.add_float(variable_name="arm_cart_x", display_name="Arm cart X (deck mm)",
-        description="Taught X of the cart's first wax hole on the arm's stage. 0 = not taught (run refuses).",
+        description="Taught X of the cart's first reagent well on the arm's stage. 0 = not taught.",
         default=0.0, minimum=0.0, maximum=400.0, unit="mm")
     parameters.add_float(variable_name="arm_cart_y", display_name="Arm cart Y (deck mm)",
-        description="Taught Y of the cart's first wax hole on the arm's stage. 0 = not taught (run refuses).",
+        description="Taught Y of the cart's first reagent well on the arm's stage. 0 = not taught.",
         default=0.0, minimum=0.0, maximum=400.0, unit="mm")
     parameters.add_float(variable_name="arm_cart_z", display_name="Arm cart Z (deck mm)",
-        description="Taught Z of the first wax hole's RIM (tip end). 0 = not taught (run refuses).",
+        description="Taught Z of the first reagent well's RIM (tip end). 0 = not taught.",
         default=0.0, minimum=0.0, maximum=250.0, unit="mm")
     parameters.add_float(variable_name="arm_cart_rotation_deg", display_name="Cart rotation on the stage",
-        description="CCW from above about the first hole. 90 = the arm's stage, gates to the front; 0 = carriage.",
+        description="CCW from above about the first well. 90 = the arm's stage, gates to the front; 0 = carriage.",
         default=90.0, minimum=-360.0, maximum=360.0, unit="deg")
 
-    # ── ARM-WAX-LOOP-B: one run serves a whole loop of carts ─────────────────
+    # ── The arm loop: one run serves a whole loop of carts ───────────────────
     parameters.add_int(variable_name="cartridges", display_name="Carts this run serves",
-        description="How many carts this run serves (the BIMS loop's requested runs). One tip for all of them.",
+        description="How many carts this run serves (the BIMS loop's requested runs).",
         default=1, minimum=1, maximum=24)
     parameters.add_float(variable_name="arm_scan_x", display_name="Arm scan X (deck mm)",
         description="Taught X of the scan position over the stage. 0 = not taught (run refuses).",
@@ -501,35 +454,34 @@ def add_parameters(parameters: protocol_api.Parameters):
     parameters.add_float(variable_name="arm_scan_z", display_name="Arm scan Z (deck mm)",
         description="Nozzle Z of the scan position, taught with NO tip. 0 = not taught (run refuses).",
         default=0.0, minimum=0.0, maximum=250.0, unit="mm")
-    # ── Which channels (rows) to fill ────────────────────────────────────────
-    # The carriage protocol's checkboxes, same names (row_pattern_0/1/2), one
-    # row of four holes each. On the stage the cart has ONE taught orientation,
-    # so channel C is always row X (the first row from the taught hole), B row
-    # W, A row V. Unticked rows are skipped: fewer tube trips per cart.
-    # Defaults (Alejandro, 2026-11-04): channel A only — C and B off.
-    parameters.add_bool(variable_name="row_pattern_0", display_name="Channel C",
-        description="Fill channel C (row X, the first row from the taught hole) on every cart.", default=False)
-    parameters.add_bool(variable_name="row_pattern_1", display_name="Channel B",
-        description="Fill channel B (row W, the middle row) on every cart.", default=False)
-    parameters.add_bool(variable_name="row_pattern_2", display_name="Channel A",
-        description="Fill channel A (row V, the last row from the taught hole) on every cart.", default=True)
-    # No travel-height parameter: the pipette goes ALL THE WAY UP (Z-only home)
-    # before every move between stations — see the LIFT RULE in the header.
 
-    # ── Per-hole corrections (Stage Calibration Studio) ──────────────────────
-    # The 12 holes are laid out rigidly from the first one; these let BIMS move
-    # any single hole, the way the Deck Calibration Studio moves one deck well.
-    # Deck mm, tip-neutral, added after the cart rotation. Defaults 0 = none.
+    # ── Which channels (rows) and which reagents ─────────────────────────────
+    # As the typical procedure: every row and every reagent by default.
+    parameters.add_bool(variable_name="row_pattern_0", display_name="Channel C",
+        description="Fill channel C (row X, the first row from the taught well) on every cart.", default=True)
+    parameters.add_bool(variable_name="row_pattern_1", display_name="Channel B",
+        description="Fill channel B (row W, the middle row) on every cart.", default=True)
+    parameters.add_bool(variable_name="row_pattern_2", display_name="Channel A",
+        description="Fill channel A (row V, the last row from the taught well) on every cart.", default=True)
+    parameters.add_bool(variable_name="well_2", display_name="Well 2 Beads (D3)",
+        description="Fill column 7 from tube D3.", default=True)
+    parameters.add_bool(variable_name="well_3", display_name="Well 3 Tracer (D4)",
+        description="Fill column 5 from tube D4.", default=True)
+    parameters.add_bool(variable_name="well_4", display_name="Well 4 Wash (D5)",
+        description="Fill column 3 from tube D5.", default=True)
+    parameters.add_bool(variable_name="well_5", display_name="Well 5 Elution (D6)",
+        description="Fill column 1 from tube D6.", default=True)
+    parameters.add_float(variable_name="well_volume", display_name="Volume Per Well",
+        description="Reagent dispensed into each well (the typical procedure: 19 uL).",
+        default=19.0, minimum=1.0, maximum=100.0, unit="uL")
+
+    # ── Per-well corrections (Stage Calibration Studio) ──────────────────────
     for i, name in enumerate(STAGE_WELL_NAMES, start=1):
         for axis in ('dx', 'dy', 'dz'):
-            parameters.add_float(variable_name=hole_offset_param(i, axis), display_name="Hole %d (%s) %s" % (i, name, axis),
-                description="Per-hole correction for %s in mm (Stage calibration), added after the cart rotation." % name,
+            parameters.add_float(variable_name=hole_offset_param(i, axis), display_name="Well %d (%s) %s" % (i, name, axis),
+                description="Per-well correction for %s in mm (Stage calibration), added after the cart rotation." % name,
                 default=0.0, minimum=-5.0, maximum=5.0, unit="mm")
 
-    # ------------------------------------------------------------------
-    # Tip-calibration controls — identical to the stage protocol. DEFAULT ON:
-    # the cart location is taught tip-neutral, so it only lands when the fill
-    # applies the same probe adjust.
     parameters.add_bool(
         variable_name="use_tip_calibration",
         display_name="USE TIP CALIBRATION",
@@ -545,16 +497,12 @@ def add_parameters(parameters: protocol_api.Parameters):
         maximum=12.0,
         unit="mm",
     )
-
-    # Tour the cart's 4 corner wax holes with the EXACT fill motion and pause at
-    # each so the operator can confirm the tip is over the WAX hole.
     parameters.add_bool(
         variable_name="run_calibration_check",
         display_name="RUN CALIBRATION CHECK",
-        description="Tour the cart's 4 corner wax holes with the real fill motion, pausing at each, before dispensing.",
+        description="Visit the cart's 4 corner reagent wells with the real fill motion and pause at each first.",
         default=False
     )
-
     parameters.add_float(
         variable_name="min_tip_clearance",
         display_name="Min tip clearance (mm)",
@@ -564,61 +512,39 @@ def add_parameters(parameters: protocol_api.Parameters):
         maximum=5.0,
         unit="mm",
     )
-
     parameters.add_bool(
         variable_name="tiprack_refilled",
         display_name="Tiprack Refilled",
-        description="Set to True if you have refilled the 200 uL tiprack. Resets tip tracking to position A1.",
+        description="Set to True if you have refilled the tiprack. Resets tip tracking to position A1.",
+        default=False
+    )
+    parameters.add_int(
+        variable_name="bims_next_tip_index",
+        display_name="BIMS next tip",
+        description="Next fresh tip BIMS counts (0 = A1, column by column). -1 = the tracker only.",
+        default=-1,
+        minimum=-1,
+        maximum=95
+    )
+    parameters.add_bool(
+        variable_name="bims_tip_exact",
+        display_name="BIMS next tip is exact",
+        description="True = set by hand in BIMS: start there even behind the tracker.",
         default=False
     )
 
-    # ── Rehearsal volumes (AIR) ──────────────────────────────────────────────
-    # The real fill dispenses ~1.6 uL of wax per gate from a 20 uL trip. The
-    # p300 cannot move that little, so each gate "dispenses" 20 uL of air (its
-    # minimum) and a trip aspirates up to 200 uL. Same RTP names as the stage
-    # protocol so the batching code is unchanged; the bounds are the p300's.
-    parameters.add_float(variable_name="vol_gate4", display_name="Gate 4 volume (air, p300)",
-        description="Rehearsal dispense per Gate 4 well. Air only; 20 uL is the p300 minimum.",
-        default=20.0, minimum=20.0, maximum=50.0, unit="uL")
-    parameters.add_float(variable_name="vol_gate3", display_name="Gate 3 volume (air, p300)",
-        description="Rehearsal dispense per Gate 3 well. Air only; 20 uL is the p300 minimum.",
-        default=20.0, minimum=20.0, maximum=50.0, unit="uL")
-    parameters.add_float(variable_name="vol_gate2", display_name="Gate 2 volume (air, p300)",
-        description="Rehearsal dispense per Gate 2 well. Air only; 20 uL is the p300 minimum.",
-        default=20.0, minimum=20.0, maximum=50.0, unit="uL")
-    parameters.add_float(variable_name="vol_gate1", display_name="Gate 1 volume (air, p300)",
-        description="Rehearsal dispense per Gate 1 well. Air only; 20 uL is the p300 minimum.",
-        default=20.0, minimum=20.0, maximum=50.0, unit="uL")
-
-    # Backing volume held in the tip per trip; usable per trip = 200 - this. One
-    # cartridge row is 4 wells, so at the defaults a row (80 uL) fits in one trip
-    # exactly as a wax row (4 x 1.6 uL) fits in a 20 uL p20 trip.
-    parameters.add_float(
-        variable_name="aspirate_remainder",
-        display_name="Aspirate Remainder",
-        description="Backing volume held in the tip per trip. Lower = more wells per aspiration.",
-        default=20.0,
-        minimum=0.0,
-        maximum=100.0,
-        unit="uL",
-    )
-
-    # How far BELOW the hole rim the tip stops to dispense (hole is 3.75mm deep).
-    # Default -1.0 = HOVER 1.0mm ABOVE the rim. Capped at 2.5 (3.0 snapped tips).
+    # How far BELOW the well rim the tip stops to dispense. Default -2.0 = 2 mm
+    # ABOVE the rim, where the typical procedure dispenses (top(-3) + 5).
     parameters.add_float(
         variable_name="dispense_depth",
-        display_name="Wax dispense depth (mm)",
-        description="How far below the hole rim the tip dispenses. Negative = hover above it.",
-        default=-1.0,
-        minimum=-2.0,
-        maximum=2.5,
+        display_name="Reagent dispense depth (mm)",
+        description="How far below the well rim the tip dispenses. Negative = above it.",
+        default=-2.0,
+        minimum=-5.0,
+        maximum=3.0,
         unit="mm",
     )
 
-    # BIMS-driven calibration RTPs (PRD 6) — same names as the stage protocol
-    # so BIMS's calibrationRtpValues injects them unchanged. offset_* only touch
-    # the tube rack + tip rack here (there is no carriage labware to shift); the
-    # taught cart point is NOT offset — it was taught in the robot's own frame.
     parameters.add_bool(
         variable_name="bims_native",
         display_name="BIMS-native offsets",
@@ -640,16 +566,9 @@ def add_parameters(parameters: protocol_api.Parameters):
     parameters.add_float(variable_name="cal_y", display_name="Tip-calibrator Y",
         description="Tip-calibrator approach Y (deck frame).",
         default=173.247, minimum=0.0, maximum=400.0, unit="mm")
-    # NOT z_cal: BIMS injects z_cal for the wax process from the p20 fixture depth
-    # (zCalWax). The p300 / 200 uL tip probes at the REAGENT depth, so it gets its
-    # own name — set it to the Stage Studio's "probe Z p300" for this robot.
-    parameters.add_float(variable_name="z_cal_p300", display_name="Tip-calibrator Z (p300)",
-        description="Tip-calibration probe Z for the p300 / 200 uL tip (the Stage Studio's probe Z p300, zCalReagent).",
+    parameters.add_float(variable_name="z_cal", display_name="Tip-calibrator Z",
+        description="Tip-calibration probe Z (p300 200uL reagent tip).",
         default=40.8, minimum=0.0, maximum=200.0, unit="mm")
-    # CALIB-5 (2026-11-06): per-robot rack offsets, taught in the Deck Calibration
-    # Studio and injected by BIMS like the carriage fill's. Before this the stage
-    # protocols declared none, so a taught tip rack offset never reached a stage
-    # run (B07: Studio offset (0, 5, 4) mm, the 21:56 UTC run picked up at 0).
     parameters.add_float(variable_name="tiprack_offset_x", display_name="Tip rack offset X",
         description="Per-robot offset for the slot-11 tip rack (BIMS CALIB-5): added to the shared labware definition.",
         default=0.0, minimum=-10.0, maximum=10.0, unit="mm")
@@ -673,8 +592,6 @@ def run(protocol: protocol_api.ProtocolContext):
     import socket
     hostname = socket.gethostname()
     protocol.comment(f'HOSTNAME: {hostname}')
-    protocol.comment('REHEARSAL: p300 + 200 uL tips, AIR only - this run never fills a cart. '
-                     'Production fill = Wax_Filling_GEN7_ArmStage.py on the p20.')
 
     # Dead fallback table — all zero on purpose (see the carriage protocol).
     ROBOT_OFFSETS = {
@@ -695,18 +612,9 @@ def run(protocol: protocol_api.ProtocolContext):
     z_offset = robot_offsets['z']
 
     offset = { 'x': 0, 'y': 0 }
-    tuberack = protocol.load_labware('cosmas_and_damian_drybath_tuberack', 10)
-    tiprack = protocol.load_labware(REHEARSAL_TIPRACK, 11)
-    mount = str(protocol.params.pipette_mount).strip().lower()
-    if mount not in ('left', 'right'):
-        mount = 'left'
-    pipette = protocol.load_instrument(REHEARSAL_PIPETTE, mount=mount, tip_racks=[tiprack])
-    protocol.comment(f'REHEARSAL: {REHEARSAL_PIPETTE} on the {mount} mount, {REHEARSAL_TIPRACK} in slot 11.')
-    # p20 timing mimic (constants at the top): the blow-out is matched once here;
-    # aspirate and dispense are matched per call, from the volume each one moves.
-    pipette.flow_rate.blow_out = p20_blow_out_flow()
-    protocol.comment(f'REHEARSAL timing: plunger paced like the p20 - blow-out {pipette.flow_rate.blow_out:.1f} uL/s, '
-                     f'drip pause {P20_DRIP_S:.2f} s; aspirate and dispense flow set per call.')
+    tuberack = protocol.load_labware('custom_2ml_24_tube_rack', 10)
+    tiprack = protocol.load_labware('cosmas_and_damian_biotix_96_200ul_tiprack', 11)
+    pipette = protocol.load_instrument('p300_single_gen2', mount='left', tip_racks=[tiprack])
 
     # LIFT RULE: resolved before any motion; raises if the engine hook is missing.
     lift = _resolve_lift(pipette)
@@ -732,7 +640,7 @@ def run(protocol: protocol_api.ProtocolContext):
         if not protocol.is_simulating():
             raise RuntimeError(
                 'ARM STAGE: arm_cart_x/y/z are not set (0). Teach the cart location on the BIMS '
-                'robot-arm wax-fill page; this protocol never guesses where the cart is.'
+                'robot-arm Stage page (p300); this protocol never guesses where the cart is.'
             )
     # ── The taught scan position (ARM-WAX-LOOP-B) ──────────────────────────
     scan_x = float(protocol.params.arm_scan_x)
@@ -762,22 +670,19 @@ def run(protocol: protocol_api.ProtocolContext):
     if len(fill_rows) < len(STAGE_ROWS):
         skipped_rows = [r for r in STAGE_ROWS if r not in fill_rows]
         targets = [t for t in targets if get_well_row(t[0]) in fill_rows]
-        protocol.comment(f'ARM STAGE: channels - filling rows {", ".join(fill_rows)} ({len(targets)} holes per cart); '
+        protocol.comment(f'ARM STAGE: channels - filling rows {", ".join(fill_rows)} ({len(targets)} wells per cart); '
                          f'skipping {", ".join(skipped_rows)}.')
-    protocol.comment(f'ARM STAGE: first wax hole at x={cart_x} y={cart_y} z={cart_z}, rotation {cart_rot} deg; '
-                     f'{len(targets)} holes: ' + ', '.join(f'{n}({x:.2f},{y:.2f},{z:.2f})' for n, x, y, z in targets))
+    protocol.comment(f'ARM STAGE: first reagent well at x={cart_x} y={cart_y} z={cart_z}, rotation {cart_rot} deg; '
+                     f'{len(targets)} wells: ' + ', '.join(f'{n}({x:.2f},{y:.2f},{z:.2f})' for n, x, y, z in targets))
     corrected = [(STAGE_WELL_NAMES[i], o) for i, o in enumerate(hole_offsets) if any(abs(v) > 1e-9 for v in o)]
     if corrected:
-        protocol.comment('ARM STAGE: per-hole corrections: ' + ', '.join(f'{n} ({o[0]:+.2f},{o[1]:+.2f},{o[2]:+.2f})' for n, o in corrected))
+        protocol.comment('ARM STAGE: per-well corrections: ' + ', '.join(f'{n} ({o[0]:+.2f},{o[1]:+.2f},{o[2]:+.2f})' for n, o in corrected))
 
-    # ── Persistent tip tracking ──────────────────────────────────────────────
-    # The 200 uL rack is the REAGENT line's rack, so its tracker is shared with
-    # Reagent_Filling_GEN7.py: a tip the rehearsal consumes is never offered to
-    # a reagent fill, and vice versa. (The wax p20 tracker is a different file.)
+    # ── Persistent tip tracking (verbatim from the carriage protocol) ───────
     import json as _json
     import os as _os
 
-    _tip_state_path = f'/data/tip_tracker_reagent_{hostname}.json'
+    _tip_state_path = f'/data/tip_tracker_reagent_{hostname}.json'  # the slot-11 200 uL rack, shared with the typical reagent fill
     _all_tips = tiprack.wells()
 
     def load_tip_state():
@@ -810,6 +715,17 @@ def run(protocol: protocol_api.ProtocolContext):
             protocol.comment('TIP TRACKER: tiprack marked as refilled - reset to A1')
         else:
             _tip_index = load_tip_state()
+            _bims_tip = int(protocol.params.bims_next_tip_index)
+            if 0 <= _bims_tip < len(_all_tips) and bool(protocol.params.bims_tip_exact):
+                protocol.comment(f'TIP TRACKER: next tip set by hand in BIMS - {_all_tips[_bims_tip].well_name} '
+                                 f'(index {_bims_tip}; the tracker said {_tip_index})')
+                _tip_index = _bims_tip
+                save_tip_state(_tip_index)
+            elif 0 <= _bims_tip < len(_all_tips) and _bims_tip > _tip_index:
+                protocol.comment(f'TIP TRACKER: BIMS counts tips through {_all_tips[_bims_tip - 1].well_name} as used '
+                                 f'(Studio / Calibrate Tip pick-ups) - skipping from index {_tip_index} to {_bims_tip}')
+                _tip_index = _bims_tip
+                save_tip_state(_tip_index)
         _tip_well = _all_tips[_tip_index]
         pipette.starting_tip = _tip_well
         protocol.comment(f'TIP TRACKER: starting from tip {_tip_well.well_name} (index {_tip_index})')
@@ -847,8 +763,38 @@ def run(protocol: protocol_api.ProtocolContext):
 
     ser = None
 
+    # The calibrator's serial port, remembered across runs so the probe below
+    # asks the right port first instead of every /dev/ttyACM* in turn (each
+    # wrong port costs an open, a settle and a read timeout). The scanner and
+    # the calibrator both enumerate as ttyACM, and which gets which number can
+    # change after a reboot or a re-plug — so the cache is only an ordering
+    # hint; every port is still tried when the remembered one does not answer.
+    _cal_port_cache = f'/data/calibrator_port_{hostname}.json'
+
+    def _remembered_calibrator_port():
+        try:
+            with open(_cal_port_cache, 'r') as _f:
+                _p = _json.load(_f).get('port')
+            return _p if isinstance(_p, str) and _p.startswith('/dev/tty') else None
+        except Exception:
+            return None
+
+    def _remember_calibrator_port(port):
+        if protocol.is_simulating():
+            return
+        try:
+            with open(_cal_port_cache, 'w') as _f:
+                _json.dump({'port': port, 'savedAt': time.time()}, _f)
+        except Exception as _e:
+            protocol.comment(f'Calibrator port cache: could not save ({_e})')
+
     def _probe_for_calibrator():
-        for port in sorted(glob.glob('/dev/ttyACM*')):
+        ports = sorted(glob.glob('/dev/ttyACM*'))
+        remembered = _remembered_calibrator_port()
+        if remembered in ports:
+            ports.remove(remembered)
+            ports.insert(0, remembered)
+        for port in ports:
             _s = None
             try:
                 _s = serial.Serial(port=port, baudrate=115200, timeout=0.5)
@@ -859,6 +805,8 @@ def run(protocol: protocol_api.ProtocolContext):
                 reply = _s.readline()
                 if reply and b':' in reply:
                     protocol.comment(f'Calibrator found on {port}: {reply!r}')
+                    if port != remembered:
+                        _remember_calibrator_port(port)
                     return _s
                 _s.close()
             except Exception as _e:
@@ -954,13 +902,11 @@ def run(protocol: protocol_api.ProtocolContext):
             return types.Location(types.Point(x=x, y=y, z=z), None)
 
         def pick_up_and_calibrate_tip(pick_up=True, announce=None):
-            """The stage protocol's pick-up + probe + retry rules, with the REAGENT
-            probe recipe (p300 / 200 uL tip approach offsets, from
-            Reagent_Filling_GEN7.py) and the p300 probe Z."""
+            """Verbatim from the carriage protocol (Locations carry no labware)."""
             nonlocal _tip_index
             cal_x = protocol.params.cal_x
             cal_y = protocol.params.cal_y
-            z_cal = protocol.params.z_cal_p300
+            z_cal = protocol.params.z_cal
 
             if pick_up and pipette.has_tip:
                 lift()
@@ -984,7 +930,7 @@ def run(protocol: protocol_api.ProtocolContext):
                         protocol.comment(f'TIP TRACKER: consumed tip {_all_tips[_tip_index - 1].well_name} - rack now empty')
 
             if not protocol.params.use_tip_calibration:
-                protocol.comment('Per-tip calibration DISABLED - nominal wax hole position, no X/Y probe.')
+                protocol.comment('Per-tip calibration DISABLED - nominal reagent well position, no X/Y probe.')
                 return { 'x': 0.0, 'y': 0.0 }
             if protocol.is_simulating():
                 protocol.comment('ARM LOOP: analysis - no serial, no X/Y probe (adjust 0, 0).')
@@ -996,7 +942,7 @@ def run(protocol: protocol_api.ProtocolContext):
                 lift()  # from the tip rack / the hover / the cart: XY at the top, then down onto the calibrator
                 pipette.move_to(P(cal_x, cal_y, z_cal), speed=None)
 
-                # REAGENT recipe: where the 200 uL tip starts its X and Y approaches.
+                # The REAGENT recipe (Reagent_Filling_GEN7.py): the 200 uL tip's start points.
                 x_pos = cal_x - 1.4
                 y_pos = cal_y - 7.0
                 pipette.move_to(P(x_pos, y_pos, z_cal), force_direct=True, speed=20)
@@ -1052,7 +998,8 @@ def run(protocol: protocol_api.ProtocolContext):
                     y_ok = limit_reached
                     yOffset = round(offset['y'] - shift, 1)
 
-                # REAGENT recipe retract: straight up over the approach point.
+                # Retract off the fixture (the reagent retract point), then lift.
+                pipette.move_to(P(cal_x, cal_y, z_cal), force_direct=True, speed=20)
                 pipette.move_to(P(cal_x, cal_y, z_cal + 20), force_direct=True, speed=20)
                 lift()  # back to the top: the next stop is the tube, the cart or the trash
 
@@ -1067,7 +1014,7 @@ def run(protocol: protocol_api.ProtocolContext):
 
             def _no_tip_prompt(attempt, why):
                 lift()
-                pipette.move_to(P(cal_x, cal_y, z_cal + 60), speed=20)  # planned: XY at the top, then down to the hover
+                pipette.move_to(P(cal_x + 2.0, cal_y + 1.0, z_cal + 60), speed=20)  # planned: XY at the top, then down to the hover
                 protocol.comment(f'WARNING: NO TIP DETECTED on the pipette (attempt {attempt}: {why}).')
                 protocol.pause(
                     f'NO TIP DETECTED (attempt {attempt}: {why}). The pipette is raised over the '
@@ -1159,12 +1106,11 @@ def run(protocol: protocol_api.ProtocolContext):
             from the cart (the stage is higher than anything the API knows about)."""
             lift()
 
-        calibration_check_wells = ['X2', 'X8', 'V8', 'V2']  # the cart's 4 corners
+        calibration_check_wells = ['X1', 'X7', 'V7', 'V1']  # the cart's 4 corner reagent wells
 
         def run_calibration_check(adjust):
             well_z_depth = -float(protocol.params.dispense_depth) + z_offset
             by_name = {t[0]: t for t in targets}
-            # Only the corners in the rows this run fills (channels); the first and last hole when none is.
             check_wells = [w for w in calibration_check_wells if w in by_name] or [targets[0][0], targets[-1][0]]
             n = len(check_wells)
             last = None
@@ -1173,9 +1119,9 @@ def run(protocol: protocol_api.ProtocolContext):
                 px, py = arrive(t, adjust)
                 pipette.move_to(P(px, py, t[3] + well_z_depth), force_direct=True)
                 protocol.pause(
-                    f'Calibration check {i + 1}/{n}: wax hole {well_name} '
-                    f'(adjust x={adjust["x"]}, y={adjust["y"]}). Tip over the WAX hole? '
-                    f'Click Resume for the next hole, Cancel/Stop to end.'
+                    f'Calibration check {i + 1}/{n}: reagent well {well_name} '
+                    f'(adjust x={adjust["x"]}, y={adjust["y"]}). Tip over the REAGENT well? '
+                    f'Click Resume for the next well, Cancel/Stop to end.'
                 )
                 pipette.move_to(P(px, py, t[3] + well_prejump_height), force_direct=True)
                 last = t
@@ -1183,241 +1129,96 @@ def run(protocol: protocol_api.ProtocolContext):
                 leave(last, adjust)
             return True
 
-        # ── Tube geometry from the loaded labware ────────────────────────────
-        # The p300's trip budget stands in for the p20's 20 / 21.
-        maximum_volume_per_aspiration = REHEARSAL_MAX_PER_ASPIRATION_UL
-        pipette_tip_capacity = REHEARSAL_TIP_CAPACITY_UL
-        _wax_tube = tuberack['A3']
-        tube_rim_height_2mL = _wax_tube.top().point.z
-        tube_bottom_height_lw = _wax_tube.bottom().point.z
-        aspirating_z_height_tweak = .25
-        max_aspirate_depth = 50 + aspirating_z_height_tweak
-        aspirate_remainder = protocol.params.aspirate_remainder
+        # ── The recipe (the typical reagent procedure, one cart at a time) ────
+        reagent = bool(protocol.params.reagent)
+        well_volume = float(protocol.params.well_volume)
+        min_tip_clearance = float(protocol.params.min_tip_clearance)
+        well_z_depth = -float(protocol.params.dispense_depth) + z_offset
+        reagents = [r for r in REAGENTS if bool(getattr(protocol.params, r[0], True))]
+        if not reagents:
+            raise RuntimeError('ARM REAGENT: every reagent (well_2 ... well_5) is off - nothing to fill.')
+        wells_for = {key: [t for t in targets if get_well_column(t[0]) == col] for key, _tube, col, _label in reagents}
+        source_volumes = {key: DEAD_VOLUME + cartridges * well_volume * len(wells_for[key]) for key, _t, _c, _l in reagents}
+        for key, tube, col, label in reagents:
+            protocol.comment(f'{label}: tube {tube} -> column {col} ({len(wells_for[key])} wells per cart); '
+                             f'{source_volumes[key]:.1f}uL needed for {cartridges} cart(s) incl. {DEAD_VOLUME}uL dead volume')
+        first_tube = tuberack[reagents[0][1]]
 
-        def source_height(source_volume):
-            lookup_table_2mL = {
-                50: 3.80, 100: 4.15, 150: 5.65, 200: 6.57, 300: 7.71, 400: 9.90,
-                500: 11.10, 750: 15.01, 1000: 19.12, 1500: 26.33, 2000: 33.60, 2250: 37.06,
-            }
-            tube_bottom_height = tube_bottom_height_lw
-            lookup_table_keys_list = list(lookup_table_2mL)
-            closet_volume = bisect.bisect_left(list(lookup_table_2mL.keys()), source_volume)
-            linear_ratio_between_volumes = (source_volume - lookup_table_keys_list[closet_volume]) / (lookup_table_keys_list[closet_volume + 1] - lookup_table_keys_list[closet_volume])
-            tube_liquid_height_correction = (lookup_table_2mL[lookup_table_keys_list[closet_volume + 1]] - lookup_table_2mL[lookup_table_keys_list[closet_volume]]) * linear_ratio_between_volumes
-            tube_liquid_height = lookup_table_2mL[lookup_table_keys_list[closet_volume]] + tube_liquid_height_correction
-            return tube_bottom_height + tube_liquid_height
-
-        def row_key(well_name):
-            return get_well_row(well_name)
-
-        # ── ARM-WAX-LOOP-B: the fill, batch by batch, with ONE tip for the loop ──
-        def plan_batches(well_volumes):
-            """The carriage protocol's batching, planned up front: batches never
-            cross a row and never exceed the usable volume per trip."""
-            available_volume = maximum_volume_per_aspiration - aspirate_remainder
-            batches = []
-            well_index = 0
-            while well_index < len(targets):
-                batch_volume = 0
-                batch_size = 0
-                for i in range(well_index, len(targets)):
-                    well_name = targets[i][0]
-                    vol = well_volumes[COLUMN_GATE.get(get_well_column(well_name), 'wax_gate4')]
-                    if batch_volume + vol > available_volume + 1e-9:
-                        break
-                    if batch_size > 0 and row_key(well_name) != row_key(targets[well_index][0]):
-                        break
-                    batch_volume += vol
-                    batch_size += 1
-                if batch_size <= 0:
-                    raise RuntimeError(
-                        f'ARM LOOP: well {targets[well_index][0]} needs more than the '
-                        f'{available_volume}uL usable per aspiration. Lower its gate volume or the aspirate remainder.'
-                    )
-                batches.append((targets[well_index:well_index + batch_size], batch_volume))
-                well_index += batch_size
-            return batches
-
-        def tube_depth_for(source_volume, aspirate_volume):
-            """How far below the rim the tip end sits to aspirate `aspirate_volume`
-            with `source_volume` in the tube: the existing height model, clamped to
-            the tube floor + min_tip_clearance. None when the model says too deep."""
-            aspirate_end = tube_rim_height_2mL - source_height(source_volume - aspirate_volume)
-            aspirate_cover = 2
-            if (aspirate_end + aspirate_cover) > max_aspirate_depth:
-                return None
-            tip_floor_z = tube_bottom_height_lw + float(protocol.params.min_tip_clearance)
-            target_below_rim = aspirate_end + aspirate_cover
-            target_tip_z = tube_rim_height_2mL - target_below_rim
-            if target_tip_z < tip_floor_z:
-                target_below_rim = tube_rim_height_2mL - tip_floor_z
-                protocol.comment(
-                    f'Aspirate clamped to the tube floor: {float(protocol.params.min_tip_clearance)}mm '
-                    f'above the bottom ({target_below_rim:.2f}mm below the rim)'
-                )
-            return target_below_rim
-
-        def settle_after_aspirate(source_well):
-            """The settle, touch-off and drip-back the wax recipe always did after
-            an aspirate; also what leaving the park does."""
-            if not wax:
-                return
-            pipette.move_to(source_well.top(-2.3))
-            protocol.delay(seconds=3)
-            pipette.touch_tip(v_offset=-2.3)
-            # The wax recipe drips a quarter microlitre back here; that is below
-            # the p300's range, so the rehearsal pauses exactly as long as that
-            # drip takes on the p20 (P20_DRIP_S) where the drip would be.
-            pipette.move_to(source_well.top())
-            protocol.delay(seconds=P20_DRIP_S)
-
-        def aspirate_batch(source_well, batch_volume, source_volume, holes):
-            """Into the tube (a PLANNED move: lift() ran before leaving the last
-            station) and aspirate one batch + the remainder, paced so the air
-            takes as long as the p20's wax for the same `holes` would."""
-            aspirate_volume = batch_volume + aspirate_remainder
-            below_rim = tube_depth_for(source_volume, aspirate_volume)
-            if below_rim is None:
-                raise RuntimeError('ARM LOOP: cannot aspirate any deeper - the wax tube is too low. Refill it and start the loop again.')
-            if wax:
-                pipette.flow_rate.aspirate = p20_aspirate_flow(aspirate_volume, holes)
-                pipette.aspirate(aspirate_volume, source_well.top(-below_rim))
-                protocol.delay(seconds=2)
-            else:
-                pipette.move_to(source_well.top(-below_rim))
-            settle_after_aspirate(source_well)
-            return aspirate_volume
-
-        def park(source_well, source_volume, holding_volume):
-            """Tip IN the wax at the aspirate height for what it holds, where it
-            idles while the arm swaps carts (keeps the wax in the tip warm). A
-            PLANNED move: lift() ran before leaving the last station."""
-            below_rim = tube_depth_for(source_volume, max(holding_volume, aspirate_remainder))
-            if below_rim is None:
-                below_rim = tube_rim_height_2mL - (tube_bottom_height_lw + float(protocol.params.min_tip_clearance))
-            pipette.move_to(source_well.top(-below_rim))
-
-        def dispense_batch(batch, well_volumes, dispense_rates, adjust):
-            """Dispense one batch over the stage: ALL THE WAY UP first (arrive →
-            lift), low hops within a row, lift all the way up when done. The
-            mid-batch tip swap request is honoured as before. Returns the volume
-            dispensed and, when a swap interrupted, (index, mode) of where."""
-            dispensed_volume = 0
-            well_z_depth = -float(protocol.params.dispense_depth) + z_offset
-            last_done = None
-            for idx, t in enumerate(batch):
-                _swap = take_tip_swap_request()
-                if _swap:
-                    if last_done is not None:
-                        leave(last_done, adjust)
-                    return dispensed_volume, (idx, _swap)
-                well_name, tx, ty, tz = t
-                gate = COLUMN_GATE.get(get_well_column(well_name), 'wax_gate4')
-                current_volume = well_volumes[gate]
-                current_rate = dispense_rates[gate]
-                # Arriving from the tube (idx 0) or a row crossing: ALL THE WAY UP
-                # first (arrive → lift). Within a row: a straight hop to the pre-jump
-                # height over the next hole (5 mm over the cart, inside its footprint).
-                crosses_row = idx > 0 and row_key(well_name) != row_key(batch[idx - 1][0])
-                if crosses_row or idx == 0:
-                    px, py = arrive(t, adjust)
-                else:
-                    px, py = tx + adjust['x'], ty + adjust['y']
-                    pipette.move_to(P(px, py, tz + well_prejump_height), force_direct=True)
-                # Down to the dispense height, then dispense IN PLACE (a dispense
-                # given a bare deck point would plan its own deck-high arc first).
-                pipette.move_to(P(px, py, tz + well_z_depth), force_direct=True)
-                if wax:
-                    # Paced like the p20's 1.6 uL at this gate's rate.
-                    pipette.flow_rate.dispense = p20_dispense_flow(current_volume)
-                    pipette.dispense(current_volume, rate=current_rate)
-                dispensed_volume += current_volume
-                last_done = t
-                protocol.comment(f'Dispensed {current_volume}uL of AIR into well {well_name} (rehearsal)')
-            if last_done is not None:
-                leave(last_done, adjust)
-            return dispensed_volume, None
-
-        def do_tip_swap(mode, at_well):
-            protocol.comment(f'TIP SWAP requested from BIMS ({mode}) - will continue at well {at_well}.')
-            if mode == 'hand':
-                _cx, _cy, _cz = protocol.params.cal_x, protocol.params.cal_y, protocol.params.z_cal_p300
+        def dispense_reagent(key, tube, adjust):
+            """One reagent into this cart's wells of its column: the typical
+            procedure's trips (aspirate below the liquid, touch tip, drip 0.25 uL
+            back, dispense each well 2 mm above the rim by default, blow out 2.4 mm
+            off the tube bottom). Every station change goes ALL THE WAY UP first."""
+            source_well = tuberack[tube]
+            wells = wells_for[key]
+            trips = plan_trips(len(wells), well_volume)
+            wi = 0
+            for ti, n in enumerate(trips):
+                batch = wells[wi:wi + n]
+                aspirate_volume = n * well_volume + DISPOSAL_VOLUME + ASPIRATE_REMAINDER
+                if aspirate_volume > PIPETTE_TIP_CAPACITY:
+                    protocol.comment(f'WARNING: aspirate volume {aspirate_volume:.1f}uL exceeds tip capacity {PIPETTE_TIP_CAPACITY}uL')
+                below_rim = aspirate_depth_below_rim(source_volumes[key], aspirate_volume, min_tip_clearance)
+                protocol.comment(f'  {tube} trip {ti + 1}/{len(trips)}: {n} wells, aspirate {aspirate_volume:.1f}uL '
+                                 f'{below_rim:.1f}mm below the rim ({source_volumes[key]:.0f}uL in the tube)')
                 lift()
-                pipette.move_to(P(_cx, _cy, _cz + 60), speed=20)  # planned: XY at the top, then down to the hover
-                protocol.pause(
-                    f'TIP SWAP (by hand): the pipette is raised over the calibrator. Pull the old tip '
-                    f'off and push a NEW tip firmly on, then click Resume - it will calibrate the new '
-                    f'tip and continue at well {at_well}. Cancel/Stop to end the run.'
-                )
-                return pick_up_and_calibrate_tip(pick_up=False)
-            return pick_up_and_calibrate_tip()
-
-        def fill_cart(cart_index, barcode, source_well, well_volumes, dispense_rates, source_volume, adjust, batches, first_loaded):
-            """One cart: every batch in order. The first batch is already in the
-            tip when the run parked with it (first_loaded): leave the park with the
-            settle ritual instead of aspirating. Returns (source_volume, adjust)."""
-            bi = 0
-            loaded = first_loaded
-            while bi < len(batches):
-                batch, batch_volume = batches[bi]
-                _swap = take_tip_swap_request()
-                if _swap and not loaded:
-                    adjust = do_tip_swap(_swap, batch[0][0])
-                if loaded:
-                    loaded = False
-                    settle_after_aspirate(source_well)
+                if reagent:
+                    pipette.aspirate(aspirate_volume, source_well.top(-below_rim))
+                    pipette.touch_tip()
+                    if pipette.current_volume > 0.25:
+                        pipette.dispense(0.25, source_well.top(), rate=DISPENSE_RATE)
                 else:
-                    aspirate_batch(source_well, batch_volume, source_volume, len(batch))
-                protocol.comment(f'Processing wells {targets.index(batch[0]) + 1} to {targets.index(batch[-1]) + 1} of {len(targets)}')
-                dispensed_volume, swap_at = dispense_batch(batch, well_volumes, dispense_rates, adjust)
-                source_volume -= dispensed_volume
-                if swap_at is None and bi + 1 == len(batches):
-                    # The cart's FINAL row is filled and the tip is out of its last
-                    # hole (dispense_batch ends with leave). Alejandro, 2026-11-05:
-                    # the arm may begin the WITHDRAW here, while the OT-2 goes to
-                    # the tube (blow-out), lifts and parks. BIMS reads this like
-                    # 'ARM CLEAR <i>' for the withdraw only (never for a grab or
-                    # the fail animation: those still wait for CLEAR / PARKED).
-                    arm_mark(f'ARM FILLED {cart_index}')
-                if wax:
-                    pipette.blow_out(location=source_well.top())
-                if swap_at is not None:
-                    _idx, _mode = swap_at
-                    # Finish the interrupted batch's remaining holes after the swap.
-                    rest = batch[_idx:]
-                    rest_volume = sum(well_volumes[COLUMN_GATE.get(get_well_column(t[0]), 'wax_gate4')] for t in rest)
-                    batches = batches[:bi] + [(rest, rest_volume)] + batches[bi + 1:]
-                    adjust = do_tip_swap(_mode, rest[0][0])
-                    continue
-                bi += 1
+                    pipette.move_to(source_well.top(-below_rim))
+                    pipette.touch_tip()
+                    pipette.move_to(source_well.top())
+                last = None
+                for idx, t in enumerate(batch):
+                    name, tx, ty, tz = t
+                    crosses_row = idx > 0 and get_well_row(name) != get_well_row(batch[idx - 1][0])
+                    if idx == 0 or crosses_row:
+                        px, py = arrive(t, adjust)
+                    else:
+                        px, py = tx + adjust['x'], ty + adjust['y']
+                        pipette.move_to(P(px, py, tz + well_prejump_height), force_direct=True)
+                    pipette.move_to(P(px, py, tz + well_z_depth), force_direct=True)
+                    if reagent:
+                        pipette.dispense(well_volume, rate=DISPENSE_RATE)
+                    pipette.move_to(P(px, py, tz + well_prejump_height), force_direct=True)
+                    protocol.delay(seconds=0.25)
+                    source_volumes[key] -= well_volume
+                    last = t
+                    protocol.comment(f'Dispensed {well_volume}uL of {key} into well {name}')
+                if last is not None:
+                    leave(last, adjust)
+                if reagent:
+                    pipette.blow_out(location=source_well.bottom(BLOW_OUT_ABOVE_BOTTOM))
+                    if ti + 1 < len(trips) or len(trips) == 1:
+                        pipette.blow_out(location=source_well.bottom(BLOW_OUT_ABOVE_BOTTOM))
+                wi += n
+
+        def drop_tip():
+            if pipette.has_tip:
+                lift()
+                pipette.drop_tip()
+
+        def fill_cart(cart_index, barcode, adjust):
+            """One cart, reagent by reagent, a fresh probed tip for each (the first
+            one is the tip the run parked with). Ends with NO tip on."""
+            for i, (key, tube, col, label) in enumerate(reagents):
+                if i > 0 or not pipette.has_tip:
+                    adjust = pick_up_and_calibrate_tip()
+                protocol.comment(f'ARM CART {cart_index}: {label} ({key}) from {tube} into column {col}')
+                dispense_reagent(key, tube, adjust)
+                drop_tip()
             protocol.comment(f'ARM CART {cart_index} FILLED {barcode}')
-            return source_volume, adjust
 
-        # ── Volumes (air) ────────────────────────────────────────────────────
-        dispense = True
-        wax = protocol.params.wax
-        tube_locations = { 'wax': 'A3' }
-        well_volumes = {
-            'wax_gate4': max(float(protocol.params.vol_gate4), REHEARSAL_MIN_VOLUME_UL),
-            'wax_gate3': max(float(protocol.params.vol_gate3), REHEARSAL_MIN_VOLUME_UL),
-            'wax_gate2': max(float(protocol.params.vol_gate2), REHEARSAL_MIN_VOLUME_UL),
-            'wax_gate1': max(float(protocol.params.vol_gate1), REHEARSAL_MIN_VOLUME_UL),
-        }
-        dispense_rates = { 'wax_gate4': 0.325, 'wax_gate3': 0.325, 'wax_gate2': 0.325, 'wax_gate1': 0.325 }
-        dead_volume = 50
-        cart_volume = sum(well_volumes[COLUMN_GATE.get(get_well_column(n), 'wax_gate4')] for n, _, _, _ in targets)
-        source_volume = dead_volume + cartridges * cart_volume
-        protocol.comment(f"Rehearsal gate volumes (AIR) - Gate4: {well_volumes['wax_gate4']}uL, Gate3: {well_volumes['wax_gate3']}uL, Gate2: {well_volumes['wax_gate2']}uL, Gate1: {well_volumes['wax_gate1']}uL")
-        protocol.comment(f"Modelled source volume for the aspirate depth, {cartridges} cart(s) (tube A3 should be EMPTY): {source_volume}uL")
-
-        # ── ARM-WAX-LOOP-B: the loop ─────────────────────────────────────────
-        # Once: start record, tip, probe (unchanged), first batch, park → PARKED 1.
-        # Then BIMS drives cart by cart through /data/arm_loop.json (contract §5.4):
-        #   scan → lift → scan position → AT_SCAN i → (fill | skip | end)
-        #   fill → the 12 holes → tube → next cart's first batch → park → PARKED i+1
-        #   skip → tube → park → PARKED i+1        end → trash the tip → home
-        # Analysis (is_simulating): the same loop on synthesised records and the
-        # stand-in points, with no serial and no probe.
+        # ── The arm loop ─────────────────────────────────────────────────────
+        # Once: start record, tip, probe, park at the first tube -> PARKED 1.
+        # Then BIMS drives cart by cart through /data/arm_loop.json:
+        #   scan -> lift -> scan position -> AT_SCAN i -> (fill | skip | end)
+        #   fill -> each reagent with its own probed tip -> next cart's tip probed
+        #        -> tube top -> CLEAR i -> PARKED i+1
+        #   skip -> tube top -> CLEAR i -> PARKED i+1      end -> trash the tip -> home
         loop_instructions = ArmLoopInstructions(simulate=protocol.is_simulating(), cartridges=cartridges)
         loop_instructions.start()
 
@@ -1435,16 +1236,6 @@ def run(protocol: protocol_api.ProtocolContext):
             if m:
                 loop_instructions.announce(m.group(1), int(m.group(2)))
             protocol.pause(text)
-        source_well = tuberack[tube_locations['wax']]
-        batches = plan_batches(well_volumes)
-        row_total = sum(well_volumes[g] for g in ('wax_gate4', 'wax_gate3', 'wax_gate2', 'wax_gate1'))
-        protocol.comment(
-            f'Aspirate budget: {maximum_volume_per_aspiration}uL pipette max - '
-            f'{aspirate_remainder}uL remainder = {maximum_volume_per_aspiration - aspirate_remainder}uL '
-            f'usable per trip; one cartridge row needs {round(row_total, 2)}uL (air); {len(batches)} trip(s) per cart'
-        )
-        if row_total > maximum_volume_per_aspiration - aspirate_remainder:
-            protocol.comment('NOTE: a full cartridge row does not fit in one aspiration, so rows will be filled in parts.')
 
         def next_instruction(cart_index):
             """The next fresh record; pauses ARM NO_INSTRUCTION until one arrives."""
@@ -1461,13 +1252,9 @@ def run(protocol: protocol_api.ProtocolContext):
                 arm_pause(f'ARM NO_INSTRUCTION {cart_index}')
 
         def go_to_scan_position():
-            """ALL THE WAY UP, then one planned move to the taught scan point (the
-            engine runs it as XY at the top, then straight down). The point was
-            taught on the Stage Calibration tab with NO tip, so arm_scan_z is the
-            NOZZLE height (the barcode scanner rides on the gantry). With the
-            loop's tip on, move_to() places the TIP END, so the target is lowered
-            by the rack's tip length; asking for the tip end at the nozzle height
-            put the nozzle out of reach and failed the run (2026-10-30)."""
+            """ALL THE WAY UP, then one planned move to the taught scan point. The
+            point was taught with NO tip (nozzle height), so with a tip on the
+            target is lowered by the rack's tip length."""
             lift()
             target_z = scan_z
             if pipette.has_tip:
@@ -1478,66 +1265,40 @@ def run(protocol: protocol_api.ProtocolContext):
                 protocol.comment(f'ARM SCAN: nozzle at z={scan_z} (no tip)')
             pipette.move_to(P(scan_x, scan_y, target_z))
 
-        def park_for(cart_index, source_volume, holding, aspirate=True, clear_of=None):
-            """Lift, go to the tube, say the stage is clear, then park: with the next
-            cart's first batch when a cart remains and nothing is held yet; otherwise
-            as the tip is. clear_of = the cart just left (fill / skip): 'ARM CLEAR <i>'
-            is emitted only once the planned move to the tube top has COMPLETED -
-            the gantry is then at slot 10, never over the stage - so BIMS may let the
-            arm withdraw that cart while the tip re-aspirates and parks. None at
-            start-up (the tip comes from the calibrator, not the stage)."""
+        def park_for(cart_index, clear_of=None):
+            """Lift, go to the top of the first tube, say the stage is clear, park
+            there. 'ARM CLEAR <i>' only once the move to the tube top has completed -
+            the gantry is then at slot 10, never over the stage."""
             lift()
-            pipette.move_to(source_well.top())
+            pipette.move_to(first_tube.top())
             if clear_of is not None:
                 arm_mark(f'ARM CLEAR {clear_of}')
-            if aspirate and not holding and cart_index <= cartridges:
-                batch, batch_volume = batches[0]
-                holding = aspirate_batch(source_well, batch_volume, source_volume, len(batch))
-            park(source_well, source_volume, holding)
             arm_pause(f'ARM PARKED {cart_index}')
-            return holding
 
-        def finish(holding, clear_of):
-            """end: lift, to the tube (give the held wax back), say the stage is
-            clear, trash the tip, home. 'ARM CLEAR <i>' only after the move to the
-            tube top has completed - the gantry is at slot 10, not over the stage."""
+        def finish(clear_of):
+            """end: lift, to the tube top, say the stage is clear, trash the tip, home."""
             lift()
-            pipette.move_to(source_well.top())
-            if holding and wax:
-                pipette.blow_out(location=source_well.top())
+            pipette.move_to(first_tube.top())
             arm_mark(f'ARM CLEAR {clear_of}')
-            if pipette.has_tip:
-                lift()
-                pipette.drop_tip()
+            drop_tip()
             protocol.home()
             arm_mark('ARM LOOP END')
-            protocol.comment('ARM STAGE: gantry homed - clear for the arm. (REHEARSAL: no wax was dispensed.)')
+            protocol.comment('ARM STAGE: gantry homed - clear for the arm.')
 
-        if wax and protocol.params.run_calibration_check and not protocol.is_simulating():
+        if protocol.params.run_calibration_check and not protocol.is_simulating():
             protocol.comment('Calibration check enabled. Picking up tip and calibrating...')
             check_adjust = pick_up_and_calibrate_tip()
             protocol.comment(f'Calibration check adjust: x={check_adjust["x"]}, y={check_adjust["y"]}')
             run_calibration_check(check_adjust)
             protocol.pause('Calibration check done. Click Resume to START THE LOOP with a fresh tip, or Cancel/Stop to end the run.')
-            if pipette.has_tip:
-                lift()
-                pipette.drop_tip()
+            drop_tip()
 
-        # ONE tip for the whole loop (Alejandro, 2026-10-29): picked up and PROBED
-        # once here, never changed between carts. The overlap Alejandro specified
-        # (2026-10-30): the OT-2 starts and calibrates its tip while the arm waits;
-        # 'ARM CALIBRATED' is the moment the arm may start its first grab - from
-        # here to 'ARM PARKED 1' the OT-2 only visits the wax tube (never the
-        # calibrator or the stage again). It is announced only after a SUCCESSFUL
-        # probe, i.e. with a tip on: a missing tip pauses inside the routine
-        # (NO TIP DETECTED) and a twice-rejected tip raises, so the arm never
-        # starts without one (Alejandro, 2026-11-06). The probe routine's
-        # reject-retry with a fresh tip is unchanged.
+        # The first cart's first tip, probed while the arm waits; 'ARM CALIBRATED'
+        # is when the arm may start its first grab (announced only with a tip on).
         adjust = pick_up_and_calibrate_tip(announce='ARM PROBING')
         arm_mark('ARM CALIBRATED')
-        protocol.comment(f'ARM LOOP: one tip for the whole loop ({cartridges} cart(s)); adjust x={adjust["x"]}, y={adjust["y"]}')
         cart = 1
-        holding = park_for(cart, source_volume, 0)
+        park_for(cart)
         while True:
             rec = next_instruction(cart)
             action = rec['action']
@@ -1554,20 +1315,21 @@ def run(protocol: protocol_api.ProtocolContext):
                     clear_of = int(rec.get('cart'))
                 except (TypeError, ValueError):
                     clear_of = cart
-                finish(holding, clear_of)
+                finish(clear_of)
                 break
             if action == 'fill':
                 filled = cart
-                source_volume, adjust = fill_cart(cart, rec.get('barcode'), source_well, well_volumes, dispense_rates,
-                                                  source_volume, adjust, batches, first_loaded=holding > 0)
+                fill_cart(cart, rec.get('barcode'), adjust)
                 cart += 1
-                # Leaves the stage: lift, tube top, 'ARM CLEAR <filled>', re-aspirate, park.
-                holding = park_for(cart, source_volume, 0, clear_of=filled)
+                if cart <= cartridges:
+                    # The next cart's first tip, probed before the stage is called clear.
+                    adjust = pick_up_and_calibrate_tip()
+                park_for(cart, clear_of=filled)
             elif action == 'skip':
                 protocol.comment(f'ARM CART {cart} SKIPPED')
                 skipped = cart
                 cart += 1
-                holding = park_for(cart, source_volume, holding, clear_of=skipped)
+                park_for(cart, clear_of=skipped)
             else:
                 protocol.comment(f'ARM LOOP: unknown instruction {action!r} - ignored.')
     finally:

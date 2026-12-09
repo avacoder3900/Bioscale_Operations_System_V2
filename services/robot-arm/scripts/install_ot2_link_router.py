@@ -4,7 +4,8 @@ Wire src/server/ot2_link.py (the direct arm-pi <-> OT-2 link over the USB-B
 cable: /ot2/link, /ot2/api/{path}, /ot2/run/{id}/pause|wait, /ot2/loop/*)
 into the robot-arm service's app.py on the Pi.
 
-Copy ot2_link.py next to app.py first, then run from the robot-arm project
+Copy ot2_link.py next to app.py first (with step_run.py, 2026-12-08; without
+it the Step Program flag is simply off), then run from the robot-arm project
 root on arm-pi:
 
     python3 scripts/install_ot2_link_router.py            # apply

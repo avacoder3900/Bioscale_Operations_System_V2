@@ -9,6 +9,9 @@
  *   { samples: [{ robotId? , deviceId?, at: ISO, source: 'imac'|'daemon',
  *                 paths: [{ name: 'wifi'|'wired'|'tailnet', ip, lossPct, rttMs, healthMs, healthErr }] }] }
  *   ≤ 500 rows. Each row is validated on its own; bad rows are reported, not fatal.
+ *   A 'daemon' row may instead carry { deviceId, at, metadata: { link, … } } and no
+ *   paths: a heartbeat the bridge held on disk during a Step Program run (1.7.3),
+ *   stored exactly as the live heartbeat sampler would have stored it at `at`.
  *
  *   → { inserted: number, rejected: [{ index, reason }] }
  */
@@ -17,6 +20,7 @@ import { requireAgentApiKey } from '$lib/server/api-auth';
 import { connectDB, RobotLinkSample, generateId } from '$lib/server/db';
 import { MAX_SAMPLE_ROWS, validateSampleRow } from '$lib/server/services/robot-link/validate';
 import { robotIdForDevice } from '$lib/server/services/robot-link/resolve-robot';
+import { daemonSampleFromHeartbeat } from '$lib/server/services/robot-link/heartbeat-sample';
 import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async ({ request }) => {
@@ -46,6 +50,13 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 		const { row } = v;
 		const robotId = row.robotId ?? (row.deviceId ? await robotIdForDevice(row.deviceId).catch(() => null) : null);
+		if (row.metadata) {
+			docs.push({
+				index,
+				doc: daemonSampleFromHeartbeat({ deviceId: row.deviceId ?? '', robotId, metadata: row.metadata, now: row.at, prevReceivedAt: null })
+			});
+			continue;
+		}
 		docs.push({
 			index,
 			doc: {

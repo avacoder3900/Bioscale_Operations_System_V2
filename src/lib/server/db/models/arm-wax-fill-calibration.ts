@@ -32,6 +32,14 @@ import mongoose, { Schema } from 'mongoose';
  *   edits         the Studio's "Recent edits": every hole move with its delta
  *                 and the hole's position after it (newest last, capped).
  *
+ *   reagent       the REAGENT fill's own teach (Stage page, Pipette Size p300,
+ *                 2026-12-07): the first reagent well's rim (X1, tip-neutral),
+ *                 its dispense depth, per-well corrections and recent edits —
+ *                 the same shapes as above, for the 12 reagent wells. The scan
+ *                 position and the cart rotation are shared with the wax fill
+ *                 (one cart, one stage). Until reagent.cartLocation is taught the
+ *                 reagent wells are placed from the wax cartLocation.
+ *
  * All taught on the Robot Arm → Stage calibration tab from a maintenance run:
  * jog, save the robot's own XYZ (plus the tip probe for the cart location).
  */
@@ -50,6 +58,26 @@ const pointSchema = new Schema(
 		live: { x: Number, y: Number, z: Number },
 		/** Cart location only: the rack position the teaching tip came from. */
 		tipWell: String
+	},
+	{ _id: false }
+);
+
+const dispenseDepthSchema = {
+	mm: Number, // positive = below the rim, negative = hover
+	liveZ: Number, // the tip end's reported Z when it was taught
+	taughtAt: Date,
+	taughtBy: { _id: String, username: String }
+};
+const holeOffsetSchema = new Schema({ name: { type: String, required: true }, dx: { type: Number, default: 0 }, dy: { type: Number, default: 0 }, dz: { type: Number, default: 0 } }, { _id: false });
+const editSchema = new Schema(
+	{
+		_id: { type: String, required: true },
+		at: { type: Date, required: true },
+		by: { _id: String, username: String },
+		label: String,
+		wellName: { type: String, required: true },
+		delta: { x: Number, y: Number, z: Number },
+		after: { x: Number, y: Number, z: Number }
 	},
 	{ _id: false }
 );
@@ -88,6 +116,18 @@ const armWaxFillCalibrationSchema = new Schema(
 				)
 			],
 			default: []
+		},
+		reagent: {
+			type: new Schema(
+				{
+					cartLocation: pointSchema,
+					dispenseDepth: dispenseDepthSchema,
+					holeOffsets: { type: [holeOffsetSchema], default: [] },
+					edits: { type: [editSchema], default: [] }
+				},
+				{ _id: false }
+			),
+			default: undefined
 		},
 		pipetteMount: { type: String, enum: ['left', 'right'], default: 'left' },
 		pipetteName: String,

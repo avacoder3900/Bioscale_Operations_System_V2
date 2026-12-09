@@ -174,9 +174,9 @@
 	};
 
 	const when = (iso: string) => new Date(iso).toLocaleString();
-	const input = 'rounded border bg-black/40 px-2 py-1 text-sm font-mono';
+	const input = 'rounded border bg-black/40 px-2 py-1 font-mono';
 	const inputStyle = 'border-color: var(--color-tron-border); color: var(--color-tron-text)';
-	const btn = 'min-h-[36px] rounded px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40';
+	const btn = 'min-h-[36px] rounded px-3 text-[length:var(--teach-pose-camera-button,14px)] font-semibold disabled:cursor-not-allowed disabled:opacity-40';
 	const cyan = 'background: rgba(56,189,248,0.15); color: var(--color-tron-cyan); border: 1px solid var(--color-tron-cyan);';
 	const green = 'background: rgba(74,222,128,0.12); color: #4ade80; border: 1px solid #4ade80;';
 	const amber = 'background: rgba(245,158,11,0.15); color: #fbbf24; border: 1px solid #f59e0b;';
@@ -185,19 +185,19 @@
 
 <section class="rounded border p-3 sm:p-4" style="border-color: var(--color-tron-border); background: var(--color-tron-surface);">
 	<div class="flex flex-wrap items-center gap-3">
-		<button type="button" class="text-sm font-semibold tracking-wide" style="color: var(--color-tron-text)" onclick={() => (open = !open)}>
+		<button type="button" class="text-[length:var(--teach-pose-camera-title,14px)] font-semibold tracking-wide" style="color: var(--color-tron-text)" onclick={() => (open = !open)}>
 			{open ? '▾' : '▸'} Camera Reference
 		</button>
 		{#if calibration}
-			<span class="rounded px-2 py-0.5 text-[11px] font-semibold" style="background: rgba(74,222,128,0.15); color: #4ade80">VERIFIED POSE</span>
-			{#if calibration.stale}<span class="rounded px-2 py-0.5 text-[11px] font-semibold" style="background: rgba(245,158,11,0.15); color: #fbbf24" title="The pose's goals changed after this reference was taken — a verified run refuses it until it is retaken.">STALE</span>{/if}
+			<span class="rounded px-2 py-0.5 text-[length:var(--teach-pose-camera-status-chip,11px)] font-semibold" style="background: rgba(74,222,128,0.15); color: #4ade80">VERIFIED POSE</span>
+			{#if calibration.stale}<span class="rounded px-2 py-0.5 text-[length:var(--teach-pose-camera-status-chip,11px)] font-semibold" style="background: rgba(245,158,11,0.15); color: #fbbf24" title="The pose's goals changed after this reference was taken — a verified run refuses it until it is retaken.">STALE</span>{/if}
 		{:else}
-			<span class="text-[11px]" style={muted}>No Reference</span>
+			<span class="text-[length:var(--teach-pose-camera-status-chip,11px)]" style={muted}>No Reference</span>
 		{/if}
 		<span class="grow"></span>
-		<label class="flex items-center gap-1 text-xs" style={muted}>
+		<label class="flex items-center gap-1 text-[length:var(--teach-pose-camera-camera-picker,12px)]" style={muted}>
 			Camera
-			<select value={camera} onchange={(e) => oncamera(e.currentTarget.value)} class="{input} py-0.5 text-xs" style={inputStyle} aria-label="Camera">
+			<select value={camera} onchange={(e) => oncamera(e.currentTarget.value)} class="{input} py-0.5 text-[length:var(--teach-pose-camera-camera-picker,12px)]" style={inputStyle} aria-label="Camera">
 				{#each cameras as n (n)}<option value={n}>{n}</option>{/each}
 				{#if !cameras.length}<option value="">No Camera</option>{/if}
 			</select>
@@ -205,7 +205,7 @@
 	</div>
 
 	{#if open}
-		{#if note}<p class="mt-2 text-xs" style="color: {note.kind === 'error' ? '#fca5a5' : note.kind === 'warn' ? '#fbbf24' : '#4ade80'}">{note.text}</p>{/if}
+		{#if note}<p class="mt-2 text-[length:var(--teach-pose-camera-message,12px)]" style="color: {note.kind === 'error' ? '#fca5a5' : note.kind === 'warn' ? '#fbbf24' : '#4ade80'}">{note.text}</p>{/if}
 
 		<div class="mt-3 flex flex-wrap items-center gap-2">
 			<button type="button" class={btn} style={cyan} disabled={!camera || detecting} onclick={detect} title="No motion: detect the tags in view now, the way Capture does: {CALIBRATION_FRAMES} detections, each on a {CALIBRATION_AVERAGE}-frame average (hold the arm still)">
@@ -215,7 +215,7 @@
 				<button type="button" class={btn} style={amber} disabled={!canAct} title={blocked ? blockReason : 'The arm plays to the pose (absolute goals), then holds it'} onclick={() => ongoto(pose)}>Go To Pose</button>
 			{/if}
 			{#if !atPose}
-				<span class="text-xs" style={muted}>{arm ? `${offBy} steps off · max ${AT_POSE_STEPS}` : 'Arm Not Read'}</span>
+				<span class="text-[length:var(--teach-pose-camera-detail,12px)]" style={muted}>{arm ? `${offBy} steps off · max ${AT_POSE_STEPS}` : 'Arm Not Read'}</span>
 			{:else}
 				<form
 					method="POST"
@@ -241,19 +241,19 @@
 						{capturing ? 'Capturing…' : calibration ? 'Retake Reference' : 'Capture Reference'}
 					</button>
 				</form>
-				<span class="text-xs" style="color: #4ade80">On Pose · {offBy} steps off</span>
+				<span class="text-[length:var(--teach-pose-camera-detail,12px)]" style="color: #4ade80">On Pose · {offBy} steps off</span>
 			{/if}
 			{#if calibration}
 				<button type="button" class={btn} style={cyan} disabled={!canAct || checking} onclick={runCheck} title="No motion: detect and compare with the reference">{checking ? 'Checking…' : 'Check Now'}</button>
 			{/if}
 		</div>
 
-		{#if detectError}<p class="mt-2 text-xs text-red-300">{detectError}</p>{/if}
+		{#if detectError}<p class="mt-2 text-[length:var(--teach-pose-camera-message,12px)] text-red-300">{detectError}</p>{/if}
 
 		{#if det?.available}
 			<div class="mt-3 grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
 				<VisionStage src={det.frame} width={det.width} height={det.height} tags={detTags} alt="Detected tags" />
-				<div class="space-y-1 text-xs">
+				<div class="space-y-1 text-[length:var(--teach-pose-camera-detail,12px)]">
 					<p style={muted}>
 						{det.tags.length} tag(s) in view over {det.framesUsed} frame(s) · {det.width}×{det.height}{atPose ? ' · arm on this pose' : ' · arm not on this pose'}
 					</p>
@@ -278,13 +278,13 @@
 			<div class="mt-3 grid gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
 				<div>
 					<VisionStage src={full?.thumbnailDataUrl ?? null} width={calibration.frameWidth} height={calibration.frameHeight} tags={refTags} alt="Reference picture" emptyText="Loading…" />
-					<p class="mt-1 text-[11px]" style={muted}>
+					<p class="mt-1 text-[length:var(--teach-pose-camera-reference-note,11px)]" style={muted}>
 						Taken {when(calibration.capturedAt)}{calibration.capturedBy?.username ? ` by ${calibration.capturedBy.username}` : ''} · {calibration.armTags} arm tag(s), {calibration.fixedTags} fixed
 						· encoders {Object.entries(calibration.jointSteps).map(([k, v]) => `${k}:${v}`).join(' ')}
 					</p>
-					{#if !calibration.fixedTags}<p class="text-[11px]" style="color: #fbbf24">No fixed tag in this view.</p>{/if}
+					{#if !calibration.fixedTags}<p class="text-[length:var(--teach-pose-camera-reference-note,11px)]" style="color: #fbbf24">No fixed tag in this view.</p>{/if}
 				</div>
-				<div class="space-y-3 text-xs">
+				<div class="space-y-3 text-[length:var(--teach-pose-camera-detail,12px)]">
 					<!-- tolerances: set AFTER the photo, per pose; a move-set step can override them -->
 					<form
 						method="POST"
@@ -301,9 +301,9 @@
 						class="flex flex-wrap items-end gap-2"
 					>
 						<input type="hidden" name="calibrationId" value={calibration._id} />
-						<label style={muted}>Position (mm)<input name="positionMm" type="number" step="0.1" min="0.1" max={MAX_POSITION_MM} bind:value={posMm} class="{input} mt-1 block w-24" style={inputStyle} /></label>
-						<label style={muted}>Spin (°)<input name="angleDeg" type="number" step="0.1" min="0" max={MAX_ANGLE_DEG} bind:value={angDeg} class="{input} mt-1 block w-24" style={inputStyle} /></label>
-						<label style={muted}>Encoders (steps)<input name="steps" type="number" step="1" min="1" max={MAX_TOLERANCE_STEPS} bind:value={steps} class="{input} mt-1 block w-24" style={inputStyle} /></label>
+						<label style={muted}>Position (mm)<input name="positionMm" type="number" step="0.1" min="0.1" max={MAX_POSITION_MM} bind:value={posMm} class="{input} text-[length:var(--teach-pose-camera-tolerance-box,14px)] mt-1 block w-24" style={inputStyle} /></label>
+						<label style={muted}>Spin (°)<input name="angleDeg" type="number" step="0.1" min="0" max={MAX_ANGLE_DEG} bind:value={angDeg} class="{input} text-[length:var(--teach-pose-camera-tolerance-box,14px)] mt-1 block w-24" style={inputStyle} /></label>
+						<label style={muted}>Encoders (steps)<input name="steps" type="number" step="1" min="1" max={MAX_TOLERANCE_STEPS} bind:value={steps} class="{input} text-[length:var(--teach-pose-camera-tolerance-box,14px)] mt-1 block w-24" style={inputStyle} /></label>
 						<button type="submit" class={btn} style={cyan}>Save Tolerances</button>
 					</form>
 

@@ -18,9 +18,8 @@
 	 * plays only while the robot reports the PARKED pause; the run leaves the
 	 * tube only after the arm's play has settled.
 	 *
-	 * The fail route: a scan that fails (nothing read, or — production only — the
-	 * cart is not a backed cart; the rehearsal accepts any barcode and checks
-	 * nothing) sends `skip` (the gantry back to the tube), the arm plays the
+	 * The fail route: a scan that fails (nothing read, or the cart is not a backed
+	 * cart unless Setup accepts any barcode) sends `skip` (the gantry back to the tube), the arm plays the
 	 * FAIL animation once the run is parked, and the loop ends failed.
 	 */
 	import { onDestroy, onMount } from 'svelte';
@@ -35,6 +34,11 @@
 	import EmbeddedRunController from '$lib/components/manufacturing/EmbeddedRunController.svelte';
 	import type { LoopView, LoopCycleView, CalibrationView } from '$lib/server/arm-wax-fill';
 	import { BUCKET_LABEL, type ProfileBucket, type RunProfile } from '$lib/robot-arm/run-profile';
+	// STEP-PROGRAM-1: the experimental Run Mode and its Step Program panel.
+	import RunModeSection from '$lib/components/step-program/RunModeSection.svelte';
+	import StepRunPanel from '$lib/components/step-program/StepRunPanel.svelte';
+	import { FLOOR_PROBE_TIMEOUT_MS, floorUser, sendFloorControl } from '$lib/components/step-program/floor-path';
+	import { newRecoverWatch, stepRecoverWatch, bimsQuiet, recoverLabel, type QuietReading } from '$lib/robot-arm/recover-watch';
 
 	let { data, form } = $props();
 
@@ -84,17 +88,32 @@
 	});
 
 	let runs = $state(1);
-	// Where the first cart starts (Start At): grab, or with a cart already on the stage.
-	let startAt = $state<'grab' | 'scan' | 'decide' | 'withdraw'>('grab');
-	let startBarcode = $state('');
+	// Every run starts at Grab (Alejandro, 2026-12-07: Start At removed).
 	// New Tip Rack: the protocol's tiprack_refilled — take the tip from A1 and reset the tracker on the robot.
 	let newTipRack = $state(false);
-	const START_AT_LABEL: Record<string, string> = {
-		grab: 'Grab',
-		scan: 'Scan (Cart On The Stage)',
-		decide: 'Fill (Cart On The Stage, Barcode Typed)',
-		withdraw: 'Withdraw (Filled Cart On The Stage)'
-	};
+	// Next Tip (2026-11-19): point the rack at its next fresh tip by hand; the next
+	// loop's run starts exactly there. Saved the moment a slot is picked (Alejandro, 2026-12-08: no Set Next Tip button).
+	const TIP_WELLS = Array.from({ length: 96 }, (_, i) => `${'ABCDEFGH'[i % 8]}${Math.floor(i / 8) + 1}`);
+	let nextTipPick = $state('');
+	$effect(() => {
+		nextTipPick = data.teach?.nextTipWell ?? 'A1';
+	});
+	async function saveNextTip() {
+		if (nextTipPick === (data.teach?.nextTipWell ?? '')) return;
+		busy = true;
+		try {
+			const r = await post('setNextTip', { well: nextTipPick });
+			if (!r.ok) {
+				note(`Next tip not set: ${r.error}`, 'error');
+				nextTipPick = data.teach?.nextTipWell ?? 'A1';
+				return;
+			}
+			note(String(r.data.success ?? `Next tip: ${nextTipPick}.`));
+			await invalidateAll();
+		} finally {
+			busy = false;
+		}
+	}
 	let driving = $state(false);
 	let busy = $state(false);
 	let pageError = $state<string | null>(null);
@@ -104,20 +123,11 @@
 	const currentCycle = $derived<LoopCycleView | null>(loop ? (loop.cycles[loop.cycles.length - 1] ?? null) : null);
 	const robotId = $derived(data.settings.robotId);
 	const anim = $derived(data.settings);
-	// Setup's Wax Per Gate boxes (sent to the stage protocol as vol_gate1…4).
-	const gateBoxes = $derived([
-		{ name: 'volGate1', label: 'Gate 1', value: data.settings.gateVolumes.g1 },
-		{ name: 'volGate2', label: 'Gate 2', value: data.settings.gateVolumes.g2 },
-		{ name: 'volGate3', label: 'Gate 3', value: data.settings.gateVolumes.g3 },
-		{ name: 'volGate4', label: 'Gate 4', value: data.settings.gateVolumes.g4 }
-	]);
 	// The robot runs the stage protocol (Wax_Filling_GEN7_ArmStage.py: fills the taught,
 	// tip-neutral cart location, loads no deck) rather than the legacy carriage protocol.
 	const stage = $derived(!!data.protocol?.declaresCartLocation);
-	// The p300 / air REHEARSAL of the stage fill is on the robot: every station, nothing dispensed.
-	const rehearsal = $derived(!!data.protocol?.rehearsal);
 
-	// ── Protocol on the robot (Setup): the production stage fill or the rehearsal, from the library ──
+	// ── Protocol on the robot (Setup): a stage fill from the library ──
 	let deployLibraryId = $state('');
 	let deploying = $state(false);
 	let deployMsg = $state<{ text: string; ok: boolean } | null>(null);
@@ -470,7 +480,7 @@
 						}
 						if (fillBroke) break;
 					}
-					note(`${tag}: ${rehearsal || data.settings.scanPresenceOnly ? `barcode ${cycle.barcode} read (${rehearsal ? "rehearsal" : "barcode present only"}: not checked, not changed)` : `cart ${cycle.barcode} goes on the wax run`} — telling the OT-2 to fill.`);
+					note(`${tag}: ${data.settings.scanPresenceOnly ? `barcode ${cycle.barcode} read (barcode present only: not checked, not changed)` : `cart ${cycle.barcode} goes on the wax run`} — telling the OT-2 to fill.`);
 					const r = await post('cycleDecide', { loopId: loopId });
 					if (!r.ok) {
 						await fail('decide', r.error);
@@ -480,7 +490,7 @@
 					const after = loop!.cycles[loop!.cycles.length - 1];
 					if (after?.step === 'fail') note(`${tag}: ${after.error ?? 'the cart cannot be filled.'} Taking the fail route.`, 'warn');
 				} else if (cycle.step === 'fill') {
-					note(`${tag}: the OT-2 is filling ${cycle.barcode ?? 'the cart'}${rehearsal ? ' (rehearsal: air)' : ''} — waiting for its final row.`);
+					note(`${tag}: the OT-2 is filling ${cycle.barcode ?? 'the cart'} — waiting for its final row.`);
 					let pending = true;
 					let broke = false;
 					while (pending) {
@@ -630,7 +640,7 @@
 		pageError = null;
 		log = [];
 		try {
-			const r = await post('startLoop', { runs: String(runs), startAt, barcode: startAt === 'decide' ? startBarcode : '', tiprackRefilled: newTipRack ? 'true' : 'false' });
+			const r = await post('startLoop', { runs: String(runs), startAt: 'grab', tiprackRefilled: newTipRack ? 'true' : 'false' });
 			if (!r.ok) {
 				pageError = r.error;
 				return;
@@ -643,6 +653,24 @@
 			busy = false;
 		}
 		void drive();
+	}
+
+	// Step Program mode: the same Runs / New Tip Rack / Next Tip start a step run (compiled from Setup on the server).
+	async function startStep() {
+		if (busy || stepRunActive) return;
+		busy = true;
+		pageError = null;
+		try {
+			const r = await post('startStepRun', { runs: String(runs), tiprackRefilled: newTipRack ? 'true' : 'false' });
+			if (!r.ok) {
+				pageError = r.error;
+				return;
+			}
+			newTipRack = false;
+			await invalidateAll();
+		} finally {
+			busy = false;
+		}
 	}
 
 	async function stop() {
@@ -776,7 +804,7 @@
 	$effect(() => {
 		health = data.health;
 	});
-	let robotBusy = $state<'restart' | 'reset' | 'home' | 'lights' | 'identify' | null>(null);
+	let robotBusy = $state<'restart' | 'reset' | 'lights' | null>(null);
 	let robotMsg = $state<{ text: string; level: 'info' | 'warn' | 'error' } | null>(null);
 	let lightsOn = $state<boolean | null>(null);
 
@@ -807,6 +835,46 @@
 		void pollHealth();
 		const t = setInterval(pollHealth, 10_000);
 		return () => clearInterval(t);
+	});
+
+	// Recover shows only when something stops answering (2026-12-08): the arm Pi or the step runner quiet
+	// for 15 s; it stays until everything has answered for 10 s. $lib/robot-arm/recover-watch.
+	const QUIET_POLL_MS = 3000;
+	let recoverWatch = $state(newRecoverWatch());
+	let quietNow = $state(Date.now());
+	const recoverShown = $derived(recoverWatch.shown || robotBusy === 'reset' || robotBusy === 'restart');
+	const bimsSilent = $derived(bimsQuiet(recoverWatch, quietNow));
+	// The step runner cannot reach the lab Mac's floor helper (2026-12-09): Experimental runs then go through the cloud.
+	const macHelperOff = $derived(!bimsSilent && recoverWatch.last?.runner?.macHelper === false);
+	onMount(() => {
+		let stopped = false;
+		let reading = false;
+		const read = async () => {
+			if (stopped || reading || !robotId) return;
+			reading = true;
+			let r: QuietReading | null = null;
+			try {
+				const res = await fetch(`/api/robot-arm/quiet?robot=${encodeURIComponent(robotId)}`, { cache: 'no-store', credentials: 'same-origin' });
+				if (res.ok) r = (await res.json()) as QuietReading;
+			} catch {
+				r = null;
+			} finally {
+				reading = false;
+			}
+			if (stopped) return;
+			quietNow = Date.now();
+			recoverWatch = stepRecoverWatch(recoverWatch, r, quietNow);
+		};
+		void read();
+		const t = setInterval(read, QUIET_POLL_MS);
+		return () => {
+			stopped = true;
+			clearInterval(t);
+		};
+	});
+	$effect(() => {
+		void robotId;
+		recoverWatch = newRecoverWatch();
 	});
 	$effect(() => {
 		if (robotId) void readLights();
@@ -862,16 +930,24 @@
 	 * OT-2 force-reset aborts the wax run and clears the robot's own run and
 	 * any stale maintenance run, then the robot server is restarted only when
 	 * it needs it (the engine is hung, or force-reset could not reach it).
-	 * Shift-click forces the restart. Carts are left as they are.
+	 * Carts are left as they are. (Shift-click to force a restart removed 2026-12-08: Recover only shows when
+	 * something is quiet, and a quiet robot is restarted anyway.)
+	 *
+	 * During a Step Program run (spec §14.19) the step run is failed in BIMS
+	 * first (recoverStepRun: the runner stops with no motion, no Safe Stop),
+	 * then the same steps follow. With no step run nothing here changes.
 	 */
-	async function recover(forceRestart: boolean) {
+	async function recover() {
 		if (!robotId || robotBusy) return;
+		const stepRun = stepRunActive;
 		const name = data.robotName ?? 'this robot';
-		const willRestart = forceRestart || health?.status === 'hung';
+		const willRestart = health?.status === 'hung';
 		const lines = [
 			`Recover ${name}?`,
 			'',
-			'This ENDS the running loop (stopping the arm if it is moving), ABORTS any active wax/reagent run on this robot and clears its run state. Carts are left as-is.',
+			stepRun
+				? 'This ENDS the Step Program run (marked failed, no Safe Stop: the robot stops where it is), ABORTS its wax run and clears the robot’s run state. Carts are left as-is.'
+				: 'This ENDS the running loop (stopping the arm if it is moving), ABORTS any active wax/reagent run on this robot and clears its run state. Carts are left as-is.',
 			willRestart
 				? 'The robot server will also be restarted (it boots for 2–3 min).'
 				: 'If the robot server turns out to be hung or unreachable, it will also be restarted (2–3 min boot).'
@@ -882,13 +958,7 @@
 		stopAsked = true;
 		const notes: string[] = [];
 		let reachable = true;
-		try {
-			const r = await post('resetLoop');
-			if (!r.ok) notes.push(`Run reset failed: ${r.error}`);
-			else if (r.data.loop) {
-				loop = r.data.loop;
-				if (r.data.stoppedArm) note(r.data.torqueOn ? 'Recover — the arm was stopped and is holding its position.' : 'Recover — the arm was stopped, but torque could NOT be re-enabled; it may be limp.', r.data.torqueOn ? 'warn' : 'error');
-			}
+		const forceReset = async () => {
 			try {
 				const res = await fetch(`/api/opentrons-lab/robots/${robotId}/force-reset`, { method: 'POST', credentials: 'same-origin' });
 				const body = await res.json().catch(() => ({}));
@@ -897,8 +967,29 @@
 			} catch {
 				notes.push('Reset request failed — check the bridge.');
 			}
+		};
+		try {
+			if (stepRun) {
+				// The step run ends in BIMS first, so its runner is told to stop with no motion. The force-reset
+				// then comes BEFORE resetLoop stops the arm: with its maintenance run gone, a runner that has not
+				// heard the end yet can never start a Safe Stop when the halted play misses its arrival.
+				// On the lab iMac the floor helper tells the runner too, over the cables (it answers only for its runner's run).
+				const activeId = data.stepProgram?.activeRun?._id;
+				const by = floorUser(data);
+				const local = activeId && by ? await sendFloorControl(fetch, activeId, 'abort', by, FLOOR_PROBE_TIMEOUT_MS) : null;
+				const sr = await post('recoverStepRun');
+				notes.push(sr.ok ? (sr.data.stepRun ? 'Step Program Run Ended.' : 'No Step Program Run Active.') : local?.result === 'sent' ? 'Step Program Run Ended.' : `Step Program Run Not Ended: ${sr.error}`);
+				await forceReset();
+			}
+			const r = await post('resetLoop');
+			if (!r.ok) notes.push(`Run reset failed: ${r.error}`);
+			else if (r.data.loop) {
+				loop = r.data.loop;
+				if (r.data.stoppedArm) note(r.data.torqueOn ? 'Recover — the arm was stopped and is holding its position.' : 'Recover — the arm was stopped, but torque could NOT be re-enabled; it may be limp.', r.data.torqueOn ? 'warn' : 'error');
+			}
+			if (!stepRun) await forceReset();
 			if (willRestart || !reachable) {
-				if (health?.status === 'offline' && !forceRestart) {
+				if (health?.status === 'offline') {
 					notes.push('Bridge is offline, so the robot server can’t be restarted from here — check the robot’s power and network.');
 				} else {
 					robotBusy = 'restart';
@@ -956,23 +1047,12 @@
 		}
 	}
 
-	/** Home the OT-2 gantry (not during a loop or with the teach panel's maintenance run open). */
-	async function homeGantry() {
-		if (!robotId || robotBusy) return;
-		if (!confirm(`Home all axes on ${data.robotName ?? 'this robot'}? Make sure the deck is clear.`)) return;
-		robotBusy = 'home';
-		robotMsg = null;
-		try {
-			const res = await fetch(`/api/opentrons-lab/robots/${robotId}/home`, { method: 'POST', credentials: 'same-origin' });
-			const body = await res.json().catch(() => ({}));
-			say(res.ok ? 'Homed.' : (body.message ?? body.error ?? 'Home failed.'), res.ok ? 'info' : 'error');
-		} catch (e) {
-			say(`Home failed: ${e instanceof Error ? e.message : String(e)}`, 'error');
-		} finally {
-			robotBusy = null;
-		}
-	}
-
+	/**
+	 * Cancel during a Step Program run (spec §14.20): the same cancelBlockingRun
+	 * action on the run's wax run, which stops the step run the normal way (Safe
+	 * Stop). Its carts are sorted by the run's own end, once it has stopped:
+	 * filled carts are recorded wax-filled, the others go back to backed.
+	 */
 	async function toggleLights() {
 		if (!robotId || robotBusy) return;
 		robotBusy = 'lights';
@@ -987,19 +1067,6 @@
 			else say('Could not switch the rail lights.', 'error');
 		} catch {
 			say('Could not reach the robot for the lights.', 'error');
-		} finally {
-			robotBusy = null;
-		}
-	}
-
-	async function identify() {
-		if (!robotId || robotBusy) return;
-		robotBusy = 'identify';
-		try {
-			const res = await fetch(`/api/opentrons-lab/robots/${robotId}/identify`, { method: 'POST', credentials: 'same-origin' });
-			if (!res.ok) say('Could not reach the robot to blink its lights.', 'error');
-		} catch {
-			say('Could not reach the robot to blink its lights.', 'error');
 		} finally {
 			robotBusy = null;
 		}
@@ -1038,7 +1105,7 @@
 		}
 	}
 
-	const ctl = 'rounded border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50';
+	const ctl = 'rounded border px-2.5 py-1 text-[length:var(--run-small-button)] font-medium transition-colors disabled:opacity-50';
 	const ctlPlain = `${ctl} border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)] hover:border-[var(--color-tron-cyan)] hover:text-[var(--color-tron-text)]`;
 
 	// The calibration for this robot's wax fill (scan position, tip-neutral cart
@@ -1077,19 +1144,159 @@
 		if (cycle?.step === 'failed') return TILE_FAILED;
 		return TILE_NEUTRAL;
 	};
+	// ── Step Program (STEP-PROGRAM-1 §10) ─────────────────────────────────
+	// The selected robot is in Step Program mode: its panel replaces the loop controls.
+	// A protocol loop still running (or a Stop Run still homing) keeps its own controls.
+	// §14.14: an active step run always shows its panel, whatever the mode read says.
+	const stepRunActive = $derived(!!data.stepProgram?.activeRun);
+	// 2026-12-08: the run this page is showing is not something to fix. Its own "loop already running" /
+	// "active wax run" line is left out of the Setup & Calibration warnings (Start stays blocked on the full list).
+	const shownBlocking = $derived(
+		data.readiness.blocking.filter((b) => {
+			const ownWaxRun = !!data.blockingRun && b === data.blockingRun.line;
+			if (loop && loop.status === 'running' && (b.startsWith('A loop is already running') || (ownWaxRun && (!loop.waxRunId || loop.waxRunId === data.blockingRun?.runId)))) return false;
+			if (stepRunActive && ownWaxRun && data.stepProgram?.activeRun?.waxRunId === data.blockingRun?.runId) return false;
+			return true;
+		})
+	);
+	// The Run Mode toggle flips this at once (no page reload); a reload brings the saved mode.
+	let runMode = $state<'protocol' | 'step-program'>('protocol');
+	$effect(() => {
+		runMode = data.stepProgram?.mode ?? 'protocol';
+	});
+	const stepMode = $derived((runMode === 'step-program' && !(loop && loop.status === 'running') && !haltBusy) || stepRunActive);
+
+	// ── Text sizes, one set per section of the Run tab (2026-11-24) ──────────────
+	// Each entry is a CSS variable --<section>-<name> used by that text only.
+	// Change a size here. The comment after each lists every piece of text it sizes;
+	// ‹name› is a value the page fills in. The tab bar uses TEXT_SIZES in +layout.svelte.
+	const RUN_TEXT = {
+		page: {
+			title: '18px', // Wax Fill
+			message: '16px', // ‹error›, ‹success›, ‹pageError›
+			'section-toggle': '16px', // Setup & Calibration
+			badge: '12px' // ‹blocking› To Fix
+		},
+		run: {
+			'robot-bar': '16px', // ‹robotId› / No OT-2 Chosen, • ‹name›, No Health Data
+			'small-button': '16px', // Stage Calibration, Lights / Lights On / Lights Off, Restarting… / Recovering… / Recover
+			message: '13px', // ‹text›, ‹error›
+			heading: '16px', // Run
+			'main-button': '16px', // Resume, Stopping After This Cart… / Stop After This Cart, Stopping… / STOP RUN,
+			//   Starting… / Start A Run Of ‹runs› Loop‹runs›
+			'field-label': '16px', // Runs, New Tip Rack, Next Tip
+			'field-value': '16px', // the number box,
+			//   A1 … H12 (Next Tip), the text box
+			notice: '16px', // Stop Run In Progress…,
+			//   Stop run: stopping the arm and the OT-2… / Stop run: waiting for the step in progress to let go… / Stop run: homing the OT-2… / Stop run: closing the claw… / Stop run: arm returning home — attempt ‹attempt› · ‹now› s of ‹HOME_LOOP_MS› s‹mouth› / Stop run complete: OT-2 home, arm home (‹done›), ‹closed›. / Stop run failed.,
+			//   Stop Returning, Try Again, FROZEN — return the arm to home by hand. ‹message›, ‹message›, ‹b›,
+			//   Cancelling… / Cancel This Run
+			status: '16px', // Loop ‹index› of ‹requestedRuns› · ‹completedRuns› filled, ‹skippedRuns› skipped, ‹name›,
+			//   cart ‹barcode›
+			badge: '12px', // ‹status›· driving / · paused in this browser
+			'step-tile': '16px', // Grab / Scan / Check / Fill / Withdraw / Done / Fail Animation / Failed / Stopped
+			detail: '13px', // Arm: ‹title› — ‹elapsedS› / ‹durationS› s, ‹warnings›, ‹settled›, ‹at› ‹text›
+			cycles: '13px' // Cycles (‹cycles›), Step, Cart, Robot Run, Note, ‹index›,
+			//   Grab / Scan / Check / Fill / Withdraw / Done / Fail Animation / Failed / Stopped,
+			//   (fail route after Grab / Scan / Check / Fill / Withdraw / Done / Fail Animation / Failed / Stopped, fail animation played),
+			//   ‹barcode›, ‹opentronsRunId›… ‹opentronsRunFinalStatus› / —, ‹error›
+		},
+		profile: {
+			heading: '16px', // Fill Profile · Loop ‹profileLoopId›…
+			message: '16px', // ‹profileError›, Reading The Run…
+			note: '13px', // OT-2 run ‹runId›… ‹status› · ‹commandCount› commands, ‹totalS› s, read ‹generatedAt›.
+			table: '13px' // Phase, Total s,
+			//   Lifts / Tube / Stage / Scan move / Calibrator / Tip rack / Trash / Home / Delays / Parked (arm) / At scan / Other pauses / Gaps / Other,
+			//   Lifts, Trips, Holes, ‹label›, ✓, ‹totalS›, ‹b› / —, ‹lifts›, ‹aspirates›, ‹holes›
+		},
+		setup: {
+			heading: '16px', // Setup
+			'channels-heading': '16px', // Channels To Fill
+			'channel-letter': '20px', // A, B, C
+			option: '14px', // Deck Position (1–24), the number box, Accept Any Barcode, Record Nothing
+			warning: '13px', // The protocol on the robot fills all three rows; deploy the current stage.py.
+			'protocol-line': '13px', // Protocol On ‹robotName›: ‹protocolName›, No wax-filling protocol on this robot.
+			'save-button': '16px' // Save Setup
+		},
+		protocol: {
+			heading: '16px', // Protocol On The Robot
+			file: '12px', // Stage Protocol, Carriage Protocol, ‹protocolName›,
+			//   No wax-filling protocol on this robot yet.
+			choose: '14px', // — Choose A Stage Protocol —,
+			//   ‹protocolName› · File ‹fileHash8› Added ‹addedAt›· On The Robot Now / · Last Deployed ‹lastDeployedAt› / · Never Deployed Here
+			'deploy-button': '14px', // Deploying… / Deploy To Robot
+			library: '12px', // Add Stage.py To Library, Adding… / Add To Library
+			message: '12px', // No Stage Protocol In The Library, ‹text›
+			text: '16px' // nothing of its own (every line in Protocol On The Robot has its own size)
+		},
+		anim: {
+			heading: '16px', // Animations
+			'change-button': '16px', // Change Animations
+			'row-label': '16px', // Grab, Withdraw, Fail
+			name: '16px', // — Not Chosen —
+			kind: '12px', // (Sequence)
+			note: '12px', // Last Changed ‹animationsChangedAt› by ‹animationsChangedBy›.
+			form: '16px', // Grab, — Pick —, ‹move set / sequence names›, Withdraw, Fail
+			'form-button': '16px' // Cancel, Save Animations
+		},
+		stagecal: {
+			heading: '16px', // Stage Calibration, ‹robotName›, ‹protocolName›
+			button: '16px', // Open Stage Calibration
+			'item-name': '12px', // Scan Position, Cart Location
+			value: '12px', // x ‹x› · y ‹y› · z ‹z› / Not Taught
+			warning: '12px' // Taught without a probed tip. Teach again.
+		},
+		history: {
+			heading: '16px', // Recent Runs
+			filter: '16px', // Show / Hide
+			table: '16px', // Started, By, Robot, Filled, Status, Note, ‹startedAt›, ‹startedBy›, ‹name›,
+			//   ‹completedRuns› / ‹requestedRuns›, ‹status›, ‹error›, Reading… / Profile
+			button: '16px' // Open History
+		},
+		runmode: {
+			heading: '16px', // Run Mode
+			toggle: '14px', // Python Protocol, Step Program
+			chip: '12px', // Experimental
+			'field-label': '14px', // Fluid, Cart Check, Snapshot Max Age (min)
+			'field-value': '14px', // Dry / Wax, Live / Pre-fetched, the number box
+			message: '13px' // ‹error›
+		},
+		step: {
+			heading: '16px', // Run
+			badge: '12px', // Queued / Preflight / Running / Paused / Stopping / Completed / Stopped / Failed
+			'main-button': '16px', // Pause, Resume, Stop
+			message: '14px', // ‹error›
+			status: '16px', // ‹fluid› · ‹carts› Carts · ‹robot› · ‹startedBy› ‹startedAt›
+			tile: '16px', // OT-2, Arm, ‹label›
+			detail: '13px', // ‹stepId›, Pause Sent / Resume Sent / Stop Sent, Arm Link, BIMS Link, Last Event, Events, Wax Run, ‹pollError›
+			table: '14px' // Cart, Barcode, Decision, Outcome, ‹barcode›, Fill / Skip, Filled / Skipped
+		}
+	};
+	const runTextStyle = Object.entries(RUN_TEXT)
+		.flatMap(([section, sizes]) => Object.entries(sizes).map(([name, size]) => `--${section}-${name}: ${size}`))
+		.join('; ');
 </script>
 
-<div class="space-y-3">
-	<h2 class="text-base font-semibold" style="color: var(--color-tron-cyan)">Wax Fill</h2>
+{#snippet recoverButton()}
+	<!-- Recover (2026-12-08): shown only when the arm Pi or the step runner stops answering; names what went quiet. -->
+	<button type="button" onclick={() => void recover()} disabled={!robotId || robotBusy !== null}
+		title={stepRunActive ? 'Ends The Step Program Run' : 'Ends the loop, aborts any stale run and forces this robot back to idle; restarts the robot server if it is hung or unreachable'}
+		class="rounded border border-red-500/60 bg-red-900/30 px-4 py-2 text-[length:var(--run-main-button)] font-bold text-red-200 hover:bg-red-900/50 disabled:opacity-40">
+		{robotBusy === 'restart' ? 'Restarting…' : robotBusy === 'reset' ? 'Recovering…' : recoverLabel(recoverWatch, quietNow)}
+	</button>
+{/snippet}
 
-	{#if form?.error}<div class="rounded border border-red-500/40 bg-red-900/20 p-2 text-xs text-red-300">{form.error}</div>{/if}
-	{#if form?.success}<div class="rounded border border-green-500/30 bg-green-900/15 p-2 text-xs text-green-300">{form.success}</div>{/if}
-	{#if pageError}<div class="rounded border border-red-500/40 bg-red-900/20 p-2 text-xs text-red-300">{pageError}</div>{/if}
+<div class="space-y-3" style={runTextStyle}>
+	<h2 class="text-[length:var(--page-title)] font-semibold" style="color: var(--color-tron-cyan)">Wax Fill</h2>
+
+	{#if form?.error}<div class="rounded border border-red-500/40 bg-red-900/20 p-2 text-[length:var(--page-message)] text-red-300">{form.error}</div>{/if}
+	{#if form?.success}<div class="rounded border border-green-500/30 bg-green-900/15 p-2 text-[length:var(--page-message)] text-green-300">{form.success}</div>{/if}
+	{#if pageError}<div class="rounded border border-red-500/40 bg-red-900/20 p-2 text-[length:var(--page-message)] text-red-300">{pageError}</div>{/if}
 
 	<!-- ── Run ───────────────────────────────────────────────────────── -->
 	<section class="rounded-lg border border-[var(--color-tron-cyan)]/30 bg-[var(--color-tron-surface)]/40 p-4 space-y-3">
-		<!-- The OT-2's card from the Robots board: health, Restart, Reset — plus Home, Lights, Identify. -->
-		<div class="rounded border px-3 py-2 text-xs {health?.status === 'hung' ? 'border-red-500/50 bg-red-900/10' : 'border-[var(--color-tron-border)] bg-black/30'}" aria-label="Robot controls">
+		<!-- The OT-2's card from the Robots board: health, Restart, Reset — plus Lights. -->
+		<div class="rounded border px-3 py-2 text-[length:var(--run-robot-bar)] {health?.status === 'hung' ? 'border-red-500/50 bg-red-900/10' : 'border-[var(--color-tron-border)] bg-black/30'}" aria-label="Robot controls">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<div class="flex min-w-0 items-center gap-2">
 					<span class="h-2.5 w-2.5 shrink-0 rounded-full {healthDot(health?.status)}" title={health ? `${health.label}: ${health.detail}` : 'No health data'}></span>
@@ -1107,7 +1314,7 @@
 								class="absolute left-0 top-full z-20 mt-1 min-w-40 rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-primary)] p-1 shadow-lg">
 								{#each data.robots as r (r._id)}
 									<button type="submit" name="robotId" value={r._id} role="menuitem" disabled={switchingRobot}
-										class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-xs hover:bg-[var(--color-tron-bg-tertiary)] {r._id === robotId ? 'text-[var(--color-tron-cyan)]' : ''}"
+										class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[length:var(--run-robot-bar)] hover:bg-[var(--color-tron-bg-tertiary)] {r._id === robotId ? 'text-[var(--color-tron-cyan)]' : ''}"
 										style={r._id === robotId ? '' : 'color: var(--color-tron-text)'}>
 										<span class="w-3 shrink-0">{r._id === robotId ? '•' : ''}</span>
 										<span class="truncate">{r.name}</span>
@@ -1118,6 +1325,9 @@
 					</div>
 					<!-- The arm Pi's cable link to this OT-2 (2026-11-06). -->
 					<ArmLinkChip link={data.link} />
+					{#if macHelperOff}
+						<span class="shrink-0 rounded border border-yellow-500/60 bg-yellow-900/20 px-2 py-0.5 font-semibold text-yellow-200">⚠ Mac Helper Off</span>
+					{/if}
 					{#if robotId}
 						<span class="truncate {healthText(health?.status)}" title={health?.detail ?? ''}>
 							{health?.label ?? 'No Health Data'}
@@ -1130,89 +1340,112 @@
 						class="{ctl} border-[var(--color-tron-cyan)]/60 bg-[var(--color-tron-cyan)]/10 text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/20">
 						Stage Calibration
 					</a>
-					<button type="button" onclick={identify} disabled={!robotId || robotBusy !== null} title="Blink the rail lights to find this robot" class={ctlPlain}>
-						{robotBusy === 'identify' ? 'Blinking…' : 'Identify'}
-					</button>
 					<button type="button" onclick={toggleLights} disabled={!robotId || robotBusy !== null} title="Toggle the rail lights"
 						class="{ctl} {lightsOn ? 'border-[var(--color-tron-cyan)]/60 bg-[var(--color-tron-cyan)]/10 text-[var(--color-tron-cyan)]' : 'border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)] hover:border-[var(--color-tron-cyan)] hover:text-[var(--color-tron-text)]'}">
 						{lightsOn === null ? 'Lights' : lightsOn ? 'Lights On' : 'Lights Off'}
 					</button>
-					<button type="button" onclick={homeGantry} disabled={!robotId || robotBusy !== null || loop?.status === 'running'}
-						title={loop?.status === 'running' ? 'Not while a loop is running' : 'Home all axes'} class={ctlPlain}>
-						{robotBusy === 'home' ? 'Homing…' : 'Home'}
-					</button>
-					<a href="/manufacturing/cart-mfg/robot-arm/teach" title="Pulse the cooling belt (Teach tab)" class={ctlPlain}>Conveyor</a>
-					<!-- One Recover, as on the Robots board (2026-11-03): end the loop + force-reset, restart the robot server only when it is hung or unreachable (shift-click forces it). -->
-					<button type="button" onclick={(e) => void recover(e.shiftKey)} disabled={!robotId || robotBusy !== null}
-						title="Ends the loop, aborts any stale run and forces this robot back to idle; restarts the robot server only if it is hung or unreachable (shift-click: always restart)"
-						class="{ctl} {health?.status === 'hung' ? 'border-red-500/60 bg-red-900/30 text-red-200 hover:bg-red-900/50' : 'border-red-500/40 bg-red-900/15 text-red-300 hover:bg-red-900/30'}">
-						{robotBusy === 'restart' ? 'Restarting…' : robotBusy === 'reset' ? 'Recovering…' : 'Recover'}
-					</button>
+					{#if bimsSilent}
+						<span class="{ctl} border-red-500/60 bg-red-900/20 text-red-200">BIMS Not Answering</span>
+					{:else if recoverShown && !stepRunActive && !(loop && loop.status === 'running')}
+						{@render recoverButton()}
+					{/if}
 				</div>
 			</div>
 			{#if robotMsg}
-				<p class="mt-1.5 text-[11px] {robotMsg.level === 'error' ? 'text-red-300' : robotMsg.level === 'warn' ? 'text-amber-300' : ''}" style={robotMsg.level === 'info' ? 'color: var(--color-tron-text-secondary)' : ''}>{robotMsg.text}</p>
+				<p class="mt-1.5 text-[length:var(--run-message)] {robotMsg.level === 'error' ? 'text-red-300' : robotMsg.level === 'warn' ? 'text-amber-300' : ''}" style={robotMsg.level === 'info' ? 'color: var(--color-tron-text-secondary)' : ''}>{robotMsg.text}</p>
 			{/if}
 		</div>
 
+		{#if stepMode}
+			<!-- STEP-PROGRAM-1: Step Program mode — the same Run controls start a step run; the panel shows it. -->
+			{#if !stepRunActive}
+				<div class="flex flex-wrap items-center justify-between gap-3">
+					<h3 class="text-[length:var(--run-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Run</h3>
+					<form class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-8 gap-y-3 pl-6" onsubmit={(e) => { e.preventDefault(); void startStep(); }}>
+						<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)">
+							Runs
+							<input type="number" min="1" max="24" bind:value={runs}
+								class="w-20 rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-[length:var(--run-field-value)]" style="color: var(--color-tron-text)" />
+						</label>
+						<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)">
+							<input type="checkbox" autocomplete="off" bind:checked={newTipRack} class="rounded border-[var(--color-tron-border)] bg-black/40" />
+							New Tip Rack
+						</label>
+						<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)">
+							Next Tip
+							{#if newTipRack}
+								<span class="font-mono" style="color: var(--color-tron-text)">A1</span>
+							{:else}
+								<select bind:value={nextTipPick} onchange={(e) => { nextTipPick = e.currentTarget.value; void saveNextTip(); }} disabled={busy} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-[length:var(--run-field-value)] disabled:opacity-40" style="color: var(--color-tron-text)">
+									{#each TIP_WELLS as w (w)}<option value={w}>{w}</option>{/each}
+								</select>
+							{/if}
+						</label>
+						<button type="submit" disabled={busy || haltBusy || (!!loop && loop.status === 'running')}
+							class="rounded-lg bg-green-600 px-5 py-2 text-[length:var(--run-main-button)] font-semibold text-white hover:bg-green-500 disabled:opacity-40">
+							{busy ? 'Starting…' : `Start A Run Of ${runs} Loop${runs === 1 ? '' : 's'}`}
+						</button>
+					</form>
+				</div>
+			{/if}
+			<StepRunPanel panel={data.stepProgram} {robotId} recover={recoverShown && !bimsSilent ? recoverButton : undefined} />
+		{:else}
 		<div class="flex flex-wrap items-center justify-between gap-3">
-			<h3 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Run</h3>
+			<h3 class="text-[length:var(--run-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Run</h3>
 			{#if loop && loop.status === 'running'}
-				<div class="flex items-center gap-2">
+				<div class="flex items-center gap-4">
 					{#if !driving}
 						<button type="button" onclick={() => void (loop?.driver === 'arm-pi' ? resumeArmDriver() : drive())} disabled={busy}
-							class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-4 py-2 text-sm font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">
+							class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-4 py-2 text-[length:var(--run-main-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">
 							Resume
 						</button>
 					{/if}
 					<button type="button" onclick={stop} disabled={busy || haltBusy || loop.stopRequested}
 						title="Lets the cart being filled finish and the arm withdraw it, then ends the loop"
-						class="rounded border border-red-500/50 bg-red-900/15 px-4 py-2 text-sm font-bold text-red-300 hover:bg-red-900/25 disabled:opacity-40">
+						class="rounded border border-red-500/50 bg-red-900/15 px-4 py-2 text-[length:var(--run-main-button)] font-bold text-red-300 hover:bg-red-900/25 disabled:opacity-40">
 						{loop.stopRequested ? 'Stopping After This Cart…' : 'Stop After This Cart'}
 					</button>
 					<button type="button" onclick={stopRun} disabled={busy || haltBusy}
 						title="Halts NOW: stops the arm and the OT-2 run where they are, then homes the OT-2 and runs the arm's Return to home"
-						class="rounded border border-red-500 bg-red-600 px-4 py-2 text-sm font-bold text-white hover:bg-red-500 disabled:opacity-40">
+						class="rounded border border-red-500 bg-red-600 px-4 py-2 text-[length:var(--run-main-button)] font-bold text-white hover:bg-red-500 disabled:opacity-40">
 						{haltBusy ? 'Stopping…' : 'STOP RUN'}
 					</button>
+					{#if recoverShown && !bimsSilent}{@render recoverButton()}{/if}
 				</div>
 			{:else if haltBusy}
-				<span class="text-xs font-semibold text-amber-300">Stop Run In Progress…</span>
+				<span class="text-[length:var(--run-notice)] font-semibold text-amber-300">Stop Run In Progress…</span>
 			{:else}
-				<form class="flex flex-wrap items-center gap-2" onsubmit={(e) => { e.preventDefault(); void start(); }}>
-					<label class="flex items-center gap-2 text-xs" style="color: var(--color-tron-text-secondary)">
+				<form class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-8 gap-y-3 pl-6" onsubmit={(e) => { e.preventDefault(); void start(); }}>
+					<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)">
 						Runs
 						<input type="number" min="1" max="500" bind:value={runs}
-							class="w-20 rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-sm" style="color: var(--color-tron-text)" />
+							class="w-20 rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-[length:var(--run-field-value)]" style="color: var(--color-tron-text)" />
 					</label>
-					<label class="flex items-center gap-2 text-xs" style="color: var(--color-tron-text-secondary)" title="Where the first cart starts. Scan / Fill / Withdraw: a cart is already on the stage; the OT-2 still homes, takes and probes its tip and parks first.">
-						Start At
-						<select bind:value={startAt} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 text-sm" style="color: var(--color-tron-text)">
-							{#each Object.entries(START_AT_LABEL) as [v, l] (v)}<option value={v}>{l}</option>{/each}
-						</select>
-					</label>
-					<label class="flex items-center gap-1.5 text-xs" style="color: var(--color-tron-text-secondary)"
+					<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)"
 						title="Tick after putting a fresh rack on the robot: the protocol takes its tip from A1 and resets the tip tracker on the robot (the protocol's Tiprack Refilled parameter). Leave off to keep taking the next fresh tip.">
-						<input type="checkbox" bind:checked={newTipRack} class="rounded border-[var(--color-tron-border)] bg-black/40" />
+						<input type="checkbox" autocomplete="off" bind:checked={newTipRack} class="rounded border-[var(--color-tron-border)] bg-black/40" />
 						New Tip Rack
-						{#if data.teach?.nextTipWell}<span class="font-mono" style="color: var(--color-tron-text)">{newTipRack ? 'A1' : data.teach.nextTipWell}</span>{/if}
 					</label>
-					{#if startAt === 'decide'}
-						<label class="flex items-center gap-2 text-xs" style="color: var(--color-tron-text-secondary)">
-							Barcode
-							<input bind:value={startBarcode} required placeholder="Cart On The Stage" class="w-56 rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-sm" style="color: var(--color-tron-text)" />
-						</label>
-					{/if}
+					<label class="flex items-center gap-3 text-[length:var(--run-field-label)]" style="color: var(--color-tron-text-secondary)">
+						Next Tip
+						{#if newTipRack}
+							<span class="font-mono" style="color: var(--color-tron-text)">A1</span>
+						{:else}
+							<select bind:value={nextTipPick} onchange={(e) => { nextTipPick = e.currentTarget.value; void saveNextTip(); }} disabled={busy || (!!loop && loop.status === 'running')} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono text-[length:var(--run-field-value)] disabled:opacity-40" style="color: var(--color-tron-text)">
+								{#each TIP_WELLS as w (w)}<option value={w}>{w}</option>{/each}
+							</select>
+						{/if}
+					</label>
 					<button type="submit" disabled={busy || haltBusy || data.readiness.blocking.length > 0}
-						class="rounded-lg bg-[var(--color-tron-cyan)] px-5 py-2 text-sm font-semibold text-white hover:bg-[var(--color-tron-cyan)]/80 disabled:opacity-40">
-						{busy ? 'Starting…' : `Start A ${rehearsal ? 'Rehearsal ' : ''}Run Of ${runs} Loop${runs === 1 ? '' : 's'}`}
+						class="rounded-lg bg-green-600 px-5 py-2 text-[length:var(--run-main-button)] font-semibold text-white hover:bg-green-500 disabled:opacity-40">
+						{busy ? 'Starting…' : `Start A Run Of ${runs} Loop${runs === 1 ? '' : 's'}`}
 					</button>
 				</form>
 			{/if}
 		</div>
 
 		{#if haltStatus}
-			<div class="flex flex-wrap items-center gap-2 rounded border p-2 text-xs
+			<div class="flex flex-wrap items-center gap-2 rounded border p-2 text-[length:var(--run-notice)]
 				{halt?.phase === 'error' ? 'border-red-500/60 bg-red-900/20 text-red-200' : halt?.phase === 'done' ? 'border-green-500/40 bg-green-900/15 text-green-200' : 'border-amber-500/50 bg-amber-900/15 text-amber-200'}">
 				<span class="grow">{haltStatus}</span>
 				{#if halt?.phase === 'arm' && returnHome.loop?.running}
@@ -1237,9 +1470,9 @@
 		{/if}
 
 		{#if !(loop && loop.status === 'running')}
-			{#if data.readiness.blocking.length}
-				<ul class="space-y-1 rounded border border-amber-500/40 bg-amber-900/15 p-2 text-xs text-amber-200">
-					{#each data.readiness.blocking as b (b)}
+			{#if shownBlocking.length}
+				<ul class="space-y-1 rounded border border-amber-500/40 bg-amber-900/15 p-2 text-[length:var(--run-notice)] text-amber-200">
+					{#each shownBlocking as b (b)}
 						<li>
 							· {b}
 							{#if data.blockingRun && b === data.blockingRun.line}
@@ -1257,26 +1490,26 @@
 
 		{#if loop}
 			<div class="rounded border border-[var(--color-tron-border)] bg-black/30 p-3 space-y-3">
-				<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+				<div class="flex flex-wrap items-center justify-between gap-2 text-[length:var(--run-status)]">
 					<span style="color: var(--color-tron-text)">
 						<span class="font-semibold">Loop {currentCycle?.index ?? 0} of {loop.requestedRuns}</span>
 						· {loop.completedRuns} filled{#if loop.skippedRuns} · {loop.skippedRuns} skipped{/if} · {loop.robot.name}
 						{#if currentCycle?.barcode}· cart <span class="font-mono" style="color: var(--color-tron-cyan)">{currentCycle.barcode}</span>{/if}
 					</span>
-					<span class="rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider
+					<span class="rounded px-2 py-0.5 text-[length:var(--run-badge)] font-bold uppercase tracking-wider
 						{loop.status === 'running' ? 'bg-[var(--color-tron-cyan)]/20 text-[var(--color-tron-cyan)]' : loop.status === 'completed' ? 'bg-green-900/30 text-green-300' : 'bg-red-900/30 text-red-300'}">
 						{loop.status}{driving ? ' · driving' : loop.status === 'running' ? ' · paused in this browser' : ''}
 					</span>
 				</div>
 				<div class="grid gap-2 {onFailRoute(currentCycle) ? 'grid-cols-6' : 'grid-cols-5'}">
 					{#each STEPS as s (s)}
-						<div class="rounded border px-2 py-2 text-center text-xs font-semibold {stepClass(currentCycle, s)}">{STEP_LABEL[s]}</div>
+						<div class="rounded border px-2 py-2 text-center text-[length:var(--run-step-tile)] font-semibold {stepClass(currentCycle, s)}">{STEP_LABEL[s]}</div>
 					{/each}
 					{#if onFailRoute(currentCycle)}
-						<div class="rounded border px-2 py-2 text-center text-xs font-semibold {failTileClass(currentCycle)}" title={currentCycle?.error ?? ''}>{STEP_LABEL.fail}</div>
+						<div class="rounded border px-2 py-2 text-center text-[length:var(--run-step-tile)] font-semibold {failTileClass(currentCycle)}" title={currentCycle?.error ?? ''}>{STEP_LABEL.fail}</div>
 					{/if}
 				</div>
-				{#if loop.error}<p class="text-xs text-red-300">{loop.error}</p>{/if}
+				{#if loop.error}<p class="text-[length:var(--run-message)] text-red-300">{loop.error}</p>{/if}
 				{#if loop.opentronsRunId && loop.status !== 'running'}
 					<div>
 						<button type="button" onclick={() => void loadProfile(loop!._id)} disabled={profileBusy} class={ctlPlain}
@@ -1287,12 +1520,12 @@
 				{/if}
 
 				{#if playback.running}
-					<div class="text-xs" style="color: var(--color-tron-text-secondary)">
+					<div class="text-[length:var(--run-detail)]" style="color: var(--color-tron-text-secondary)">
 						Arm: {playback.title} — {playback.elapsedS.toFixed(0)} / {playback.durationS.toFixed(0)} s
 						{#if playback.warnings.length}<span class="text-amber-300">· {playback.warnings.join(' ')}</span>{/if}
 					</div>
 				{:else if playback.settled}
-					<div class="text-[11px]" style="color: var(--color-tron-text-secondary)">{playback.settled}</div>
+					<div class="text-[length:var(--run-detail)]" style="color: var(--color-tron-text-secondary)">{playback.settled}</div>
 				{/if}
 
 				{#if loop.opentronsRunId && !loop.runFinished}
@@ -1301,7 +1534,7 @@
 				{/if}
 
 				{#if log.length}
-					<ul class="max-h-56 space-y-0.5 overflow-y-auto font-mono text-[11px]">
+					<ul class="max-h-56 space-y-0.5 overflow-y-auto font-mono text-[length:var(--run-detail)]">
 						{#each log as l, i (i)}
 							<li class={l.level === 'error' ? 'text-red-300' : l.level === 'warn' ? 'text-amber-300' : ''} style={l.level === 'info' ? 'color: var(--color-tron-text-secondary)' : ''}>
 								<span class="opacity-60">{l.at}</span> {l.text}
@@ -1311,9 +1544,9 @@
 				{/if}
 
 				{#if loop.cycles.length > 1 || loop.status !== 'running'}
-					<details class="text-xs">
+					<details class="text-[length:var(--run-cycles)]">
 						<summary class="cursor-pointer" style="color: var(--color-tron-text-secondary)">Cycles ({loop.cycles.length})</summary>
-						<table class="mt-2 w-full text-left text-[11px]">
+						<table class="mt-2 w-full text-left text-[length:var(--run-cycles)]">
 							<thead style="color: var(--color-tron-text-secondary)"><tr><th class="pr-2">#</th><th class="pr-2">Step</th><th class="pr-2">Cart</th><th class="pr-2">Robot Run</th><th>Note</th></tr></thead>
 							<tbody>
 								{#each loop.cycles as c (c.index)}
@@ -1331,13 +1564,14 @@
 				{/if}
 			</div>
 		{/if}
+		{/if}
 	</section>
 
 	<!-- ── Fill profile (where the OT-2 run's seconds went) ─────────────── -->
 	{#if profileLoopId}
 		<section class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-4 space-y-2" aria-label="Fill profile">
 			<div class="flex flex-wrap items-center justify-between gap-2">
-				<h3 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Fill Profile · Loop <span class="font-mono normal-case tracking-normal">{profileLoopId.slice(0, 8)}…</span></h3>
+				<h3 class="text-[length:var(--profile-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Fill Profile · Loop <span class="font-mono normal-case tracking-normal">{profileLoopId.slice(0, 8)}…</span></h3>
 				<div class="flex items-center gap-1">
 					<button type="button" onclick={() => void loadProfile(profileLoopId!, true)} disabled={profileBusy} class={ctlPlain} title="Read the run from the robot again (the saved profile is replaced)">
 						{profileBusy ? 'Reading…' : 'Re-Read From The Robot'}
@@ -1345,13 +1579,13 @@
 					<button type="button" onclick={() => { profile = null; profileLoopId = null; profileError = null; }} class={ctlPlain}>Hide</button>
 				</div>
 			</div>
-			{#if profileError}<p class="text-xs text-red-300">{profileError}</p>{/if}
+			{#if profileError}<p class="text-[length:var(--profile-message)] text-red-300">{profileError}</p>{/if}
 			{#if profile}
-				<p class="text-[11px]" style="color: var(--color-tron-text-secondary)">
+				<p class="text-[length:var(--profile-note)]" style="color: var(--color-tron-text-secondary)">
 					OT-2 run <span class="font-mono">{profile.runId.slice(0, 8)}…</span> {profile.status ?? ''} · {profile.commandCount} commands{#if profile.totalS != null} · {secs(profile.totalS)} s{/if} · read {when(profile.generatedAt)}.
 				</p>
 				<div class="overflow-x-auto">
-					<table class="w-full text-left text-[11px]">
+					<table class="w-full text-left text-[length:var(--profile-table)]">
 						<thead style="color: var(--color-tron-text-secondary)">
 							<tr>
 								<th class="pr-3 py-1">Phase</th>
@@ -1377,27 +1611,27 @@
 					</table>
 				</div>
 				{#if profile.notes.length}
-					<ul class="space-y-0.5 text-[11px] text-amber-300">
+					<ul class="space-y-0.5 text-[length:var(--profile-note)] text-amber-300">
 						{#each profile.notes as n, i (i)}<li>· {n}</li>{/each}
 					</ul>
 				{/if}
 			{:else if profileBusy}
-				<p class="text-xs" style="color: var(--color-tron-text-secondary)">Reading The Run…</p>
+				<p class="text-[length:var(--profile-message)]" style="color: var(--color-tron-text-secondary)">Reading The Run…</p>
 			{/if}
 		</section>
 	{/if}
 
 	<!-- Setup, animations, protocol and the stage calibration summary fold away once a run is on; they open by themselves while something blocks a start. -->
-	<details class="rounded-lg border border-[var(--color-tron-border)] p-3" open={!loop || data.readiness.blocking.length > 0}>
-	<summary class="cursor-pointer text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">
+	<details class="rounded-lg border border-[var(--color-tron-border)] p-3" open={!loop || shownBlocking.length > 0}>
+	<summary class="cursor-pointer text-[length:var(--page-section-toggle)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">
 		Setup &amp; Calibration
-		{#if data.readiness.blocking.length}<span class="ml-2 rounded border border-amber-500/40 bg-amber-900/15 px-2 py-0.5 text-[10px] font-semibold normal-case tracking-normal text-amber-200">{data.readiness.blocking.length} To Fix</span>{/if}
+		{#if shownBlocking.length}<span title={shownBlocking.join('\n')} class="ml-2 cursor-help rounded border border-amber-500/40 bg-amber-900/15 px-2 py-0.5 text-[length:var(--page-badge)] font-semibold normal-case tracking-normal text-amber-200">{shownBlocking.length} To Fix</span>{/if}
 	</summary>
 	<div class="mt-3 grid grid-cols-1 gap-4 lg:grid-cols-2">
 		<!-- ── Setup ─────────────────────────────────────────────────── -->
 		<section class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-4">
-			<h3 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Setup</h3>
-			<form method="POST" action="?/saveSetup" use:enhance class="mt-3 space-y-3 text-xs">
+			<h3 class="text-[length:var(--setup-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Setup</h3>
+			<form method="POST" action="?/saveSetup" use:enhance class="mt-3 space-y-3 text-[length:var(--setup-option)]">
 				{#if !stage}
 					<label class="block">
 						<span style="color: var(--color-tron-text-secondary)">Deck Position (1–24)</span>
@@ -1406,116 +1640,86 @@
 					</label>
 				{/if}
 				<fieldset class="rounded border border-[var(--color-tron-border)] p-2">
-					<legend class="px-1" style="color: var(--color-tron-text-secondary)">Channels To Fill</legend>
+					<legend class="px-1 text-[length:var(--setup-channels-heading)]" style="color: var(--color-tron-text-secondary)">Channels To Fill</legend>
 					<div class="flex flex-wrap gap-4">
-						<label class="flex items-center gap-2" style="color: var(--color-tron-text)"><input type="checkbox" name="channelC" checked={data.settings.channels.c} /> C <span style="color: var(--color-tron-text-secondary)">(Row X)</span></label>
-						<label class="flex items-center gap-2" style="color: var(--color-tron-text)"><input type="checkbox" name="channelB" checked={data.settings.channels.b} /> B <span style="color: var(--color-tron-text-secondary)">(Row W)</span></label>
-						<label class="flex items-center gap-2" style="color: var(--color-tron-text)"><input type="checkbox" name="channelA" checked={data.settings.channels.a} /> A <span style="color: var(--color-tron-text-secondary)">(Row V)</span></label>
+						<label class="flex items-center gap-2" style="color: var(--color-tron-text)"><input type="checkbox" name="channelA" checked={data.settings.channels.a} /> <span class="text-[length:var(--setup-channel-letter)]">A</span></label>
+						<label class="flex items-center gap-2" style="color: var(--color-tron-text)"><input type="checkbox" name="channelB" checked={data.settings.channels.b} /> <span class="text-[length:var(--setup-channel-letter)]">B</span></label>
+						<label class="flex items-center gap-2" style="color: var(--color-tron-text)"><input type="checkbox" name="channelC" checked={data.settings.channels.c} /> <span class="text-[length:var(--setup-channel-letter)]">C</span></label>
 					</div>
-					<p class="mt-1 text-[11px]" style="color: var(--color-tron-text-secondary)">
+					<p class="mt-1 text-[length:var(--setup-warning)]" style="color: var(--color-tron-text-secondary)">
 						{#if data.protocol && !data.protocol.declaresChannels}<span class="text-amber-300">The protocol on the robot fills all three rows; deploy the current stage .py.</span>{/if}
 					</p>
 				</fieldset>
-				<fieldset class="rounded border border-[var(--color-tron-border)] p-2">
-					<legend class="px-1" style="color: var(--color-tron-text-secondary)">Wax Per Gate (µL)</legend>
-					<div class="grid grid-cols-4 gap-2">
-						{#each gateBoxes as box (box.name)}
-							<label class="block">
-								<span style="color: var(--color-tron-text-secondary)">{box.label}</span>
-								<input name={box.name} type="number" min="0.1" max="20" step="0.01" value={box.value} required
-									class="mt-1 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 font-mono" style="color: var(--color-tron-text)" />
-							</label>
-						{/each}
-					</div>
-					{#if data.protocol && !data.protocol.rehearsal && !data.protocol.declaresGateVolumes}
-						<p class="mt-1 text-[11px] text-amber-300">The protocol on the robot fills with its own volumes; deploy the current stage .py.</p>
-					{/if}
-				</fieldset>
-				<label class="flex items-start gap-2" style="color: var(--color-tron-text-secondary)">
-					<input type="checkbox" name="chainGrab" checked={data.settings.chainGrab} class="mt-0.5" />
-					<span>Chain Withdraw And Next Grab</span>
-				</label>
+				<!-- STEP-PROGRAM-1: Run Mode toggle; its Step Program settings save with Save Setup. -->
+				<RunModeSection panel={data.stepProgram} robotId={data.settings.robotId} bind:mode={runMode} />
 				<label class="flex items-start gap-2" style="color: var(--color-tron-text-secondary)"
-					title="The scan only asks whether a barcode is there: any barcode passes (unknown cart, bucket label, any status), nothing is looked up, no cart is put on the wax run or recorded as wax-filled. Only a read of nothing takes the fail route. The rehearsal protocol always works this way; this box applies it to the production protocol too (wax is still dispensed).">
+					title="The scan only asks whether a barcode is there: any barcode passes (unknown cart, bucket label, any status), nothing is looked up, no cart is put on the wax run or recorded as wax-filled. Only a read of nothing takes the fail route. Wax is still dispensed.">
 					<input type="checkbox" name="scanPresenceOnly" checked={data.settings.scanPresenceOnly} class="mt-0.5" />
-					<span>Barcode Present Only <span class="text-[11px]">(don't check the cart, record nothing)</span></span>
-				</label>
-				<label class="flex items-start gap-2" style="color: var(--color-tron-text-secondary)">
-					<input type="checkbox" name="useArmLink" checked={data.settings.useArmLink} class="mt-0.5" />
-					<span>Use Cable Link To The OT-2</span>
-				</label>
-				<label class="flex items-start gap-2" style="color: var(--color-tron-text-secondary)">
-					<input type="checkbox" name="armPiDrives" checked={data.settings.armPiDrives} class="mt-0.5" />
-					<span>Arm Pi Drives The Loop</span>
+					<span class="text-[length:var(--setup-option)]">Accept Any Barcode, Record Nothing</span>
 				</label>
 				<div class="flex items-center justify-between gap-3">
-					<span class="text-[11px]" style="color: var(--color-tron-text-secondary)">
+					<span class="text-[length:var(--setup-protocol-line)]" style="color: var(--color-tron-text-secondary)">
 						{#if data.protocol}
 							Protocol On {data.robotName}: <span class="font-mono">{data.protocol.protocolName}</span>
 						{:else if data.settings.robotId}
 							<span class="text-amber-300">No wax-filling protocol on this robot.</span>
 						{/if}
 					</span>
-					<button type="submit" class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-4 py-1.5 text-xs font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25">Save Setup</button>
+					<button type="submit" class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-4 py-1.5 text-[length:var(--setup-save-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25">Save Setup</button>
 				</div>
 			</form>
 
-			<!-- Protocol on the robot: the production stage fill or the p300 rehearsal, from the library -->
+			<!-- Protocol on the robot: a stage fill from the library -->
 			{#if data.settings.robotId}
-				<div class="mt-4 border-t border-[var(--color-tron-border)] pt-3 text-xs">
+				<div class="mt-4 border-t border-[var(--color-tron-border)] pt-3 text-[length:var(--protocol-text)]">
 					<div class="flex items-center justify-between gap-2">
-						<span class="font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Protocol On The Robot</span>
-						{#if data.protocol?.rehearsal}
-							<span class="rounded border border-amber-500/50 bg-amber-900/20 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-300">Rehearsal · p300 · Air · No Wax</span>
-						{:else if data.protocol?.declaresCartLocation}
-							<span class="rounded border border-green-500/40 bg-green-900/15 px-2 py-0.5 text-[10px] font-bold uppercase text-green-300">Production Stage Fill</span>
-						{/if}
+						<span class="text-[length:var(--protocol-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Protocol On The Robot</span>
 					</div>
-					<p class="mt-1 text-[11px]" style="color: var(--color-tron-text-secondary)">
+					<p class="mt-1 text-[length:var(--protocol-file)]" style="color: var(--color-tron-text-secondary)">
 						{#if data.protocol}
-							<span class="font-mono" style="color: var(--color-tron-text)">{data.protocol.protocolName}</span> ·
-							{#if data.protocol.rehearsal}Rehearsal: nothing is dispensed.
-							{:else if data.protocol.declaresCartLocation}Stage protocol.
-							{:else}Carriage protocol; arm_cart_x/y/z not declared.{/if}
+							{#if data.protocol.declaresCartLocation}Stage Protocol:{:else}Carriage Protocol:{/if}
+							<span class="font-mono" style="color: var(--color-tron-text)">{data.protocol.protocolName}</span>
 						{:else}
 							<span class="text-amber-300">No wax-filling protocol on this robot yet.</span>
 						{/if}
 					</p>
 					<div class="mt-2 flex items-center gap-2">
 						<select bind:value={deployLibraryId} disabled={deploying || loop?.status === 'running'}
-							class="min-w-0 flex-1 rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 disabled:opacity-40" style="color: var(--color-tron-text)">
+							class="min-w-0 flex-1 rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 text-[length:var(--protocol-choose)] disabled:opacity-40" style="color: var(--color-tron-text)">
 							<option value="">— Choose A Stage Protocol —</option>
 							{#each data.protocolOptions as o (o.libraryId)}
 								<option value={o.libraryId}>
-									{o.protocolName}{o.rehearsal ? ' · REHEARSAL (p300, Air)' : ' · Production Fill'} · File {o.fileHash8}{o.addedAt ? ` Added ${new Date(o.addedAt).toLocaleString()}` : ''}{o.onRobot ? ' · On The Robot Now' : o.lastDeployedAt ? ` · Last Deployed ${new Date(o.lastDeployedAt).toLocaleDateString()}` : ' · Never Deployed Here'}
+									{o.protocolName} · File {o.fileHash8}{o.addedAt ? ` Added ${new Date(o.addedAt).toLocaleString()}` : ''}{o.onRobot ? ' · On The Robot Now' : o.lastDeployedAt ? ` · Last Deployed ${new Date(o.lastDeployedAt).toLocaleDateString()}` : ' · Never Deployed Here'}
 								</option>
 							{/each}
 						</select>
-						<button type="button" onclick={() => void deployProtocol()} disabled={!deployLibraryId || deploying || loop?.status === 'running'}
-							class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-4 py-1.5 text-xs font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">
+						<button type="button" onclick={() => void deployProtocol()} disabled={!deployLibraryId || deploying || loop?.status === 'running' || stepRunActive}
+							title={stepRunActive ? 'Step Program Run Active' : undefined}
+							class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-4 py-1.5 text-[length:var(--protocol-deploy-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">
 							{deploying ? 'Deploying…' : 'Deploy To Robot'}
 						</button>
 					</div>
 					{#if data.protocolOptions.length === 0}
-						<p class="mt-1 text-[11px] text-amber-300">No Stage Protocol In The Library</p>
+						<p class="mt-1 text-[length:var(--protocol-message)] text-amber-300">No Stage Protocol In The Library</p>
 					{/if}
 					<div class="mt-2 flex flex-wrap items-center gap-2">
-						<label class="flex min-w-0 flex-1 items-center gap-2 text-[11px]" style="color: var(--color-tron-text-secondary)">
+						<label class="flex min-w-0 flex-1 items-center gap-2 text-[length:var(--protocol-library)]" style="color: var(--color-tron-text-secondary)">
 							<span class="shrink-0">Add Stage .py To Library</span>
 							<input type="file" accept=".py" disabled={addingToLibrary}
 								onchange={(e) => (libraryFile = (e.currentTarget as HTMLInputElement).files?.[0] ?? null)}
-								class="min-w-0 flex-1 text-[11px] file:mr-2 file:rounded file:border file:border-[var(--color-tron-border)] file:bg-black/30 file:px-2 file:py-1 file:text-[11px] file:text-[var(--color-tron-text)]" />
+								class="min-w-0 flex-1 text-[length:var(--protocol-library)] file:mr-2 file:rounded file:border file:border-[var(--color-tron-border)] file:bg-black/30 file:px-2 file:py-1 file:text-[length:var(--protocol-library)] file:text-[var(--color-tron-text)]" />
 						</label>
 						<button type="button" onclick={() => void addToLibrary()} disabled={!libraryFile || addingToLibrary}
-							class="rounded border border-[var(--color-tron-border)] px-3 py-1 text-[11px] hover:border-[var(--color-tron-cyan)] disabled:opacity-40" style="color: var(--color-tron-text)">
+							class="rounded border border-[var(--color-tron-border)] px-3 py-1 text-[length:var(--protocol-library)] hover:border-[var(--color-tron-cyan)] disabled:opacity-40" style="color: var(--color-tron-text)">
 							{addingToLibrary ? 'Adding…' : 'Add To Library'}
 						</button>
 					</div>
 					{#if deployMsg}
-						<p class="mt-1 text-[11px] {deployMsg.ok ? 'text-green-300' : 'text-red-300'}">{deployMsg.text}</p>
+						<p class="mt-1 text-[length:var(--protocol-message)] {deployMsg.ok ? 'text-green-300' : 'text-red-300'}">{deployMsg.text}</p>
 					{/if}
 				</div>
 			{/if}
+
 		</section>
 
 		<!-- Right column: the animations the run plays, with the stage calibration it runs on directly under them -->
@@ -1523,16 +1727,16 @@
 		<!-- ── Animations ────────────────────────────────────────────── -->
 		<section class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
 			<div class="flex items-center justify-between">
-				<h3 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Animations</h3>
+				<h3 class="text-[length:var(--anim-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Animations</h3>
 				{#if !changingAnimations}
 					<button type="button" onclick={() => (changingAnimations = true)} disabled={loop?.status === 'running'}
-						class="rounded border border-[var(--color-tron-border)] px-3 py-1 text-xs hover:border-[var(--color-tron-cyan)] disabled:opacity-40" style="color: var(--color-tron-text)">
+						class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-4 py-1.5 text-[length:var(--anim-change-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">
 						Change Animations
 					</button>
 				{/if}
 			</div>
 			{#if changingAnimations}
-				<form method="POST" action="?/saveAnimations" use:enhance={() => async ({ update }) => { changingAnimations = false; await update(); }} class="mt-3 space-y-3 text-xs">
+				<form method="POST" action="?/saveAnimations" use:enhance={() => async ({ update }) => { changingAnimations = false; await update(); }} class="mt-3 space-y-3 text-[length:var(--anim-form)]">
 					<label class="block">
 						<span style="color: var(--color-tron-text-secondary)">Grab</span>
 						<select name="grab" required class="mt-1 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5" style="color: var(--color-tron-text)">
@@ -1555,21 +1759,21 @@
 						</select>
 					</label>
 					<div class="flex justify-end gap-2">
-						<button type="button" onclick={() => (changingAnimations = false)} class="rounded border border-[var(--color-tron-border)] px-3 py-1.5 text-xs" style="color: var(--color-tron-text)">Cancel</button>
-						<button type="submit" class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-4 py-1.5 text-xs font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25">Save Animations</button>
+						<button type="button" onclick={() => (changingAnimations = false)} class="rounded border border-[var(--color-tron-border)] px-3 py-1.5 text-[length:var(--anim-form-button)]" style="color: var(--color-tron-text)">Cancel</button>
+						<button type="submit" class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-4 py-1.5 text-[length:var(--anim-form-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25">Save Animations</button>
 					</div>
 				</form>
 			{:else}
-				<dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
+				<dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[length:var(--anim-row-label)]">
 					<dt style="color: var(--color-tron-text-secondary)">Grab</dt>
-					<dd class="font-semibold" style="color: var(--color-tron-text)">{anim.grabAnimation?.name ?? '— Not Chosen —'}{#if anim.grabAnimation}<span class="ml-1 font-normal opacity-60">({anim.grabAnimation.kind === 'sequence' ? 'Sequence' : 'Move Set'})</span>{/if}</dd>
+					<dd class="text-[length:var(--anim-name)] font-semibold" style="color: var(--color-tron-text)">{anim.grabAnimation?.name ?? '— Not Chosen —'}{#if anim.grabAnimation?.kind === 'sequence'}<span class="ml-1 text-[length:var(--anim-kind)] font-normal opacity-60">(Sequence)</span>{/if}</dd>
 					<dt style="color: var(--color-tron-text-secondary)">Withdraw</dt>
-					<dd class="font-semibold" style="color: var(--color-tron-text)">{anim.withdrawAnimation?.name ?? '— Not Chosen —'}{#if anim.withdrawAnimation}<span class="ml-1 font-normal opacity-60">({anim.withdrawAnimation.kind === 'sequence' ? 'Sequence' : 'Move Set'})</span>{/if}</dd>
+					<dd class="text-[length:var(--anim-name)] font-semibold" style="color: var(--color-tron-text)">{anim.withdrawAnimation?.name ?? '— Not Chosen —'}{#if anim.withdrawAnimation?.kind === 'sequence'}<span class="ml-1 text-[length:var(--anim-kind)] font-normal opacity-60">(Sequence)</span>{/if}</dd>
 					<dt style="color: var(--color-tron-text-secondary)">Fail</dt>
-					<dd class="font-semibold" style="color: var(--color-tron-text)">{anim.failAnimation?.name ?? '— Not Chosen —'}{#if anim.failAnimation}<span class="ml-1 font-normal opacity-60">({anim.failAnimation.kind === 'sequence' ? 'Sequence' : 'Move Set'}{anim.withdrawAnimation && animValue(anim.failAnimation) === animValue(anim.withdrawAnimation) ? ', Same As Withdraw' : ''})</span>{/if}</dd>
+					<dd class="text-[length:var(--anim-name)] font-semibold" style="color: var(--color-tron-text)">{anim.failAnimation?.name ?? '— Not Chosen —'}{#if anim.failAnimation?.kind === 'sequence'}<span class="ml-1 text-[length:var(--anim-kind)] font-normal opacity-60">(Sequence)</span>{/if}</dd>
 				</dl>
 				{#if anim.animationsChangedAt}
-					<p class="mt-1 text-[11px]" style="color: var(--color-tron-text-secondary)">Last Changed {when(anim.animationsChangedAt)}{anim.animationsChangedBy ? ` by ${anim.animationsChangedBy}` : ''}.</p>
+					<p class="mt-1 text-[length:var(--anim-note)]" style="color: var(--color-tron-text-secondary)">Last Changed {when(anim.animationsChangedAt)}{anim.animationsChangedBy ? ` by ${anim.animationsChangedBy}` : ''}.</p>
 				{/if}
 			{/if}
 		</section>
@@ -1577,31 +1781,19 @@
 	<section class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3 space-y-2">
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<div>
-				<h3 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Stage Calibration{#if data.robotName} · {data.robotName}{/if}{#if data.protocol} · <span class="font-mono normal-case tracking-normal">{data.protocol.protocolName}</span>{/if}</h3>
+				<h3 class="text-[length:var(--stagecal-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Stage Calibration{#if data.robotName} · {data.robotName}{/if}{#if data.protocol} · <span class="font-mono normal-case tracking-normal">{data.protocol.protocolName}</span>{/if}</h3>
 			</div>
-			<a href={STAGE_CALIBRATION_HREF} class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-4 py-1.5 text-xs font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25">Open Stage Calibration</a>
+			<a href={STAGE_CALIBRATION_HREF} class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-4 py-1.5 text-[length:var(--stagecal-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25">Open Stage Calibration</a>
 		</div>
-		<div class="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+		<div class="grid grid-cols-1 gap-2 text-[length:var(--stagecal-item-name)] sm:grid-cols-2">
 			<div class="rounded border border-[var(--color-tron-border)] bg-black/30 p-3">
 				<div class="font-semibold" style="color: var(--color-tron-text)">Scan Position</div>
-				<div class="mt-1 font-mono" style="color: var(--color-tron-cyan)">{fmt(calibration?.scanPosition ?? null)}</div>
-				{#if calibration?.scanPosition?.taughtAt}<div class="mt-1 text-[11px]" style="color: var(--color-tron-text-secondary)">Taught {when(calibration.scanPosition.taughtAt)}{calibration.scanPosition.taughtBy ? ` by ${calibration.scanPosition.taughtBy}` : ''}</div>{/if}
+				<div class="mt-1 font-mono text-[length:var(--stagecal-value)]" style="color: var(--color-tron-cyan)">{fmt(calibration?.scanPosition ?? null)}</div>
 			</div>
 			<div class="rounded border border-[var(--color-tron-border)] bg-black/30 p-3">
 				<div class="font-semibold" style="color: var(--color-tron-text)">Cart Location</div>
-				<div class="mt-1 font-mono" style="color: var(--color-tron-cyan)">{fmt(calibration?.cartLocation ?? null)}</div>
-				{#if calibration?.cartLocation && !calibration.cartLocation.tipAdjust}<div class="mt-1 text-[11px] text-amber-300">Taught without a probed tip. Teach again.</div>{/if}
-			</div>
-			<div class="rounded border border-[var(--color-tron-border)] bg-black/30 p-3">
-				<div class="font-semibold" style="color: var(--color-tron-text)">Dispense Depth</div>
-				<div class="mt-1 font-mono" style="color: var(--color-tron-cyan)">
-					{#if calibration?.dispenseDepth}{Math.abs(calibration.dispenseDepth.mm)} mm {calibration.dispenseDepth.mm >= 0 ? 'below' : 'above'} the rim{:else}Not Taught{/if}
-				</div>
-				{#if !calibration?.dispenseDepth}<div class="mt-1 text-[11px] text-amber-300">Required before a stage fill.</div>{/if}
-			</div>
-			<div class="rounded border border-[var(--color-tron-border)] bg-black/30 p-3">
-				<div class="font-semibold" style="color: var(--color-tron-text)">Stage Geometry</div>
-				<div class="mt-1 font-mono" style="color: var(--color-tron-cyan)">Rotation {calibration?.stageRotationDeg ?? 0}°</div>
+				<div class="mt-1 font-mono text-[length:var(--stagecal-value)]" style="color: var(--color-tron-cyan)">{fmt(calibration?.cartLocation ?? null)}</div>
+				{#if calibration?.cartLocation && !calibration.cartLocation.tipAdjust}<div class="mt-1 text-[length:var(--stagecal-warning)] text-amber-300">Taught without a probed tip. Teach again.</div>{/if}
 			</div>
 		</div>
 	</section>
@@ -1610,11 +1802,11 @@
 		{#if data.recentLoops.length}
 			<section class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
 				<div class="flex items-center justify-between gap-2">
-					<h3 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Recent Runs</h3>
+					<h3 class="text-[length:var(--history-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Recent Runs</h3>
 					<button
 						type="button"
 						onclick={() => setRecentHidden(!recentHidden)}
-						class="min-h-[36px] rounded border px-3 text-xs"
+						class="min-h-[36px] rounded border px-3 text-[length:var(--history-filter)]"
 						style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
 						aria-expanded={!recentHidden}
 					>
@@ -1622,7 +1814,7 @@
 					</button>
 				</div>
 				{#if !recentHidden}
-				<table class="mt-2 w-full text-left text-xs">
+				<table class="mt-2 w-full text-left text-[length:var(--history-table)]">
 					<thead style="color: var(--color-tron-text-secondary)"><tr><th class="pr-3 py-1">Started</th><th class="pr-3">By</th><th class="pr-3">Robot</th><th class="pr-3">Filled</th><th class="pr-3">Status</th><th class="pr-3">Note</th><th></th></tr></thead>
 					<tbody>
 						{#each data.recentLoops as l (l._id)}
@@ -1632,7 +1824,7 @@
 								<td class="pr-3">{l.robot.name}</td>
 								<td class="pr-3 font-mono">{l.completedRuns} / {l.requestedRuns}</td>
 								<td class="pr-3 {l.status === 'completed' ? 'text-green-300' : l.status === 'failed' ? 'text-red-300' : 'text-amber-300'}">{l.status ? l.status[0].toUpperCase() + l.status.slice(1) : ''}</td>
-								<td class="pr-3 text-[11px]" style="color: var(--color-tron-text-secondary)">{l.error ?? ''}</td>
+								<td class="pr-3 text-[length:var(--history-table)]" style="color: var(--color-tron-text-secondary)">{l.error ?? ''}</td>
 								<td class="py-1">
 									{#if l.opentronsRunId}
 										<button type="button" onclick={() => void loadProfile(l._id)} disabled={profileBusy} class={ctlPlain} title="Where this loop's OT-2 run spent its seconds">
@@ -1652,6 +1844,6 @@
 	</details>
 	<!-- History is its own page, one button away rather than a tab. -->
 	<div class="flex justify-center pt-2">
-		<a href="/manufacturing/cart-mfg/robot-arm/history" class="rounded-lg border border-[var(--color-tron-border)] px-5 py-2 text-sm font-semibold transition-colors hover:border-[var(--color-tron-cyan)] hover:text-[var(--color-tron-cyan)]" style="color: var(--color-tron-text-secondary)">Open History</a>
+		<a href="/manufacturing/cart-mfg/robot-arm/history" class="rounded-lg border border-[var(--color-tron-border)] px-5 py-2 text-[length:var(--history-button)] font-semibold transition-colors hover:border-[var(--color-tron-cyan)] hover:text-[var(--color-tron-cyan)]" style="color: var(--color-tron-text-secondary)">Open History</a>
 	</div>
 </div>

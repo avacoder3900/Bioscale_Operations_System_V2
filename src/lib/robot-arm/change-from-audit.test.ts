@@ -78,7 +78,7 @@ describe('changesFromAudit', () => {
 		).toEqual(['calibrator.position robot:B07 287, 78, 34 -> 287, 77, 34 mm']);
 	});
 	it('protocol deploys: the arm one once, the library one by file name', () => {
-		expect(lines({ _id: 'a', action: 'arm_wax_fill.deploy_protocol', tableName: 'opentrons_robots', recordId: 'r7', newData: { fileName: 'Wax.py', rehearsal: false } })).toEqual([
+		expect(lines({ _id: 'a', action: 'arm_wax_fill.deploy_protocol', tableName: 'opentrons_robots', recordId: 'r7', newData: { fileName: 'Wax.py' } })).toEqual([
 			'ot2.protocol robot:B07 Wax.py'
 		]);
 		expect(lines({ _id: 'a', action: 'deploy', tableName: 'opentrons_protocols', recordId: 'lib', newData: { robotId: 'r7', from: 'arm-wax-fill' } })).toEqual([]);

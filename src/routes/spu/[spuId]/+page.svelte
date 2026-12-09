@@ -472,6 +472,12 @@
 								<dd class="tron-text-primary">{data.spu.owner}</dd>
 							</div>
 						{/if}
+						{#if data.spu.appHolderSince !== null}
+							<div class="flex justify-between {editingIdentifiers ? 'opacity-40' : ''}">
+								<dt class="tron-text-muted">Holder</dt>
+								<dd class="tron-text-primary">Paired with a Bioscale app{data.spu.appHolderSince ? ` since ${formatDate(data.spu.appHolderSince)}` : ''}</dd>
+							</div>
+						{/if}
 						{#if data.spu.ownerNotes}
 							<div class="flex justify-between {editingIdentifiers ? 'opacity-40' : ''}">
 								<dt class="tron-text-muted">Owner Notes</dt>
@@ -1363,6 +1369,7 @@
 								<th>Part #</th>
 								<th>Name</th>
 								<th>Lot #</th>
+								<th>Serial #</th>
 								<th>Qty</th>
 								<th>Lot Expiration</th>
 								<th>Recorded At</th>
@@ -1372,9 +1379,10 @@
 						<tbody>
 							{#each data.parts as part (part.id)}
 								<tr>
-									<td><a href="/spu/parts/{part.partId}" class="font-mono underline" style="color: var(--color-tron-cyan);">{part.partNumber}</a></td>
+									<td>{#if part.partId}<a href="/spu/parts/{part.partId}" class="font-mono underline" style="color: var(--color-tron-cyan);">{part.partNumber}</a>{:else}<span class="font-mono">{part.partNumber || '—'}</span>{/if}</td>
 									<td>{part.partName}</td>
 									<td class="font-mono">{part.lotNumber ?? '—'}</td>
+									<td class="font-mono">{part.serialNumber ?? '—'}</td>
 									<td>{part.quantityUsed}</td>
 									<td><span class="tron-text-muted">N/A</span></td>
 									<td>{formatDate(part.recordedAt)}</td>

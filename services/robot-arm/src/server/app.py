@@ -46,6 +46,7 @@ from typing import Optional
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException
+from . import outbox as pi_outbox
 from . import gpio as solenoid_gpio
 from pydantic import BaseModel, Field
 
@@ -1108,3 +1109,7 @@ async def recordings() -> dict:
             }
         )
     return {"recordings": out}
+pi_outbox.require_api_key = require_api_key
+app.include_router(pi_outbox.router)
+_emit_to_bims = pi_outbox.hold_webhooks(_emit_to_bims)
+pi_outbox.start_flusher()

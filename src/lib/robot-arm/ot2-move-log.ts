@@ -11,7 +11,9 @@
 import type { Ot2CommandSummary } from './run-profile';
 import { runActionOf } from './run-history';
 
-export type MoveDevice = 'arm' | 'ot2' | 'link';
+/** 'gpio' (2026-11-24): the arm Pi's output pin changes ($lib/robot-arm/gpio-events). */
+/** 'video' (2026-12-03): arm camera video streams and Pi heat ($lib/robot-arm/video-events). */
+export type MoveDevice = 'arm' | 'ot2' | 'link' | 'gpio' | 'video';
 
 /** Ids → names from GET /runs/{id}: labware by slot and load name, pipettes by name and mount. */
 export interface Ot2RunNames {
@@ -130,6 +132,18 @@ export function ot2CommandError(c: { error?: unknown }): string | null {
 	return String(e.detail ?? e.errorType ?? 'failed').slice(0, 300);
 }
 
+/**
+ * The command never failed on its own: the run was stopped or cancelled under it
+ * (2026-11-20: 248 of 291 failed OT-2 rows since 2026-11-09 were "Run was cancelled",
+ * which hid the real failures). The row stays ok: false, marked cancelled.
+ */
+export function ot2CommandCancelled(c: { status?: unknown; error?: unknown }): boolean {
+	if (c.status === 'succeeded') return false;
+	const e = c.error as { detail?: unknown; errorType?: unknown } | null | undefined;
+	if (!e) return false;
+	return /run was (cancelled|canceled|stopped)/i.test(String(e.detail ?? '')) || /^Run(Stopped|Cancelled)/i.test(String(e.errorType ?? ''));
+}
+
 /** Params kept on the row, capped so one command never bloats the log. */
 export function keptParams(params: unknown): Record<string, unknown> | null {
 	if (!params || typeof params !== 'object') return null;
@@ -211,7 +225,7 @@ export function summarizeTiming(rows: TimedRow[]): TimingRow[] {
 	const m = new Map<string, TimingRow>();
 	for (const r of rows) {
 		if (!r.endAt || r.durationMs == null) continue;
-		const device: MoveDevice = r.device === 'ot2' ? 'ot2' : r.device === 'link' ? 'link' : 'arm';
+		const device: MoveDevice = r.device === 'ot2' || r.device === 'link' || r.device === 'gpio' || r.device === 'video' ? r.device : 'arm';
 		const key = `${device}|${r.kind}`;
 		const t = m.get(key) ?? { device, kind: r.kind, count: 0, totalS: 0, avgS: 0, maxS: 0 };
 		const s = r.durationMs / 1000;
@@ -221,7 +235,7 @@ export function summarizeTiming(rows: TimedRow[]): TimingRow[] {
 		m.set(key, t);
 	}
 	const out = [...m.values()].map((t) => ({ ...t, totalS: Math.round(t.totalS * 10) / 10, avgS: Math.round((t.totalS / t.count) * 100) / 100, maxS: Math.round(t.maxS * 100) / 100 }));
-	const order: Record<MoveDevice, number> = { arm: 0, ot2: 1, link: 2 };
+	const order: Record<MoveDevice, number> = { arm: 0, ot2: 1, link: 2, gpio: 3, video: 4 };
 	return out.sort((a, b) => (a.device === b.device ? b.totalS - a.totalS : order[a.device] - order[b.device]));
 }
 

@@ -25,12 +25,16 @@ export type WiStep = {
 	instructionsText?: string | null;
 	materials?: WiMaterial[];
 	requiresEsd?: boolean;
+	// Serial numbers the operator must record in the DHR at this step ("Stepper Motor").
+	dhrFields?: string[] | null;
+	// Yes/No question answered on Build SPUs; No = do procedure noSectionId first.
+	branch?: { question: string; noSectionId: string } | null;
 };
 
 export type WiSection = {
 	_id?: string;
 	number: number;
-	type: string; // 'setup' | 'subassembly'
+	type: string; // 'setup' | 'subassembly' | 'procedure'
 	title?: string | null;
 	tabLabel?: string | null;
 	steps: WiStep[];
@@ -41,8 +45,11 @@ export type WiLike = { sections: WiSection[] };
 export type BuildScanLike = { stepId: string; materialId: string; status?: string | null };
 export type BuildLike = {
 	status?: string | null;
-	completedSteps?: { stepId: string }[];
+	completedSteps?: { stepId: string; how?: string | null }[];
+	confirmations?: { sectionNumber: number }[];
 	scans?: BuildScanLike[];
+	answers?: { stepId: string; answer: string }[];
+	serials?: { stepId: string; field: string; serial: string }[];
 };
 
 export type PartRef = { partDefinitionId?: string | null; partNumber?: string | null };
@@ -70,8 +77,15 @@ export function bucketLabel(b: { bucketNumber?: number | null; bucketCode?: stri
 	return n != null ? `Bucket ${n}` : `Bucket ${b.bucketCode ?? '?'}`;
 }
 
-export function sectionLabel(section: { type: string; number: number }): string {
-	return section.type === 'setup' ? 'Setup' : `Sub-Assembly ${section.number}`;
+/** The build's name: its SPU UDI ("BT-M01-0000-0260"); builds from before UDIs were allocated fall back to "SPU 7". */
+export function buildLabel(b: { udi?: string | null; buildNumber?: number | null }): string {
+	return b.udi?.trim() || `SPU ${b.buildNumber ?? '?'}`;
+}
+
+export function sectionLabel(section: { type: string; number: number; title?: string | null }): string {
+	if (section.type === 'setup') return 'Setup';
+	if (section.type === 'procedure') return section.title?.trim() || 'Procedure';
+	return `Sub-Assembly ${section.number}`;
 }
 
 /** Same rule as the WI page's tabs: custom tabLabel if set, else the positional label. */
@@ -146,12 +160,42 @@ export function sectionProgress(section: WiSection, done: Set<string>): { done: 
 	return { done: section.steps.filter((st) => done.has(st._id)).length, total: section.steps.length };
 }
 
-/** Steps done out of every step on the current WI (steps since deleted from the WI don't count). */
+/** The operator's answer to a step's Yes/No question on this build, if any. */
+export function answerFor(build: BuildLike, stepId: string): 'yes' | 'no' | null {
+	const a = (build.answers ?? []).find((x) => x.stepId === stepId);
+	return a ? (a.answer === 'no' ? 'no' : 'yes') : null;
+}
+
+/** Procedure sections this build needs: the ones a step's question was answered No to. */
+/** The serial number recorded for a step's DHR field, or null. */
+export function serialFor(build: BuildLike, stepId: string, field: string): string | null {
+	const r = (build.serials ?? []).find((x) => x.stepId === stepId && x.field === field);
+	return r ? r.serial : null;
+}
+
+/** DHR fields on the step that still have no serial number. */
+export function serialsLeft(step: WiStep, build: BuildLike): string[] {
+	return (step.dhrFields ?? []).filter((f) => f.trim() && !serialFor(build, step._id, f));
+}
+
+export function neededProcedureIds(wi: WiLike, build: BuildLike): Set<string> {
+	const ids = new Set<string>();
+	for (const s of wi.sections) for (const st of s.steps) if (st.branch && answerFor(build, st._id) === 'no') ids.add(st.branch.noSectionId);
+	return ids;
+}
+
+/** Sections a build has to get through: Setup and every sub-assembly, plus any procedure it answered No to. */
+export function requiredSections(wi: WiLike, build: BuildLike): WiSection[] {
+	const needed = neededProcedureIds(wi, build);
+	return wi.sections.filter((s) => s.type !== 'procedure' || (s._id != null && needed.has(s._id)));
+}
+
+/** Steps done out of every step the build needs (steps since deleted from the WI don't count). */
 export function buildProgress(wi: WiLike, build: BuildLike): { done: number; total: number } {
 	const done = doneStepIds(build);
 	let n = 0;
 	let total = 0;
-	for (const s of wi.sections) {
+	for (const s of requiredSections(wi, build)) {
 		const p = sectionProgress(s, done);
 		n += p.done;
 		total += p.total;
@@ -162,11 +206,12 @@ export function buildProgress(wi: WiLike, build: BuildLike): { done: number; tot
 /** The first section with a step left to do; the last section when everything is done. */
 export function firstOpenSection(wi: WiLike, build: BuildLike): WiSection | null {
 	const done = doneStepIds(build);
-	for (const s of wi.sections) {
+	const needed = requiredSections(wi, build);
+	for (const s of needed) {
 		const p = sectionProgress(s, done);
 		if (p.done < p.total) return s;
 	}
-	return wi.sections[wi.sections.length - 1] ?? null;
+	return needed[needed.length - 1] ?? null;
 }
 
 export type BuildTone = 'done' | 'idle' | 'active' | 'cancelled';
@@ -200,8 +245,66 @@ export function partsLeft(step: WiStep, build: BuildLike): WiMaterial[] {
  * step's parts are refused until this step's are all in. Null when every part
  * in the section is in, or the section has none.
  */
-export function currentStep(section: WiSection, build: BuildLike): WiStep | null {
-	return section.steps.find((st) => partsLeft(st, build).length > 0) ?? null;
+export function currentStep(section: WiSection, build: BuildLike, wi?: WiLike): WiStep | null {
+	return section.steps.find((st) => stepNeed(st, build, wi) != null) ?? null;
+}
+
+export type StepNeed =
+	| { kind: 'parts'; parts: WiMaterial[] } // parts still to scan
+	| { kind: 'serial'; fields: string[] } // DHR serial numbers still to type
+	| { kind: 'answer'; question: string } // its Yes/No question isn't answered
+	| { kind: 'procedure'; sectionId: string } // answered No: that procedure isn't confirmed yet
+	| { kind: 'finish' } // everything done; the operator's badge scan marks the step finished
+	| null;
+
+/**
+ * What a step still needs on this build, in order: its parts, then its Yes/No
+ * question, then — after a No — the procedure the question sends the operator to
+ * (pass wi so that procedure can be found; without it a No counts as settled).
+ */
+export function stepNeed(step: WiStep, build: BuildLike, wi?: WiLike): StepNeed {
+	const left = partsLeft(step, build);
+	if (left.length) return { kind: 'parts', parts: left };
+	const serials = serialsLeft(step, build);
+	if (serials.length) return { kind: 'serial', fields: serials };
+	if (!step.branch) return finishNeed(step, build, wi);
+	const answer = answerFor(build, step._id);
+	if (!answer) return { kind: 'answer', question: step.branch.question };
+	if (answer === 'no' && wi) {
+		const proc = wi.sections.find((s) => s._id === step.branch!.noSectionId);
+		if (proc && !sectionConfirmed(proc, build)) return { kind: 'procedure', sectionId: proc._id! };
+	}
+	return finishNeed(step, build, wi);
+}
+
+/**
+ * Content done: a sub-assembly (or procedure) step still waits for the badge
+ * scan that marks it finished. Setup steps don't — the Setup block is simply
+ * confirmed as a whole, with no badges.
+ */
+function finishNeed(step: WiStep, build: BuildLike, wi?: WiLike): StepNeed {
+	if (wi && sectionOf(step, wi)?.type === 'setup') return null;
+	return doneStepIds(build).has(step._id) ? null : { kind: 'finish' };
+}
+
+/** The WI section a step belongs to. */
+export function sectionOf(step: WiStep, wi: WiLike): WiSection | null {
+	return wi.sections.find((s) => s.steps.some((st) => st._id === step._id)) ?? null;
+}
+
+/** The step material (a part) whose name matches a DHR field, e.g. "Linear Rail Assembly". */
+export function materialForField(step: WiStep, field: string): WiMaterial | null {
+	const f = field.trim().toLowerCase();
+	if (!f) return null;
+	return partsOf(step).find((m) => { const n = m.name.toLowerCase(); return n.includes(f) || f.includes(n); }) ?? null;
+}
+
+/** A serial can be typed as soon as its part is scanned (or, with no matching part on the step, once every part is). */
+export function serialReady(step: WiStep, build: BuildLike, field: string): boolean {
+	const scanned = scannedKeys(build);
+	const m = materialForField(step, field);
+	if (m) return scanned.has(scanKey(step._id, m._id));
+	return allPartsScanned(step, scanned);
 }
 
 export type PartHit =
@@ -215,9 +318,9 @@ export type PartHit =
  * Where a scanned part goes: the current step (see currentStep), if it still
  * needs that part. A part a later step needs is refused as out of order.
  */
-export function findStepForPart(section: WiSection, build: BuildLike, part: PartRef): PartHit {
+export function findStepForPart(section: WiSection, build: BuildLike, part: PartRef, wi?: WiLike): PartHit {
 	if (!section.steps.some((st) => partsOf(st).some((m) => matchesPart(m, part)))) return { kind: 'not-in-section' };
-	const current = currentStep(section, build);
+	const current = currentStep(section, build, wi);
 	if (!current) return { kind: 'section-scanned' };
 	const material = partsLeft(current, build).find((m) => matchesPart(m, part));
 	if (material) return { kind: 'found', step: current, material };
@@ -228,8 +331,11 @@ export function findStepForPart(section: WiSection, build: BuildLike, part: Part
 
 /** A section is complete when the operator has confirmed it: every one of its steps is on completedSteps. */
 export function sectionConfirmed(section: WiSection, build: BuildLike): boolean {
-	const done = doneStepIds(build);
-	return section.steps.length > 0 && section.steps.every((st) => done.has(st._id));
+	if (!section.steps.length) return false;
+	if ((build.confirmations ?? []).some((c) => c.sectionNumber === section.number)) return true;
+	// Builds from before second-operator confirmation: "Confirm section" wrote every step as how 'section'.
+	const how = new Map((build.completedSteps ?? []).map((c) => [c.stepId, c.how ?? null]));
+	return section.steps.every((st) => how.has(st._id)) && section.steps.some((st) => how.get(st._id) === 'section');
 }
 
 /** Parts recorded / needed, for a section or the whole WI. */

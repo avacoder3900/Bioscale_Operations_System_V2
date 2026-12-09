@@ -5,7 +5,12 @@
  * the API, the warning and their tests.
  */
 
+import { SOLENOIDS } from './animation';
+
 export const MAX_SCANS_PER_POST = 50;
+
+/** "Bottom Solenoid" for the Pi's 'A', "Top Solenoid" for 'B'; an unknown id stays "Solenoid <id>". */
+const solenoidName = (id: string): string => SOLENOIDS.find((s) => s.id === id)?.label ?? `Solenoid ${id}`;
 
 /** Same rule as bucket-service isCartBarcode and barcode.py is_label. */
 export function isWholeCartLabel(code: string | null | undefined): boolean {
@@ -71,7 +76,7 @@ export function parseChuteScansBody(body: unknown): { host: string | null; scans
 
 /** The Movement Log line for a scan. */
 export function chuteScanLine(s: Pick<ChuteScanInput, 'ok' | 'code' | 'error' | 'solenoid'> & { scannerMissing?: boolean }): string {
-	const where = s.solenoid ? ` After Solenoid ${s.solenoid}` : '';
+	const where = s.solenoid ? ` After ${solenoidName(s.solenoid)}` : '';
 	if (s.scannerMissing) return `Chute Barcode Scan${where}  Skipped: scanner not plugged in`;
 	return s.ok ? `Chute Barcode Scan${where}  ${s.code}` : `Chute Barcode Scan${where}  Failed: ${s.error ?? 'no barcode read'}${s.code ? ` (${s.code})` : ''}`;
 }
@@ -92,7 +97,7 @@ export interface ChuteScanWarning {
 export function chuteWarningText(w: ChuteScanWarning, now: Date = new Date()): string {
 	const what = w.error ?? 'no barcode read';
 	const code = w.code ? ` (${w.code})` : '';
-	const after = w.solenoid ? ` after Solenoid ${w.solenoid}` : '';
+	const after = w.solenoid ? ` after ${solenoidName(w.solenoid)}` : '';
 	const run = w.title ? ` in ${w.title}` : '';
 	const more = w.failedCount > 1 ? ` · ${w.failedCount} failed scans` : '';
 	return `Chute Scan Failed: ${what}${code}${after}${run}, ${agoText(new Date(w.at), now)}${more}`;

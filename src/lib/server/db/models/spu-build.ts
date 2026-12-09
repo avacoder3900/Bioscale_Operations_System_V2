@@ -29,7 +29,7 @@ const completedStepSchema = new Schema({
 	stepId: { type: String, required: true },
 	sectionNumber: { type: Number, default: null },
 	stepNumber: { type: Number, default: null },
-	how: { type: String, enum: ['scan', 'manual', 'section'], required: true }, // 'section' = the operator confirmed the whole section (scan/manual: older builds)
+	how: { type: String, enum: ['scan', 'manual', 'section', 'badge'], required: true }, // 'badge' = the operator's badge scan finished the step; // 'section' = the operator confirmed the whole section (scan/manual: older builds)
 	operator: { type: operatorSchema, required: true },
 	completedAt: { type: Date, default: Date.now }
 }, { _id: false });
@@ -53,6 +53,9 @@ const scanSchema = new Schema({
 	scannedCode: { type: String, default: null }, // raw value from the scanner
 	receivingLotId: { type: String, default: null },
 	lotLabel: { type: String, default: null },    // lotNumber / bag barcode shown to people
+	// how the part was recorded: its bag's lot label; its own barcode or "Record Without Scan"
+	// (both only for a part with no bag lot in BIMS, still deducted); or not in the catalog
+	source: { type: String, enum: ['lot', 'part_barcode', 'manual', 'uncatalogued'], default: 'lot' },
 	inventoryTransactionId: { type: String, default: null },
 	materialPullId: { type: String, default: null },
 	previousQuantity: { type: Number, default: null },
@@ -69,10 +72,44 @@ const scanSchema = new Schema({
 	returnedQuantity: { type: Number, default: null } // stock count after the return
 }, { _id: false });
 
+// The operator's answer to a step's Yes/No question (WI step.branch), one per step.
+// No = the procedure section noSectionId becomes part of this build.
+const answerSchema = new Schema({
+	stepId: { type: String, required: true },
+	sectionNumber: { type: Number, default: null },
+	stepNumber: { type: Number, default: null },
+	question: { type: String, default: '' },
+	answer: { type: String, enum: ['yes', 'no'], required: true },
+	noSectionId: { type: String, default: null },
+	operator: { type: operatorSchema, required: true },
+	answeredAt: { type: Date, default: Date.now }
+}, { _id: false });
+
 // Every correction made to a build, oldest first: what, why, who.
+// A serial number the operator typed for a step's DHR field ("Stepper Motor").
+const serialSchema = new Schema({
+	stepId: { type: String, required: true },
+	sectionNumber: { type: Number, default: null },
+	stepNumber: { type: Number, default: null },
+	field: { type: String, required: true },         // the dhrFields entry, e.g. "Stage Board"
+	serial: { type: String, required: true },
+	partNumber: { type: String, default: null },     // material on the step whose name matches the field, if any
+	partDefinitionId: { type: String, default: null },
+	operator: { type: operatorSchema, required: true },
+	recordedAt: { type: Date, default: Date.now }
+}, { _id: false });
+
+// A section confirmed complete: the builder (confirmedBy) plus a second operator's badge (verifiedBy).
+const confirmationSchema = new Schema({
+	sectionNumber: { type: Number, required: true },
+	confirmedBy: { type: operatorSchema, required: true },
+	verifiedBy: { type: operatorSchema, required: true },
+	at: { type: Date, default: Date.now }
+}, { _id: false });
+
 const correctionSchema = new Schema({
 	_id: { type: String, default: () => generateId() },
-	kind: { type: String, enum: ['undo_scan', 'reopen_step', 'reopen_section', 'reopen_build', 'cancel_build'], required: true },
+	kind: { type: String, enum: ['undo_scan', 'reopen_step', 'reopen_section', 'reopen_build', 'cancel_build', 'change_answer', 'change_serial'], required: true },
 	scanId: { type: String, default: null },
 	stepId: { type: String, default: null },
 	sectionNumber: { type: Number, default: null },
@@ -105,13 +142,18 @@ const spuBuildSchema = new Schema({
 	partsReturnedOnCancel: { type: Boolean, default: null },
 	completedSteps: { type: [completedStepSchema], default: [] },
 	scans: { type: [scanSchema], default: [] },
+	answers: { type: [answerSchema], default: [] },
+	serials: { type: [serialSchema], default: [] },
+	confirmations: { type: [confirmationSchema], default: [] },
 	corrections: { type: [correctionSchema], default: [] },
-	spuId: { type: String, default: null }          // link to the Spu record once one exists
+	spuId: { type: String, default: null },         // the Spu record created when the build started
+	udi: { type: String, default: null }            // that SPU's UDI (BT-M01-0000-0260) — the build's name
 }, { timestamps: true });
 
 spuBuildSchema.index({ buildNumber: 1 }, { unique: true });
 spuBuildSchema.index({ bucketCode: 1 }, { unique: true, partialFilterExpression: { status: 'in_progress' } });
 spuBuildSchema.index({ status: 1, completedAt: -1 });
+spuBuildSchema.index({ udi: 1 }, { sparse: true });
 spuBuildSchema.index({ status: 1, cancelledAt: -1 });
 
 export const SpuBuild =

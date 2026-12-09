@@ -17,6 +17,11 @@
  *   stage geometry   the cart's rotation on the stage and the travel height
  *   calibrator       this robot's tip-calibrator fixture point (robot-keyed)
  *
+ * PIPETTE SIZE (2026-12-07): p20 teaches the wax holes, p300 the reagent wells
+ * (their own first well, depth and corrections in the same document's `reagent`
+ * block). Every teach action carries `line`; pipetteSize puts that fill's stage
+ * protocol on the robot when it is not there yet.
+ *
  * DRY FILL (rebuilt 2026-11-06): the page plays the stage protocol's fill of one
  * cart (loadStageCalibration's dryFill plan) in its own Jog run, on the tip
  * already on the pipette; dryFillRecord logs each one.
@@ -28,6 +33,8 @@ import { requirePermission } from '$lib/server/permissions';
 import {
 	ArmWaxFillError,
 	applyStageEdits,
+	asStageLine,
+	ensureStageProtocol,
 	getSettings,
 	loadStageCalibration,
 	recordDryFill,
@@ -62,7 +69,8 @@ async function writer({ request, locals }: { request: Request; locals: App.Local
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:write');
 	const robotId = (await getSettings()).robotId ?? '';
-	return { d: await request.formData(), user: who(locals), robotId };
+	const d = await request.formData();
+	return { d, user: who(locals), robotId, line: asStageLine(field(d, 'line')) };
 }
 
 export const actions: Actions = {
@@ -87,8 +95,19 @@ export const actions: Actions = {
 		}
 	},
 
+	// Pipette Size picked: p20 = wax, p300 = reagent. Uploads that fill's stage protocol only when the robot lacks it.
+	pipetteSize: async (ev) => {
+		const { d, user } = await writer(ev);
+		try {
+			const r = await ensureStageProtocol(user, field(d, 'size'));
+			return { success: r.uploaded ? `Protocol Updated: ${r.protocolName ?? ''}` : null, line: r.line, uploaded: r.uploaded };
+		} catch (err) {
+			return failFrom(err);
+		}
+	},
+
 	saveScanPosition: async (ev) => {
-		const { d, user, robotId } = await writer(ev);
+		const { d, user, robotId, line } = await writer(ev);
 		try {
 			const c = await saveScanPosition(user, robotId, {
 				x: field(d, 'x'),
@@ -97,7 +116,7 @@ export const actions: Actions = {
 				pipetteMount: field(d, 'pipetteMount'),
 				pipetteName: field(d, 'pipetteName'),
 				testScanBarcode: field(d, 'testScanBarcode')
-			});
+			}, line);
 			return { success: 'Scan position saved.', calibration: json(c) };
 		} catch (err) {
 			return failFrom(err);
@@ -106,7 +125,7 @@ export const actions: Actions = {
 
 	// Saved tip-neutral: live position + the probe adjust of the tip it was taught with.
 	saveCartLocation: async (ev) => {
-		const { d, user, robotId } = await writer(ev);
+		const { d, user, robotId, line } = await writer(ev);
 		try {
 			const c = await saveCartLocation(user, robotId, {
 				x: field(d, 'x'),
@@ -118,8 +137,8 @@ export const actions: Actions = {
 				adjustX: field(d, 'adjustX'),
 				adjustY: field(d, 'adjustY'),
 				tipWell: field(d, 'tipWell')
-			});
-			return { success: 'First hole saved (tip-neutral) — the 12 holes are laid out from it.', calibration: json(c) };
+			}, line);
+			return { success: line === 'reagent' ? 'First Reagent Well Saved.' : 'First hole saved (tip-neutral) — the 12 holes are laid out from it.', calibration: json(c) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -128,9 +147,9 @@ export const actions: Actions = {
 	// The Studio's apply engine: each hole by its own delta; every hole with one
 	// delta = the whole cart translated (see applyStageEdits).
 	applyPerWell: async (ev) => {
-		const { d, user, robotId } = await writer(ev);
+		const { d, user, robotId, line } = await writer(ev);
 		try {
-			const r = await applyStageEdits(user, robotId, field(d, 'edits'), field(d, 'label'));
+			const r = await applyStageEdits(user, robotId, field(d, 'edits'), field(d, 'label'), line);
 			return { applied: r.applied, failed: r.failed, mode: r.mode, calibration: json(r.calibration) };
 		} catch (err) {
 			return failFrom(err);
@@ -139,9 +158,9 @@ export const actions: Actions = {
 
 	// The tip end's live Z over a hole → depth below the taught rim.
 	saveDispenseDepth: async (ev) => {
-		const { d, user, robotId } = await writer(ev);
+		const { d, user, robotId, line } = await writer(ev);
 		try {
-			const c = await saveDispenseDepth(user, robotId, { z: field(d, 'z'), hasTip: field(d, 'hasTip') });
+			const c = await saveDispenseDepth(user, robotId, { z: field(d, 'z'), hasTip: field(d, 'hasTip') }, line);
 			return { success: `Dispense depth saved: ${Math.abs(Number(c.dispenseDepth?.mm))} mm ${Number(c.dispenseDepth?.mm) >= 0 ? 'below' : 'above'} the rim.`, calibration: json(c) };
 		} catch (err) {
 			return failFrom(err);
@@ -149,9 +168,9 @@ export const actions: Actions = {
 	},
 
 	saveStageGeometry: async (ev) => {
-		const { d, user, robotId } = await writer(ev);
+		const { d, user, robotId, line } = await writer(ev);
 		try {
-			const c = await saveStageGeometry(user, robotId, { rotationDeg: field(d, 'rotationDeg') });
+			const c = await saveStageGeometry(user, robotId, { rotationDeg: field(d, 'rotationDeg') }, line);
 			return { success: `Stage geometry saved: rotation ${c.stageRotationDeg}°.`, calibration: json(c) };
 		} catch (err) {
 			return failFrom(err);

@@ -52,25 +52,25 @@
 </script>
 
 {#if kind}
-	<div class="rounded border px-3 py-2 text-sm" style="border-color: {border}; color: {color}; background: var(--color-tron-surface);" role="status">
+	<div class="rounded border px-3 py-2 text-[length:var(--teach-play-status-title,14px)]" style="border-color: {border}; color: {color}; background: var(--color-tron-surface);" role="status">
 		<div class="flex flex-wrap items-center gap-3">
 			<span class="font-semibold">{text}</span>
 			{#if kind === 'running'}
-				<span class="font-mono text-xs">{playback.elapsedS.toFixed(0)} / {playback.durationS.toFixed(1)} s{playback.leadInS ? ` (lead-in ${playback.leadInS} s first)` : ''}</span>
+				<span class="font-mono text-[length:var(--teach-play-status-time,12px)]">{playback.elapsedS.toFixed(0)} / {playback.durationS.toFixed(1)} s{playback.leadInS ? ` (lead-in ${playback.leadInS} s first)` : ''}</span>
 			{/if}
 			{#if onstop && kind === 'running'}
 				<span class="grow"></span>
 				<button
 					type="button"
-					class="min-h-[38px] rounded px-4 text-sm font-semibold disabled:opacity-40"
+					class="min-h-[38px] rounded px-4 text-[length:var(--teach-play-status-button,14px)] font-semibold disabled:opacity-40"
 					style="background: rgba(239,68,68,0.15); color: #fca5a5; border: 1px solid #ef4444;"
 					onclick={onstop}
 					disabled={playback.busy}>Stop</button
 				>
 			{/if}
 		</div>
-		{#if detail}<p class="mt-1 text-xs" style="color: var(--color-tron-text-secondary)">{detail}</p>{/if}
-		{#if playback.settled}<p class="mt-1 text-xs" style="color: var(--color-tron-text-secondary)">{playback.settled}</p>{/if}
-		{#if playback.warnings.length}<p class="mt-1 text-xs" style="color: #f59e0b">{playback.warnings.join(' ')}</p>{/if}
+		{#if detail}<p class="mt-1 text-[length:var(--teach-play-status-detail,12px)]" style="color: var(--color-tron-text-secondary)">{detail}</p>{/if}
+		{#if playback.settled}<p class="mt-1 text-[length:var(--teach-play-status-detail,12px)]" style="color: var(--color-tron-text-secondary)">{playback.settled}</p>{/if}
+		{#if playback.warnings.length}<p class="mt-1 text-[length:var(--teach-play-status-detail,12px)]" style="color: #f59e0b">{playback.warnings.join(' ')}</p>{/if}
 	</div>
 {/if}

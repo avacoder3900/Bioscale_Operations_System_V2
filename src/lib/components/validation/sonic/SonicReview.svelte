@@ -75,6 +75,8 @@
 		frameS: number;
 		audioSrc: string;
 		spectroUrl: string | null;
+		/** Top of the spectrogram image, Hz (16 kHz compressed, ≈ 21 kHz lossless). */
+		spectroTopHz?: number;
 		review: { status: 'verified' | 'unusable'; startS?: number; endS?: number; reason?: string; by?: string; at?: string } | null;
 		suggested: { startS: number; endS: number };
 		planTotalS: number;
@@ -101,7 +103,7 @@
 		onRemoveRule?: (ruleId: string) => void;
 	}
 	let {
-		durationS, envDb, frameS, audioSrc, spectroUrl, review, suggested, planTotalS, planSteps, mappedSteps, anomalies, working, onVerify, onUnusable,
+		durationS, envDb, frameS, audioSrc, spectroUrl, spectroTopHz = 16_000, review, suggested, planTotalS, planSteps, mappedSteps, anomalies, working, onVerify, onUnusable,
 		placement = null, onSavePlacement, onResetPlacement, compare = [], udi = 'this SPU',
 		ignoreRules = [], onIgnore, onRestore, onAddRule, onRemoveRule
 	}: Props = $props();
@@ -488,7 +490,7 @@
 				<svg x={padL} y="0" width={innerW} height={SPEC_H} viewBox="0 0 {innerW} {SPEC_H}" preserveAspectRatio="none" overflow="hidden">
 					<image href={spectroUrl} x={(-v0 / Math.max(1e-6, v1 - v0)) * innerW} y="0" width={(durationS / Math.max(1e-6, v1 - v0)) * innerW} height={SPEC_H} preserveAspectRatio="none" />
 				</svg>
-				<text x={padL - 4} y="12" text-anchor="end" font-size="10" fill="var(--color-tron-text-secondary)">16k</text>
+				<text x={padL - 4} y="12" text-anchor="end" font-size="10" fill="var(--color-tron-text-secondary)">{Math.round(spectroTopHz / 1000)}k</text>
 				<text x={padL - 4} y={SPEC_H - 2} text-anchor="end" font-size="10" fill="var(--color-tron-text-secondary)">50</text>
 			{:else}
 				<text x={padL + 8} y={SPEC_H / 2} font-size="12" fill="var(--color-tron-text-secondary)">Spectrogram appears after the recording is (re-)analyzed.</text>
@@ -561,7 +563,7 @@
 		</svg>
 	</div>
 	<p class="tron-text-muted text-xs">
-		Top: spectrogram (50 Hz–16 kHz, 50 ms). Middle: loudness. Bottom: the 48 steps
+		Top: spectrogram (50 Hz–{Math.round(spectroTopHz / 1000)} kHz, 50 ms). Middle: loudness. Bottom: the 48 steps
 		({mappedSteps?.length ? 'fitted to this recording' : 'approximate until the window is verified'}; yellow = oscillation, blue = move, purple = repeat, grey = wait).
 		Drag the green handles to trim; click anywhere to place the cursor and the listening moment.
 	</p>

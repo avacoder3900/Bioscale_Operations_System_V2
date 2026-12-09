@@ -56,11 +56,13 @@ import {
 	type LegacyLabwareOffset,
 	type StepError
 } from '$lib/opentrons/ot2-protocol';
-import { getRobot, bridgeDeviceIdForRobot, withRequester } from './proxy';
+import { getRobot, bridgeDeviceIdForRobot, withRequester, isBridgeTransport, bridgeHeartbeatAgeMs } from './proxy';
+import { bridgeOfflineBanner } from './bridge-timing';
 import { serverTransport } from './transport';
 import { bridgeJobGate } from './bridge-token';
 import { calibrationRtpValues } from './calibration-rtps';
-import { rackOffsetRtpValues, type AppliedRackOffset, type RackSlot } from '$lib/server/services/deck-calibration/rack-offsets';
+import { rackOffsetRtpValues, type AppliedRackOffset, type RackSlot, type RackLine } from '$lib/server/services/deck-calibration/rack-offsets';
+import { nextStudioTipWell, profileForTiprack, clearManualTip } from './tip-cursor';
 import {
 	currentProtocolEntry,
 	loadExpectedWells,
@@ -613,20 +615,60 @@ export async function computeRunParameters(
 	// set_offset). Keyed by the robot, not the deck. The reagent .py chooses its
 	// tube rack by the `tube_rack` RTP, so the load names follow the request.
 	// No-op for a protocol that does not declare these RTPs.
-	const rackLoadNames = rackLoadNamesFor(kind, runTimeParameterValues, new Set((paramSchema as any[]).map((d) => d.variableName)));
-	const rack = await rackOffsetRtpValues(String(robotId), paramSchema as any, rackLoadNames);
+	const declaredRtps = new Set((paramSchema as any[]).map((d) => d.variableName));
+	const rackLoadNames = rackLoadNamesFor(kind, runTimeParameterValues, declaredRtps);
+	// The robot-arm stage protocol (it alone declares arm_cart_x) reads the ARM line's
+	// rack offsets, taught on the arm's own Tube Rack 10 / Tip Rack 11 pages; every
+	// other fill reads the normal line's (2026-11-19).
+	const rack = await rackOffsetRtpValues(String(robotId), paramSchema as any, rackLoadNames, rackLineForSchema(declaredRtps));
 	Object.assign(runTimeParameterValues, rack.rtp);
 	Object.assign(protocolParameters, rack.rtp);
+
+	// BIMS tip cursor (2026-11-19): the protocol's tracker file only counts its own
+	// pick-ups; Studio / Stage / Calibrate Tip pick-ups are counted here. A .py that
+	// declares bims_next_tip_index starts at whichever is further along, so it never
+	// presses into a slot BIMS knows is empty. -1 on a refilled rack (start at A1).
+	// A next tip set by hand on the Run tab is sent with bims_tip_exact: the run
+	// starts exactly there, even behind its own tracker.
+	if (declaredRtps.has('bims_next_tip_index')) {
+		const tip = await bimsNextTipIndex(String(robotId), rackLoadNames['11'], runTimeParameterValues['tiprack_refilled'] === true);
+		runTimeParameterValues['bims_next_tip_index'] = tip.index;
+		protocolParameters['bims_next_tip_index'] = tip.index;
+		if (declaredRtps.has('bims_tip_exact')) {
+			runTimeParameterValues['bims_tip_exact'] = tip.exact;
+			protocolParameters['bims_tip_exact'] = tip.exact;
+		}
+	}
 	return { runTimeParameterValues, protocolParameters, labwareOffsets: rack.applied };
+}
+
+/**
+ * The next fresh tip BIMS knows of on the slot-11 rack (0..95), or -1 when the rack
+ * was just refilled or there is no rack. `exact` is true whenever there is an index
+ * (Alejandro 2026-12-09: the tip BIMS shows is the tip the run takes, whatever the
+ * robot's own tracker says), so the protocol starts exactly there.
+ */
+export async function bimsNextTipIndex(robotId: string, tiprackLoadName: string | undefined, refilled: boolean): Promise<{ index: number; exact: boolean }> {
+	if (refilled || !tiprackLoadName) return { index: -1, exact: false };
+	try {
+		const next = await nextStudioTipWell(robotId, profileForTiprack(tiprackLoadName));
+		const ok = Number.isInteger(next.index) && next.index >= 0 && next.index <= 95;
+		return { index: ok ? next.index : -1, exact: ok };
+	} catch (e) {
+		console.warn('[run-start] BIMS tip cursor unavailable:', e instanceof Error ? e.message : e);
+		return { index: -1, exact: false };
+	}
+}
+
+/** Which line's rack offsets a protocol reads: 'arm' for the robot-arm stage protocol (declares arm_cart_x), else 'standard'. */
+export function rackLineForSchema(declared: ReadonlySet<string>): RackLine {
+	return declared.has('arm_cart_x') ? 'arm' : 'standard';
 }
 
 /** Which rack each fill loads in slots 10 and 11 (mirrors the load_labware calls in the .py files). */
 export function rackLoadNamesFor(kind: FillKind, rtp: Record<string, unknown>, declared: ReadonlySet<string> = new Set()): Partial<Record<RackSlot, string>> {
 	if (kind === 'wax') {
-		// The robot-arm rehearsal (Wax_Filling_GEN7_ArmStage_Rehearsal_p300.py, the only
-		// .py declaring z_cal_p300) loads the p300's 200 uL rack in slot 11 (2026-11-06).
-		const tip11 = declared.has('z_cal_p300') ? 'cosmas_and_damian_biotix_96_200ul_tiprack' : 'cosmasanddamian_96_tiprack_20ul';
-		return { '10': 'cosmas_and_damian_drybath_tuberack', '11': tip11 };
+		return { '10': 'cosmas_and_damian_drybath_tuberack', '11': 'cosmasanddamian_96_tiprack_20ul' };
 	}
 	if (kind === 'diluent') {
 		// Falcon 15 mL conicals in the Opentrons 15-tube rack; the tip rack follows the pipette choice.
@@ -672,13 +714,10 @@ async function startContext(
 		// Robot-arm wax fill (2026-10-28): one cart the arm placed at a taught location —
 		// there is no deck to identify, but the cart must still be on the run.
 		const armFill = !!run.armWaxFill?.loopId;
-		// The p300 / air REHEARSAL (2026-10-29) dispenses nothing and carries no cart on
-		// purpose: the scanned cart was only checked, and nothing may ever be advanced.
-		const armRehearsal = armFill && !!run.armWaxFill?.rehearsal;
 		// ARM-WAX-LOOP-B: one run serves the whole loop — carts are scanned and attached
 		// one by one while it runs, so it legitimately starts with none.
 		const armOneRun = armFill && !!run.armWaxFill?.oneRunPerLoop;
-		if (armFill && !armRehearsal && !armOneRun && !run.cartridgeIds?.length) return actionFail(400, 'This arm wax fill run has no scanned cartridge.');
+		if (armFill && !armOneRun && !run.cartridgeIds?.length) return actionFail(400, 'This arm wax fill run has no scanned cartridge.');
 		if (!testFill && !armFill && (!run.deckId || !run.cartridgeIds?.length)) {
 			return actionFail(
 				400,
@@ -832,7 +871,7 @@ export async function startPrepare(
 	}
 	const processType = K[kind].processType;
 	const current = await currentProtocolEntry(ctx.robotId, processType);
-	const expectedWells = await loadExpectedWells();
+	const expectedWells = await loadExpectedWells({ robotId: ctx.robotId, processType });
 	let runTimeParameterValues: Record<string, unknown> | null = null;
 	let createArgs: Record<string, unknown> | undefined;
 	// S5: the run-level offsets a DILUENT start sends (the LPC rows for the
@@ -1113,6 +1152,9 @@ export async function startConfirm(
 				}
 			: { nextTipIndex: 0, hostname: null, capturedAt: new Date() };
 
+	// A hand-set next tip is not cleared here (2026-12-09): a run stopped before its first
+	// pick-up keeps it. finishConfirm clears it once the run has picked a tip up.
+
 	if (kind === 'wax') {
 		const now = new Date();
 		await WaxFillingRun.findByIdAndUpdate(runId, {
@@ -1285,6 +1327,12 @@ export async function finishConfirm(kind: FillKind, run: any, obs: FinishObserva
 		}
 	);
 	if ((upd as any)?.matchedCount === 0) return { success: true, alreadyRecorded: true };
+	// The run picked a tip up: the hand-set next tip is used; the newest record leads again.
+	if (pickUpTipCount > 0 || finalIndex !== before) {
+		await clearManualTip(String(run.robot?._id ?? ''), kind === 'wax' ? 'wax' : 'reagent').catch((e) =>
+			console.warn('[run-finish] could not clear the hand-set tip:', e instanceof Error ? e.message : e)
+		);
+	}
 
 	await AuditLog.create({
 		_id: generateId(),
@@ -1308,11 +1356,8 @@ export async function finishConfirm(kind: FillKind, run: any, obs: FinishObserva
 		// the carts the robot log proves were finished).
 		let advanced = 0;
 		if (finalStatus === 'succeeded') {
-			// A robot-arm REHEARSAL run dispensed air and carries no cart: complete it, advance nothing.
-			if (!run.armWaxFill?.rehearsal) {
-				const r = await advanceCartsToWaxFilled(run, run.cartridgeIds ?? [], user, 'run-complete auto-advance');
-				advanced = r.advanced;
-			}
+			const r = await advanceCartsToWaxFilled(run, run.cartridgeIds ?? [], user, 'run-complete auto-advance');
+			advanced = r.advanced;
 			await WaxFillingRun.findByIdAndUpdate(runId, { $set: { status: 'completed', robotReleasedAt: now, runEndTime: now } });
 		}
 		return { success: true, consumed, nextTipIndex: finalIndex, advanced, autoCompleted: finalStatus === 'succeeded' };
@@ -1665,6 +1710,13 @@ export async function reconcileStartIntent(kind: FillKind, run: any, user: User)
 		const createArgs = intent.createArgs as { protocolId?: string } | undefined;
 		const robot = await getRobot(run.robot?._id);
 		if (!robot) return { changed: false, banner: banner() };
+		// 2026-11-17 (R04): with the bridge daemon not heartbeating, the run.list
+		// below only burns the 30 s bridge wait on every page load and learns
+		// nothing. Say what is wrong instead; the intent is left for the next look.
+		if (isBridgeTransport()) {
+			const offline = bridgeOfflineBanner(await bridgeHeartbeatAgeMs(robot));
+			if (offline) return { changed: false, banner: offline };
+		}
 		const list = await withRequester(`${user.username} (reconcile)`, () => runVerb(serverTransport(robot), 'run.list', {}));
 		if (list.status !== 200) return { changed: false, banner: banner() };
 		const body = list.body as { runs: Array<{ id: string; status: string | null; protocolId: string | null; createdAt: string | null }>; current: any };

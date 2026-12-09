@@ -37,6 +37,7 @@ import { forgetPreviewPath, lookUpPath, PreviewWriteError, writePreviewRecording
 import { ArmMotionBusy, claimArmMotion, releaseArmMotion } from './robot-arm-motion';
 import { withPlayRecording } from './robot-arm-move-log';
 import { logPlayArrivalLater, logPoseSave } from './robot-arm-arrival';
+import { syncGpioEvents } from './robot-arm-gpio-events';
 import { archiveToR2, ArchiveError, listArchived, purgeNow, restoreFromR2, whoUses } from '$lib/server/robot-arm-archive';
 import { DEFAULT_JOINT_NAMES } from '$lib/robot-arm/recording-cleanup';
 import {
@@ -60,6 +61,8 @@ import {
 	pathStats,
 	isFireTarget,
 	canScanAfter,
+	cleanStepGains,
+	stepGainsLabel,
 	solenoidLabel,
 	solenoidPin,
 	DEFAULT_RATE_HZ,
@@ -917,6 +920,13 @@ function moveSetSummary(d: any): MoveSetSummary {
 				const t = { positionMm: k.tolerances.positionMm ?? null, angleDeg: k.tolerances.angleDeg ?? null, steps: k.tolerances.steps ?? null };
 				if (t.positionMm != null || t.angleDeg != null || t.steps != null) out.tolerances = t;
 			}
+			// Step PID (2026-11-19); a stored value that no longer cleans is dropped, never played.
+			try {
+				const gains = cleanStepGains(k.gains, i + 1);
+				if (gains) out.gains = gains;
+			} catch (err) {
+				console.warn(`robot-arm move set "${d.name}" (${d._id}): ${(err as Error).message} — gains dropped`);
+			}
 			return [out];
 		}),
 		rateHz: Number(d.rateHz) || DEFAULT_RATE_HZ,
@@ -982,11 +992,16 @@ export async function updateMoveSet(user: User, id: string, input: { name: unkno
 	if (found.length !== poseIds.length) throw new AnimateError('A keyframe refers to a pose that no longer exists — reload the page.');
 	await RobotArmMoveSet.updateOne({ _id: id }, { $set: { name, notes: cleanNotes(input.notes), keyframes, updatedBy: opRef(user) } });
 	const fires = keyframes.filter((k) => k.fire).map((k) => ({ solenoid: k.fire!.solenoid, pulseMs: k.fire!.pulseMs, waitS: k.holdS }));
+	// Step PID (2026-11-19): which steps carry their own gains, before and after.
+	const gainsOf = (kfs: any[]) => (kfs ?? []).flatMap((k: any, i: number) => (k?.gains?.length ? [{ step: i + 1, poseId: String(k.poseId ?? ''), gains: k.gains.map((g: any) => ({ servo: g.servo, ...(g.p != null ? { p: g.p } : {}), ...(g.d != null ? { d: g.d } : {}), ...(g.i != null ? { i: g.i } : {}) })) }] : []));
+	const stepGains = gainsOf(keyframes);
+	const stepGainsBefore = gainsOf(before.keyframes);
 	await audit(user, 'robot_arm.animate.move_set_update', 'robot_arm_move_sets', id, {
 		name,
 		keyframes: keyframes.length,
 		...(fires.length ? { fires } : {}),
-		before: { name: before.name, keyframes: before.keyframes?.length ?? 0 }
+		...(stepGains.length || stepGainsBefore.length ? { stepGains } : {}),
+		before: { name: before.name, keyframes: before.keyframes?.length ?? 0, ...(stepGainsBefore.length ? { stepGains: stepGainsBefore } : {}) }
 	});
 	return moveSetSummary(await RobotArmMoveSet.findById(id).lean());
 }
@@ -1196,6 +1211,27 @@ export async function updateSequence(user: User, id: string, input: { name: unkn
 	return sequenceSummary(await RobotArmSequence.findById(id).lean());
 }
 
+/** Rename from the Teach library (2026-12-04): the name only; steps, items and notes stay. */
+export async function renameMoveSet(user: User, id: string, rawName: unknown): Promise<MoveSetSummary> {
+	await connectDB();
+	const before = (await RobotArmMoveSet.findById(id).select('name').lean()) as any;
+	if (!before) throw new AnimateError('Move set not found.', 404);
+	const name = cleanName(rawName, 'move set');
+	await RobotArmMoveSet.updateOne({ _id: id }, { $set: { name, updatedBy: opRef(user) } });
+	await audit(user, 'robot_arm.animate.move_set_rename', 'robot_arm_move_sets', id, { before: before.name, after: name });
+	return moveSetSummary(await RobotArmMoveSet.findById(id).lean());
+}
+
+export async function renameSequence(user: User, id: string, rawName: unknown): Promise<SequenceSummary> {
+	await connectDB();
+	const before = (await RobotArmSequence.findById(id).select('name').lean()) as any;
+	if (!before) throw new AnimateError('Sequence not found.', 404);
+	const name = cleanName(rawName, 'sequence');
+	await RobotArmSequence.updateOne({ _id: id }, { $set: { name, updatedBy: opRef(user) } });
+	await audit(user, 'robot_arm.animate.sequence_rename', 'robot_arm_sequences', id, { before: before.name, after: name });
+	return sequenceSummary(await RobotArmSequence.findById(id).lean());
+}
+
 /** Archive = to the R2 trash, refused while a Run animation uses it; restore = back from R2. */
 export async function setSequenceArchived(user: User, id: string, archived: boolean): Promise<void> {
 	await connectDB();
@@ -1281,6 +1317,8 @@ export async function writeAndPlay(
 		const coilSteps = fireSteps.filter((k) => k.fire!.solenoid !== 'conveyor');
 		const gpio = coilSteps.length ? await requireReplayFire() : null;
 		if (fireSteps.length > coilSteps.length) await requireConveyorFire();
+		const gainSteps = o.keyframes.filter((k) => !k.fire && k.gains?.length);
+		if (gainSteps.length) await requireReplayGains();
 		const now = await readArm();
 		if (now.torqueOn === false) throw new AnimateError('Torque is off — press Torque on first.', 409);
 		const warnings: string[] = requireCool(now);
@@ -1350,6 +1388,7 @@ export async function writeAndPlay(
 			from: now.positions,
 			temps: now.temps,
 			maxStepsPerS: stats.maxStepsPerS,
+			...(gainSteps.length ? { stepGains: gainSteps.map((k) => ({ step: k.name, gains: k.gains, label: stepGainsLabel(k.gains) })) } : {}),
 			...(out.fires ? { fires: fireFrames(path).map((f) => ({ t: f.t, solenoid: f.solenoid, pin: f.pin, ms: f.ms })), gpioSimulated: !!gpio?.simulated } : {})
 		});
 		return { runId, durationS: path.durationS, leadInS, frames: out.frames, warnings };
@@ -1427,11 +1466,32 @@ async function requireConveyorFire(): Promise<void> {
 	if (!s.replay_fire) throw new AnimateError("This move set runs the conveyor belt, but the arm Pi's replay cannot drive it yet. Update conveyor.py and replay_settle.py on the Pi and restart robot-arm.", 409);
 }
 
+/**
+ * A path with step gains plays only on a Pi whose replay sets them (gpio.py's
+ * replay_gains, set by replay_settle.install, 2026-11-19): an older replay
+ * ignores the `gains` frames and the step would play on the normal gains.
+ */
+async function requireReplayGains(): Promise<void> {
+	let s: { replay_gains?: boolean };
+	try {
+		s = await robotArm.gpioStatus();
+	} catch (err) {
+		const msg = (err as Error).message ?? String(err);
+		if (/robot-arm 404/.test(msg)) throw new AnimateError('This move set has step PID, but the arm Pi has no GPIO routes to report it. Update gpio.py and replay_settle.py on the Pi.', 409);
+		throw new AnimateError(`Could not check the Pi's replay before playing: ${msg}`, 502);
+	}
+	if (!s.replay_gains) throw new AnimateError("This move set has step PID, but the arm Pi's replay cannot set it yet. Update replay_settle.py and gpio.py on the Pi and restart robot-arm.", 409);
+}
+
 /** Solenoid status for the Animate pages (null when the Pi or its GPIO routes are not there). */
 export async function solenoidStatus(): Promise<SolenoidStatus | null> {
 	try {
 		const s = await robotArm.gpioStatus();
-		return { pins: s.pins ?? {}, simulated: !!s.simulated, busy: !!s.busy, replayFire: !!s.replay_fire };
+		const pins: SolenoidStatus['pins'] = {};
+		for (const [k, v] of Object.entries(s.pins ?? {})) pins[k] = { state: v.state, last: v.last ?? null, lastOn: v.last_on ?? null };
+		// The Pi's pin changes into the Movement Log while the card is open (2026-11-24); a Pi without them costs nothing.
+		const sync = s.events ? await syncGpioEvents({ timeoutMs: 3000 }) : null;
+		return { pins, simulated: !!s.simulated, busy: !!s.busy, replayFire: !!s.replay_fire, readAt: new Date().toISOString(), warnings: sync?.warnings ?? [] };
 	} catch {
 		return null;
 	}

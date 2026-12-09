@@ -89,10 +89,12 @@ export type FireTarget = Solenoid | 'conveyor';
 /**
  * The two trapdoor solenoids on the arm Pi's GPIO (BCM numbers, as in
  * ~/solenoid.py and the Pi's SOLENOID_GPIO_PINS). Drop order: A first.
+ * Ids A and B are stored in move sets; the operator sees them as Bottom
+ * Solenoid (A, GPIO 17) and Top Solenoid (B, GPIO 27) (Alejandro, 2026-12-03).
  */
 export const SOLENOIDS: { id: Solenoid; pin: number; label: string }[] = [
-	{ id: 'A', pin: 17, label: 'Solenoid A' },
-	{ id: 'B', pin: 27, label: 'Solenoid B' }
+	{ id: 'A', pin: 17, label: 'Bottom Solenoid' },
+	{ id: 'B', pin: 27, label: 'Top Solenoid' }
 ];
 /** The conveyor belt as a fire target. Its pulse can be long (conveyor.py caps at 10 min). */
 export const CONVEYOR_FIRE: { id: 'conveyor'; pin: number; label: string } = { id: 'conveyor', pin: 22, label: 'Conveyor Belt' };
@@ -115,11 +117,26 @@ export const DEFAULT_FIRE_WAIT_S = 1;
 
 /** The Pi's solenoid state as the Animate pages show it (GET /gpio/status). */
 export interface SolenoidStatus {
-	pins: Record<string, { state: number }>;
+	/** last / lastOn (2026-11-24): the pin's newest change and newest "on", from the Pi's gpio_events.py; absent on an older Pi. */
+	pins: Record<string, { state: number; last?: SolenoidPinEvent | null; lastOn?: SolenoidPinEvent | null }>;
 	simulated: boolean;
 	busy: boolean;
 	/** The Pi's replay fires `fire` frames; false on a Pi without the 2026-10-28 replay. */
 	replayFire: boolean;
+	/** When BIMS read it (ISO). */
+	readAt?: string;
+	/** ⚠ lines for a pin high with nothing to explain it ($lib/robot-arm/gpio-events). */
+	warnings?: string[];
+}
+
+/** One pin change as the Pi recorded it (services/robot-arm gpio_events.py). */
+export interface SolenoidPinEvent {
+	at: string;
+	state: number | null;
+	source: string;
+	ms?: number;
+	run_id?: string;
+	loop_id?: string;
 }
 
 /** A fire step's target (solenoid or conveyor) and pulse; the wait after it is the step's holdS. */
@@ -144,7 +161,7 @@ export const DEFAULT_SCAN_DELAY_MS = 0;
 export const MIN_SCAN_DELAY_MS = 0;
 export const MAX_SCAN_DELAY_MS = 10000;
 
-/** A fire step may scan the chute only when it drops a cartridge (solenoid A or B). */
+/** A fire step may scan the chute only when it drops a cartridge (the bottom or top solenoid). */
 export function canScanAfter(s: FireTarget): boolean {
 	return isSolenoid(s);
 }
@@ -167,7 +184,7 @@ export function isFireTarget(v: unknown): v is FireTarget {
  */
 export function solenoidPin(s: FireTarget): number {
 	const t = FIRE_TARGETS.find((x) => x.id === s);
-	if (!t) throw new Error(`a fire step targets "${String(s)}", which is not a solenoid (A, B) or the conveyor — open the move set and fix or delete that step`);
+	if (!t) throw new Error(`a fire step targets "${String(s)}", which is not a solenoid (A = Bottom, B = Top) or the conveyor — open the move set and fix or delete that step`);
 	return t.pin;
 }
 
@@ -293,6 +310,58 @@ export interface Keyframe {
 	 * holdS is the wait after the pulse; durationS and easing are unused.
 	 */
 	fire?: FireSpec;
+	/**
+	 * Step PID (2026-11-19): this step's own P / D / I for some servos, used
+	 * from the start of the move into it to the end of its hold; the Pi puts
+	 * the normal gains back after. Absent = the normal gains throughout.
+	 */
+	gains?: StepGain[];
+}
+
+/** One servo's override on a step; a missing p / d / i keeps that gain normal. */
+export interface StepGain {
+	servo: number;
+	p?: number;
+	d?: number;
+	i?: number;
+}
+
+export type GainKey = 'p' | 'd' | 'i';
+export const GAIN_KEYS: GainKey[] = ['p', 'd', 'i'];
+/** The STS3215 ranges POST /servos/gains and the Pi's replay accept. */
+export const GAIN_LIMITS: Record<GainKey, { min: number; max: number }> = { p: { min: 1, max: 64 }, d: { min: 0, max: 254 }, i: { min: 0, max: 254 } };
+export const JOINT_LABELS = ['Base', 'Shoulder', 'Elbow', 'Wrist Flex', 'Wrist Roll', 'Gripper'];
+
+/**
+ * A step's gains from a form or the DB: whole numbers in range, one entry per
+ * servo (in servo order), entries with nothing set dropped. Null when nothing
+ * is left. `step` (1-based) names the step in the error.
+ */
+export function cleanStepGains(input: unknown, step = 0): StepGain[] | null {
+	if (input == null) return null;
+	if (!Array.isArray(input)) throw new Error(`step ${step}: gains must be a list`);
+	const by = new Map<number, StepGain>();
+	for (const g of input as any[]) {
+		const servo = Math.round(Number(g?.servo));
+		if (!Number.isFinite(servo) || servo < 1 || servo > SERVO_COUNT) throw new Error(`step ${step}: gains name servo ${String(g?.servo)}, not 1–${SERVO_COUNT}`);
+		const out: StepGain = { servo };
+		for (const k of GAIN_KEYS) {
+			const raw = g?.[k];
+			if (raw == null || raw === '') continue;
+			const v = Number(raw);
+			const { min, max } = GAIN_LIMITS[k];
+			if (!Number.isInteger(v) || v < min || v > max) throw new Error(`step ${step}: ${JOINT_LABELS[servo - 1]} ${k.toUpperCase()} must be a whole number ${min}–${max}`);
+			out[k] = v;
+		}
+		if (GAIN_KEYS.some((k) => out[k] != null)) by.set(servo, { ...(by.get(servo) ?? {}), ...out });
+	}
+	const list = [...by.values()].sort((a, b) => a.servo - b.servo);
+	return list.length ? list : null;
+}
+
+/** "Elbow I 0 · Shoulder D 30" for a step's summary line. */
+export function stepGainsLabel(gains: StepGain[] | undefined | null): string {
+	return (gains ?? []).map((g) => `${JOINT_LABELS[g.servo - 1]} ${GAIN_KEYS.filter((k) => g[k] != null).map((k) => `${k.toUpperCase()} ${g[k]}`).join(' ')}`).join(' · ');
 }
 
 export interface ResolvedKeyframe extends Keyframe {
@@ -317,6 +386,8 @@ export interface PathMarker {
 	poseId?: string;
 	/** kind 'fire': the solenoid fired at `t` (holdS is pulse + wait). */
 	fire?: FireSpec & { pin: number };
+	/** The step's own gains, from the move into it to the end of its hold. */
+	gains?: StepGain[];
 }
 
 export interface RenderedPath {
@@ -398,13 +469,15 @@ export function cleanKeyframes(input: unknown): Keyframe[] {
 		if (k?.verify === true || k?.verify === false) out.verify = k.verify;
 		const tol = cleanToleranceOverride(k?.tolerances);
 		if (tol) out.tolerances = tol;
+		const gains = cleanStepGains(k?.gains, i + 1);
+		if (gains) out.gains = gains;
 		return out;
 	});
 }
 
 function cleanFireStep(k: any, i: number): Keyframe {
 	const solenoid = k.fire?.solenoid;
-	if (!isFireTarget(solenoid)) throw new Error(`step ${i + 1}: pick solenoid A, B or the conveyor belt`);
+	if (!isFireTarget(solenoid)) throw new Error(`step ${i + 1}: pick the bottom solenoid, the top solenoid or the conveyor belt`);
 	const pulseMs = Math.round(Number(k.fire?.pulseMs ?? DEFAULT_PULSE_MS));
 	const max = maxPulseMs(solenoid);
 	if (!Number.isFinite(pulseMs) || pulseMs < MIN_PULSE_MS || pulseMs > max)
@@ -457,6 +530,7 @@ interface Node {
 	index: number;
 	poseId?: string;
 	fire?: FireSpec & { pin: number };
+	gains?: StepGain[];
 }
 
 export interface BuildOptions {
@@ -490,7 +564,8 @@ export function buildPath(kfs: ResolvedKeyframe[], o: BuildOptions = {}): Render
 		label: k.name,
 		kind: (k as any).kind === 'join' ? 'join' : 'pose',
 		index,
-		poseId: k.poseId
+		poseId: k.poseId,
+		...(k.gains?.length ? { gains: k.gains } : {})
 	});
 	const first = kfs.find((k) => !k.fire) ?? null;
 	const from = o.leadIn && o.leadIn.from.length === SERVO_COUNT ? o.leadIn.from : null;
@@ -585,7 +660,8 @@ export function buildPath(kfs: ResolvedKeyframe[], o: BuildOptions = {}): Render
 		holdS: nd.holdS,
 		positions: nd.positions.map(clampStep),
 		...(nd.poseId ? { poseId: nd.poseId } : {}),
-		...(nd.fire ? { fire: nd.fire } : {})
+		...(nd.fire ? { fire: nd.fire } : {}),
+		...(nd.gains ? { gains: nd.gains } : {})
 	}));
 	return { rateHz: rate, t: tOut, goal, markers, durationS: round4(total) };
 }
@@ -715,11 +791,45 @@ export function fireFrames(p: RenderedPath): FireFlag[] {
 		});
 }
 
+/** What a frame's `gains` carries to the Pi: put the normal gains back first, then set these. */
+export interface GainFlag {
+	restore?: true;
+	set?: { id: number; p?: number; d?: number; i?: number }[];
+}
+
+/**
+ * The frames where step gains switch (2026-11-19): a step with gains sets
+ * them on the frame where the move into it starts (the previous node's
+ * departure; frame 0 for the first) and asks for the normal ones back on the
+ * frame where its hold ends. When the next step starts on that same frame
+ * with its own gains, one frame carries both (restore, then set). The Pi also
+ * restores at the end of every play.
+ */
+export function gainFrames(p: RenderedPath): Map<number, GainFlag> {
+	const last = p.goal.length - 1;
+	const frameOf = (t: number) => Math.max(0, Math.min(last, Math.round(t * p.rateHz)));
+	const out = new Map<number, GainFlag>();
+	const at = (f: number) => out.get(f) ?? (out.set(f, {}), out.get(f)!);
+	p.markers.forEach((m, i) => {
+		if (!m.gains?.length) return;
+		const prev = p.markers[i - 1];
+		const start = frameOf(prev ? prev.t + prev.holdS : 0);
+		const end = frameOf(m.t + m.holdS);
+		const s = at(start);
+		s.set = [...(s.set ?? []), ...m.gains.map((g) => ({ id: g.servo, ...(g.p != null ? { p: g.p } : {}), ...(g.d != null ? { d: g.d } : {}), ...(g.i != null ? { i: g.i } : {}) }))];
+		if (end > start) at(end).restore = true;
+	});
+	// A restore that lands on a frame that also sets (the next step starts there) runs first on the Pi.
+	return out;
+}
+
 /** The dense path as a recording the Pi replays (header / frame / footer JSONL). */
-export function composeAnimationJsonl(p: RenderedPath, o: ComposeOptions): { jsonl: string; frames: number; durationS: number; fires: number } {
+export function composeAnimationJsonl(p: RenderedPath, o: ComposeOptions): { jsonl: string; frames: number; durationS: number; fires: number; gainSteps: number } {
 	const lines: string[] = [];
 	const fires = fireFrames(p);
 	const fireAt = new Map(fires.map((f) => [f.frame, f]));
+	const gainAt = gainFrames(p);
+	const gainSteps = p.markers.filter((m) => m.gains?.length).length;
 	lines.push(
 		JSON.stringify({
 			...(o.extras ?? {}),
@@ -735,18 +845,23 @@ export function composeAnimationJsonl(p: RenderedPath, o: ComposeOptions): { jso
 			hold_at_end: true,
 			// How many frames fire a solenoid. BIMS plays a path with fires only on
 			// a Pi whose replay can fire them (GET /gpio/status → replay_fire).
-			...(fires.length ? { fires: fires.length } : {})
+			...(fires.length ? { fires: fires.length } : {}),
+			// How many steps carry their own gains. BIMS plays them only on a Pi whose
+			// replay sets them (GET /gpio/status → replay_gains).
+			...(gainSteps ? { gain_steps: gainSteps } : {})
 		})
 	);
 	for (let i = 0; i < p.goal.length; i++) {
 		const fire = fireAt.get(i);
+		const gains = gainAt.get(i);
 		// Plain frames only: no "settle" flags, so the Pi replays the goals exactly (2026-11-06).
 		const frame: Record<string, unknown> = { event: 'frame', t: p.t[i], goal: p.goal[i] };
 		if (fire) frame.fire = { pin: fire.pin, ms: fire.ms, solenoid: fire.solenoid, ...scanFields(fire) };
+		if (gains) frame.gains = gains;
 		lines.push(JSON.stringify(frame));
 	}
 	lines.push(JSON.stringify({ event: 'footer', duration_s: p.durationS, frames: p.goal.length }));
-	return { jsonl: lines.join('\n') + '\n', frames: p.goal.length, durationS: p.durationS, fires: fires.length };
+	return { jsonl: lines.join('\n') + '\n', frames: p.goal.length, durationS: p.durationS, fires: fires.length, gainSteps };
 }
 
 export function cleanAnimationName(name: string): string | null {
@@ -912,6 +1027,43 @@ export function sliderRange(values: number[], pad = 400, minSpan = 1200): { min:
 		else min = Math.max(0, ENCODER_MAX - minSpan);
 	}
 	return { min: Math.round(min), max: Math.round(max) };
+}
+
+/**
+ * Per-servo caps for the pose editor and the word for each direction
+ * (servo 1..6 at index 0..5). Measured by moving the arm by hand, 2026-12-04:
+ *  1 Base        741–3288 seen → capped 800–3250. Lower = Left.
+ *  2 Shoulder    880 (≈ the home calibration, 878) – 2750 (2791 seen). Higher = Up.
+ *                Only true fully extended (shoulder alone meets the floor near 2133); not capped for that.
+ *  3 Elbow       800 (plastic housing, 806 seen) – 3000 (2996 seen, a little overextension). Higher = Out.
+ *  4 Wrist Flex  875–3150 (876–3154 seen), plastic both ends. Higher = Out.
+ *  5 Wrist Roll  126 – 2500. 126 is the servo's own EEPROM limit (126–3966), left alone on purpose;
+ *                by hand it turns to about −560 (reads below 0 since install_position_sign_fix.py).
+ *                A wire runs through it; centre ≈ 444. Higher = Counter-Clockwise.
+ *  6 Gripper     2152–2446 seen → 2100 (extra grip) – 2440. Higher = Open. Kept at 2440 although
+ *                older poses sit at 2500–2570: the caps are for poses edited from 2026-12-04 on.
+ * Only the editor's buttons and number box obey these; a value already past a
+ * cap (an older pose) is left where it is and may only move back toward the range.
+ */
+export const JOINT_LIMITS: { min: number; max: number; lower: string; higher: string }[] = [
+	{ min: 800, max: 3250, lower: 'Left', higher: 'Right' },
+	{ min: 880, max: 2750, lower: 'Down', higher: 'Up' },
+	{ min: 800, max: 3000, lower: 'In', higher: 'Out' },
+	{ min: 875, max: 3150, lower: 'In', higher: 'Out' },
+	{ min: 126, max: 2500, lower: 'Clockwise', higher: 'Counter-Clockwise' },
+	{ min: 2100, max: 2440, lower: 'Closed', higher: 'Open' }
+];
+
+/**
+ * `next` held inside servo `s`'s caps. A current value already outside them
+ * is not snapped back: it may stay or move toward the range, never further out.
+ */
+export function clampToJointLimits(s: number, current: number, next: number): number {
+	const lim = JOINT_LIMITS[s] ?? { min: 0, max: ENCODER_MAX };
+	// The servo reads signed (bit 15), so a cap may sit below 0 (wrist roll).
+	const lo = Math.min(lim.min, current);
+	const hi = Math.max(lim.max, current);
+	return Math.round(Math.max(lo, Math.min(hi, next)));
 }
 
 /** Evenly spaced, round axis ticks between min and max (inclusive ends). */

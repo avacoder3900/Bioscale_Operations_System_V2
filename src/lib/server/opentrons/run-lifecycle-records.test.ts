@@ -84,10 +84,13 @@ vi.mock('$lib/server/db', () => ({
 		updateOne: async (...args: any[]) => db.writes.push({ model: 'runRecord', op: 'updateOne', args })
 	}
 }));
+const bridgeMock = vi.hoisted(() => ({ transport: false, heartbeatAgeMs: 0 as number | null }));
 vi.mock('./proxy', () => ({
 	getRobot: async (id: string) => ({ _id: id, name: 'Robot 1 B14', ip: 'x' }),
 	bridgeDeviceIdForRobot: () => 'ot2-b14-bridge',
-	withRequester: (_u: unknown, fn: () => Promise<unknown>) => fn()
+	withRequester: (_u: unknown, fn: () => Promise<unknown>) => fn(),
+	isBridgeTransport: () => bridgeMock.transport,
+	bridgeHeartbeatAgeMs: async () => bridgeMock.heartbeatAgeMs
 }));
 vi.mock('./transport', () => ({ serverTransport: () => ({}) }));
 const gateMock = vi.hoisted(() => ({ ok: true }));
@@ -104,12 +107,24 @@ vi.mock('./calibration-rtps', () => ({ calibrationRtpValues: async () => ({}) })
 // applied); a test can swap `impl` to assert what reaches the RTPs.
 const rackMock = vi.hoisted(() => ({
 	impl: null as null | ((robotId: string, schema: any[], loadNames: Record<string, string>) => Promise<{ rtp: Record<string, number>; applied: any[] }>),
-	calls: [] as Array<{ robotId: string; loadNames: Record<string, string> }>
+	calls: [] as Array<{ robotId: string; loadNames: Record<string, string>; line?: string }>
 }));
 vi.mock('$lib/server/services/deck-calibration/rack-offsets', () => ({
-	rackOffsetRtpValues: async (robotId: string, schema: any[], loadNames: Record<string, string>) => {
-		rackMock.calls.push({ robotId, loadNames });
+	rackOffsetRtpValues: async (robotId: string, schema: any[], loadNames: Record<string, string>, line?: string) => {
+		rackMock.calls.push({ robotId, loadNames, line });
 		return rackMock.impl ? rackMock.impl(robotId, schema, loadNames) : { rtp: {}, applied: [] };
+	}
+}));
+// BIMS tip cursor: what nextStudioTipWell answers for this robot + profile.
+const tipMock = vi.hoisted(() => ({ index: 16, source: 'studio', calls: [] as Array<{ robotId: string; profile: string }>, cleared: [] as Array<{ robotId: string; profile: string }> }));
+vi.mock('./tip-cursor', () => ({
+	profileForTiprack: (n: string) => (/20ul/i.test(n) ? 'wax' : 'reagent'),
+	nextStudioTipWell: async (robotId: string, profile: string) => {
+		tipMock.calls.push({ robotId, profile });
+		return { well: 'A3', index: tipMock.index, source: tipMock.source, at: new Date() };
+	},
+	clearManualTip: async (robotId: string, profile: string) => {
+		tipMock.cleared.push({ robotId, profile });
 	}
 }));
 vi.mock('./protocol-freshness', () => ({}));
@@ -122,7 +137,7 @@ vi.mock('$lib/server/services/bucket-service', () => ({ returnCarts: vi.fn(async
 vi.mock('$lib/server/notifications', () => ({ notifyRunLifecycle: vi.fn(async () => {}) }));
 vi.mock('$lib/manufacturing/reagent-run-estimate', () => ({ estimateReagentRunSeconds: () => ({ seconds: 600 }) }));
 
-import { computeRunParameters, rackLoadNamesFor } from './run-lifecycle-records';
+import { computeRunParameters, rackLoadNamesFor, rackLineForSchema } from './run-lifecycle-records';
 import {
 	autoResumeFallback,
 	finishConfirm,
@@ -197,6 +212,16 @@ describe('finishConfirm', () => {
 		cartridgeIds: ['c1', 'c2'],
 		pipetteTipState: { before: { nextTipIndex: 20, hostname: 'h' } },
 		...over
+	});
+
+	it('a hand-set next tip is cleared only once the run picked a tip up (2026-12-09)', async () => {
+		tipMock.cleared.length = 0;
+		db.wax.set('W1', run());
+		await finishConfirm('wax', run(), { finalStatus: 'stopped', tips: { nextTipIndex: 20, pickUpTipCount: 0 } }, USER, 'tailnet');
+		expect(tipMock.cleared).toEqual([]);
+		db.wax.set('W2', run({ _id: 'W2' }));
+		await finishConfirm('wax', run({ _id: 'W2' }), { finalStatus: 'succeeded', tips: { nextTipIndex: 22, pickUpTipCount: 2 } }, USER, 'tailnet');
+		expect(tipMock.cleared).toEqual([{ robotId: 'rb', profile: 'wax' }]);
 	});
 
 	it('records tips + audit (line stamped) + terminal run record; a clean wax run auto-advances', async () => {
@@ -390,6 +415,30 @@ describe('reconcileStartIntent (load)', () => {
 		runVerbMock.fn = null;
 	});
 
+	it('bridge transport with a stale daemon heartbeat → "bridge offline" banner, no run.list, nothing written (R04 2026-11-17)', async () => {
+		let calls = 0;
+		runVerbMock.fn = async () => {
+			calls++;
+			return { status: 502, body: { message: 'should not be called' } };
+		};
+		bridgeMock.transport = true;
+		bridgeMock.heartbeatAgeMs = 7 * 60_000;
+		const run = runWith({ requestedAt: new Date() });
+		db.wax.set('W4', run);
+		const r = await reconcileStartIntent('wax', run, USER);
+		expect(r).toEqual({ changed: false, banner: 'robot bridge offline — last heartbeat 7 min ago; start not checked' });
+		expect(calls).toBe(0);
+		expect(db.audits).toHaveLength(0);
+		expect(db.writes.some((w) => w.args?.[1]?.$unset)).toBe(false);
+		// A fresh heartbeat lets the reconcile proceed to the robot as before.
+		bridgeMock.heartbeatAgeMs = 5_000;
+		await reconcileStartIntent('wax', run, USER);
+		expect(calls).toBe(1);
+		bridgeMock.transport = false;
+		bridgeMock.heartbeatAgeMs = 0;
+		runVerbMock.fn = null;
+	});
+
 	it('an OLD created-but-never-played run is kept for the next Start to resume, with a banner (never failed on load)', async () => {
 		const createdAt = new Date(Date.now() - START_INTENT_IN_FLIGHT_MS - 1000).toISOString();
 		runVerbMock.fn = async () => ({
@@ -488,10 +537,49 @@ describe('computeRunParameters — rack offsets (CALIB-5)', () => {
 	const schemaWith = (names: string[]) =>
 		names.map((variableName) => ({ variableName, type: 'float', default: 0, min: -10, max: 10 }));
 
+	it('bims_next_tip_index: sends the BIMS tip cursor for the slot-11 rack, -1 on a refilled rack, nothing when undeclared', async () => {
+		const schema = [...schemaWith(['arm_cart_x']), { variableName: 'bims_next_tip_index', type: 'int', default: -1, min: -1, max: 95 }, { variableName: 'tiprack_refilled', type: 'bool', default: false }];
+		tipMock.calls.length = 0;
+		const r = await computeRunParameters('wax', new FormData(), schema as any, '2vIu0fzsbqzkZ7_Zjj3h2', null);
+		expect(r.runTimeParameterValues.bims_next_tip_index).toBe(16);
+		expect(tipMock.calls).toEqual([{ robotId: '2vIu0fzsbqzkZ7_Zjj3h2', profile: 'wax' }]);
+
+		const f = new FormData();
+		f.set('param_tiprack_refilled', 'true');
+		const refilled = await computeRunParameters('wax', f, schema as any, '2vIu0fzsbqzkZ7_Zjj3h2', null);
+		expect(refilled.runTimeParameterValues.bims_next_tip_index).toBe(-1);
+
+		const none = await computeRunParameters('wax', new FormData(), schemaWith(['arm_cart_x']) as any, '2vIu0fzsbqzkZ7_Zjj3h2', null);
+		expect(none.runTimeParameterValues).not.toHaveProperty('bims_next_tip_index');
+	});
+
+	it('bims_tip_exact: always true when BIMS has a next tip (the tip BIMS shows is the tip the run takes)', async () => {
+		const schema = [
+			...schemaWith(['arm_cart_x']),
+			{ variableName: 'bims_next_tip_index', type: 'int', default: -1, min: -1, max: 95 },
+			{ variableName: 'bims_tip_exact', type: 'bool', default: false }
+		];
+		try {
+			tipMock.source = 'manual';
+			tipMock.index = 3;
+			const r = await computeRunParameters('wax', new FormData(), schema as any, '2vIu0fzsbqzkZ7_Zjj3h2', null);
+			expect(r.runTimeParameterValues).toMatchObject({ bims_next_tip_index: 3, bims_tip_exact: true });
+			tipMock.source = 'run';
+			const auto = await computeRunParameters('wax', new FormData(), schema as any, '2vIu0fzsbqzkZ7_Zjj3h2', null);
+			expect(auto.runTimeParameterValues).toMatchObject({ bims_next_tip_index: 3, bims_tip_exact: true });
+		} finally {
+			tipMock.source = 'studio';
+			tipMock.index = 16;
+		}
+	});
+
+	it('rackLineForSchema: only the robot-arm stage protocol (arm_cart_x) reads the arm line', () => {
+		expect(rackLineForSchema(new Set(['arm_cart_x', 'tuberack_offset_x']))).toBe('arm');
+		expect(rackLineForSchema(new Set(['tuberack_offset_x', 'bims_native']))).toBe('standard');
+	});
+
 	it('rackLoadNamesFor mirrors the .py load_labware calls, including the reagent tube-rack choice', () => {
 		expect(rackLoadNamesFor('wax', {})).toEqual({ '10': 'cosmas_and_damian_drybath_tuberack', '11': 'cosmasanddamian_96_tiprack_20ul' });
-		// The robot-arm rehearsal (declares z_cal_p300) loads the p300's 200 uL rack in slot 11 (2026-11-06).
-		expect(rackLoadNamesFor('wax', {}, new Set(['z_cal_p300']))).toEqual({ '10': 'cosmas_and_damian_drybath_tuberack', '11': 'cosmas_and_damian_biotix_96_200ul_tiprack' });
 		expect(rackLoadNamesFor('reagent', {})).toEqual({ '10': 'custom_2ml_24_tube_rack', '11': 'cosmas_and_damian_biotix_96_200ul_tiprack' });
 		expect(rackLoadNamesFor('reagent', { tube_rack: 'incubator' })['10']).toBe('cosmas_and_damian_drybath_tuberack');
 	});
@@ -505,7 +593,7 @@ describe('computeRunParameters — rack offsets (CALIB-5)', () => {
 		try {
 			const form = new FormData();
 			const r = await computeRunParameters('wax', form, schemaWith(['tiprack_offset_x', 'tiprack_offset_y', 'tiprack_offset_z']), 'CCyX8FjTRGvYOd9vISGvi', null);
-			expect(rackMock.calls).toEqual([{ robotId: 'CCyX8FjTRGvYOd9vISGvi', loadNames: { '10': 'cosmas_and_damian_drybath_tuberack', '11': 'cosmasanddamian_96_tiprack_20ul' } }]);
+			expect(rackMock.calls).toEqual([{ robotId: 'CCyX8FjTRGvYOd9vISGvi', loadNames: { '10': 'cosmas_and_damian_drybath_tuberack', '11': 'cosmasanddamian_96_tiprack_20ul' }, line: 'standard' }]);
 			expect(r.runTimeParameterValues).toMatchObject({ tiprack_offset_x: 2, tiprack_offset_y: 4, tiprack_offset_z: 0 });
 			expect(r.protocolParameters).toMatchObject({ tiprack_offset_x: 2, tiprack_offset_y: 4, tiprack_offset_z: 0 });
 			expect(r.labwareOffsets).toHaveLength(1);

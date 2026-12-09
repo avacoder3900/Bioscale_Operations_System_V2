@@ -2907,6 +2907,32 @@ UI-only, no server change. npm run check: 11-error baseline (0 new in deck-calib
 Reaches operators only after the stale prod alias is promoted to master.
 
 ================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Grab Tip From, runner 0.3.9 on B07
+================================================================================
+Grab Tip From: (was Try Again At) on the Step Program run panel: the button and its slot box share one
+filled cyan pill; Resume is now outline only, since a robot pick-up beats a hand-pushed tip. Runner notes
+and the BIMS refusal ("Grab Tip Already Sent") use the same words. Runner 0.3.9 installed on B07
+(executor.py only, backup executor.py.bak-0.3.8). Merged into feat/arm-run-tweaks for localhost:5180, which
+was restarted for the step-program-run model change. Cancel This Run removed from step runs on the Run tab
+(Stop does the same there; kept for leftover wax runs in Protocol mode). Files: StepRunPanel.svelte,
+step-program/service.ts (+test), ot2-step-runner/executor.py (+tests), run/+page.svelte (5180 tree).
+Recover now shows only when something stops answering: the arm Pi or the step runner quiet for 15 s
+(GET /api/robot-arm/quiet, $lib/robot-arm/recover-watch.ts + 9 tests). It names what went quiet
+("Recover: Runner Not Answering 42 s"), stays until the Pi, runner and OT-2 all answer for 10 s, sits beside
+Stop during a run and on the robot bar otherwise; "BIMS Not Answering" replaces it when the page's own read
+fails. Shift-click force-restart removed. 5180 restarted for the new route.
+npm run check: 13 errors (baseline 13). No deployment.
+ARM-LINE-PIN: B07's robot arm workflow keeps its own frozen rack definitions (arm_line_labware_pins):
+20 uL tips, the p300's 200 uL tips, the dry-bath tube rack, copied from labware_definitions today. Step
+Program inputs, arm-line maintenance loads/jogs, the arm Studio rack tabs, the arm-stage .py upload
+(proxy.assembleProtocolUpload) and the run-start freshness check (loadExpectedWells with robot+process)
+use the pin; shared definition edits no longer move B07's arm line. Written by
+scripts/pin-arm-line-labware.ts --robot B07 --apply; ensure-indexes reports all ok. Also: Next Tip saves on
+pick (Set Next Tip removed); B07 arm-line 20 uL tip offset re-taught by Giovanni (0, 5, 0) -> (0.7, -1.8, 0)
+after an A1 miss (the commanded point matched the Python protocol exactly). 1057 vitest OK.
+npm run check: no new errors (this tree 14, 5180 tree 13). No deployment.
+
+================================================================================
 2026-10-23 — feat/arm-vision-raw-frames — Arm camera panel: "full res" option, same drawn size, real pixels when zooming
 ================================================================================
 Alejandro asked whether the camera-settings values reach both the detector's image and the BIMS picture (yes:
@@ -24166,7 +24192,6 @@ Deployment: production - via Vercel GitHub integration on the push to master
 Source: branch feat/arm-wax-fill-loop @ commit 631c0065 (merged to master as 779afe11; conflicts resolved toward 4b699897 "no deck identity")
 Retrieve this exact code: git checkout master at commit 779afe11
 What this deployment is for: the single-cart STAGE wax-fill protocol (upload Wax_Filling_GEN7_ArmStage.py to the arm's OT-2), the Robot Arm "Stage calibration" tab (scan position, tip-neutral cart location, dispense depth, stage geometry), OT-2 homed and confirmed before every arm move, robot-aware protocol re-sync.
-=======
 
 
 ================================================================================
@@ -24333,7 +24358,6 @@ Deployment: production - via Vercel GitHub integration on the push to master (pr
 Source: branch feat/arm-stage-rehearsal-p300 @ commit 1a154e3a (fast-forwarded onto master)
 Retrieve this exact code: git checkout master at the commit titled "docs(progress): log production deploy 1a154e3a (stage wax fill rehearsal on the p300)"
 What this deployment is for: a p300 / air rehearsal of the robot-arm stage wax fill, to be uploaded to the arm's OT-2 for development runs without a p20.
-=======
 ================================================================================
 2026-10-29 — master — Robot-arm wax fill: the OT-2 pipette goes ALL THE WAY UP before every move (lift rule)
 ================================================================================
@@ -25164,7 +25188,6 @@ Retrieve this exact code: git checkout master at the commit titled "fix(robot-ar
 What this deployment is for: see the entry above. Robot side still to do: re-add both stage .py (now channel A only by
 default) to the library from the Wax fill tab and deploy the rehearsal — docs/HANDOFF-ARM-LOOP-SPEED-DEPLOY-2026-10-30.md
 (update of 2026-11-04). The daemon on B14 is already 1.6.0.
-=======
 ================================================================================
 2026-11-04 — feat/arm-conveyor-page — Robot Arm "Conveyor" tab: pulse the belt on GPIO 22 (pin 15)
 ================================================================================
@@ -25324,7 +25347,6 @@ describe what they do, so no blurbs, hint lines, em-dash asides or parenthetical
 - NOTE: b45d63b5 also reached master by mistake (a chained push the user stopped too late) and is live
   in production. Not reverted (user, 2026-11-04): this branch goes to master soon anyway.
 npm run check 13 errors (this branch's baseline, none in touched files).
-=======
 Deployment: preview - via Vercel GitHub integration (GitHub status: success)
   https://bioscale-operations-system-mongodb-gtdwrb69r-brevitest.vercel.app
 Source: branch feat/arm-ui-redesign @ commit 0825f261 (NOT on master)
@@ -25465,7 +25487,6 @@ Source: branch feat/arm-ui-redesign @ d02d1f6f
 Retrieve this exact code: git checkout d02d1f6f
 What this deployment is for: Alejandro asked for shorter tab buttons so more fits on screen, and shorter,
 condensed headers. Preview only.
-=======
 2026-11-04 — feat/cart-mfg-sidebar-overlay — Cart Mfg sidebar overlays the page on hover
 ================================================================================
 The Cart Mfg icon sidebar widened from 30px to 180px on hover and pushed the whole page right ("it squishes
@@ -27158,7 +27179,7 @@ The user asked for all three of the device-only logs worth having (not waiting f
    previous run's last 60 journal lines (previous boot's journal for a power loss; "journal not readable" said
    when the user cannot read it). robot-arm-change-log.ts listArmChanges passes journal / crash for those rows.
 Tests: run-history.test.ts 7 (new), drive-log.test.ts 8 (2 new), test_bims_changes.py 10 (new),
-test_loop_driver.py 7; src/lib/robot-arm + server arm/ot2 378 pass. npm run check 13 errors (baseline), none in these.
+test_loop_driver.py 7; src/lib/robot-arm + server arm/ot2 378 pass. npm run check 15 errors (master baseline after the rebase onto f685ef88; the two in calibrate/tip-rack and tube-rack are master's), none in these.
 Pi side (bims_changes.py) waits for arm-pi: unplugged by the user at ~15:30 UTC.
 Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/ELR3hMPxvrjhH6Tf2YqiunPtftE5
 Source: branch master @ commit c608b315
@@ -27817,6 +27838,37 @@ What this deployment is for: cart-mfg dashboard after Alejandro's physical-count
   Flow, Seal tile dropped, Reagent Fill = in progress, Stored = reagent-filled not yet run.
   Data the same day: 3 'sealed' test rows hidden via checkout (pqIep3Nqd9WR6ATuz9ikX); stray cart
   4c3fbb44… pulled from the reconciliation checkout (now 30) and set Loose for a new bucket.
+
+2026-11-17 — fix/wax-start-recovery — a wax start that can't reach the robot fails fast and can be retried
+Why: Alejandro: "whenever a wax run fails to auto start I can't start it manually; I cancel and rescan."
+Traced R04 run v44e (21:43–21:50Z): the bridge daemon stopped claiming commands (heartbeat, due every
+10 s, absent ~21:46–21:57; WiFi loss 44–48% on Nov 11–12, a 12 h heartbeat gap on Nov 12). The start's
+first robot call (GET analyses) expired after 30 s; startRunSequence read "could not verify" as STALE
+and launched a 110 s protocol re-upload inside the 60 s ?/startRun action (browser aborts at 45 s) →
+function killed, no failed confirm, startIntent left with no run id → Start refused for 3 min ("a start
+is already in progress"), every reload burning another 30 s on run.list → operator cancels, loses scans.
+What:
+  1. ot2-protocol.ts startRunSequence: a freshness check the robot did not answer (no "analys…" in the
+     message) fails the start at once — "Couldn't reach the robot to check its protocol (…). Nothing was
+     started" — and the failed confirm clears the intent. A robot that answered about a missing/failed
+     analysis still re-uploads (robotAnsweredAboutAnalysis).
+  2. WaxWizard: Start runs step by step over the RobotSession on BOTH lines (auto-start step d, the
+     captured-params auto-start, the panel's Start). On the queue line each step is its own call through
+     /verb (maxDuration 300); a failed step reports and clears the intent, so Start is retryable at once
+     with the scans kept. Finish/Cancel/Abort unchanged.
+  3. proxy.ts bridgeFetch honours the call's timeoutMs (bridgeTtlMs: default 30 s, caller's longer wait up
+     to 180 s) on the wait AND the command's ttlMs — run.create asks for 90 s; a Pi needs 15–30 s.
+  4. reconcileStartIntent: on the bridge transport, when the robot's daemon heartbeat is older than 45 s
+     (bridgeHeartbeatAgeMs / bridgeOfflineBanner) it skips the run.list and returns "robot bridge offline
+     — last heartbeat N ago; start not checked" instead of waiting 30 s per page load.
+  New pure module src/lib/server/opentrons/bridge-timing.ts (+ test). Reagent/diluent wizards still use
+  the one-shot queue start; fixes 1, 3, 4 apply to them too — step-by-step start there is a follow-up.
+Not fixed here: R04's bridge link itself (robot-side daemon over WiFi) — needs a wired path or WiFi work.
+Tests: +4 (ot2-protocol.run.test.ts: line-down → fail fast; robot-answered → re-upload; bridge-timing
+.test.ts ×2; run-lifecycle-records.test.ts: stale-heartbeat banner skips run.list). The long-stale
+"completed with errors" expectation now carries the robot's detail (": x") like the code has since.
+116/116 pass across ot2-protocol / direct-client / protocol-freshness; lifecycle + timing green.
+npm run check: 16 errors (baseline).
 ================================================================================
 2026-11-16 — feat/arm-barcode-scanner — Chute barcode scanner on the arm Pi (command-triggered)
 ================================================================================
@@ -28036,3 +28088,1861 @@ calibration and recorded points live in BIMS so every test is saved.
 Checked: vitest src/lib/server/metrology.test.ts 9 pass; npm run check 14 errors, none in these files
 (same pre-existing r2.ts, research-proxy.ts, AskBimsWidget, assembly/[sessionId],
 validation/magnetometer). Not yet looked at in a browser; nothing pushed.
+================================================================================
+2026-11-17 — feat/wi-replace-image — SPU Assembly WI: replace a step image in place; refresh keeps the open tab
+================================================================================
+Branched from origin/master (b4db566d; no WI file changes since the Build SPUs merge).
+1. Replace image: each step image in Edit mode now has "Replace" (between the move arrows and remove).
+   Picking a file uploads it straight away into the same slot — same image id, position and caption;
+   only the file (url/storage/alt) changes. Before, the only way was remove + Add images, which put the
+   new picture at the end. New replaceStepImage() in services/device-assembly-wi.ts records an
+   'image_edit' revision ("Replaced image N in step …") with before/after; the old file stays in storage
+   so revision history and reverts still resolve. New replaceImage action in
+   routes/spu/assembly-wi/+page.server.ts (same image/size checks and R2 -> Mongo store as addImages).
+2. Refresh kept jumping to Setup. Root cause: tab clicks never wrote the section to the address, and with
+   no ?section= param Number(null) === 0 matched Setup's section number. Tabs now go through
+   selectSection(), which updates ?section=N with SvelteKit replaceState (no reload, no history entries);
+   moving/deleting a section does the same. A missing/blank param falls back to the first section with
+   steps, as before.
+Files: services/device-assembly-wi.ts, routes/spu/assembly-wi/+page.server.ts, +page.svelte.
+Verified on a throwaway in-memory MongoDB (headless Chrome): ?section=1 / 2 survive refresh; replacing
+image 2 of 3 keeps A, B, C order, captions and count, new picture loads, revision v112, persists after
+refresh. npm run check 13 errors / 451 warnings (= master baseline). Unit 1477 pass, 1 pre-existing fail
+(ot2-protocol.run.test.ts). Also ran scripts/ensure-indexes.ts (report only): spu_builds / spu_buckets
+indexes are present (184/185 models ok; the one missing is BimsApiRateLimit, unrelated). Not committed.
+
+================================================================================
+2026-11-17 — feat/wi-replace-image — Yes/No question on a step + "procedure" sections (Cricut: Heat Shield)
+================================================================================
+User ask: Sub-Assembly 2 step 4 ("Add Heat Shield to Heater Block", stepId sUC4710LPgZU2usgLb0xW in the
+live WI v294) gets a Yes/No button — "is the heat shield already on the heater block?". Yes = step done;
+No = open a new tab "Cricut: Heat Shield" with 14 Cricut steps (from "Work Instructuion SB" PDF).
+Built:
+- WI model: section type 'procedure' (title = its tab name; renumberSections puts procedures after the
+  sub-assemblies, numbered N+1…, so no sub-assembly renumbers; can't be moved; can't be deleted while a
+  question points at it) and step.branch { question, noSectionId }.
+- WI editor: "+ Add Procedure"; "Yes/No Question" on each step (question + "If No, Go To" procedure;
+  Save / Remove Question); the step shows the question with "Yes: Step Done" / "No: <procedure>" (opens
+  that tab). New setStepBranch() + setBranch action; addSection takes type 'procedure'.
+- Build SPUs: answering is part of step order (stepNeed: parts → answer → after No, the procedure
+  confirmed). Yes/No buttons on the current step; No opens the procedure tab (message on top),
+  confirming it returns to the question's section; a procedure tab only shows / counts toward the SPU
+  after a No (requiredSections). "Change Answer" correction (reason, clears the answer, reopens a
+  confirmed section). New answerQuestion() / changeAnswer(); SpuBuild.answers.
+- Chat/MCP: device_wi_add_section type "procedure"; new device_wi_set_step_question (mutate op set_branch).
+Fixed on the way: (1) addStep's summary/location always said "step 0" (Mongoose casts the spliced step,
+so the local object never got renumbered) — now read back from the array; (2) the "Remove Question"
+button named "remove" clobbered form.remove(), so Svelte threw "node.remove is not a function" when the
+form closed — renamed removeQuestion.
+NOT YET on the live WI: the Cricut: Heat Shield procedure, its 14 steps and the question on SA2 step 4 —
+the live (old) code would reject type 'procedure', so they go in after this deploys (via the chat tools
+or the editor). Photos need the PDF saved to disk.
+Files: models/device-assembly-wi.ts, models/spu-build.ts, services/device-assembly-wi.ts,
+services/spu-build.ts, $lib/spu-build/progress.ts (+4 tests), routes/spu/assembly-wi/+page(.server).ts/.svelte,
+routes/spu/assembly-wi/build/+page(.server).ts/.svelte, api/agent/device-assembly/mutate, mcp/bims-mcp.ts.
+Verified on a throwaway in-memory MongoDB (headless Chrome): add procedure + step, set question; SPU 1
+No → Cricut tab → confirm → back to SA2 → confirm; SPU 2 Yes (no Cricut tab); Change Answer; no console
+errors. npm run check 13 errors / 451 warnings (= master baseline). Unit 1481 pass, 1 pre-existing fail
+(ot2-protocol.run.test.ts). Not committed.
+Deployment: preview — https://vercel.com/brevitest/bioscale-operations-system-mongodb/CQcg6TGaHR2XxCDqo9EUULeBfr7k
+Source: branch feat/wi-replace-image @ commit 3dd98100
+Retrieve this exact code: git checkout feat/wi-replace-image at commit 3dd98100
+  (or: git log feat/wi-replace-image --oneline to find it if the branch has since moved on)
+What this deployment is for: SPU WI image Replace, ?section= tab memory, Save/Remove caps, Yes/No questions
+  with procedure tabs — review before PR #134 was merged.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/EJRU7o1qVtcSQsWiKf4EmSAyJJGf
+Source: branch master @ commit c66ccea0 (merge of PR #134, feat/wi-replace-image @ 3dd98100)
+Retrieve this exact code: git checkout master at commit c66ccea0
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: the above live in production. Deployed 2026-11-17 21:44 UTC. This docs-only
+  log commit triggers one more production build of the same code.
+Live WI content (after that deploy): scripts/add-cricut-heat-shield-2026-11-17.ts (on branch
+  feat/wi-replace-image @ 330f425c — not in master; a reviewed follow-up PR can bring it in), rehearsed on
+  an in-memory copy of the live WI, then dry-run + APPLY=1 on bioscale: v322 -> v338, changedBy
+  "claude-code". Added procedure "Cricut: Heat Shield" (tab #7, after the sub-assemblies), its 14 steps
+  (text verbatim from the "Work Instruction SB" doc, typos kept: step 4 "screenshot in Step 2", step 13
+  "has been tied … difference)") and the question on Sub-Assembly 2 step 4 "Add Heat Shield to Heater
+  Block": "Is the heat shield already present on the heater block?" — No -> Cricut: Heat Shield.
+  No photos yet (the PDF was only available as page images in chat). Verified through the production
+  BIMS MCP (device_wi_get_step section "cricut": 14 steps, section 7).
+
+================================================================================
+2026-11-17 — feat/screen-soak — Motion stress test: overnight assay-motion stress test chained from screens
+================================================================================
+Asked for after 0218 seized its bushings again ~15 cartridges after a cleaning: a long, unattended
+motion-only test to catch that wear before units go out. BIMS-only — no firmware push. The firmware's
+run_screen already runs level 2 (the production assay BCODE, nothing inserted, per-run home error /
+limit hits / home time / travel / stage check) but caps it at SCREEN_MAX_REPS = 5 runs per screen
+(brevitest-firmware.h). One run is ~27.3 min (run{N}_dur_s 1623–1648 s on v108–v110), so 16 runs ≈
+7.5 h. A soak chains level-2-only screens ("2,<≤5>,") until the target run count.
+
+New: models/screen-soak.ts (collection screen_soaks: blocks[], runsDone, awaiting, lease lock),
+screen/soak.ts (startSoak / requestBlock / tagSoakSession / onSoakBlockComplete / advanceSoaks /
+soakRunRows), /validation/screen/motion-stress, "Motion stress test" (start form with run count + stop-on-first-fail, live per-run
+table and sparklines of |home error|, limit hits, home time; polls every 60 s while a soak runs).
+Hand-off: screen ingest tags the session it creates to the soak's pending block (rawData.soakId) and,
+when the summary closes it, records the block (idempotent on redelivery) and fires the next block —
+3 tries, 11 s budget so the webhook stays inside Particle's 20 s timeout. Backstops: every page load
+runs advanceSoaks() (fires a block a missed hand-off left idle; closes an overdue block when the
+device is idle again, e.g. a mid-block reboot), and spark/status 'online' does the same for that
+device. Soak blocks never write the unit's validation.screen rollup, autoEnterValidating or the
+"Screen passed/failed" journal line; start/stop/end are audited (screen_soaks) and journaled.
+Also: the Screen page said repeats 1–9 (form max 9); the firmware allows 1–5 — corrected; link to
+the soak page from the Screen header; summarize.ts passes records[].receivedAt (per-run finish time).
+
+Verified: soakRunRows against 0243's 17:21 and Nov 8 full screens (6 runs, values match the report);
+a simulated block through the real ingestScreenEvent on a fake device id against Atlas (tagging,
+block recorded once with 2 runs, redelivery a no-op, no rollup, next-block attempt; test docs
+deleted). npm run check: 13 errors / 451 warnings, none in touched files (= master baseline).
+Known gap: no frequent cron (vercel.json crons are daily), so if the webhook hand-off fails and the
+soak page is closed, the chain waits until the device next reconnects. Leave the page open overnight.
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app (Vercel GitHub integration
+  build from the push; deployment id not retrieved — no gh CLI and the Vercel MCP lacks brevitest scope)
+Source: branch master @ commit eec1fc2c (fast-forward of feat/screen-soak, fc7c2c8c + eec1fc2c)
+Retrieve this exact code: git checkout master at commit eec1fc2c
+  (or: git log feat/screen-soak --oneline to find it if master has since moved on)
+What this deployment is for: Motion stress test (/validation/screen/motion-stress) live for the first
+  overnight runs, 2026-11-17. Pushed to master with Jacob's explicit OK. This log commit rebuilds the same code.
+
+Deployment (production) — 2026-11-18
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/5U4bageNC3j45vCpqGfG2b13tTCB
+Source: master @ commit 52f3f0d6 (fix/wax-start-recovery 517460ce merged with master d189bb73; only progress.txt overlapped)
+Retrieve this exact code: git checkout 52f3f0d6
+Live: 22:20:01Z — /_app/version.json 1794959299357 → 1795040304505; GitHub status success.
+Pre-push: vitest ot2-protocol.run / bridge-timing / run-lifecycle-records / lpc-offsets 105/105 after the merge;
+  npm run check at the 16-error baseline on 517460ce (re-run on the merge commit logged below if it differs).
+What this deployment is for: Alejandro's "wax run fails to auto start and I can't press Start; I cancel and
+  rescan" (R04 run v44e, 2026-11-17). (1) an ensureFresh failure the robot did not answer fails the start
+  fast ("Couldn't reach the robot to check its protocol … Nothing was started") instead of re-uploading the
+  protocol for 110 s and orphaning the start intent; (2) WaxWizard starts step by step over the RobotSession
+  on the queue line too (was the one-shot ?/startRun); (3) bridgeFetch TTL = max(30 s, call timeout) ≤ 180 s;
+  (4) reconcileStartIntent returns "robot bridge offline — last heartbeat N ago" when the daemon heartbeat is
+  > 45 s old instead of waiting 30 s per reload. Reagent/diluent wizards still use the one-shot queue start.
+  Root cause not fixed here: R04's bridge daemon link over WiFi.
+================================================================================
+2026-11-18 — fix/drop-tip-always-available — Drop Tip is always available in both Deck Calibration Studios
+================================================================================
+Alejandro: a tip left by an earlier run could not be dropped because BIMS grayed the button out.
+- Root cause: the arm Stage page gated Drop Tip on an open run, not busy, and hasTip. hasTip is only this
+  page's belief, and a new run always starts false, so a leftover tip could never be dropped. The normal
+  Deck Calibration Studio had no Drop Tip button at all (Swap Tip only).
+- Both pages (deck-calibration/+page.svelte, robot-arm/calibrate/stage/+page.svelte): Drop Tip has no disabled
+  state. With no run open it opens one on the selected mount and leaves it open. While another action is
+  moving the robot it reports that instead of sending a second motion.
+- Opentrons 8.7.0 source (the version on B07/B14/R04): the OT-2 has no tip sensor and dropTipInPlace ejects
+  with or without a modelled tip, so this really clears a leftover tip. The engine then treats the nozzle as
+  bare, so a tip the page does not know about gets a full home first (the arc travels at its starting height,
+  above the deck) and stops 40 mm above the trash rim (ot2-protocol.ts UNKNOWN_TIP_TRASH_CLEARANCE_MM,
+  mx.dropTip unknownTip), keeping it out of the pile of used tips.
+- mx.open keepProtocolRun: opening a run normally stops a paused or idle protocol run. Drop Tip now gets
+  409 PROTOCOL_RUN_OPEN first and asks before stopping it. A running protocol still refuses. Open Run is unchanged.
+- Not driven on a real robot: no motion was sent from this session. First real use is the check.
+Tests: src/lib/opentrons 248 passed, 1 failed; the same ensureFresh test fails on master without this change.
+npm run check: 14 errors / 451 warnings, none in touched files.
+After rebasing on master e27ce014: src/lib/opentrons 251 passed, 0 failed; npm run check 14 errors / 451 warnings, none in touched files.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/J4LaBGTewShKPG4YWF2NNgSsaGTx
+Source: branch fix/drop-tip-always-available @ commit 214f4095 (fast-forward of master)
+Retrieve this exact code: git checkout fix/drop-tip-always-available at commit 214f4095
+  (or: git log fix/drop-tip-always-available --oneline to find it if the branch has since moved on)
+What this deployment is for: Drop Tip always available on Deck Calibration Studio and the arm Stage page.
+
+================================================================================
+2026-11-19 — feat/arm-step-pid — Step PID: a move set step can carry its own P / D / I per servo
+================================================================================
+Alejandro: "We do not like the wobble when r.6 withdraw is played after r.5 withdraw 3" — wants PID per move.
+- Movement Log (2026-11-12 and -18): the wobble belongs to the r.6 withdraw POSE, not to r.5 before it. The
+  elbow swings ~15 steps around its goal 1986 at ~5.7 Hz with its load flipping sign, the shoulder ~5 steps
+  with it; 3 of 4 solo plays shook (from three different starts), all 16 "remove 2nd" plays reverse 7-13
+  times there, and it was still moving 45 s after one play. All at P32 D45 I4 (elbow). Of 48 poses in 8 days
+  only r.6 withdraw shakes repeatedly. Separately: r.5 withdraw 3's elbow stops at ~3026 of goal 3163 in every
+  play (load 1000 then 200, Overload flag): something blocks it; no gain fixes that.
+- BIMS: Keyframe.gains [{servo, p?, d?, i?}] (animation.ts cleanStepGains, ranges = POST /servos/gains:
+  P 1-64, D/I 0-254; model robot-arm-move-set.ts; moveSetSummary keeps them). buildPath carries them on the
+  marker; gainFrames() marks the frame where the move into the step starts (`gains.set`) and the frame where
+  its hold ends (`gains.restore`), one frame doing both when the next step has its own. Header gain_steps.
+  writeAndPlay refuses unless GET /gpio/status says replay_gains (an older Pi would play the normal gains
+  silently). Play audit stepGains; move_set_update audit stepGains before/after.
+- Editor (teach/moveset/[id]): Step PID grid (Base..Gripper x P D I) under the selected step; blank = normal,
+  placeholder = the servo's gain now (GET /servos/state at load, not during a play). Summary line "PID Elbow I 0".
+- Pi (services/robot-arm): replay_settle.py StepGains — reads the named servos' P/D/I before the first frame,
+  keeps them in ~/.bims-arm/step-gains.json, writes Lock 1 then the gains (RAM only, the same temporary write
+  as POST /servos/gains; no Change Log rows, the play's replay.gains run event lists every write), restores
+  at the restore frame and in `finally` (Stop, error, end). A replay that died with gains set leaves the file;
+  the next replay restores those first. A servo whose gains cannot be read is left alone. gpio.py reports
+  replay_gains (set by install()). simulate_replay_settle.py: 13 new checks pass; its old frames_plain = 2
+  check already failed on master (the recording has 4 frames) — fixed to 4.
+- Pi install: first refused by the auto-mode classifier, then done on the user's go (below).
+  auto-mode classifier; commands handed to the user. Until then BIMS refuses steps with PID (409 message).
+- Not driven on the arm. Whether a lower elbow I stops the r.6 wobble is untested; Alejandro tests it.
+- Change Log: seed row animate.step_pid (scripts/seed-robot-arm-change-log.ts).
+Tests: src/lib/robot-arm/animation.test.ts 50 passed (6 new). npm run check: 13 errors / 451 warnings
+(baseline 14), none new.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/EwWFpthDCiSwumtJijGqy6R8ZeED
+Source: branch feat/arm-step-pid @ commit 53912163 (fast-forward of master)
+Retrieve this exact code: git checkout feat/arm-step-pid at commit 53912163
+  (or: git log feat/arm-step-pid --oneline to find it if the branch has since moved on)
+What this deployment is for: Step PID on Move Set steps (Pi files still to install by hand).
+Pi install (2026-11-19T15:56:00Z, user's go): replay_settle.py + gpio.py copied to arm-pi (md5 match the repo), backups
+*.bak-pre-step-pid-20261119, robot-arm restarted with /sessions/active null. GET /gpio/status now
+replay_fire true, replay_gains true. Change Log seed row pi.replay_step_gains.
+
+================================================================================
+2026-11-19 — fix/tube-rack-hole-position — Robot arm line gets its own Tube Rack 10 / Tip Rack 11; Studio rack moves match the run
+================================================================================
+Why: a B07 arm loop missed the wax tube badly right after the Tube Rack was taught in the Deck Calibration Studio
+(Giovanni Victorio, 17:06-17:13Z, offset 0,0,0 -> 0,0,1 -> 4,0,1 -> 4,0,6). The runs at 17:17 / 17:20 / 17:22 did
+carry (4,0,6). Root cause: every Studio session that day ran Calibrate Tip first (adjust about x -6.5, y -1.2), and
+the Studio added that adjust to Move To Hole on racks too. No fill applies the adjust at a rack (tube aspirate
+source_well.top(...) and tip pick-up use the plain well; only cartridge / stage holes get + adjust). So the tube
+taught in the Studio was ~6.5 mm off in the run.
+- Studio (deck-calibration/+page.svelte): moveAdjust() = 0 on racks (Move To Hole, Fill motion). rackOriginNow()
+  takes the loaded rack offset back out of the run-learned slot origin (Set Position double-counted it after a
+  Move To Hole). New Hole Position panel on rack tabs: Hole (default A3), X / Y / Z (mm), Move To Hole, Use Current
+  Position, Save Hole Position; saving sets the robot's rack offset so that hole lands at the typed point.
+- Arm line separated (user's ask): new collection arm_line_labware_offsets (ArmLineLabwareOffset, same schema/key);
+  rack-offsets.ts takes a line ('standard' | 'arm'); computeRunParameters uses 'arm' when the protocol declares
+  arm_cart_x (rackLineForSchema). New pages robot-arm/calibrate/tube-rack and tip-rack re-export the Studio's
+  load/actions; the server forces kind + line from the path. load-labware / pick-up-tip / labware/resolve (and
+  the browser direct client) accept rackLine. The Stage page's Tube Rack 10 / Tip Rack 11 now open those pages,
+  and its own tube load and tip pick-up send rackLine 'arm'.
+- Data (prod): B07 normal-line tube rack reverted to (0,0,0), the vector before the 11-19 saves (history kept,
+  audit revert_rack_offset). Giovanni Victorio's other audited changes were not rack calibration and were left alone
+  (no labware_definitions edits). Arm line seeded as a copy of the normal rows after the revert (B07 tube 0,0,0;
+  B07 tip 20 uL 0,5,0; B07 tip 200 uL 1,6,0; R04 tip 20 uL 1.5,-2.5,-4), source 'migration'. Indexes for
+  arm_line_labware_offsets created with ArmLineLabwareOffset.createIndexes() only (ensure-indexes --apply would
+  also have created the unrelated, already-missing bims_api_rate_limits TTL index).
+- Not changed: the daemon's Calibrate Tip pick-up applies no rack offset on either line (as before).
+Tests: rack-offsets / run-lifecycle-records / lpc-offsets / direct-client 107 passed (3 new). npm run check:
+15 errors, identical to master's 15, none in touched files.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/EN7fePRmuBFjE5bon57TBvNYimiY
+Source: branch fix/tube-rack-hole-position @ commit 3e3dc910 (fast-forward of master)
+Retrieve this exact code: git checkout fix/tube-rack-hole-position at commit 3e3dc910
+  (or: git log fix/tube-rack-hole-position --oneline to find it if the branch has since moved on)
+What this deployment is for: arm line's own Tube Rack 10 / Tip Rack 11 pages, Hole Position panel, Studio rack moves without the tip adjust.
+
+================================================================================
+2026-11-19 — fix/tube-rack-hole-position — Hole Position and the rack grid show the same position
+================================================================================
+User report: after applying an offset on the arm Tube Rack 10 page (B07), Hole Position did not reflect it and
+disagreed with the grid. Cause: the grid drew/labelled holes at the bare shared definition (never moves with a
+per-robot offset); Hole Position showed deck mm (slot origin + definition + offset). Fix (deck-calibration/
++page.svelte, commit 28cd11ed): shownPos() = definition + this robot's offset (racks) drives the grid circles,
+tooltips, hover readout, box select, Hole Position and Set Position, all in the rack frame; saves move them all.
+Use Current Position = live - run-learned slot origin, enabled after a Move To Hole. Rack Apply clears dx/dy/dz
+after a save (the 18:05 save repeated the 18:00 capture and doubled the arm tube vector to (-5, 0, 5.5); left as
+is for the operator to Revert or re-teach). npm run check: 15 errors, same as master.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/9FUFzP7TZLhPGQotvEkreZHiA2he
+Source: branch fix/tube-rack-hole-position @ commit 0e24a037 (fast-forward of master; code in 28cd11ed)
+Retrieve this exact code: git checkout fix/tube-rack-hole-position at commit 0e24a037
+  (or: git log fix/tube-rack-hole-position --oneline to find it if the branch has since moved on)
+What this deployment is for: Hole Position, the rack grid and Set Position show one position; Apply clears after save.
+
+================================================================================
+2026-11-19 — fix/tube-rack-hole-position — Rack holes read in deck mm like JOG; Move To Hole parks 40 mm above
+================================================================================
+User report: after Move To Hole on A3 the JOG panel read y 344.50 while Hole Position said 73; Z was 40.2 up.
+Cause: Hole Position / grid labels were in the rack frame; JOG reads deck mm (slot 10 origin y 271.5 + 73 = 344.5).
+The Z gap was the old park: 2 mm over the tube TOP, and the shown Z is the hole BOTTOM (A3 depth 38.6).
+Fix (commit fff9a03d): shownPos = OT-2 slot origin + definition + offset (deck mm) for every rack readout; framePos
+(rack frame) only draws the canvas. Rack Move To Hole = absolute move-to at shownPos, Z + 40 (rackParkMm: 40 when
+depth + 2 <= 40, else ceil(depth + 2) for the tip racks 48 / 55). Use Current Position = jog X/Y, Z - park.
+Wells now carry depth from the server. npm run check: 15 errors, same as master.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/H1jGZJhQ469uqUKbQbqaxzYbtoF2
+Source: branch fix/tube-rack-hole-position @ commit 191937a8 (fast-forward of master)
+Retrieve this exact code: git checkout fix/tube-rack-hole-position at commit 191937a8
+  (or: git log fix/tube-rack-hole-position --oneline to find it if the branch has since moved on)
+What this deployment is for: rack holes in deck mm (same as JOG); Move To Hole parks 40 mm above the hole.
+
+================================================================================
+2026-11-19 — fix/tube-rack-hole-position — Arm runs skip tips the Studio / Calibrate Tip already took
+================================================================================
+User report: on B07, after many tips were used, runs pressed into empty tip slots. Cause: two counters. The stage
+.py's /data/tip_tracker_<host>.json counts only the run's own pick-ups (B07: index 10 = B2); every Studio, Stage page
+and Calibrate Tip pick-up is counted only in BIMS (opentrons_robots.studioTip.wax: 16 = A3; 7 Calibrate Tips on B07
+since 17:00). The 18:41 run started at B2 and hit NO TIP DETECTED. Fix (commit 38766b88): both stage .py declare
+bims_next_tip_index (int, -1..95, default -1); BIMS sends nextStudioTipWell(robot, profile of the slot-11 rack) at
+run start (-1 if Tiprack Refilled); the run takes max(file, BIMS) and saves it. Needs the new .py added to the
+library and deployed to B07 from the Run tab. Not covered: the carriage wax / reagent .py (same tracker model);
+arm runs that end without a recorded tip after-state still leave the Studio cursor behind the file.
+Tests: run-lifecycle-records + rack-offsets 51 passed (1 new). npm run check: 15 errors, same as master.
+
+================================================================================
+2026-11-19 — fix/tube-rack-hole-position — Stage .py deployed to B07; Next Tip on the Run tab; Deploy RTP guard
+================================================================================
+- Deployed (user's ask) both stage .py to the library and Wax_Filling_GEN7_ArmStage.py to B07, from this PC with
+  the arm-wax-fill server functions over the bridge queue (tsx + a $env/dynamic/private shim; OT2_TRANSPORT=bridge),
+  as Giovanni Victorio. Final B07 protocol 4ce03386-7319-48dd-95c2-9fddb8250057 (18:58Z): 74 RTPs, every declared
+  variable_name present. Older library rows archived by addStageProtocolToLibrary.
+- Incident: the 18:51Z deploy had bims_next_tip_index with a 115-char description. Analysis said completed but the
+  RTP list stopped at tiprack_refilled (no gate volumes, rack offsets, tip cursor). Live 18:51-18:58Z, no runs or
+  loops started in that window. Fixed by shortening; deployStageProtocol now refuses when missingDeclaredParams()
+  is non-empty (src/lib/server/opentrons/declared-params.ts + test incl. a 30/100-char lint of both stage .py).
+- Run tab Next Tip (commit 0cc37191): select A1..H12 + Set Next Tip (setNextTip in arm-wax-fill.ts, action setNextTip).
+  tip-cursor.ts: setManualNextTip / clearManualTip; nextStudioTipWell returns source 'manual' first. Run start sends
+  bims_tip_exact = true for a manual cursor (both stage .py declare it) and clears the flag after the run starts.
+Tests: declared-params + run-lifecycle-records 45 passed. npm run check: 15 errors, same as master.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/Hw1KBsvMBHaDzBvNSGx7aruGaoz6
+Source: branch fix/tube-rack-hole-position @ commit 36744401 (fast-forward of master)
+What this deployment is for: BIMS tip cursor sent at run start (bims_next_tip_index).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/5Jd7fduKz8z33nooek5inMWYtkSc
+Source: branch fix/tube-rack-hole-position @ commit b1c19724 (fast-forward of master)
+Retrieve this exact code: git checkout fix/tube-rack-hole-position at commit b1c19724
+  (or: git log fix/tube-rack-hole-position --oneline to find it if the branch has since moved on)
+What this deployment is for: Run tab Next Tip, bims_tip_exact, stage Deploy RTP guard.
+
+================================================================================
+2026-11-20 — feat/arm-loop-speed-blindspots — Arm loop: arrival trace off the loop path, Pi drive fixes, stop/OT-2 diagnostics
+================================================================================
+From the 2026-11-19 log review (user picked speed ideas 2 and 3 and all six blindspots).
+Speed 2, arrival trace: since 2026-11-11 a loop step ended ~5.0 s after the planned play end (1.6 s before): the 3 s
+  /servos/trace held the bus and the loop's own arrival read waited behind it (+3.4 s per play, two plays a cycle).
+  A running loop's play now writes its Arrival row from assertArrived right after the loop's read (source loop_check);
+  afterPlay and the replay.stop webhook only write it if the loop has not after 20 s (detail.deferred). The trace yields
+  to a waiting play on the Pi, so a following grab is not held. Files: robot-arm-arrival.ts, arm-wax-fill.ts.
+Speed 3, OT-2 run ahead of time: NOT built. The data says POST /runs takes ~1.7 s on the robot (B07 loops 2026-11-19
+  18:41 and 19:04); the one 17.5 s start (19:05:50) came 10 s after a STOP RUN, while the robot was still ending the old
+  run (its DELETE got 409 RunNotIdle). A pre-created run would save ~1.7 s but needs the cart count and Tiprack Refilled
+  before Start, and an idle current run blocks maintenance runs (scan sweep, Jog, Calibrate). Built instead: after a
+  loop's run ends (loopFinish, halt home, blocking-run cancel, failLoop when the run ended) BIMS saves the fill profile,
+  then prunes the robot: keeps the current run, the newest 5 runs, every run not ended, and every protocol the BIMS robot
+  record lists or a kept run uses (src/lib/server/opentrons/robot-prune.ts, audit arm_wax_fill.robot_pruned). B07 sat at
+  the 20-run cap, so every start also deleted an old run.
+Blindspot 1, lost Pi answers: Pi-driven wait steps now answer within 25 s (withWaitBudget / DRIVE_WAIT_BUDGET_MS,
+  AsyncLocalStorage; the Run tab keeps 85 s). loop_driver.py: wait steps (loopState, awaitParked, cycleScanRead,
+  cycleFillWait, cycleFailPrepare, cycleSkipAhead, playback) time out at 60 s and are asked again up to 3 times on
+  0/502/503/504, same x-drive-req, x-drive-attempt 1..3. Play steps are never asked twice.
+Blindspot 2, Stop did not release the Pi: awaitPause now answers 409 at once when the loop is no longer running
+  (sendEnd opts out). loop_driver.py start() takes over from a drive that was stopped, or whose loop BIMS says is not
+  running; the old thread (generation counter, thread-local loop id) ends on its own and touches nothing of the new drive.
+Blindspot 3, stop reasons: haltLoop / resetLoop save stopSnapshot on the loop: step, cycle, barcode, how long the step
+  had been pending (latest cycle timestamp), pending instruction, driver, the Pi driver's step/note/last 6 events (read
+  beside stopArmDriver, so STOP RUN waits no longer), the OT-2 run's status/pause/last marker (read started with the
+  stop, 5 s cap) and the last loop audit event.
+Blindspot 4: OT-2 commands the run was cancelled under ("Run was cancelled", RunStopped*) get cancelled: true
+  (ot2CommandCancelled); the Movement Log shows Cancelled, not Failed. Existing rows need a backfill (below).
+Blindspot 5: an OT-2 5xx through the Pi link attaches the tails of the robot's server.log and api.log
+  (GET /logs/<name>?format=text&records=40) to the ot2_call row as detail.robotLogs, after the response.
+Blindspot 6: the fill profile is saved at every loop end (was only on open; 0 of 63 loops had one);
+  fillProfileError records why not. Pi journal persistence: see the Pi entry below.
+Tracked for later testing (not built, user's call):
+  1. Withdraw on ARM CLEAR (gantry off the stage) instead of PARKED: changes the collision gate.
+  4. Coarse-then-fine tip probe (~47 x 0.1 mm moves, ~20 s at every loop start).
+  5. Lower the 11.5 uL remainder so one trip fills two rows (wax process decision).
+  3b. Pre-created OT-2 run (above): ~1.7 s; only with an idle-run guard for maintenance runs.
+Tests: test_loop_driver.py 11 passed (4 new); arm-loop-drive 6, robot-prune 3, ot2-move-log 12 passed;
+  test:arm-report 460/460. npm run check: 15 errors, same as master.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/7h9Z81V6Wjz12wzKxnF7bg8aHbW5
+Source: branch feat/arm-loop-speed-blindspots @ commit 5a05d96c (fast-forward of master)
+Retrieve this exact code: git checkout feat/arm-loop-speed-blindspots at commit 5a05d96c
+  (or: git log feat/arm-loop-speed-blindspots --oneline to find it if the branch has since moved on)
+What this deployment is for: arrival trace off the loop path, 25 s Pi wait budget, stop snapshot, OT-2 cancelled/5xx logs, profile + prune at loop end.
+After the deploy (from this PC, user's go to fix the blindspots and prune B07):
+- Backfill: 275 robot_arm_moves OT-2 rows with "Run was cancelled" set cancelled: true (2 real OT-2 failures remain).
+- Backfill: fillProfile saved on the 20 loops whose runs B07 still held (profileRun on B07's /runs over Tailscale).
+- B07 pruned by hand with the robot-prune rules: 15 runs deleted (kept the newest 5, current 2ed9b6e5), 7 protocols
+  deleted (kept 4ce03386 = BIMS robot record + e6f08f16 used by kept runs).
+- arm-pi NOT updated: offline on Tailscale (last seen ~19 h before) and not on the LAN. Still to do when it is up:
+  copy services/robot-arm/src/server/loop_driver.py to ~/robot-arm/src/server/, restart robot-arm only with
+  /sessions/active null and no loop driving; make the journal persistent (sudo mkdir -p /var/log/journal;
+  sudo systemd-tmpfiles --create --prefix /var/log/journal; sudo systemctl restart systemd-journald).
+  Until then the Pi's old driver works with the new BIMS (waits now come back within 25 s; it simply asks again).
+
+================================================================================
+2026-11-20 — feat/spu-build-no-lot-parts — Build SPUs: parts with no bag lot (own barcode / Record Without Scan)
+================================================================================
+Found by a scan the user pasted (693f7dcd-…): it is an extra barcode of PT-SPU-105 (40 T 5mm bore
+pulley, Sub-Assembly 1 step 4), which has no receiving lot in BIMS — so Build SPUs (lot labels only)
+refused it and every build stuck at that step. Same for PT-SPU-054 (Adhesive Tape for Antenna, SA4
+step 6) and PT-SPU-021 (Black Sheet Metal Enclosure, SA5 step 1), which have neither a lot nor a
+barcode. The other 41 linked WI parts have lots.
+User picked option 1:
+- A part with no usable bag lot (none, or only rejected/returned) can be scanned by its OWN barcode
+  (PartDefinition.barcode / altBarcodes; a typed part number still doesn't count) in the step's scan
+  box — routed through the same step-order rules and deducted from inventory without a lot.
+- "Record Without Scan" (was only for parts not in the catalog) now also shows for a catalog part
+  with neither a lot nor a barcode, and deducts it. Parts not in the catalog are still only recorded.
+- Parts that have a lot still need the bag's lot label; their own barcode is refused as before.
+- Each scan records source: lot | part_barcode | manual | uncatalogued; the row shows "Scanned ·
+  Part Barcode" / "Recorded Without Scan"; messages say "no bag lot"; Undo returns stock as usual.
+Files: services/spu-build.ts (findPartByBarcode, partHasLot, partScanOptions, recordPartBarcodeScan,
+routePart, recordWithoutScan — renamed from recordUncataloguedPart), models/spu-build.ts (scan.source),
+routes/spu/assembly-wi/build/+page.server.ts (partScan in load) + +page.svelte (part rows).
+Verified on throwaway in-memory MongoDB only: 8 service tests (pulley barcode deducts 1→0 with no lot;
+tape Record Without Scan deducts; uncatalogued not deducted; lot part refuses own barcode / button;
+rejected-only lot part takes its barcode; undo returns stock) + headless Chrome walkthrough, no console
+errors. npm run check 15 errors / 451 warnings = current master baseline (master went 13→15 on
+2026-11-19 with the robot-arm calibrate pages, 0cc26707); none in touched files. Unit 1576 pass.
+Committed in 1628d42f (see below).
+Follow-up (same day, user asked): "Record Without Scan" is now on EVERY unscanned part of the current
+step, not only the no-lot ones. A catalog part recorded that way is deducted from inventory with no lot
+(source manual; the bag's lot is only captured by scanning its label); a part not in the catalog is only
+recorded. Scannable parts still show their scan hint next to the button; the own-barcode refusal for lot
+parts is unchanged. Build SPUs step cards now list Tools And Supplies as pink (text-pink-300) bullets,
+one per tool/supply with "× qty" when over 1, instead of one line. Files: services/spu-build.ts
+(recordWithoutScan no longer refuses lot/barcode parts), build/+page.svelte (button on every part,
+toolList bullets). Verified on throwaway in-memory MongoDB: 8 service tests pass (incl. Record Without
+Scan on a lot part deducts 75→73 with no lot, undo puts it back, lot scan still works) + headless Chrome
+(pink disc bullets, button on all three parts, each deducts), no console errors. npm run check 15 / 451
+= baseline.
+Committed 1628d42f on feat/spu-build-no-lot-parts, merged to master by the user as PR #135 (merge 1bbe3887).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/5FDFrLUgVErCkLSBC1NPZ5sfAp4c
+Source: branch master @ commit 1bbe3887 (merge of feat/spu-build-no-lot-parts @ 1628d42f)
+Retrieve this exact code: git checkout master at commit 1bbe3887
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Build SPUs — no-lot parts by own barcode, Record Without Scan on every part, pink Tools And Supplies bullets.
+No data changes needed after the deploy.
+
+================================================================================
+2026-11-24 — feat/arm-tab-ui — Robot Arm tab UI pass: Status toggle, text-size categories, Setup trimmed
+================================================================================
+Worktree ../Bioscale_V2-wt-arm-ui off origin/master c605aa7b; dev server on localhost:5180.
+- robot-arm/+layout.svelte: Status button (heartbeat icon) beside Maintenance unmounts the Arm status card +
+  Arm Camera rail (camera feed stops; choice in localStorage, a view convenience). Maintenance gets a wrench
+  icon; both styled like the Run/Teach/Calibrate tabs. TEXT_SIZES defines --arm-text-micro/tiny/small/body/
+  label/title (were 9/10/11/12/14/16px; now 11/12/13/16/16/18px); Run, the tab bar and the Status rail
+  components use text-[length:var(--arm-text-*)] (shared lib components carry the old size as fallback).
+  One scoped rule gives every enabled button/select/checkbox/label/slider/summary/menuitem the pointer cursor.
+- Run + Calibrate → Stage robot bar: Identify, Home, Conveyor removed (Lights + Recover left; dead helpers gone).
+- Run Setup: Wax Per Gate, Use Cable Link To The OT-2, Arm Pi Drives The Loop, Chain Withdraw And Next Grab
+  removed. saveSetup gets those fields undefined → saved volumes kept, the three switches saved ON.
+  (Evidence: Pi drove 9/10 loops since 11-10, the 10th auto-fell back; link 1234 ok / 12 fail, all OT-2-side.)
+  Channels To Fill now A, B, C. Scan Position card drops its "Taught … by …" line.
+- Run text sizes re-categorized per section: RUN_TEXT in run/+page.svelte (page, run, profile, setup,
+  protocol, anim, stagecal, history) → --<section>-<name> vars, seeded at the sizes on screen (Setup's
+  row names, Barcode Present Only and its parenthetical now share setup.option). Layout TEXT_SIZES still
+  sizes the tab bar + Status rail (body raised to 16px).
+- Protocol line reads "Stage Protocol: <file>.py" (Rehearsal/Carriage Protocol likewise). Stage Calibration
+  summary on Run drops the Dispense Depth and Stage Geometry cards (still on Calibrate → Stage; readiness
+  still blocks a start without a dispense depth). Run controls spread across the row (gap-x-8). Change
+  Animations is a blue button like Save Setup.
+npm run check: 15 errors = baseline, none in touched files. arm-loop-drive unit tests pass.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/AeqeWJXCtiJks82zHSLTYhSa6YEk
+Source: branch master @ commit fcaf790e (merge of PR #136, feat/arm-tab-ui @ 7efb5650)
+Retrieve this exact code: git checkout master at commit fcaf790e
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Robot Arm UI pass — Status toggle, per-section text sizes, Run Setup trimmed
+
+================================================================================
+2026-11-24 — feat/arm-tab-ui — Teach, Calibrate and Status rail text sizes per bubble (uncommitted)
+=========================================================================New src/lib/robot-arm/text-sizes.ts: ARM_TEXT[page][bubble][name] → --<page>-<bubble>-<name>, set on the
+Robot Arm layout root by armTextStyle(). 457 size classes in Teach (+ move set / sequence pages),
+Calibrate (tab bar, Arm, Stage) and the Status rail's ARM + ARM CAMERA bubbles (and the components inside
+them) now use 213 categories. Bubble = the page section under each h1/h2, or a whole component; name =
+role (heading, button, field, value, message, table, badge, toggle, text) + -small/-large where one role
+has several sizes. Every category seeded at the size on screen; shared components keep the original size
+as the CSS fallback. Tip Rack / Tube Rack render the shared deck-calibration Studio: not converted.
+npm run check: 15 errors = baseline.
+
+================================================================================
+2026-11-24 — feat/arm-tab-ui — Arm Tube Rack / Tip Rack: own copy of the Studio; rack size categories (uncommitted)
+================================================================================
+calibrate/tube-rack and tip-rack no longer render deck-calibration/+page.svelte. New
+calibrate/RackStudio.svelte + calibrate/rack-studio.server.ts are a copy of the Deck Calibration Studio,
+arm line only: load + saveRackOffset/revertRackOffset (rackLine always 'arm' → arm_line_labware_offsets).
+Removed from the copy: Deck/Calibrator kinds, the standard labware picker, Teach Barcode Positions link,
+Sync To Robot (re-uploaded the normal wax/reagent protocols), Align Selection (refused on racks), well
+issues (deck only), calibrator Save / From Live (the arm calibrator is taught on Calibrate → Stage; the
+rack page still reads that robot-keyed row). Titles "Tube Rack" / "Tip Rack", no slot numbers (10/11 are
+the OT-2 deck slots the arm stage protocol loads them in); Stage page tabs drop them too.
+deck-calibration/ untouched. Rack page sizes: 95 uses → 41 'cal-rack' categories appended to
+text-sizes.ts (existing entries unchanged). Solenoid card staleness + Pi GPIO event log handed off to
+another session (not built here).
+npm run check: 13 errors (baseline 15; the two tip-rack/tube-rack PageData errors are gone).
+
+================================================================================
+2026-11-24 — feat/arm-tab-ui — Teach text sizes renamed by what they show (uncommitted)
+================================================================================
+text-sizes.ts 'teach' block rewritten by hand, top to bottom as the page reads (header, verified-run,
+play-status, pose-editor, pose-camera, solenoid, conveyor, teleop-record, poses, move-sets) with names like
+joint-name, readout (angle °, Arm Now, the green ● marker value), nudge-button, value-box, status-chip,
+pose-name, row-detail; each comment lists the words it sizes. Teach page + PoseEditor, PoseCameraCard,
+VerifiedRunPanel, PlayStatus, SolenoidPanel, ConveyorPanel, TeleopRecordPanel re-pointed. The shared input
+styles (teach page, PoseEditor, PoseCameraCard, SolenoidPanel) lost their size: boxes that also carried a
+second size class (Marker dropdown, rename / search / new move set boxes, camera picker) had two competing
+sizes; each box now has one. npm run check: 13 errors (unchanged).
+
+================================================================================
+2026-11-24 — feat/arm-tab-ui — Every text-size comment lists all the text it sizes (uncommitted)
+================================================================================
+The comment beside each size in text-sizes.ts (Status, Teach, Move Set, Sequence, Calibrate,
+Rack), RUN_TEXT in run/+page.svelte and TEXT_SIZES in robot-arm/+layout.svelte now lists every
+piece of text that size controls, pulled from the markup by a scratchpad script plus a few hand
+fixes. Searching the file for a word on the page (Base, Shoulder, Arm Now) finds its size. Values
+the page fills in show as <name>. Only comments changed; every size is the same. arm-text-micro and
+arm-text-title are marked unused. npm run check: 13 errors (unchanged baseline).
+
+================================================================================
+2026-12-04 — feat/arm-tab-ui — Teach pose editor: buttons instead of sliders, joint caps; Pi reads the position sign (Pi live, BIMS uncommitted)
+================================================================================
+Pose editor (src/lib/components/robot-arm/PoseEditor.svelte): the drag slider is gone (it sent big jerky
+moves). Each servo row is now <lower word> -50 -10 -1 [box] +1 +10 +50 <higher word>, with a tiny
+read-only gauge under the buttons (cyan = value, green = Marker value). Caps and words live in
+JOINT_LIMITS / clampToJointLimits in src/lib/robot-arm/animation.ts, measured by hand on the arm:
+Base 800-3250 Left/Right, Shoulder 878 (home calibration) -2750 Down/Up, Elbow 806-3000 In/Out,
+Wrist Flex 876-3154 In/Out, Wrist Roll uncapped Clockwise/Counter-Clockwise, Gripper 2100-2440
+Closed/Open. A value already past a cap (older poses: gripper 2500-2570, elbow up to 3175) stays and may
+only move back. Only the editor obeys the caps; playback is unchanged. The deg C Max chip moved from the
+Teach header to beside Marker; the Torque OFF chip was removed (Status card has torque). text-sizes.ts:
+pose-editor direction + temp-chip added, saved-marker / slider-numbers removed. 3 new unit tests
+(animation.test.ts, 53 pass). npm run check: 13 errors (unchanged baseline).
+
+Servo 5 (wrist roll) "numbers repeat clockwise": ROOT CAUSE on the Pi. src/hardware/_feetech_bus.py masked
+every position read with & 0x0FFF, dropping the STS3215 sign bit (bit 15), so -788 read as 788. Proved by
+sampling GET /servos next to GET /servos/state (which already decodes the sign) while the wrist was turned by
+hand: -1484 read as 1485. Fixed by services/robot-arm/scripts/install_position_sign_fix.py (new, in this
+repo): position reads decode sign-magnitude, negative position goals are encoded the same way. Installed on
+arm-pi 2026-12-04 11:34 (backup _feetech_bus.py.bak-pre-sign), robot-arm restarted with no session active;
+both routes agree on all six servos. Servo 5's own EEPROM angle limits are 126-3966 (sync_zero.json,
+2026-10-15), so with torque on it cannot be driven below 126; "a full rotation per side" needs those
+limits (or multi-turn mode) changed first - not done.
+
+================================================================================
+2026-12-04 — feat/arm-tab-ui (uncommitted) — Teach layout, Pose Editor polish, Arm Status card
+================================================================================
+Follow-ups to the pose editor entry above, all uncommitted in ../Bioscale_V2-wt-arm-ui:
+- Teach: Poses, Move Sets and Sequences sit side by side in one row under a full-width
+  Pose Editor. The Poses ⋯ menu (Rename / Archive) got a solid background
+  (--color-tron-bg-tertiary); it was see-through because --color-tron-surface is not
+  defined in the theme (other cards using it are see-through too, left alone).
+- Pose Editor: title "New Pose" -> "Pose Editor"; °C Max chip removed (temps live on the
+  Status card); servo rows respaced for 16px text with Arm Now / marker value always on
+  a line under the bar; degrees only in the number box hover text. The marker's name
+  (e.g. Home, or the chosen pose) now sits left of its ● value in the same green (grey
+  once the value matches), truncated with … past 18rem, full name on hover.
+- Status rail: the Arm card heading reads ARM STATUS (next to Arm Camera). A missing
+  leader BusLinker no longer counts: the card stays ONLINE/green, no yellow warning, and
+  the Leader port row shows a grey ✗ instead of red. Other failing checks still warn.
+  File: src/lib/components/RobotArmConnectionPanel.svelte; text-sizes.ts comments updated.
+npm run check: 13 errors (baseline).
+- Teach Poses: Archive (⋯ menu) and the Select-mode Delete now take the pose off the list on
+  click; the server's R2 copy-and-verify (~1 s) runs behind it. On failure the pose comes
+  back with the error. (`leaving` SvelteSet + archiveNow in teach/+page.svelte.)
+- Teach: the link mark on a pose / move set now hovers "Used By:" then each move set /
+  sequence name on its own line (sorted), instead of "Used by N move sets". Archive's
+  message is now "Pose Archived." (and "Pose Restored.").
+- Setup & Calibration (Run page): Animations shows no "(Move Set)" or "Same As Withdraw" tag
+  (a sequence still shows "(Sequence)"); Setup's channel boxes are just A / B / C (Row V/W/X
+  removed); the "Barcode Present Only (don't check the cart, record nothing)" box is now
+  "Accept Any Barcode, Record Nothing" (same setting, scanPresenceOnly; hover text kept).
+npm run check: 13 errors (baseline).
+- Teach: Poses, Move Sets and Sequences now stacked full width (side by side cut off long names).
+- Teach library parity: each pose row now has gray Rename, Duplicate and Delete (the ⋯ menu
+  is gone; Delete confirms, then the pose leaves the list at once). Move sets and sequences
+  got a gray Rename that edits the name in place. New server pieces: renameMoveSet /
+  renameSequence (robot-arm-animation.ts, name only, audited) and the duplicatePose,
+  renameMoveSet, renameSequence actions in teach/+page.server.ts. Size key poses.more-menu
+  became poses.row-button.
+npm run check: 13 errors (baseline).
+2026-11-24 — feat/arm-gpio-events — every arm Pi GPIO pin change in the Movement Log
+================================================================================
+Why: the Teach page's Trapdoor Solenoids card showed "A · GPIO 17" orange on 2026-11-24
+while nothing was pulsing, and no log could say why. BIMS only logged the pulses it asked
+for (last audit row 2026-11-19 20:49 UTC), and GET /gpio/status is the state at one instant.
+
+Pi (services/robot-arm, NOT installed yet — needs the SSH trip):
+- New src/server/gpio_events.py: ring buffer (2000) + ~/.bims-arm/gpio-events.jsonl
+  (rotated at 512 KB, reloaded at start). One event per pin transition: at, pin, state,
+  source (bims-pulse / replay-fire / loop-driver / all-off / shutdown / boot / unknown),
+  ms, held_ms, run_id, loop_id, note. Boot rows read each pin with `pinctrl get` before
+  the service claims it. A 1 s watcher records any change the service did not make as
+  "unknown". Writes and the watcher share one lock.
+- gpio.py: backend on()/off() record under that lock; REST pulses tagged bims-pulse;
+  replay fire thread inferred from its thread name (run_id, loop_id when the loop driver
+  runs); new GET /gpio/events?since=&limit= (GPIO 22 included); /gpio/status pins carry
+  last / last_on, plus read_at and events:true. Route comes with the existing
+  include_router, no installer change.
+- conveyor.py: same for GPIO 22 = Pin 15 (pulse, stop, Force Off, atexit).
+- Barcode scanner drives no pin: its scan follows a replay fire (logged as replay-fire).
+- tests_local/test_gpio_events.py: 9 tests, simulated pins, all pass.
+
+BIMS:
+- $lib/robot-arm/gpio-events.ts (pure): rows with device 'gpio' (kinds gpio_on / gpio_off /
+  gpio_boot), _id from the Pi event id so re-reads never double; ⚠ warning rows
+  gpio_unexplained (high, newest event not an on) and gpio_stuck (high 3 s past its pulse),
+  one per pin per newest event; BIMS pulse matched to its fire row for the user.
+- $lib/server/robot-arm-gpio-events.ts syncGpioEvents(): reads since the newest logged row
+  (5 s overlap), throttled to one read per 4 s. Called by the Movement Log load, GET
+  /api/robot-arm/moves (device=gpio or all), the solenoids status read, and at loop end.
+- Movement Log: GPIO device filter + groups Pin Change / Service Start / High With No Cause.
+- SolenoidPanel.svelte: polls every 3 s while shown and the tab is visible, re-reads after
+  the pulse length; shows Read time and per solenoid On Since / Last On + source; ⚠ lines.
+
+npm run check: 16 errors, same as clean origin/master today (baseline has moved 15 → 16;
+none in touched files). Unit tests: src/lib/robot-arm 359 pass, src/lib/server 704 pass.
+
+2026-11-24 (later) — feat/arm-gpio-events — installed on arm-pi; GPIO 17 finding
+Before installing, `pinctrl get 17` on arm-pi showed "op dl pn | hi": GPIO 17 an output the
+service (consumer "lg") drives LOW, but reading HIGH. Sampled 100x: a regular wave, high ~3-4
+of every ~11 reads at 2.7 ms per read (~16 ms period, ~60 Hz, ~1/3 duty). GPIO 27 and 22 flat 0;
+neighbour GPIO 18 (Pin 12) unused. So the orange "A · GPIO 17" chip was a real level read by
+/gpio/status, with no software driving it high: a wiring / driver-board / ground fault to check
+by hand (not tested by driving the pin).
+Because of it the watcher was reworked before install: it tracks what the service drives
+separately from what the pin reads; a differing level opens an episode with one row ("reads high
+while driven low"), a count row every 10 min, one row when it reads as driven for 60 s. No row
+per read. BIMS lines: "Reads High While Driven Low", "Still Reads ...", "Reads As Driven Again";
+warning "⚠ ... High  Reads High While Driven Low". Pi tests 11 pass.
+Installed on arm-pi 20:07 UTC: gpio_events.py (new), gpio.py, conveyor.py (the Pi's copies
+equalled the repo's previous versions; backups *.bak-20261124-events), robot-arm restarted with
+/sessions/active null and the loop driver idle. /openapi.json lists /gpio/events; boot rows for
+17/27/22 "mode op, driven low"; first outside row for 17 at 20:07:40. Log ~/.bims-arm/gpio-events.jsonl.
+npm run check 16 (= clean master). Unit tests 1064 pass.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/Cy85sm4JDJTtrLc8X6SHS4JKMMRc
+Source: branch master @ commit 183cc28b (merge of PR #137, feat/arm-gpio-events @ d5856b54)
+Retrieve this exact code: git checkout master at commit 183cc28b
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: arm Pi GPIO pin changes in the Movement Log (GPIO filter, warnings, live Solenoid card)
+
+================================================================================
+2026-12-03 — feat/build-spu-udi — Build SPUs allocates the next UDI and creates the SPU record; SPU Assembly tab retired; labelled step photos
+================================================================================
+Asked by Alejandro: (1) in Build SPUs the step photos carry no labels although the
+instructions say "image (a)", "image (b)"; (2) a new build should be named with the next UDI
+in the series and show up in SPU Inventory right away — the Allocate UDI / Start New Build
+behaviour of the old SPU Assembly tab — and that tab should go.
+
+UDI + SPU record (src/lib/server/services/spu-build.ts startBuild): before the SpuBuild is
+created, generateNextSpuUdi() (the same counter + max-scan allocator the old tab used,
+src/lib/server/services/udi-generator.ts; real format is BT-M01-0000-NNNN) allocates the UDI
+and an Spu is created {status:'assembling', assemblyStatus:'in_progress', transition reason
+'auto_created_build_spu', assembly.{workInstructionId/Version/Title, startedAt, operator,
+sessionId = build id}}. SpuBuild gains `udi` (sparse index, created with ensure-indexes
+--apply) and fills `spuId`. If the build row can't be created (bucket raced at another
+station), the SPU is retired so the number isn't left as "assembling". Build completion →
+SPU 'validating'/'completed'; reopen → back to 'assembling'; cancel → 'retired' (reason
+'build_cancelled: …'). New peekNextSpuUdi() shows "Next UDI" without consuming one; loadBoard
+returns it. New `buildLabel(b)` ($lib/spu-build/progress.ts) = UDI, falling back to "SPU 7"
+for builds from before this change; every "SPU N" on the board, messages, corrections and
+inventory-transaction notes now use it.
+
+Start New Build: build/+page.server.ts `startBuild` action (bucketId) and a form on the board
+(Next UDI, free-bucket picker, Start New Build) for stations without a scanner; scanning an
+empty bucket still starts a build the same way. Wording updated ("Builds In Progress").
+
+Photos: both pages (/spu/assembly-wi and /build) show each photo's caption in bold under it
+(captions already carry the letters, e.g. "a) Magnet Chain", set from chat/edit mode). A first
+cut prefixed a positional "Image (a)"; Alejandro asked for the caption alone, bold.
+
+SPU Assembly tab retired: nav entry removed (Barcodes now sits under SPU Assembly WI via
+sectionPaths), SpuMfgTabs first tab → Build SPUs, /assembly → 301 /spu/assembly-wi/build
+(index page deleted), /spu/mfg → 302 same. /assembly/[sessionId] and /assembly/complete stay
+for historical sessions linked from parts/inventory pages.
+
+Verified read-only on the dev server: Build SPUs page renders with next UDI BT-M01-0000-0261,
+WI page shows "Image (a)" captions, redirects OK; no mutation tests were run against the shared
+database. npm run check: 15 errors, all pre-existing (none in changed files).
+
+Follow-up (same branch): the "Next UDI" preview said 0261 while the highest SPU in inventory is
+0258 — the SPU_BT_M01 counter had drifted to 260 from numbers handed out that never became
+SPUs. Rule is now "next UDI = one after the highest existing SPU": generateNextSpuUdi re-syncs
+the counter to that floor in both directions (it is only a concurrency lock; the unique udi
+index + collision probe still protect against races) and peekNextSpuUdi reads the floor only.
+New assignUdi service/action + "Assign UDI <next>" button on the board for builds that started
+before this change (build 1 → BT-M01-0000-0259 when Alejandro clicks it; the one after is
+0260). Preview verified on the dev server: 0259.
+
+================================================================================
+2026-12-03 — master — production deployment: PR #138 (Build SPUs allocates UDIs; SPU Assembly tab retired)
+================================================================================
+PR #138 (feat/build-spu-udi → master) merged at 2026-12-03 21:09 UTC.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 45f9bda3
+Retrieve this exact code: git checkout master at commit 45f9bda3
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Build SPUs names each build by the next UDI (one after the
+  highest existing SPU) and creates its SPU Inventory record on start; Start New Build and
+  Assign UDI on the board; bold photo captions; /assembly retired → Build SPUs.
+
+================================================================================
+2026-12-03 — feat/arm-solenoid-names — Robot Arm: Solenoid A is Bottom Solenoid, Solenoid B is Top Solenoid
+================================================================================
+Alejandro renamed the two trapdoor solenoids: B (GPIO 27) is now Top Solenoid, A (GPIO 17) is now Bottom Solenoid.
+A rename of what the operator sees; the stored ids 'A' / 'B' in move sets (FireSpec.solenoid), the Pi's pins and
+the Pi's API are unchanged, so saved move sets and sequences keep working.
+- robot-arm/animation.ts: SOLENOIDS labels 'Bottom Solenoid' (A, 17) and 'Top Solenoid' (B, 27). Every label on the
+  Teach pages comes from here through solenoidLabel / FIRE_TARGETS: the move-set step list ("Fire Top Solenoid"),
+  the step editor's Target select, the Fire Step buttons, the step strip and the curves chart. The two error
+  messages for a bad fire target now say "the bottom solenoid, the top solenoid or the conveyor belt".
+- components/robot-arm/SolenoidPanel.svelte: the pin chips and the Test Fire buttons showed the bare id ("A · GPIO
+  17", "Test Fire A"); they now show the label ("Bottom Solenoid · GPIO 17", "Test Fire Bottom Solenoid"), and the
+  selected fire step's Test Fire button uses the label for solenoids like it already did for the belt.
+- teach/moveset/[id]/+page.svelte: the Fire Step buttons read "Fire Bottom Solenoid" / "Fire Top Solenoid" / "Fire
+  Conveyor Belt" (they printed the id letter for solenoids).
+- robot-arm-animate-actions.ts: the same error wording.
+- move-log.ts: the Movement Log and the GPIO rows label pins through the same table, so fire rows read "Bottom
+  Solenoid 100 ms" from now on (older rows are rebuilt from the Pi's pin numbers at read time, so they rename too).
+- chute-scan.ts: the scan line and the chute warning said "After Solenoid A" from the Pi's id; a solenoidName helper
+  on the same SOLENOIDS table makes them "After Bottom Solenoid" / "after Top Solenoid" (unknown ids stay as sent).
+Not touched: the Pi (services/robot-arm) never names the solenoids A/B in anything BIMS shows; docs mention only
+"trapdoor solenoids".
+Tests: src/lib/robot-arm all pass (move-log and chute-scan test expectations renamed). npm run check 15 errors (master baseline after the rebase onto f685ef88; the two in calibrate/tip-rack and tube-rack are master's),
+none in these files.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/8dA1NkCxUFgQ42exishDHd2ZYWFr
+Source: branch master @ commit 75df6762
+Retrieve this exact code: git checkout 75df6762
+What this deployment is for: Robot Arm pages say Bottom Solenoid (A, GPIO 17) and Top Solenoid (B, GPIO 27) (Vercel status success 2026-12-03 15:45 local).
+
+2026-12-03 — feat/arm-video-h264 — arm camera live view as H.264 video (480p / 720p / 1080p)
+================================================================================
+Alejandro: the arm camera reached ~2 fps at Full Res and ~5 fps at Fit in BIMS. Measured from the
+workstation over the Pi's Funnel route: the Pi captures ~30 fps (324 frames in ~11 s, GET /cameras),
+so the camera is fine. The live view pulled one JPEG at a time: Fit (960 px, ~60 KB) was held back by
+the round trip (1.9 fps; 6.2 with 3 requests in flight, 10.5 with 6), Full Res (~205 KB) by the link
+(~4.5 Mbit/s; 1.6 fps, never above 2.7). 1080p JPEG at 30 fps would need ~48 Mbit/s.
+
+Built: H.264 video, encoded on the Pi only while a viewer is connected (no hardware encoder on the
+Pi 5, so x264 ultrafast/zerolatency, 2 threads, Constrained Baseline, keyframe every 2 s, bitrate
+ceiling 0.9 / 1.8 / 3.5 Mbit/s at 30 fps for 480p / 720p / 1080p). Image processing keeps its 1080p
+raw frames; the encoder reads the same frames, no JPEG round trip.
+- services/robot-arm/src/server/video.py (NEW): GET /cameras/{name}/video.h264?res=&fps= (Annex-B
+  stream, CORS *, one ffmpeg per viewer, killed on disconnect, max 3), GET /cameras/video/status.
+  Heat guards: no new stream at >= 82 C, an open stream ends at >= 84 C (env VIDEO_REFUSE_C /
+  VIDEO_STOP_C).
+- services/robot-arm/src/server/cameras.py: _Frame keeps the raw YUYV after bgr(); raw_frame().
+- services/robot-arm/scripts/install_video_router.py: md5-guarded install; mounts the router with
+  the same Depends as the Pi's snapshot.jpg route (refuses if it cannot find one); reports ffmpeg.
+- src/lib/robot-arm/h264-stream.ts (+ test): Annex-B splitter, codec string from the SPS, WebCodecs
+  player drawing onto a canvas.
+- RobotArmCameraPanel.svelte: Resolution menu is now 480p / 720p / 1080p (was Fit / Full Res),
+  default 720p; direct fps menu 5/10/15/30, default 15. Direct mode plays video; JPEG frames show
+  until the first video frame and come back if video fails 3 times in a row (Pi without video.py,
+  no ffmpeg, too hot, browser without WebCodecs). Health strip: "H.264 720p direct from the Pi ...
+  fps of max N · x.x Mbit/s", or the video error.
+
+Tested on the workstation with a fake 1080p camera + real ffmpeg 9 (x264): all three sizes stream,
+~90 frames per 6 s at the 15 fps cap, ffmpeg decodes them, encoders gone after disconnect; headless
+Chrome played 480p / 720p / 1080p cross-origin at ~28 fps (30 cap) and drew the picture.
+
+Bitrate menu (Alejandro, same day): Auto Bitrate / 0.5 / 1 / 2 / 3 / 4 / 6 / 8 Mbit/s next to
+Resolution. Auto = CRF 25 under the ceiling; a number = x264 target bitrate (?kbps=200..8000).
+
+INSTALLED on arm-pi 2026-12-03 (Alejandro approved; no session active): ffmpeg 7.1.4 with libx264
+was already there; Pi cameras.py md5 was the expected 2feb7b36...; installer guarded the route with
+require_view_access (no key -> 401). Backups *.bak-pre-video (app.py, cameras.py). Restarted
+robot-arm. Measured on the Pi, real frames, 10 s windows (CPU = service + ffmpeg, % of one core;
+the service alone was 23 % before):
+  480p 15 fps: 15.0 fps, 0.45 Mbit/s, 17 %, 68 C     720p 15: 15.0 fps, 0.90 Mbit/s, 28 %, 71 C
+  720p 30 fps: 29.7 fps, 1.7 Mbit/s, 51 %, 72 C      1080p 15: 15.0 fps, 1.8 Mbit/s, 45 %, 72 C
+  1080p 30 fps: 29.7 fps, 3.5 Mbit/s, 72 %, 71 C
+Auto sits at its ceiling on the real scene. Delivered to the workstation over the ts.net route
+(frames counted by decoding): 720p30 29.2 fps, 1080p15 14.8 fps, 1080p30 29.3 fps (was 1.6-2.7 fps
+as Full Res JPEG). Not yet measured: temperature over a long (>10 min) stream.
+npm run check: 16 errors, all in files this branch does not touch.
+
+================================================================================
+2026-12-03 — master — production deployment: PR #139 (arm camera live view as H.264 video)
+================================================================================
+PR #139 (feat/arm-video-h264 → master) merged 2026-12-03.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 3f234a9d
+Retrieve this exact code: git checkout master at commit 3f234a9d
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: arm camera live view plays H.264 video from arm-pi (video.py,
+  installed the same day) with Resolution 480p/720p/1080p, fps and Bitrate menus; JPEG fallback.
+Hotfix (same branch, after PR #138 shipped): Assign UDI / Start New Build 500'd ("Something went
+wrong recording that") because Spu.create wrote assembly.operator as the operator's display
+name while the schema's operatorRef is { _id, username } (cast error; confirmed with
+validateSync). Now stores { _id: op.user._id, username: op.user.username }. Nothing was
+half-written in production: no SPU exists for 0259, build 1 is unchanged; the three UDI
+allocations the failed clicks consumed are reclaimed by the floor-sync rule (next is still 0259).
+
+================================================================================
+2026-12-03 — feat/build-spu-udi — Build SPUs: serial-number fields for DHR steps, mirrored into SPU Parts Traceability
+================================================================================
+Asked by Alejandro: WI steps that say "Enter <X> Serial Number in DHR" (step.dhrFields, e.g.
+"Stepper Motor", "Stage Board") need a field on the build card to type that serial, and the
+value must show on the SPU's Full Document tab under Parts Traceability.
+
+Rules ($lib/spu-build/progress.ts): WiStep.dhrFields, BuildLike.serials, serialFor(),
+serialsLeft(); stepNeed() returns { kind:'serial', fields } after the step's parts are scanned
+and before its Yes/No question, so currentStep gating, out-of-order part scans and the section
+confirm button all wait for the serials. Two new unit tests (22 pass).
+
+Model (spu-build.ts): serials[] { stepId, sectionNumber, stepNumber, field, serial, partNumber,
+partDefinitionId, operator, recordedAt }; correction kind 'change_serial'.
+
+Service (services/spu-build.ts): recordSerial (validates the field exists on the step, parts
+scanned first, current-step order, 64-char max; audit 'spu_build_serial'), changeSerial
+(reason required; clears the serial, un-confirms the section, reopens a completed build; audit
+'spu_build_change_serial'). syncSerialsToSpu mirrors every recorded serial into Spu.parts as
+{ partNumber/partDefinitionId from the step material whose name matches the field, partName =
+field, lotNumber from the matching scan, serialNumber, scannedAt/By, barcodeData
+"dhr:<stepId>:<field>" as the marker } — called after record/change, on build completion, and
+from assignUdi (so build 1's serials land once it gets its UDI). Skips finalized SPUs.
+
+UI: build card shows "DHR: <field> S/N" chips (green once recorded), a "Serial Numbers For The
+DHR" panel with one input per field on the current step (after parts), recorded values with
+who/when and a Change control with reason picker; status pill "Enter Serial Number"; confirm
+panel wording covers non-part needs. SPU detail page: Parts Traceability gets a "Serial #"
+column (load passes serialNumber; part-number cell no longer links when there is no catalog
+part). Actions recordSerial / changeSerial on build/+page.server.ts.
+
+npm run check: 15 errors (all pre-existing). No mutation tests run against the shared DB.
+
+================================================================================
+2026-12-03 — master — production deployment: PR #140 (Assign UDI hotfix + DHR serial numbers)
+================================================================================
+PR #140 (feat/build-spu-udi → master) merged at 2026-12-03 22:23 UTC.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit def72b9e
+Retrieve this exact code: git checkout master at commit def72b9e
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: fixes Assign UDI / Start New Build (assembly.operator cast error);
+  serial-number inputs on DHR steps in Build SPUs, mirrored into SPU Parts Traceability.
+
+
+================================================================================
+2026-12-03 — feat/arm-video-log — arm camera video and Pi heat in the Movement Log (device Video)
+================================================================================
+Alejandro asked for a record of which video stream was open and what the Pi's temperature did (the
+live status forgets a stream once it closes; his 480p run of ~80 s left nothing behind). Built all
+five groups we listed:
+1. Cost to the Pi: temperature start / peak / end and rise in C/min per stream; encoder CPU separate
+   from the service's; clock and throttle flags; a sample every 60 s while streaming, every 60 s for
+   5 min after (cool-down), and every 10 min otherwise (baseline).
+2. Context in every sample: arm session open, wax-fill loop running, depth stream, AprilTag
+   detection, number of video streams.
+3. Delivery: frames encoded vs frames short of the cap, seconds the encoder waited on the network,
+   delivered bitrate; the route (Tailscale / Cloudflare tunnel / public); the Pi's Wi-Fi signal.
+   Browser side: frames drawn, first-frame time, keyframe waits, bytes.
+4. End reasons (Viewer Closed / Viewer Gone / Heat Stop / Camera Stopped / Encoder Exited, with
+   ffmpeg's last line), refused starts (too hot, too many streams, no ffmpeg ...), refused logins
+   (one row a minute with a count), and the panel's fall-back to JPEG.
+5. Who and where: the BIMS user and page on each viewer row; a view id per panel visit and a client
+   id per stream attempt, carried to the Pi, so Pi rows show the user too; the camera's exposure and
+   gain at stream start (read only).
+
+Pi: services/robot-arm/src/server/video_log.py (NEW; ring + ~/.bims-arm/video-events.jsonl rotated
+at 2 MB; GET /cameras/video/events), video.py (stream ids, end reasons, refusals, guard() around the
+view-access dependency, an unread-stream watchdog: an encoder nobody reads for 30 s ends itself),
+install_video_router.py (adds video_log.py, rewraps the include line, never overwrites an earlier
+backup). INSTALLED on arm-pi 2026-12-03 22:35 UTC with no session and no loop running; app.py backup
+app.py.bak-pre-video-2. A 70 s 480p15 test stream on the Pi logged start / 2 samples / end
+(14.8 fps, 0.45 Mbit/s, encoder 18 % of a core, 65.5 -> 68.3 C, +2.4 C/min).
+BIMS: $lib/robot-arm/video-events.ts (+ tests), $lib/server/robot-arm-video-events.ts (sync,
+attaches the viewer's user to Pi rows), POST /api/robot-arm/video-log (browser rows; a Viewer End
+pulls the Pi's rows in), Movement Log device Video with groups Stream / Viewer / Heat / Refused Or
+Fallback, moves API ?device=video. Panel posts Viewer Start / End (with the reason it stopped) /
+JPEG Fallback; page close goes by sendBeacon.
+npm run check: 16 errors, none in changed files. Unit tests: 423 robot-arm tests pass.
+
+================================================================================
+2026-12-03 — master — production deployment: PR #141 (arm camera video + Pi heat in the Movement Log)
+================================================================================
+PR #141 (feat/arm-video-log → master) merged 2026-12-03.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 4b6d9ab7
+Retrieve this exact code: git checkout master at commit 4b6d9ab7
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Movement Log device Video (arm camera streams, viewers, Pi heat
+  samples, refusals, JPEG fallbacks). Verified: GET /api/robot-arm/moves?device=video read 11 rows
+  from arm-pi (service start, refused login, test stream start / samples / end, cool-down).
+
+================================================================================
+2026-12-04 — feat/arm-video-pacing — arm video plays 30 fps from the start over the Cloudflare tunnel
+================================================================================
+Reported: the H.264 live view started at ~3-5 fps and jumped to 30 fps after about half a minute.
+
+Root cause (measured, not guessed): the Pi sent 29.6 fps every time (video log stream_end rows), but the
+browser drew far fewer: every Cloudflare-tunnel view logged exactly 12-15 Keyframe Waits. Timing the
+chunks through the quick tunnel (principle-unit-bind-folding.trycloudflare.com) showed that for the
+first ~30 s of every response the tunnel delivers in whole 64 KB blocks (131072 bytes every 2 s at
+0.5 Mbit/s; even at 4 Mbit/s gaps of up to 400 ms), and only then streams. stream.mjpg (multipart) is
+blocked the same way, so it is not the content type of video.h264. Each lump put ~30 frames into the
+decoder at once; the player read decodeQueueSize > 4 as "device too slow" and dropped everything to the
+next keyframe (2 s GOP). 15 drops x 2 s = the 30 s of slow video.
+
+Fix (browser only, no Pi change): FramePacer in src/lib/robot-arm/h264-stream.ts. Units are queued and
+fed to the decoder at the stream's fps on a 5 ms timer, so lumps play out evenly. When the queue never
+empties for a 2 s window the spare delay drains at 1.25x; only a backlog past 3 s jumps to a keyframe
+(counted as keyframeWaits). Replaying a live tunnel stream through the real splitter + pacer: ~30 fps
+shown from the first seconds, 0 skips, up to ~2 s delay during the tunnel's lumpy phase, draining after.
+RobotArmCameraPanel passes fps, shows "Delay X s" (peak per 2 s, only >= 0.3 s) and labels the capture
+size "Camera 1920x1080" while video plays (it is the camera's frame; the Pi scales it to the menu's res).
+
+Also seen in the log, not fixed here: tunnel views end with "Error in input stream" after 26-191 s
+(Pi: viewer_closed); the panel reconnects in ~1 s.
+
+Tests: h264-stream.test.ts +4 (lumps play even, delay drains, backlog cap, no burst after a stall);
+18/18 video tests pass. npm run check: 16 errors, all pre-existing files, none touched here.
+
+================================================================================
+2026-12-04 — master — production deployment: PR #142 (arm video steady 30 fps through the tunnel)
+================================================================================
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/CAfLmN7BKSBDcopNHBXizeBnNmES
+Source: branch master @ commit 97838d1e (merge of feat/arm-video-pacing)
+Retrieve this exact code: git checkout master at commit 97838d1e
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: FramePacer plays the arm H.264 view at a steady fps through the Cloudflare
+tunnel's 64 KB lumps; panel shows Delay and "Camera <size>". No Pi change.
+
+================================================================================
+2026-12-04 — feat/arm-solenoid-names — Solenoid rename, second pass: Last On lines and the GPIO log said A / B
+================================================================================
+Alejandro saw bare "A" and "B" on the Trapdoor Solenoids card of the Teach page after yesterday's rename and asked for
+a sweep of every solo A / B that means a solenoid.
+- SolenoidPanel.svelte: the per-solenoid "Last On ..." lines (the 2026-11-24 live-pins addition) printed the id;
+  they now print Bottom Solenoid / Top Solenoid.
+- gpio-events.ts: the GPIO pin-change log titled pins 17 and 27 "Trapdoor A" / "Trapdoor B" in every event row,
+  the Teach card's warnings ("Trapdoor A · GPIO 17 High  No On Event") and the Movement Log. GPIO_PINS now builds
+  the two solenoid titles from SOLENOIDS ("Bottom Solenoid · GPIO 17", "Top Solenoid · GPIO 27"), so the three
+  places that name a solenoid share one table. gpio-events.test.ts expectations renamed (10 lines).
+- maintenance/moves/+page.svelte: header comment.
+Checked and left alone, because their A / B are not the solenoids: Run page Setup "Channels To Fill" A / B / C
+(wax-fill channels), home-calibration.ts "Servo A" / "Servo B" (base and shoulder servos), the animation tests'
+pose names A / B / C, and the dated comment in the Pi's gpio_events.py.
+Tests: src/lib/robot-arm + src/lib/server 1082 pass. npm run check 15 errors (master baseline), none in these files.
+
+================================================================================
+2026-12-04 — feat/arm-video-websocket — arm H.264 over a WebSocket: 30 fps and ~0.1 s delay through the tunnel from the first second
+================================================================================
+Alejandro: the ~2 s delay (FramePacer, PR #142) lasted too long; fix it for viewers who are NOT on
+Tailscale (Tailscale on every computer is not an option; test on the non-Tailscale routes).
+
+Tested first with a throwaway server + second quick tunnel on arm-pi (port 8099, removed after), 0.5 Mbit/s
+each way through Cloudflare: plain HTTP and text/event-stream both arrive in 64 KB lumps with ~2 s gaps
+for the first ~30 s (identical); WebSocket messages arrive 30/s from the first second. So option 2
+(event-stream Content-Type) does nothing and was dropped; option 1 built.
+
+Pi (services/robot-arm/src/server/video.py, installed on arm-pi 2026-12-04 ~15:50 UTC, robot-arm
+restarted with no session/loop running): WS /cameras/{name}/video.ws, same query params and the same
+router guard (require_view_access reads ?token= on a WebSocket too). Checks/registration/start moved into
+_open_stream() shared with video.h264; refusals are one text message {"error","status"} then close 4000+status.
+stream_start/stream_end log rows carry transport http|ws.
+
+BIMS: h264-stream.ts reads chunks from either source (httpChunks / socketChunks); a socket that closes
+before any video throws VideoSocketUnavailable and the panel switches to video.h264 for the rest of the
+visit (older Pi, refused handshake). FramePacer stays (absorbs jitter). Movement Log stream_start line
+shows "WebSocket".
+
+Measured through the production tunnel from the workstation (no Tailscale), live stream through the
+real splitter + pacer, 45 s: WebSocket first frame 0.43 s, 27-30 fps, delay <= 0.13 s throughout; HTTP
+side by side: first frame 2.5 s, delay 2.0-2.4 s for 35 s. WebSocket 720p / 1080p: 30 fps, <= 0.23 s.
+Not yet seen in a real browser on a non-tailnet laptop.
+
+Tests: 20/20 video tests (+socket source refusal/unavailable, +WebSocket line). npm run check: 16 errors,
+all pre-existing files.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/EqVNcMisuqUiKojgCiHBVstZx6ez
+Source: branch master @ commit 8c58e9a7
+Retrieve this exact code: git checkout 8c58e9a7
+What this deployment is for: the Teach card's Last On lines and the GPIO log say Bottom Solenoid / Top Solenoid (Vercel status success 2026-12-04 09:58 local).
+
+================================================================================
+2026-12-04 — master — production deployment: PR #143 (arm H.264 over WebSocket)
+================================================================================
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/CXj75HMjr6YfnyX5F1PR7a7LRfH8
+Source: branch master @ commit 2e60c92f (merge of feat/arm-video-websocket)
+Retrieve this exact code: git checkout master at commit 2e60c92f
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: the arm camera panel plays H.264 over WS /cameras/{name}/video.ws (Pi side
+already installed on arm-pi), falling back to video.h264; removes the tunnel's ~2 s delay.
+
+================================================================================
+2026-12-04 — feat/arm-camera-strip — arm camera panel: Full/Pause/Save removed, plain status line
+================================================================================
+Alejandro: remove Full (a fake, not-really-fullscreen view), Pause and Save (unused); make the line
+under the video readable to people who do not know the hardware; no JPEG information at all.
+
+RobotArmCameraPanel.svelte: the three buttons and their state (paused, isFullscreen, panelEl,
+saveHref, toggleFullscreen, fullscreenchange listener) are gone; the video log's 'paused' end reason
+can no longer occur. The status line is one derived string, wording confirmed by Alejandro:
+  Camera Resolution: 1920x1080 · H.264 Video Resolution: 480p · Tunnel: Cloudflare|Tailscale ·
+  Frame Rate: 14.8 of 15 fps · Bitrate: 0.5 Mbit/s [· Delay: 0.4 s when >= 0.3 s]
+  starting: ... · Connecting…   failed: Camera Resolution · Video Error: <Pi message>
+  no direct route: Camera Resolution · Video Unavailable (the BIMS still-picture relay keeps working underneath)
+Dropped: "direct from the Pi", "requested N fps qNN", "JPEG", "N frames via BIMS". New directSettled flag
+(set when the route race ends) so the line says Connecting… during the race, not Video Unavailable.
+
+npm run check: 16 errors, all pre-existing files. 20/20 video tests. Merged without waiting for Vercel
+(Alejandro's call for this change).
+
+================================================================================
+2026-12-04 — perf/arm-camera-single-copy — arm Pi camera capture: drop the redundant second frame copy
+================================================================================
+Asked: break down the arm service's idle CPU (~8 % of a core) and remove the second frame copy if it is safe.
+Measured per thread on arm-pi (/proc task stat, 120 s, no viewers, no ffmpeg): camera capture thread 7.8 %,
+event loop 1.2 %, 10 other threads 0.35 %, total 9.3 %. JPEG contributes nothing at idle (encoded only on request).
+One 1080p YUYV copy = ~1 ms on the Pi; the capture thread made two per frame at 30 fps.
+Safety test (service stopped ~30 s, read-only, no camera control writes): OpenCV 4.13 cap.read() with
+CONVERT_RGB 0 returned 60/60 frames owning their memory, 60 distinct addresses, 0 changed after later reads,
+so cap.read() already copies out of the driver's mmap buffer and frame.copy() in _CameraWorker._run was redundant.
+Change: services/robot-arm/src/server/cameras.py stores the frame cap.read() returned (comment records the test).
+Installed on arm-pi 2026-12-04 (backup cameras.py.bak-pre-nocopy; md5 93f3e4df -> e881657d), restarted with
+/sessions/active null; /health ok, snapshot 200, 5 s 480p30 video 200. After: capture thread 5.3 %, total 7.9 %.
+npm run check: not run (Python-only change, no BIMS code touched).
+
+================================================================================
+2026-12-04 — feat/cv-restart-hold — Post Mortem fullscreen: hold 3 s to restart a CV station, buttons centred
+================================================================================
+The fullscreen tablet layout's Restart squares sat at the far left/right of the band under the feed, right
+beside the blue Capture bars, and fired on a single tap. CvStationRestartPair.svelte now needs a 3 s hold:
+pointerdown starts a timer and a red fill that rises from the bottom of the square; lifting, sliding off or a
+pointer cancel drains it in 200 ms and sends nothing. The restart goes out only when the fill reaches the top.
+The button reads "Hold To / Restart" (then "Restarting"); long-press context menu and text selection are
+suppressed. Both squares now sit together in the middle of the band with the station names on the outside.
+A release before 3 s also shakes the button (400 ms) so a tap shows it wants a hold.
+post-mortem-inspect/+page.svelte: comment only. npm run check: 16 errors (baseline), none in these files.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/7y4wsKT2Vbk5af3Me96mFxRLyBXJ
+Source: branch master @ commit 884c63cc
+Retrieve this exact code: git checkout feat/cv-restart-hold at commit 884c63cc
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Post Mortem fullscreen hold-to-restart (fill + shake), Restart squares centred
+Deployment: production — https://vercel.com/alejandro-valdezs-projects/bioscale-operations-system-mongodb/8iZ2yf8AAtRfBvPA3d8cHiWtPSb1
+Source: branch perf/arm-camera-single-copy @ commit 97ef023c (merge 9eee5cdc, PR #145)
+Retrieve this exact code: git checkout master at commit 9eee5cdc
+What this deployment is for: nothing user-visible in BIMS; records the cameras.py change already installed on arm-pi
+
+================================================================================
+2026-12-04 — perf/arm-video-pipe-wake — arm Pi video: 1 MiB ffmpeg input pipe; frame waiters woken instead of polling
+================================================================================
+Asked: fix what else in the image path costs CPU before the heat tests.
+Measured one 480p 30 fps 0.5 Mbit/s stream for 60 s (per-thread /proc stat + voluntary context switches):
+service 19.1 % of a core (feeder 5.5 % / 678 wake-ups/s, stream worker 4.9 %, capture 5.4 %, loop 2.4 %),
+ffmpeg 31 % / 797 wake-ups/s. Two causes: every 4 MB 1080p YUYV frame crossed a 64 KB pipe (~64 hand-offs),
+and _CameraWorker.wait_frame polled every 10 ms.
+ffmpeg alone on arm-pi (90 frames testsrc2 1080p yuyv, -benchmark): reading the raw input ~0.65 s CPU per 3 s,
+scale+convert to 480p adds little over that, x264 ultrafast 0.5M ~0.6 s. Scaling is not worth moving.
+1. video.py: F_SETPIPE_SZ on ffmpeg's stdin to VIDEO_PIPE_BYTES (default 1 MiB = pipe-max-size); failure keeps
+   the default pipe.
+2. cameras.py: threading.Condition on the worker's _lock, notify_all on each stored frame; wait_frame waits on it
+   (monotonic deadline, reads _latest directly under the lock). frames() (stream.mjpg) left as is.
+Installed on arm-pi 2026-12-04 (md5 guards; backups cameras.py.bak-pre-wake, video.py.bak-pre-pipe), restarted
+with no session and no streams. Checks: /health ok, snapshot 200, AprilTag route answers, ffmpeg pipe 1048576.
+After (same stream, 60 s): service 12.5 % (was 19.1), ffmpeg 449 wake-ups/s (was 797), CPU 34 % (31, scene noise);
+delivered 29.7 fps / 0.49 Mbit/s, same as before the change.
+npm run check: not run (Python-only change, no BIMS code touched).
+
+================================================================================
+2026-12-04 — feat/cv-restart-hold — Post Mortem Restart buttons: wide rectangles
+================================================================================
+The "Hold To / Restart" text overflowed the squares. The buttons are now 16rem-wide rectangles with
+one line "Hold To Restart" (text-2xl), so the fill also shows on both sides of the finger. Gap between the two
+groups 4rem -> 2.5rem so labels + buttons fit between the Capture bars. npm run check: 16 errors (baseline).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/2RD9KK7svDAfc34NUkSFYperawG4
+Source: branch master @ commit 39f8f179 (code change in 66dcc080)
+Retrieve this exact code: git checkout master at commit 39f8f179
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Post Mortem fullscreen Restart buttons as wide rectangles with one-line Hold To Restart
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/Do8ZUtoULNc8EbzwH4jDUAG8vyzK
+Source: branch perf/arm-video-pipe-wake @ commit 04ae13fa (merge 1e0c4691, PR #146)
+Retrieve this exact code: git checkout master at commit 1e0c4691
+What this deployment is for: nothing user-visible in BIMS; records the cameras.py/video.py changes installed on arm-pi
+(Its Vercel status later reads "Canceled from the Vercel Dashboard": newer master pushes superseded it after it completed.)
+
+================================================================================
+2026-12-04 — feat/arm-video-hold — arm video: 2x pre-shrink for 480p, heat-test hold, operator messages, new menus
+================================================================================
+Operator is using the arm, so nothing here is installed on arm-pi yet (needs a robot-arm restart).
+1. perf (bbcbd82c, video.py): for an output at most half the camera height (480p from 1080p), the feeder
+   cv2.INTER_AREA-shrinks the YUYV frame 2x on Y0-U-Y1-V macropixels (0.64 ms) before the pipe; ffmpeg reads
+   960x540 (1 MB) instead of 1920x1080 (4 MB). arm-pi benchmark (90 testsrc2 frames, 480p 0.5M x264 ultrafast):
+   1.28 -> 0.75 s CPU (-42 %). Quality vs an area-averaged BGR reference on a 1-pixel line pattern: 17.4 dB
+   (pre-shrink) vs 16.4 dB (today). numpy row/column dropping was 7.9 ms/frame, rejected. VIDEO_PRESHRINK=0 off.
+   Standalone run of the real _Stream on arm-pi: 480p decodes 854x480 91/91 frames; 720p unchanged 1280x720.
+2. Hold (video.py): POST /cameras/video/hold?minutes=&message= ends all streams (end code "held") and refuses
+   new ones 423 "Paused For A Heat Test"; DELETE releases; expires after `minutes` (max 240); in /video/status.
+   Refusal texts rewritten for the "No Video: <message>" display: Pi Too Hot (N °C), Video Not Installed On The
+   Pi, 3 Viewers Already Watching. Capped At 3 To Limit Pi Heat. Nothing in BIMS parsed the old wording.
+   Standalone test on arm-pi: hold closed 1 stream (ffmpeg exit), refused while held, release + expiry reopen.
+3. RobotArmCameraPanel.svelte: FPS [20, 30], Bitrate [Auto, 0.2, 0.35, 0.5, 1, 6] Mbit/s, defaults 480p / 30 /
+   0.5 (Alejandro 2026-12-04). JPEG fallback untouched (operator is removing it separately).
+npm run check: 16 errors (baseline), none in RobotArmCameraPanel.svelte.
+To install on arm-pi when the arm is free: video.py (md5 guard d5949608), backup video.py.bak-pre-hold, restart.
+Deployment: production — https://vercel.com/alejandro-valdezs-projects/bioscale-operations-system-mongodb/2X8pzvtNtBDHNgYojepNeWvkHhYA
+Source: branch feat/arm-video-hold @ commit 0634f6e3 (merge 9be7319f, PR #147)
+Retrieve this exact code: git checkout master at commit 9be7319f
+What this deployment is for: arm camera FPS 20/30, Bitrate Auto/0.2/0.35/0.5/1/6, defaults 480p 30 fps 0.5 Mbit/s
+Pi install of PR #147's video.py: arm-pi 2026-12-04 17:29 UTC (operator: "restart right now"), backup video.py.bak-pre-hold,
+md5 d5949608 -> 9188818d. Live: 480p stream OK; POST hold -> new stream refused "Paused For A Heat Test"; DELETE released.
+
+================================================================================
+2026-12-04 — perf/arm-video-720p-shrink — arm video: 720p shrunk straight to 1280x720 before ffmpeg
+================================================================================
+Asked: do the pre-shrink for 720p too. 1080p -> 720p is 1.5x, so no exact box. Measured on arm-pi (CPU time, not wall:
+OpenCV spreads INTER_AREA over 4 cores and its wall time hid a 9.8 ms/frame CPU cost = 29 % of a core):
+INTER_LINEAR on Y0-U-Y1-V macropixels 2.0 ms CPU (6 %). Quality vs an area-averaged reference: real arm frame
+40.9 dB (today's ffmpeg fast_bilinear 35.5); testsrc2 32.1 (30.4); 1-pixel line pattern 14.6 (18.9: fine repeating
+detail can moire). Direct 854x480 for 480p was also tried and rejected (INTER_AREA 11 % CPU > what it saves).
+video.py: _shrink = (macropixel w, h, interpolation): 2x INTER_AREA when out_h <= h/2, else INTER_LINEAR straight
+to the output size for any smaller output; ffmpeg then only converts to yuv420p.
+Standalone on arm-pi: 480p 854x480, 720p 1280x720, 1080p 1920x1080, all frames decoded.
+Installed on arm-pi (backup video.py.bak-pre-720shrink, md5 9188818d -> 1ece80ea). A/B on the live camera, two
+restarts with VIDEO_PRESHRINK=0 in ~/robot-arm/.env then restored, 30 s per run, 30 fps 0.5 Mbit/s, % of one core
+service + ffmpeg: 480p 64-65 -> 48-52; 720p 82-84 -> 68-69. (Service share ~30 % in both arms: operator was using
+the arm.) Live 26 s pulls decode 854x480 / 1280x720 / 1920x1080.
+npm run check: not run (Python-only change, no BIMS code touched).
+Deployment: production — https://vercel.com/alejandro-valdezs-projects/bioscale-operations-system-mongodb/3JEd5eTfZ8t1qUe6azXdY5hPhHm2
+Source: branch perf/arm-video-720p-shrink @ commit (merge 6f44b6d2, PR #148)
+Retrieve this exact code: git checkout master at commit 6f44b6d2
+What this deployment is for: nothing user-visible in BIMS; records the video.py 720p shrink installed on arm-pi
+
+================================================================================
+2026-12-04 — feat/arm-camera-no-jpeg — arm camera panel: H.264 only, no JPEG fallback; "No Video: <reason>" + Retry
+================================================================================
+Asked (Alejandro): get rid of the JPEG stuff, no fallback, show an error instead. The other session that started it
+only shipped PR #144 (Full/Pause/Save removed, status line); the fallback was untouched, so this does it.
+RobotArmCameraPanel.svelte:
+- Removed: the BIMS snapshot polling transport ("proxy", 1/5/10 fps menu), the direct JPEG pull loop, the switch to
+  stills after 3 video failures, the <img> view, JPEG sizing (JPEG_WIDTH, LIVE_Q) and preload().
+- Route race now probes each Pi origin with GET /cameras/video/status?token= (200 with a view token, 401 without,
+  Access-Control-Allow-Origin *; checked live on arm-pi) instead of loading a JPEG frame.
+- No video -> the box shows "No Video: <reason>" with a Retry button and retries on its own every 30 s while
+  watched. Reasons: Can't Reach The Arm Pi (no origin answered / no token), This Browser Can't Play H.264, Connection
+  Lost (3 failures in a row), else the Pi's refusal text verbatim at once (Paused For A Heat Test, Pi Too Hot (N °C),
+  3 Viewers Already Watching. Capped At 3 To Limit Pi Heat., Video Not Installed On The Pi).
+- The video effect follows a derived haveRoute, not cred, so the 15-min token refresh does not restart the stream.
+h264-stream.ts: VideoRefused (Pi {"error"} over HTTP or WebSocket) and VideoUnsupported (decoder config) classes.
+Movement Log: video_view_fallback title "JPEG Fallback" -> "No Video"; filter group "Refused Or No Video"
+(event name kept so older rows still read).
+BIMS server routes for snapshots are untouched (other pages and AprilTag tools may use them).
+Tests: video-events + h264-stream 20/20. npm run check: 16 errors (baseline), none in touched files.
+Not clicked through in a browser (no headless browser on this workstation).
+
+================================================================================
+2026-12-04 — feat/build-complete-to-validation — finishing the last sub-assembly sends the operator to SPU Validation; Testing section removed from the WI
+================================================================================
+Asked by Alejandro: the "Testing" tab after Sub-Assembly 5 (Magnetometer / Spectrophotometer /
+Heat test) is not part of assembly — those checks happen on the SPU Validation page — so it is
+gone from the WI, and completing Sub-Assembly 5 (the last sub-assembly) should take the user
+straight to SPU Validation.
+
+Document: removed via the connector as poorvi — device_wi_delete_steps (section 6 steps 1–3,
+v580) then device_wi_delete_section ("Testing", v581). The Cricut: Heat Shield procedure that
+Sub-Assembly 2 branches to is now section 6; nothing else renumbered.
+
+Code: completeSection() returns { completed: true, udi, spuId } when the section it confirmed
+was the last one (build → completed, SPU → validating as before). build/+page.svelte's
+sectionEnhance then goto('/validation?spu=<UDI>') (plain /validation for a build without a
+UDI). /validation/+page.svelte seeds its search box from ?spu= so the finished unit is the one
+in view. npm run check: 15 errors (all pre-existing).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/J3HHyQ2MY9gctRNv5GCorfHFDuRK
+Source: branch feat/arm-camera-no-jpeg (merge 706f960f, PR #149)
+Retrieve this exact code: git checkout master at commit 706f960f
+What this deployment is for: arm camera panel H.264 only, No Video message with Retry
+
+================================================================================
+2026-12-04 — feat/arm-video-hold-pass — heat-test hold pass on the Pi; arm video heat test script
+================================================================================
+1. video.py: POST /cameras/video/hold returns a one-time pass (secrets.token_urlsafe); a stream opened with
+   ?hold_pass=<pass> is let through while held (compare_digest). POST while held extends it and keeps the pass.
+   Installed on arm-pi (backup video.py.bak-pre-holdpass, md5 1ece80ea -> 7b92196f) with the arm free. Live: no
+   pass / wrong pass refused "Paused For A Heat Test", right pass streams, renew keeps the pass.
+2. services/robot-arm/scripts/arm-video-heat-test.mjs: the confirmed heat test. Sampler on the Pi every 15 s
+   (temp, clock, get_throttled, CPU ticks of service / ffmpeg / cloudflared / system) read over SSH; hold with the
+   pass; baseline = last 10-min mean once it differs < 0.5 C from the 10 min before; per test wait until the 1-min
+   mean is within 1 C of baseline, pull video.ws through the Cloudflare tunnel for 5 min (first 10 s kept as a
+   clip), then wait for baseline again. 84 C stop left on. Tests: 480p 20 fps 0.2 | 480p 30 0.5 | 1080p 30 0.5 |
+   1080p 30 6 Mbit/s. --dry checks tunnel + session; --smoke runs one 30 s test. Smoke on arm-pi: 29.6 fps,
+   0.48 Mbit/s, clip + tables written, hold released, sampler stopped.
+
+================================================================================
+2026-12-04 — feat/arm-home-pose — One shared Home, edited on Calibrate → Home
+================================================================================
+Home used to be the encoder steps stored on each camera's AprilTag calibration: it changed only by recalibrating,
+and each camera could hold its own. Now there is one shared Home (robot_arm_home, _id 'home', servos 1–5),
+edited on a new Calibrate → Home tab (slider + number box per servo, Read Arm Position, Revert, Save). Nothing on
+the tab moves the arm; Return Home in the arm card drives to the saved value.
+- src/lib/server/db/models/robot-arm-home.ts (new model), robot-arm-home.ts (getHome / saveHome; audit + change
+  log key home.joint_steps, page calibrate.home added to change-labels.ts).
+- robot-arm-vision.ts: checkHome / returnToHome aim at the saved Home (homeFor). Until the first Save each camera
+  keeps its own calibrated home, so nothing changes for the arm until someone saves. The camera check only runs
+  while that camera's calibration was taken within HOME_STEP_TOLERANCE of Home; otherwise it is skipped with
+  "Home has changed since this camera was calibrated" and the encoders alone decide (verdict unverified, which
+  already ends the Return Home loop once landed). saveCalibration warns when the arm is not at the saved Home.
+  homeStepsByCamera (Animate reference marker) uses the saved Home.
+- Home tab also lists each camera: Calibrated At Home / Needs New Calibration At Home.
+npm run check: 16 errors (= master baseline). vitest src/lib/robot-arm: 380 passed. Not pushed, not tried on the arm.
+Follow-up (camera review before merge): Camera Check's J1–J5 row now shows the Home Return Home aims at (saved
+Home, else the calibration's), so the (+n) offsets line up; a "Needs New Calibration At Home" chip shows when the
+calibration was taken away from the saved Home; Return To Home is enabled by a saved Home too. Home limits per
+servo: wrist roll 126–2500 (the Pi cap), others 0–4095. Production has one active calibration (camera
+"external", home 2039/878/3013/890/553). npm run check 16 (= baseline), vitest 380 passed.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/9YvNPgtjEcdGYbTU6NVqhuDTyynT
+Source: branch master @ commit 2e47e3ba (PR #152, feat/arm-home-pose @ ed1ba5ff)
+Retrieve this exact code: git checkout master at commit 2e47e3ba
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Calibrate → Home tab, one shared Home for Return Home; Camera Check flags a calibration taken away from Home.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/5p3Lp5DnzrqUJepQwi8749XYPq9n
+Source: branch master @ commit ceca646a (PR #153, feat/arm-tab-ui)
+Retrieve this exact code: git checkout master at commit ceca646a
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Robot Arm Teach pose editor buttons + joint caps, per-bubble text sizes, library parity, Arm Status, Setup wording
+
+================================================================================
+2026-12-04 — feat/arm-home-pose — Home tab: Teach controls instead of drag sliders
+================================================================================
+Alejandro hates the drag sliders. Calibrate → Home now uses the Teach pose editor's controls: direction words
+(Left/Right, Down/Up, In/Out, Clockwise/Counter-Clockwise), −50 −10 −1 [box] +1 +10 +50 kept inside JOINT_LIMITS
+(clampToJointLimits: a value already past a cap, like the shoulder's 878 vs 880, may stay or come back), and a
+gauge that cannot be dragged with the saved value as a green dot. File: calibrate/home/+page.svelte.
+npm run check: no errors in the changed files (14 total on master). vitest src/lib/robot-arm: 384 passed.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/7pwTKKj5pxMqdanJ4g7Xb2hbGite
+Source: branch master @ commit 0bca255c (PR #154)
+Retrieve this exact code: git checkout master at commit 0bca255c
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Home tab without drag sliders.
+
+================================================================================
+2026-12-04 — feat/arm-teleop-pose-editor (uncommitted) — Teleop Pose Editor card, everything hidden by default
+================================================================================
+- Follow Leader Arm left the Pose Editor (beforeLive snippet prop removed). New Teach card
+  "Teleop Pose Editor" under the conveyor belt holds Follow Leader Arm, and while following
+  the Following Control Arm line with Pose Name / Save / Done (it shows while following even
+  when hidden). Sizes: teach.teleop-pose in text-sizes.ts (header follow-label / name-box /
+  button moved there).
+- Teleop Recording got Show / Hide (a recording in progress still shows its Stop).
+- Hidden by default: HideToggle now starts hidden (Conveyor Belt, Trapdoor Solenoids, Move
+  Sets, Sequences, Teleop Recording, Teleop Pose Editor) and so does Poses. A browser that
+  already pressed Show keeps its choice.
+npm run check: 13 errors (baseline); vitest src/lib/robot-arm 384 passed.
+- Same day, replaced: the separate Teleop Pose Editor card is merged into the Teleop Recording
+  card, now titled "Teleop" (one Show / Hide, hidden by default): Follow Leader Arm (and while
+  following, Pose Name / Save / Done) above the recording form. TeleopRecordPanel takes a
+  `posing` snippet + `following`; sizes teach.teleop (follow-label, name-box, pose-button).
+- Teleop: "Drives The Pose Editor" beside Follow Leader Arm (size teach.teleop.note).
+- Run page: Start At removed (Alejandro, 2026-12-07: every run starts at Grab). The page sends startAt 'grab'
+  and the startLoop action now always passes 'grab' (no barcode); startLoop in arm-wax-fill.ts still takes
+  other steps for a future start (e.g. an OT-2 calibration first). Files: run/+page.svelte, run/+page.server.ts.
+  npm run check: 13 errors (baseline).
+2026-12-04 — feat/step-program-mode — Experimental Robot Arm Mode (Step Programs): spec, contract, build started
+================================================================================
+Alejandro wants step-by-step control of the OT-2 instead of large Python protocols, as a SECOND, experimental
+mode for the robot-arm line; the protocol mode stays untouched. Read-only analysis of the 63 recorded arm+OT-2
+loops (2026-10-28 → 2026-11-19: 90 carts asked, 14 filled) justified it: ~20 s of the OT-2's 59 s per cart is
+spent paused waiting for BIMS, 220 s per cart wall clock, >=12 loops died on BIMS/robot state disagreement, 6 on
+the analysis freshness gate, 14/14 internet-queue fallbacks failed. Design: BIMS compiles a Step Program (two
+tracks, OT-2 + arm, meeting at signals), checks it, and a runner on the OT-2's own Pi executes it
+(localhost:31950 + the USB cable to the arm Pi); BIMS only downloads and watches.
+Spec: docs/prds/STEP-PROGRAM-1-EXPERIMENTAL-ARM-MODE.md. Contract (commit 3133edbc): src/lib/step-program/types.ts,
+compile/check/simulate stubs, src/lib/server/step-program/service.ts. Five builders in worktrees
+../Bioscale_V2-wt-sp-{a-check,b-compile,c-server,d-ui,e-runner} (branches feat/step-program-*), each followed by a
+review pass; I integrate on feat/step-program-mode. Nothing touches a robot or a Pi; install on B14/B07 waits for
+Alejandro's go. Rule recorded: never update OT-2 software. The 'reading label' loop error was already fixed on
+master (b9d996d4, 2026-11-05). npm run check baseline on this branch: 13 errors, all in unrelated files.
+
+================================================================================
+2026-12-04 — feat/step-program-mode — Experimental Robot Arm Mode (Step Programs), integrated + idle runner on B07
+================================================================================
+Second, experimental OT-2 mode for the robot-arm line; Protocol mode untouched (only additive edits to shared files:
+startLoop / cancelBlockingRun guard via read-only stepRunGuard, runModeByRobot on ArmWaxFillSettings, heartbeat hook).
+Spec: docs/prds/STEP-PROGRAM-1-EXPERIMENTAL-ARM-MODE.md (decisions §14.1-14.17).
+- src/lib/step-program/: contract, compiler (compileArmWaxLine, mirrors the .py), safety check (happens-before +
+  collision + new depth rule, CHECKER 0.2.0), simulator; golden comparison vs 3 recorded B07 runs matches every
+  OT-2 command; 7 vectors shared with the runner's Python tests.
+- src/lib/server/step-program/ + models step_programs / step_program_runs / step_program_runners /
+  robot_software_versions; agent wire /api/agent/step-runner/{assignment,events,control,heartbeat,check-cart}.
+- UI: Run tab Setup mode switch + step run panel (Pause / Resume / Stop), Teach > Step Programs.
+- services/ot2-step-runner/: Python runner for the OT-2's own Pi (journal store-and-forward, arm watchdog).
+- 3-lens review found 21 defects (1 critical); all fixed except hand tip swap during Pause (deferred, §14.17).
+- B07: runner installed and enabled at /data/ot2-step-runner (docs/hardware/B07-STEP-RUNNER-INSTALL-2026-12-04.md),
+  idle (no run, no motion); ot2-bridge untouched. No run of the new mode has been started.
+Gate: npm run check 13 errors (baseline 13); vitest 1926 passed; runner unittest 100 OK.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/FSyVsR7GPLjPnpSB5tj2FqorJsXG
+Source: branch master @ commit 945a70f1 (merge of feat/step-program-mode @ 836bbe4e)
+Retrieve this exact code: git checkout 945a70f1
+What this deployment is for: experimental Robot Arm Mode (Step Programs); Protocol mode unchanged.
+Indexes applied (ensure-indexes --apply): step_programs {robot._id,archived,updatedAt}, step_program_runs
+{robot._id,status} and {deviceId,status,createdAt}. After deploy, B07's runner (ot2-b07-steprunner) heartbeats idle.
+Read-only dry compile of B07's calibration on checker 0.2.0: 1 and 3 carts, 0 errors, 0 warnings.
+
+================================================================================
+2026-12-04 — feat/step-program-recover-cancel — Recover and Cancel during a Step Program run
+================================================================================
+Experimental Step Program mode only; with no step run the Run tab's Recover and Cancel take
+exactly the Protocol path they took before (route test proves the cancelBlockingRun path).
+- Recover (spec §14.19): enabled during a step run. recoverStepRun fails the run in BIMS
+  ("Recover", leaveCarts) and queues the new control 'abort'; the end effects close the wax run
+  and sort no cart. Then force-reset, then resetLoop, then restart if needed (force-reset first
+  for a step run so a runner that has not heard the end finds its maintenance run gone).
+- Runner 0.2.0 (services/ot2-step-runner/executor.py, bims.py): 'abort' stops after the current
+  step with no Safe Stop (a Safe Stop under way halts before its next move; no arrival verdict
+  on a halted play); arm play / fire / conveyor check the maintenance run is still ours; a 409
+  check-cart (run ended in BIMS) holds instead of the offline skip. Before: a run BIMS ended got
+  'stop' and the runner ran its full Safe Stop. B07's installed copy needs a reinstall.
+- Cancel (spec §14.20): cancelBlockingRun during a step run stops it (controlStepRun stop, or
+  ended in BIMS when the runner is silent) instead of refusing. The carts are sorted by the run's
+  own end effects (finalizeWaxRun) once it is terminal, after the runner's last events.
+  Cancel This Run is shown under the step run panel.
+Files: runs.ts, service.ts, step-program-run.ts (control enum + leaveCarts), types.ts, run/+page.server.ts,
+run/+page.svelte, spec §14.19-21, tests (service.test.ts, step-run-recover-cancel.test.ts, test_recover.py).
+Gate: npm run check 13 errors (baseline 13); vitest 1939 passed; runner unittest 107 OK.
+Not pushed, not deployed.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/8U2nRz1VadRDivupwgjYAbLtkfz8
+Source: branch master @ commit e3ea3385 (merge of feat/step-program-recover-cancel @ d172d8e5)
+Retrieve this exact code: git checkout e3ea3385
+What this deployment is for: Recover and Cancel during a Step Program run (experimental mode only). B07's runner is
+still 0.1.0 until reinstalled (0.2.0 adds the no-motion 'abort').
+
+================================================================================
+2026-12-04 — feat/step-program-prefetch + feat/local-first-floor — Cart Check Pre-fetched; LOCAL-FIRST-1 scope/audit/design
+================================================================================
+Experimental Step Program mode only: per-program Cart Check (Live default, unchanged; Pre-fetched = the runner decides
+fill/skip on the OT-2 Pi from a cart snapshot sent with the assignment, BIMS re-checks each decision and flags
+disagreements without changing carts). Runner 0.3.0 (B07 still 0.2.0, safe: it asks live). Review: 5 findings, all fixed.
+Docs: docs/prds/LOCAL-FIRST-1-SCOPE.md, -B-TRAFFIC.md (idle floor ~14-24k Vercel req/h, ~85% the bridges'
+scanner/triggers 0.5 s poll with 0 triggers in 7 days), -C-FLOOR-SERVER.md (design only, nothing bought/installed).
+Gate: npm run check 13 errors (baseline 13); vitest 1988 passed; runner unittest OK.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/E3KPWJZfpNC9f1XJGmn5LsYtXQcc
+Source: branch master @ commit 7a007a43
+Retrieve this exact code: git checkout 7a007a43
+What this deployment is for: Cart Check Live / Pre-fetched in the experimental step mode; LOCAL-FIRST-1 docs.
+
+================================================================================
+2026-12-07 — feat/step-program-run-toggle — Run Mode toggle on the Run tab, Teach Step Programs removed
+================================================================================
+Experimental Step Program mode only (Alejandro: no new submenu, reuse the Run page's controls). Run Mode in
+Setup is a Protocol / Step Program toggle saved on click (no Save Run Mode button, no runner / robot software /
+"No Checked Step Program" lines). Fluid (default Dry), Cart Check and Snapshot Max Age show only in Step
+Program mode and save with Save Setup (arm_wax_fill_settings.stepRunOptions). In Step Program mode the Run
+card's Runs / New Tip Rack / Next Tip start a step run: startStepRunFromSetup compiles from Setup, checks and
+starts (lift home, final home, chained grab, OT-2 scanner, lookahead 1 as in Protocol mode). Teach > Step
+Programs (list + editor), StepCard, CheckPanel and the --sp text sizes are deleted. Readiness no longer needs a
+saved program. Protocol mode markup and actions unchanged. Merged with PR #155 (Teleop card, Run starts at
+Grab) without conflicts.
+Files: RunModeSection.svelte, StepRunPanel.svelte, step-view.ts, service.ts (+ tests), arm-wax-fill-settings.ts,
+run/+page.server.ts, run/+page.svelte, step-program-ui.test.ts. npm run check: 13 errors (baseline 13);
+unit tests 507/507 (step program, robot arm).
+Deployment: production — pending Vercel build of master
+Source: branch master @ commit 9d6e1ede (merge of feat/step-program-run-toggle @ 461f0e66 + PR #155)
+Retrieve this exact code: git checkout master at commit 9d6e1ede
+What this deployment is for: Run Mode toggle for the experimental Step Program mode; local server 5180 runs it now.
+
+================================================================================
+2026-12-07 — feat/step-program-fast-toggle — Pre-fetched cart list kept fresh; B07 runner 0.3.1
+================================================================================
+Step Program (experimental mode only). The runner's 10 s heartbeat now carries the sha1 of its
+Pre-fetched cart list. At most once a minute BIMS rebuilds the list (one ~70 ms query) and answers with
+the hash only (Pi resets the list's age) or, when it differs, with the new list. No new requests. Wax
+runs only; dry and barcode-present-only runs need no list. Files: services/ot2-step-runner/{cart_check,
+executor,runner}.py (RUNNER_VERSION 0.3.1), src/lib/server/step-program/{runner,service}.ts,
+src/lib/server/db/models/step-program-run.ts (cartSnapshot refreshedAt/refreshes/changes/lastChangedAt),
+tests in test_cart_check.py (6) and service.test.ts (4). Gates: runner 124 tests OK, step-program vitest
+103 OK, npm run check 13 errors (baseline 13). Commit f9d6461d, not pushed.
+Put on localhost:5180 (feat/arm-run-tweaks fast-forwarded, the other session's uncommitted Run page and
+progress.txt edits stashed and restored untouched), server restarted for the schema change.
+B07 runner updated 0.2.0 -> 0.3.1 at 16:11 UTC (file swap + restart only, no run, nothing moved; details
+and rollback in docs/hardware/B07-STEP-RUNNER-INSTALL-2026-12-04.md).
+
+================================================================================
+2026-12-07 — feat/step-program-fast-toggle — Rehearsal removed; real runs only
+================================================================================
+Alejandro: "We do not need whatever this Rehearsal stuff is. If we want to do a dry run, we simply move
+the wax out of the way." Protocol mode: protocols/Wax_Filling_GEN7_ArmStage_Rehearsal_p300.py and its test
+deleted; arm-wax-fill.ts drops every rehearsal branch (picker hides old rehearsal library rows, deploy
+refuses them); Run page + Stage calibration lose the Rehearsal badges/notes; run-lifecycle-records,
+calibration-rtps (z_cal_p300), change-from-audit, wax-filling-run model cleaned. B07 already runs
+Wax_Filling_GEN7_ArmStage.py with the p20 (taught 2026-11-11); no open rehearsal wax runs (17 closed ones
+keep their old field). Step Program: Fluid (Dry/Wax) setting removed, every run is the wax steps; compile
+and start refuse 'dry' ("Only Real Wax Runs"). Compiler-internal dry path + dry vectors left for a later
+cleanup. Gates: npm run check 13 (baseline 13), vitest 857 OK across step-program/opentrons/robot-arm,
+runner 124 OK, protocols/tests 4 OK. Commit feb3750b, not pushed. On 5180 (other session's uncommitted
+colour edits restored; their badge/"Dry" edits are now part of feb3750b), server restarted.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/GURGqtgob4xifwd5U4Duxehyi4BY
+Source: branch master @ commit c683882a (fast-forward of feat/step-program-fast-toggle)
+Retrieve this exact code: git checkout master at commit c683882a
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: instant Run Mode toggle, Pre-fetched default + heartbeat cart-list refresh (B07 runner 0.3.1), rehearsal removed (real runs only).
+This log line is committed on master locally and rides with the next push (no extra Vercel build).
+
+================================================================================
+2026-12-07 — feat/arm-link-chip-live — Cable/Wi-Fi chip updates every 3 s
+================================================================================
+Alejandro saw the Run tab / Stage Calibration link chip read "Wi-Fi" and asked why the USB cable was
+not used, and noted the latency was a one-time read.
+
+Why Wi-Fi: production GET /api/robot-arm/ot2-link?fresh=1 at 21:41 UTC showed the Pi's eth1 with no
+carrier (cable.up false, error "no carrier", Pi has no cable IPv4), so the Pi fell back to the LAN path
+(wlan0 → 192.168.1.59, B07). A physical link problem (cable, adapter or B07's USB-B side), not code.
+
+Change: ArmLinkChip.svelte re-reads GET /api/robot-arm/ot2-link?live=1&robot=<name> every 3 s while the
+tab is visible (no database read on that path). Latency = one GET /health through the Pi on the active path
+each read (x-ot2-ms, the Pi → robot time; the mean of recent robot calls read ~213 ms on the cable because
+/runs is slow on the robot), else the Pi's last probe. The Pi itself already re-checks the cable every 3 s
+while down, 15 s while up; the cable was back at 22:2x UTC. ot2-arm-link.ts:
+judgeLink() split out of armLinkFor(), ArmLinkView carries robotName. npm run check 14 errors (= baseline),
+ot2-arm-link tests 4/4. Not merged.
+
+================================================================================
+2026-12-07 — feat/step-runner-arrival-log — Step runner 0.3.2 logs every arm arrival
+=========================================================================Before the first Step Program test Alejandro asked for the one log gap to be filled: the runner checked the
+arm's end pose after every play but logged only pass/"Arm Did Not Arrive", with no servo positions.
+services/ot2-step-runner/arm.py keeps the whole read on last_arrival; executor.py _log_arrival() emits one
+note per check (track arm, text "Arm Arrived  S1 +3 ... Tolerance 150" / "Arm Missed ...", detail: servos
+[{servo,target,position,delta,miss}], tolerance, worstDelta, endPose; ok false on a miss). The note kind is
+already accepted by production BIMS (unknown kinds are dropped), so no BIMS change. Runner tests 125 OK
+(new: test_arrival_logged_on_every_pass, miss assertions). Installed on B07 22:42 UTC (2 files, backups
+.bak-0.3.1, robot idle before, BIMS sees 0.3.2 idle); details in docs/hardware/B07-STEP-RUNNER-INSTALL-2026-12-04.md.
+Branch stacked on feat/arm-link-chip-live, put on 5180; not merged.
+
+================================================================================
+2026-12-07 — feat/step-runner-arrival-log — Step runner 0.3.3: torque on in place, leftover tip cleared at start
+================================================================================
+Alejandro's first start attempt (step run 9wuURvLajhbH3QLBfkI6M, 22:43 UTC) refused "Arm Torque Off"; he asked the
+runner to turn torque on itself, and to remove any tip before doing anything (a tip was on). arm.py hold() posts
+the Pi's /servos/hold (no jump; 404 = refuse, never a plain torque-on); preflight and the per-play precheck use it.
+executor.py _clear_leftover_tip() at setup after the labware loads: home, trash +40 mm, dropTipInPlace homeAfter,
+home, every run (no tip sensor), same moves as BIMS dropTipInTrash(unknownTip). Runner tests 127 OK (3 new, 1 gate
+count moved). Installed on B07 22:47 UTC, backups .bak-0.3.2; details in the B07 install doc. On 5180; not merged.
+0.3.4 (22:51 UTC, ab693ed3): Alejandro asked whether the clear needed two homes. It did not: the trailing home duplicated
+the program's own first Home step. Removed; the home before the trash move stays (unknown position, tip may be on).
+Runner tests 127 OK. B07 executor.py swapped (backup .bak-0.3.3), BIMS sees 0.3.4 idle.
+0.3.5 (22:55 UTC, 103af8ef): the next start (Wz-fSB-1t6DIYQbunplcT, 22:52) refused "Arm Not At Start Pose" (shoulder pan
+999 steps off, the rest within 53); Alejandro asked it to go there. Preflight now remembers the pose; setup, after the
+tip clear, plays a generated go-to-start recording (like BIMS Go To Pose, ~300 steps/s, 1.5-8 s, collision guard
+claimed) and re-reads the arm (>50 steps off still refuses). Runner tests 128 OK. B07 executor.py swapped (.bak-0.3.4).
+0.3.6 (23:00 UTC, 9ee4525f): first Stop (yuHuSCPDzRHwISSgOgjzo, 22:56): Stop pressed at :38 during the tip clear's
+18.4 s home; the runner heard it 7.4 s late (control poller only started after setup) and still did the trash
+move, the eject and the arm move to the start pose (16 s after Stop). Now: poller before preflight, a Stop check
+before each setup action, one summary row for the arm move. Runner tests 129 OK (new
+test_stop_during_setup_starts_nothing_more). B07 executor.py swapped (.bak-0.3.5). BIMS's Run-tab Home leaves its
+maintenance run open, which the runner refuses as "Robot Busy": deleted the idle one (77ab8a54) at 23:01 with OK.
+Open: the tip clear ejects only the p20 (right); a tip on the p300 (left) is not cleared.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step runner 0.3.7: tip clear ejects both mounts
+================================================================================
+Alejandro asked the clear to eject both mounts at the same time (a tip had been left on the p300). The OT-2 runs one
+command at a time, so: one move (p20 over the trash), p20 eject, p300 eject, nothing between. robot.py instruments()
+(GET /instruments); setup loads the other mount's pipette; fallback moves it over the trash if the in-place eject is
+refused. Runner tests 132 OK (3 new). Installed on B07 14:44 UTC (robot.py + executor.py, .bak-0.3.6), BIMS sees 0.3.7
+idle. Not yet seen on hardware: whether the robot accepts the p300's in-place eject (fallback covers a refusal).
+0.3.8 (15:37 UTC, f1b100d6): Start ends a left-open maintenance run (Run-tab Home/Jog, calibration) instead of refusing
+"Robot Busy": waits for a running command (30 s), logs the run's last commands, deletes it, opens its own. Alejandro
+rejected reusing the open run (its racks/offsets are someone else's). Runner tests 135 OK (4 new). B07 robot.py +
+executor.py swapped (.bak-0.3.7), BIMS sees 0.3.8 idle.
+
+================================================================================
+2026-12-07 — feat/arm-reagent-stage — Stage Calibration: Pipette Size p20 (wax) / p300 (reagent)
+================================================================================
+Robot Arm Stage Calibration gets a Pipette Size picker (p20 / p300) beside Pipette Mount. Both start
+unselected on every visit and are never saved. p20 teaches the wax holes; p300 teaches the reagent wells.
+Picking a size switches the tip rack, probe Z, calibrator, wells, Dry Fill and the protocol on the robot,
+so the old pipette-mismatch warning is gone.
+
+- Reagent mode copies the normal Opentrons reagent procedure: custom_2ml_24_tube_rack, tubes D3–D6
+  (beads → col 7, tracer → col 5, wash → col 3, elution → col 1), 19 µL per well, 200 µL Biotix tips,
+  p300 on the left, a fresh probed tip per reagent.
+- Reagent wells sit on the wax lattice (X1 = wax X2 + rotated hole offset) and rotate with the cart.
+  They have their own first well, depth and per-well corrections in a `reagent` block of the same
+  ArmWaxFillCalibration document, derived from the wax first hole until taught.
+- New protocol protocols/Reagent_Filling_GEN7_ArmStage.py, its own protocolType 'arm-reagent-filling',
+  library row processType 'other' (tag arm-reagent-stage), so the normal reagent fill and its re-sync never
+  see it. Simulated OK on opentrons 8.7.
+- Updating Protocol: picking a size uploads only when the robot lacks that protocol version (matched by
+  file sha256 + deployment), motion locked while it uploads. Once per version, never again after.
+- Files: protocols/Reagent_Filling_GEN7_ArmStage.py, protocols/tests/test_arm_reagent_stage.py,
+  src/lib/robot-arm/{stage-geometry,dry-fill-plan,reagent-dry-fill-plan}.ts (+ tests),
+  src/lib/server/arm-wax-fill.ts, src/lib/server/db/models/arm-wax-fill-calibration.ts,
+  src/lib/server/opentrons/declared-params.test.ts, calibrate/stage/+page.server.ts + +page.svelte.
+- Includes 031c81ba (Cable/Wi-Fi chip updates every 3 s).
+- npm run check: 14 errors = baseline 14 (unrelated files). vitest robot-arm + opentrons: 42 files,
+  521 tests pass. protocols/tests pass.
+
+2026-12-08 — feat/step-runner-arrival-log — B07 step-run pauses traced to the runner's journal lock (no code change)
+================================================================================
+Alejandro saw a pause after the second well (run 2TLNEYG9TCQsC18SOjrEi, Dispense X4). Investigation only:
+- Robot finished the dispense 17:59:07.72; robot server sent 201 at 07.845; nginx (/data/nginx-access.log) finished
+  sending it in second :07. The runner wrote the event at 14.675 and its next request came at 14.73. Robot server
+  answered /health and /runs normally the whole time: the stall was inside the runner, not the robot.
+- The runner's arm watchdog kept polling the arm Pi every 1.000 s through the stall (arm Pi journal, CST clock), so the
+  process was not frozen. The runner's 10 s heartbeat (it reads the journal under the same lock) ran at :07 and next at
+  :25 (18 s): also stuck. The event's "at" is taken after the journal lock is acquired, and no other event was written
+  in the gap: the run thread was waiting on journal._lock.
+- Scan of all 18 B07 journals (526 commands): median reply-to-record 79 ms, p99 229 ms, two stalls: 6.96 s (above)
+  and 5.46 s (run biqMamWIQibLoSzE5BFaC, 17:34:29-34, same signature).
+- Only lock holder doing disk I/O: Uploader -> Journal.mark_uploaded (tmp write + os.replace over the state file).
+  Idle probes on /data: fsync median 7.7 ms / max 263 ms; mark_uploaded pattern 239 saves max 10 ms. Not reproduced
+  idle; not a journald rotation (last 12-07 22:03). mmcblk0 lifetime avg write queue time ~1 s; 6 under-voltage
+  events since boot (none at the stalls; vcgencmd throttled=0x50000).
+- Side finding: the robot server logs PublisherNotifier tracebacks for deleted run 43d1657e on every command (since boot,
+  16 days); clears on a robot-server restart. Opentrons App on 192.168.1.105 closed at 18:07:02; frequent GET /runs is
+  ot2-bridge (localhost) plus the arm Pi (169.254.42.1, httpx).
+Proposed, not built: time journal-lock waits/holds in the runner and move mark_uploaded's file write out of the lock.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step runner 0.3.10: stall logging, installed on B07
+================================================================================
+Alejandro asked for as much logging as possible so a pause like 2TLNEYG9TCQsC18SOjrEi's names its own cause.
+New services/ot2-step-runner/stallwatch.py (9b2043ed):
+- TimedLock replaces the journal's lock: a wait or hold of 0.5 s or more is reported with the waiting thread, the
+  holder and the function each was in (the op is the caller's function name, e.g. append / mark_uploaded).
+- StallWatch thread ticks every 0.25 s: anything stuck 1 s gets its thread's stack, the lock holder's stack, every
+  thread's top frame and an SD/memory/load/power snapshot (mmcblk0 stat, meminfo Dirty/Writeback, loadavg,
+  get_throttled), logged to journalctl at once ("Runner Stall In Progress"); a late tick = process_freeze.
+- expect() sections: "Record Robot Reply <command>" (reply to journal, 1 s), "Record Robot Replies" (lookahead
+  flush), "Build Heartbeat". WATCH.slow(): BIMS event uploads and heartbeat POSTs taking 3 s or more.
+- Every robot_command event carries detail.client {sentAt, replyAt, httpMs, replyLagMs}; replyLagMs of 1 s or more
+  (robot finished but answered late) is reported, only when the robot's completedAt falls after sentAt (clocks agree).
+- Reports go into the run journal as 'note' events with detail.stall (BIMS keeps unknown detail; no BIMS change, so no
+  master deploy). When no run is active they only go to journalctl.
+Runner tests 150 OK (11 new in tests/test_stallwatch.py, run 4x for timing flakiness). On B07 a staged lock hold read
+"Waited For Journal Lock In append 1.4 s, held by journal-uploader in mark_uploaded" with live SD/mem/power data.
+Install: executor/robot/journal/runner .bak-0.3.9 kept, stallwatch.py added, service restarted 20:00 UTC while idle
+(current_run 404, journal fully uploaded); BIMS step_program_runners shows ot2-step-runner/0.3.10 idle.
+Not changed: the journal lock still covers mark_uploaded's file write (the likely fix, offered separately).
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step runner 0.3.11: disk waits never hold the journal lock (B07)
+================================================================================
+The fix for the 2TLNEYG9TCQsC18SOjrEi pause (d722d099). journal.py:
+- mark_uploaded sets self.uploaded under the journal lock, then _write_state writes the state file (tmp + os.replace)
+  under its own 'journal-state' TimedLock with the journal lock released; it writes the latest value, skips when
+  unchanged, and still rewrites after runner.py's resend reset (j.uploaded = 0).
+- append's run_state fsync and sync()'s fsync run after the journal lock is released, under a 'journal-sync' lock that
+  close() also takes (no fsync on a closed fd). The calling thread still waits for its own fsync as before.
+Test: TestSlowDiskNeverBlocksAppend (os.replace stuck 1.5 s): old journal.py append waited 1.50 s (fails), new
+passes; runner tests 152 OK. On B07 the same scenario: append took 0.6 ms while the save was stuck 1.5 s.
+Install 20:38 UTC while idle: journal.py / executor.py .bak-0.3.10 kept; BIMS shows ot2-step-runner/0.3.11 idle.
+The 0.3.10 stall logging still covers the new locks ('journal-state', 'journal-sync'), so a slow SD card now shows
+up as a "Held Journal-State Lock In _write_state" report without pausing the run.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step Program speed batch (runner 0.4.0 on B07; bridge/arm Pi/BIMS pending)
+================================================================================
+Alejandro asked for an audit of Experimental mode for stock-Opentrons habits that cost time (run 2TLNEYG9TCQsC18SOjrEi:
+280 s for 1 cart, 97 s of it homing), then approved a batch built by 4 parallel agents + 1 planning agent, merged in
+../Bioscale_V2-wt-speed-runner (feat/speed-runner) and fast-forwarded here (5201fb0f).
+- Runner (robot_state.py, executor.py, robot.py): full home + leftover-tip clear only when needed. The state file
+  $DATA_DIR/ot2-step-runner-robot.json is written at every run end. Home/clear when: no state, last run not clean or
+  kept its tip, pipette changed, someone's maintenance run ended at preflight, a protocol run since (GET /runs?pageLength=1),
+  motors x/y/z_l/z_r disengaged (B07's real names; the agent guessed z/a, fixed adcd9c18), savePosition fails or is
+  > 0.5 mm off. Probe adjust > 1 mm off the last clean run: home + probe again. Ejects homeAfter false everywhere.
+  Per-step _still_ours removed; 404 / 409 RunNotCurrent etc. on our run's commands -> confirm -> "Robot Taken Over"
+  (B07 answers 404 RunNotFound, checked). touchTip speed/radius from the step. Lookahead 3 audited (queued targets now
+  in the collision guard).
+- Probe (probe.py): 1 mm coarse then 0.1 mm fine on the same grid; 54 -> 21 commands on the B07 case (27 s -> ~16.5 s
+  est.). End rise dropped, Z home kept (it lifts out of the calibrator zone before Signal Calibrated). Watch: a coarse
+  step can push up to 1 mm past the switch (FINE_PER_COARSE 10; 5 = 0.5 mm steps if that is a concern).
+- Compiler/BIMS: no start Home step, finalHome default false, LOOKAHEAD_DEFAULT 3, touchTipSpeed (1-80 mm/s, default 60)
+  and touchTipRadius (fraction of the well radius 0.1-1, default 1) in Step Run Options + Run tab Setup fields; vectors
+  regenerated from the merged simulator.
+- Run-list polling (step runs only): runner stepactive.Keeper keeps /run/ot2-step-run-active fresh (5 s) and POSTs
+  /ot2/step-run to the arm Pi; bridge 1.7.1 engine_health skips GET /runs while the marker is < 15 s old (early branch,
+  identical otherwise; _read_current_protocol_run untouched); arm Pi ot2_link.Streamer skips its 3 s GET /runs while the
+  flag is on (guarded import).
+- Safe Height (item 6): plan only, waits for Alejandro. Travel tip-end 140 (scanner holder top measured at nozzle 112.4);
+  Y floor = the tip calibrator's lowest Y (192.5), per Alejandro.
+Tests: runner 217 OK, BIMS step-program vitest 348 OK, bridge 56 OK, arm Pi 19 OK, npm run check 14 (baseline).
+Installed: runner 0.4.0 on B07 at 21:42 UTC while idle (all 19 .py md5 match; backup
+/data/ot2-step-runner-0.3.11-backup.tar). NOT yet: the 5180 tree merge (Alejandro was jogging on it), bridge 1.7.1,
+arm Pi step_run.py/ot2_link.py (restart needs sudo). Old/new compiler and runner are compatible both ways.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Speed batch installs finished (bridge 1.7.1 on B07, arm Pi step_run)
+================================================================================
+- 5180 tree (feat/arm-run-tweaks) merged feat/step-runner-arrival-log (f591e434); the other session's uncommitted
+  Run page edits restored on top (Setup action keeps their minutes-based Snapshot Max Age plus the new Touch Tip
+  Speed/Radius fields). Dev server restarted: login 200, client entry 200.
+- B07 bridge 1.7.1 installed 21:56 UTC while idle (no run current, no maintenance run). The live file matched master's
+  1.7.0 before; backup /data/ot2-bridge/ot2-bridge-1.7.0-backup.py; md5 c1214d75 matches the repo; service active.
+- arm-pi: ot2_link.py (Streamer skip) + new step_run.py copied to ~/robot-arm/src/server (backup
+  /tmp/ot2_link-backup.py; the Pi copy matched master before). robot-arm restarted with /sessions/active null and
+  Alejandro's OK. GET /ot2/step-run answers {"active":false}; /ot2/link still "cable" to B07. No installer rerun
+  (app.py already includes the ot2_link router). With no Step Program run the Pi and bridge still read /runs as before.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Safe Height test set up on B07 (runner 0.4.1), Touch Tip fields removed
+================================================================================
+- Safe Height Y floor: program.safeTravelMinY = the tip calibrator's Y (B07: 204, tip_calibrator_fixtures newest row).
+  Checker: a Safe Travel lift, or the planned/direct move after one, below it = 'safe-height' error; a toZ lift with no
+  floor = error. Runner 0.4.1: such a lift, or the first planned move after a safe lift heading below the floor, gets a
+  full Z home instead (note on the step); probe moves untouched. Installed on B07 22:29 UTC while idle
+  (backup /data/ot2-step-runner-0.4.0-backup.tar).
+- Lift Mode / Safe Travel Z (130–149, default Home / 140) live in stepRunOptions only, no UI (Alejandro: test it while
+  he watches, no new fields). Touch Tip Speed/Radius fields removed from Setup (Alejandro: no reason to change them in
+  the UI); fixed at 60 mm/s / 1, as before 0.4.0.
+- Set for the test: arm_wax_fill_settings.default.stepRunOptions liftMode 'safeHeight', safeTravelZ 140 (audit_log row).
+  Rollback: set liftMode 'home'.
+- Desk check, real B07 1-cart program: check OK, 8 lifts rise to 140 (scan, settle, h1, b1, h5, b2, h9, skip park),
+  6 stay Z homes (start, start park, last batch, fill park, end, end drop).
+- 5180 tree merged (other session's uncommitted Run page edits kept). Tests: runner 220 OK, BIMS step-program 344 OK,
+  npm run check 14 (baseline).
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step Program: rise straight up before each hop between holes
+================================================================================
+Alejandro: the .py's low hop between holes of one row is diagonal (climbs 7 mm while moving 6 mm) and sometimes
+touches the cartridge. Step Program now rises straight up over the hole just filled (hole + prejump, the same small
+height; max of the two holes' heights) and then hops across at that height; the hop never climbs. compile
+arm-wax-line.ts (`hN.rise` move, direct, applyAdjust), compile.test.ts sequence + rise/hop assertions, golden.test.ts
+ignores the .rise steps when comparing with the .py recordings, vectors regenerated. Cost: one short extra command per
+hop, ~0.3 s x 9 = ~2.7 s per cart (hops measured 0.33–0.37 s on run -kdb6x75AoQH0MAy1zUr5). BIMS-side only (no runner
+change); Protocol mode untouched. Real B07 program desk-checked: check OK. Tests: BIMS step-program 344 OK, runner 220
+OK, npm run check 14 (baseline). Merged into the 5180 tree.
+Safe Height test run -kdb6x75AoQH0MAy1zUr5 (2 carts, 22:32–22:37 UTC): Alejandro saw nothing wrong; lifts to 140 took
+0.41–0.85 s vs Z homes 1.9–2.8 s.
+
+================================================================================
+2026-12-08 — feat/step-runner-arrival-log — Step Program: two rows per wax trip; Safe Height the Experimental default
+================================================================================
+Alejandro asked for two rows per trip (two trips a cart) with a safe rise between the rows, and Safe Height as the
+Experimental default. plan.ts planTrips(holes, remainder, rowsPerTrip): rowsPerTrip 2 pairs two whole consecutive
+rows when they fit with >= 3 uL held back (MIN_TWO_ROW_REMAINDER_UL); that trip holds back min(remainder, 20 - both
+rows), the other trips keep the remainder. Batch.remainder sizes each aspirate (first batch in the park too). The row
+change inside a trip is the existing batch-start path: lift (toZ 140 in Safe Height) + planned arrive + Arrive Settle.
+CompileOptions.rowsPerTrip (default 1 = the .py; golden unchanged). stepRunOptions liftMode default 'safeHeight',
+rowsPerTrip default 2 (schema + STEP_RUN_OPTIONS_DEFAULT), no UI; startStepRunFromSetup passes both.
+B07 desk check (2 carts): check OK; trips X+W (aspirate 20 = 16.8 + 3.2) then V (19.9 = 8.4 + 11.5); 3 -> 2 trips a
+cart (~20 s each measured on run -kdb6x75AoQH0MAy1zUr5). Rollback without code: stepRunOptions.rowsPerTrip 1.
+Tests: BIMS step-program + robot-arm 740 OK, runner 220 OK, npm run check 14 (baseline). Merged into the 5180 tree.
+No runner change. Protocol mode untouched.
+
+================================================================================
+2026-12-09 — feat/step-runner-arrival-log (+ 4 branches) — Experimental mode: fewer cloud trips, Mac as local server
+================================================================================
+Audit (3 read-only agents + measurements): Protocol mode blocks on Vercel ~10x per cart (loop actions, arm
+motion lease + servo read + awaited Movement Log rows, OT-2 handshake via tunnel); Experimental mode blocks only on
+the live Check Cart fallback, but streamed ~700 events per 2 carts (~1/s), a 20 s control long-poll re-reading
+Mongo every 300 ms (~12,000 reads/h), a 10 s heartbeat, and B07's bridge kept its 0.5 s scanner-trigger poll.
+Decided with Alejandro: logs written during the run and sent at the end; storage check before each run; local
+Pause/Stop/Recover/Grab Tip via the lab iMac (iMac-28, 2017 i5, 16 GB, macOS 13.6.7, Node 20; holds no cloud key).
+Built (not pushed, not installed):
+- feat/control-stream 9a064c87: step-runner control + assignment long-polls wait on a change stream
+  (run-watch.ts); ~67 -> <=4 reads per 20 s call. Both pipelines opened against Atlas read-only: accepted.
+- feat/bridge-scan-pause 756a7882: bridge 1.7.2 skips the scanner-trigger poll while the runner's step-active
+  file is fresh (15 s cap); runner 0.4.2.
+- feat/arm-pi-hold-logs d4e6b551 + b404acf1: arm Pi outbox holds chute scans + webhook events (live Pi's
+  bims.send wrapped) during a step run, sends in order after; GET /system/storage; install_outbox.py md5-guarded.
+- feat/end-of-run-logs a91fc34a: runner 0.5.0 uploads the journal after the run; heartbeat carries run state;
+  late journals accepted after lease expiry; preflight storage checks (B07 + arm Pi). Follow-ups in progress.
+Arm Pi: after its reboot B07's Realtek cable adapter came up as a virtual CD (0bda:804f); switched with
+usb_modeswitch (Realtek message) -> eth1 back, /ot2/link cable; made permanent with
+/etc/usb_modeswitch.d/0bda:804f + /etc/udev/rules.d/41-ot2-cable-modeswitch.rules (sudo, user-permitted).
+npm run check: 14 errors (baseline) on each branch per agents.
+================================================================================
+2026-12-07 — feat/arm-reagent-stage — Stage Calibration: Pipette Size p20 (wax) / p300 (reagent)
+================================================================================
+Robot Arm Stage Calibration gets a Pipette Size picker (p20 / p300) beside Pipette Mount. Both start
+unselected on every visit and are never saved. p20 teaches the wax holes; p300 teaches the reagent wells.
+Picking a size switches the tip rack, probe Z, calibrator, wells, Dry Fill and the protocol on the robot,
+so the old pipette-mismatch warning is gone.
+
+- Reagent mode copies the normal Opentrons reagent procedure: custom_2ml_24_tube_rack, tubes D3–D6
+  (beads → col 7, tracer → col 5, wash → col 3, elution → col 1), 19 µL per well, 200 µL Biotix tips,
+  p300 on the left, a fresh probed tip per reagent.
+- Reagent wells sit on the wax lattice (X1 = wax X2 + rotated hole offset) and rotate with the cart.
+  They have their own first well, depth and per-well corrections in a `reagent` block of the same
+  ArmWaxFillCalibration document, derived from the wax first hole until taught.
+- New protocol protocols/Reagent_Filling_GEN7_ArmStage.py, its own protocolType 'arm-reagent-filling',
+  library row processType 'other' (tag arm-reagent-stage), so the normal reagent fill and its re-sync never
+  see it. Simulated OK on opentrons 8.7.
+- Updating Protocol: picking a size uploads only when the robot lacks that protocol version (matched by
+  file sha256 + deployment), motion locked while it uploads. Once per version, never again after.
+- Files: protocols/Reagent_Filling_GEN7_ArmStage.py, protocols/tests/test_arm_reagent_stage.py,
+  src/lib/robot-arm/{stage-geometry,dry-fill-plan,reagent-dry-fill-plan}.ts (+ tests),
+  src/lib/server/arm-wax-fill.ts, src/lib/server/db/models/arm-wax-fill-calibration.ts,
+  src/lib/server/opentrons/declared-params.test.ts, calibrate/stage/+page.server.ts + +page.svelte.
+- Includes 031c81ba (Cable/Wi-Fi chip updates every 3 s).
+- npm run check: 14 errors = baseline 14 (unrelated files). vitest robot-arm + opentrons: 42 files,
+  521 tests pass. protocols/tests pass.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/8gTVqcjVJMybdpVF8zKFb9aG2477
+Source: branch master @ commit 2e6a0184 (merge of feat/arm-reagent-stage d389b2e9, includes feat/arm-link-chip-live 031c81ba)
+Retrieve this exact code: git checkout master at commit 2e6a0184
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Stage Calibration Pipette Size p20 (wax) / p300 (reagent) with the arm reagent stage protocol; Cable/Wi-Fi chip updates every 3 s.
+Merged check: npm run check 13 errors = master baseline 13. This log line is committed on master locally and rides with the next push (no extra Vercel build).
+
+================================================================================
+2026-12-08 — feat/sonic-lossless-analysis — Sonic analysis: lossless recordings to 20 kHz, compressed keep 16 kHz
+================================================================================
+Sonic validation recordings are now analyzed by codec. Lossless files (Apple Lossless from iPhone Voice
+Memos set to Lossless, PCM / float WAV) are analyzed to 20 kHz, the iMM-6C measurement mic's range.
+Compressed AAC files keep every limit they had, so their fingerprints come out exactly as before.
+
+- decode.ts: detectCodec() reads the M4A sample entry (alac / mp4a) or the WAV format tag; ADTS = AAC.
+  decodeRecording() returns codec + lossless. @audio/decode-aac 1.6 already decodes ALAC.
+- Fingerprint (features.ts): lossless = spectrum to 20 kHz (PSD_MAX_HZ_LOSSLESS) and 23 1/3-octave
+  bands to 20.3 kHz (THIRD_OCT_LOSSLESS); compressed = 16 kHz, 21 bands. Stores lossless + maxHz.
+  The first 21 bands and the shared spectrum are identical either way (tested).
+- Spectrogram: lossless gets 67 bands (64 + 3 on top, same spacing, top ≈ 21 kHz); meta stores topHz.
+- Mixed sets: compare.ts uses the bands every recording has (21 when any is compressed); window.ts
+  reference check trims spectrograms to the shared bands (firstBands). The tone check already used
+  the shared spectrum length.
+- Recording page: Lossless / Compressed chip with its range; spectrogram top label follows the file.
+  Compare page band axis follows the band count.
+- ANALYSIS_VERSION 2. Recordings already stored keep their v1 results until Re-analyze is pressed;
+  lossless ones then get the 20 kHz analysis.
+- Files: src/lib/server/sonic/{constants,decode,features,analyze,spectrogram,window,compare}.ts,
+  src/lib/server/sonic/lossless.test.ts (new), SonicReview.svelte, validation/sonic/[sessionId]
+  +page.server.ts / +page.svelte, validation/sonic/compare/+page.svelte.
+- npm run check: 14 errors = baseline 14 (unrelated files). vitest src/lib/server/sonic: 5 files,
+  42 pass (1 skipped, as before). Merged to master on request; Vercel build not watched.
+
+================================================================================
+2026-12-08 — feat/build-badge-steps — Build SPUs: badge scan finishes each step, second operator's badge confirms each sub-assembly; serial asked right after its part; photo lightbox
+================================================================================
+Asked by Alejandro. Three changes to /spu/assembly-wi/build:
+
+1. Serial right after the part. serialReady(step, build, field) ($lib/spu-build/progress.ts):
+   a DHR serial box appears as soon as the step material whose name matches the field (e.g.
+   Linear Rail Assembly PT-SPU-028) is scanned — other parts of the step can still be pending.
+   recordSerial uses the same rule server-side (materialForField moved into progress.ts and
+   shared). focusScan() puts the cursor in a ready serial box before the part-scan box.
+
+2. Badge to finish each step; second badge to confirm the section. stepNeed() now returns
+   { kind: 'finish' } once parts, serials and the Yes/No question are done and the step is not
+   on completedSteps, so currentStep/out-of-order gating waits for it. New finishStep()
+   (service + page action; completedSteps.how 'badge', operator = badge holder) — the step box
+   stays open after the last part with the label "Scan your badge to finish step N", and
+   handleScan routes any BDG-… code to badgeOnStep(): current step needing 'finish' → finish
+   it; no current step and section unconfirmed → completeSection with that badge as verifier.
+   completeSection now requires verifierBadge (a different user than the operator at the gate,
+   and not the only person who finished the section's steps), records build.confirmations
+   { sectionNumber, confirmedBy, verifiedBy, at } (new schema) and no longer writes steps itself.
+   sectionConfirmed() = a confirmation for the section, or (older builds) every step written
+   with how 'section'. completeBuildIfDone also requires every required section confirmed.
+   reopenSection / changeAnswer / changeSerial also pull the section's confirmation. UI: step
+   pill "Scan Badge To Finish" / "Finished", "Finished by X · time" on the step, confirm panel
+   is a badge box ("Scan a second operator's badge to confirm …"), verifier shown on confirmed
+   sections. applyResult() handles the SPU Validation hand-off for any form that completes the
+   build. Unit tests updated for the new rule + rail-serial test (23 pass).
+
+3. Photos open in a floating lightbox (click to close / Esc) instead of a new tab.
+
+npm run check: 13 errors (all pre-existing). No mutation tests against the shared DB.
+
+Follow-up (same branch): Setup is exempt. Per Alejandro, badges are for the sub-assemblies
+only: finishNeed() returns null for steps in a type 'setup' section (sectionOf() added), so
+Setup steps never ask for a badge; completeSection() on Setup takes the plain "Confirm Setup
+Complete" button with no verifier and writes the steps as how 'section' (the older rule that
+sectionConfirmed() still honours); badgeOnStep() tells a badge scanned on Setup to use the
+button. Tests: 23 pass.
+
+================================================================================
+2026-12-08 — master — production deployment: PR #156 (badge-finished steps, second-operator confirmation, serial after part, photo lightbox)
+================================================================================
+PR #156 (feat/build-badge-steps → master) merged at 2026-12-08 21:29 UTC.
+
+Deployment: production — https://bioscale-operations-system-mongodb.vercel.app
+Source: branch master @ commit 5e9903d6
+Retrieve this exact code: git checkout master at commit 5e9903d6
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Build SPUs — sub-assembly steps close on a badge scan, sections
+  confirm on a second operator's badge (Setup exempt), DHR serial asked as soon as its part is
+  scanned, step photos in a lightbox.
+
+================================================================================
+2026-12-09 — feat/sonic-overnight-remote — Unattended overnight Sonic recording: remote start + agent upload
+================================================================================
+Set up the overnight Sonic Fingerprint baseline (≥ 18 trusted SPUs × 3 runs, laptop + Dayton iMM-6C,
+nobody at the bench). Nobody can scan SONIC- at night, so runs are started remotely.
+
+- Remote start: POST /api/agent/validation/sonic/run {spu, note} checks get_state (idle) then calls
+  run_screen("2,1,A78C7989") — level 2 = assay motion, 1 rep, Sonic assay. GET ?spu= returns the device
+  mode (0 = idle). Every attempt → AuditLog (sonic_remote_run_requested / _failed) + SPU journal.
+  Note: level 2 waits for the heater, and on v108+ homes after each oscillation block, so these runs
+  are the SONIC moves plus those homes (not identical to barcode-started runs). Also creates the usual
+  level-2 screen session via the webhook.
+- Upload: PUT /api/agent/validation/sonic/upload?uploadId=&part= (≤ 4 MB parts, Vercel cap) into the
+  sonic_upload_parts collection; POST {uploadId, parts, size, sha256, spu, fileName, notes} joins,
+  checks size + SHA-256, stores (R2 via Worker, same as the page) + MongoDB copy, records the session
+  (via 'agent', assay SONIC), analyzes. Independent of SONIC_DIRECT_UPLOAD. Stale parts swept after 24 h.
+- Storage/session code moved unchanged from validation/sonic/+page.server.ts into
+  $lib/server/sonic/recording-store.ts so the page and the agent path share it.
+- Laptop script scripts/sonic-overnight/sonic_overnight.py (devices / check / run [--start-at] / upload):
+  WAV 48 kHz mono 16-bit streamed to disk, rounds interleave the SPUs, retries not-ready units 3×, keeps
+  every WAV locally, failed uploads queued for `upload`. start-overnight.ps1 launches it detached.
+  Run copy + venv (sounddevice, numpy): C:\Users\pewme\Documents\Brevitest\sonic-overnight.
+  Tested end to end against a local fake BIMS (busy→idle, refusal, multi-part checksum).
+- Files: src/lib/server/sonic/{remote-run,agent-upload,recording-store}.ts, agent-upload.test.ts,
+  src/routes/api/agent/validation/sonic/{run,upload}/+server.ts, validation/sonic/+page.server.ts,
+  scripts/sonic-overnight/*.
+- npm run check: 14 errors = baseline 14 (unrelated files). vitest src/lib/server/sonic: 6 files,
+  49 pass (1 skipped, as before). Merged to master on request (Alejandro, 2026-12-09).
+
+================================================================================
+2026-12-09 — feat/sonic-overnight-remote — Overnight Sonic: remote assay load + quiet-room check
+================================================================================
+Follow-up for tonight's unattended Sonic session (Alejandro: load the Sonic assay instead of skipping
+units without it; check the room is quiet first; test every online SPU instead of a list).
+
+- POST /api/agent/validation/sonic/assay {spu}: device load_assay("A78C7989") on an idle unit (device
+  downloads + CRC-checks the BCODE and caches it; a failed download never replaces the cached copy).
+  AuditLog sonic_assay_load_requested / _failed + journal. A run refused with -3 now requests a load
+  and is retryable. Firmware reference: load_assay(String) in brevitest-firmware.ino (returns 0 =
+  published, else the id length).
+- Laptop script: spus "auto" (every online SPU among the 32 released candidates); at start records a
+  2 min room baseline (ambient/baseline_start.wav) and loads the Sonic assay fresh onto every online
+  unit (3 tries each, then 60 s for the downloads); before every run listens 15 s and waits (up to
+  10 min, 1 min steps) while the room is louder than the baseline (+6 dB typical or +12 dB in the
+  loudest 10 %), then runs anyway and notes it on the session. Every listen is saved under ambient/.
+- Files: src/lib/server/sonic/remote-run.ts (+ remote-run.test.ts),
+  src/routes/api/agent/validation/sonic/assay/+server.ts, scripts/sonic-overnight/*.
+- npm run check: 14 errors = baseline 14. vitest src/lib/server/sonic: 7 files, 56 pass (1 skipped).
+  Script tested end to end against a local fake BIMS (normal + forced-noisy room).
+================================================================================
+2026-12-07 — feat/arm-run-tweaks — Run page: Production Stage Fill badge removed, Set Next Tip blue
+================================================================================
+Run page (robot-arm/run/+page.svelte): the green PRODUCTION STAGE FILL badge under Protocol On The Robot
+is gone (the Rehearsal badge stays); both Set Next Tip buttons are cyan (blue) instead of green.
+Step Program Start button: "Dry" dropped from its label (Start A Run Of N Loops) and it is green.
+Step Program Snapshot Max Age is typed in minutes (1 To 240 min); the Setup action converts to seconds
+(storage, compile options and the Pi stay in seconds). Files: RunModeSection.svelte, run/+page.server.ts.
+Run page: the SETUP & CALIBRATION '‹n› To Fix' chip lists what to fix on hover (title = readiness.blocking, one per line).
+
+================================================================================
+2026-12-09 — feat/experimental-local -> master — Experimental mode runs local-first; Mac floor helper
+================================================================================
+Combined feat/control-stream, feat/bridge-quiet (incl. bridge-scan-pause), feat/arm-pi-hold-logs, feat/runner-local
+(incl. end-of-run-logs) and feat/mac-helper, plus: Via Mac / Via Cloud sign beside the run status, run buttons shown only
+when they work (Preflight reads Starting), the Mac's Run page picks up a run started from any computer (helper watch,
+BIMS confirms the robot), helper passes the operator id, launchd uses nvm Node 20 from ~/bims-floor-helper.
+Gates on the merged result (with origin/master's 15 newer commits): 144 vitest files pass; npm run check 14 (baseline);
+runner 255, bridge 76, arm Pi 7 suites, floor helper 12 pass; no non-handler +server.ts exports; ensure-indexes: 193 ok.
+Not installed yet: arm Pi (outbox, storage route, floor forward), B07 (runner 0.6.0, bridge 1.7.3), Mac helper.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/HZRhZ9A3jpnMUciAV8AZ1cmnEQux
+Source: branch feat/experimental-local @ commit 7a46da8b (pushed as master)
+Retrieve this exact code: git checkout master at commit 7a46da8b
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Experimental mode local-first (logs at run end, local controls via the lab iMac).
+
+================================================================================
+2026-12-09 — feat/experimental-local — Floor installs: arm Pi outbox + forward, B07 runner 0.6.0 + bridge 1.7.3
+================================================================================
+Installed after the laptop run ended (B07 idle, arm /sessions/active null).
+Arm Pi: install_outbox.py applied (outbox.py added; barcode.py and app.py backed up as *.bak-pre-outbox).
+Arm Pi: install_floor_forward.sh adds the eth1:8790 -> 10.77.0.81:8790 DNAT; robot-arm restarted.
+Arm Pi checks: /system/storage answers (49.6 GB free, 0 held) and /servos returns 200.
+B07: /data/ot2-step-runner backed up to /data/ot2-step-runner.bak-pre-0.6.0, then runner 0.6.0 files copied in.
+B07: FLOOR_HELPER_URL and FLOOR_HELPER_KEY added to the runner .env.
+B07: bridge backed up as ot2-bridge.py.bak-20261209-v1.7.0, then 1.7.3 installed.
+B07: both services restarted; the logs show ot2-step-runner/0.6.0 and ot2-bridge/1.7.3 starting.
+Open: the Mac helper is not yet listening on 10.77.0.81:8790, so the runner falls back to the cloud path.
+Open: B07 logged a 2.0 s journal-state lock hold by the journal-uploader at 17:21 (pre-0.6.0 runner); watch for it on 0.6.0.
+Fix (same day): B07 -> Mac was refused because NetworkManager's shared-mode table (ip nm-shared-eth0)
+ends its forward chain with `oifname "eth0" reject`. Our own table's accept cannot override another table's reject.
+install_floor_forward.sh now also inserts one tagged accept (iifname eth1 -> 10.77.0.81 tcp 8790, ct status dnat) at the top of that chain.
+It re-adds the rule on every apply and the NM dispatcher hook; remove deletes it.
+Verified from B07: /runner/control gives 401 without the key and 400 "runId Required" with it.
+Mac helper installed by the Mac session (launchd com.bims.floor-helper, node 20, 127.0.0.1 + 10.77.0.81:8790).
+
+================================================================================
+2026-12-09 — master — production deployment: Run page tweaks + floor forward fix
+================================================================================
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/4VAoBCWzi4XtHg6mrgsL7RcALv97
+Source: branch master @ commit 80048f00 (merges feat/arm-run-tweaks 61c2fd45 + feat/experimental-local 77492e37)
+Retrieve this exact code: git checkout master at commit 80048f00
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: green Step Program Start, Next Tip saves on pick, Recover only when quiet,
+Snapshot Max Age in minutes; arm Pi floor forward accepted through NetworkManager's shared table.
+Merged check: npm run check 13 errors (baseline 14); vitest unit 144 files pass. This log line is committed on
+master locally and rides with the next push.
+
+================================================================================
+2026-12-09 — feat/mac-helper-warning + feat/stop-halt — Mac Helper Off warning; Stop halts the OT-2 (runner 0.6.1)
+================================================================================
+Run page: the Via Mac / Via Cloud sign is removed (Alejandro). A yellow "⚠ Mac Helper Off" warning sits in the robot bar.
+How it works: runner heartbeat floorLink {up} -> step_program_runners.floorLink -> /api/robot-arm/quiet runner.macHelper.
+Merged to master a07de144 and installed on B07; BIMS reads floorLink.up true.
+Stop: robot-server 8.7.0 has no stop for maintenance runs (agent test: DELETE refused mid-command; a protocol-run switch was rejected).
+Runner 0.6.1 adds halt.py: Stop pulls GPIO 18 low for 250 ms through /dev/gpiomem, the halt signal robot-server's own protocol Stop sends.
+No Opentrons software is changed (Alejandro: never touch OT-2 software).
+After a halt there is no Safe Stop; the run ends stopped and the next run does a full home.
+HALT_ON_STOP=0 turns the halt off; a line not in its normal state falls back to the Safe Stop.
+B07 test: a full home failed 0.65 s after the pulse; robot-server logged "Recovering from halt"; the delete was OK.
+B07 test: a fresh full home then succeeded in 19.5 s.
+Runner tests: 269 pass. Installed on B07 (backups *.bak-pre-0.6.1); the log shows 0.6.1 starting; halt line check OK.

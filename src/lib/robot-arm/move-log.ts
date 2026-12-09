@@ -13,6 +13,7 @@
  * JSONL the Pi replays; and the Conveyor Belt and Trapdoor Solenoid fires
  * are rows of their own.
  */
+import { VIDEO_KIND_TITLES } from './video-events';
 import { DEFAULT_JOINT_NAMES } from './recording-cleanup';
 import { camelTitle } from './ot2-move-log';
 import { FIRE_TARGETS } from './animation';
@@ -85,11 +86,20 @@ const KIND_TITLES: Record<ArmMoveKind, string> = {
 /** Conveyor Belt and Trapdoor Solenoid rows: GPIO, no servo moves, so no servo readings around them. */
 export const FIRE_KINDS = new Set<string>(['fire', 'fire_sequence', 'conveyor', 'conveyor_stop', 'fires_play', 'fires_stop']);
 
-/** "Solenoid A" for BCM 17, "Conveyor Belt" for 22, "GPIO 5" for anything else. */
+/** "Bottom Solenoid" for BCM 17, "Conveyor Belt" for 22, "GPIO 5" for anything else. */
 const pinLabel = (pin: unknown): string => FIRE_TARGETS.find((t) => t.pin === pin)?.label ?? `GPIO ${String(pin)}`;
 
 /** Arm kinds by name; an OT-2 row's kind is its commandType ("moveToWell" → "Move To Well"). */
-export const kindTitle = (k: string): string => KIND_TITLES[k as ArmMoveKind] ?? camelTitle(k);
+/** Arm Pi GPIO rows (2026-11-24, $lib/robot-arm/gpio-events). */
+const GPIO_KIND_TITLES: Record<string, string> = {
+	gpio_on: 'Pin On',
+	gpio_off: 'Pin Off',
+	gpio_boot: 'Pin At Start',
+	gpio_unexplained: 'High With No Cause',
+	gpio_stuck: 'Stuck On'
+};
+
+export const kindTitle = (k: string): string => KIND_TITLES[k as ArmMoveKind] ?? GPIO_KIND_TITLES[k] ?? VIDEO_KIND_TITLES[k] ?? camelTitle(k);
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null);
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);

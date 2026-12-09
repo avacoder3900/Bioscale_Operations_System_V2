@@ -6,11 +6,18 @@ import { getDeviceAssemblyWI } from '$lib/server/services/device-assembly-wi';
 import { BadgeError, badgeHolderCan, resolveBadge } from '$lib/server/services/badge-service';
 import {
 	BuildError,
+	answerQuestion,
+	assignUdi,
 	cancelBuild,
+	changeAnswer,
 	handleScan,
 	loadBoard,
 	completeSection,
-	recordUncataloguedPart,
+	finishStep,
+	partScanOptions,
+	recordWithoutScan,
+	recordSerial,
+	changeSerial,
 	registerBucket,
 	reopenSection,
 	startBuild,
@@ -31,12 +38,15 @@ export const load: PageServerLoad = async ({ locals }) => {
 
 	// Live on-hand counts for every catalog-linked part on the WI.
 	const stock: Record<string, number> = {};
+	// How each part is recorded when its bag has no lot in BIMS: its own barcode, or Record Without Scan.
+	let partScan: Record<string, { lot: boolean; barcode: boolean }> = {};
 	if (wi) {
 		const ids = new Set<string>();
 		for (const s of wi.sections) for (const st of s.steps) for (const m of st.materials) if (m.kind === 'part' && m.partDefinitionId) ids.add(m.partDefinitionId);
 		if (ids.size) {
 			const parts = await PartDefinition.find({ _id: { $in: [...ids] } }).select('inventoryCount').lean();
 			for (const p of parts as any[]) stock[String(p._id)] = p.inventoryCount ?? 0;
+			partScan = await partScanOptions([...ids]);
 		}
 	}
 
@@ -47,9 +57,11 @@ export const load: PageServerLoad = async ({ locals }) => {
 			: null,
 		builds: board.builds,
 		nextBuildNumber: board.nextBuildNumber,
+		nextUdi: board.nextUdi,
 		buckets: board.buckets,
 		nextBucketNumber: board.nextBucketNumber,
 		stock,
+		partScan,
 		canBuild: hasPermission(locals.user, 'spu:write')
 	};
 };
@@ -138,6 +150,26 @@ export const actions: Actions = {
 		});
 	},
 
+	// "Start New Build" without a scanner: pick a free bucket, the next UDI is allocated and the SPU record created.
+	startBuild: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const form = await request.formData();
+		const bucketId = str(form.get('bucketId')).trim();
+		if (!bucketId) return fail(400, { error: 'Pick the bucket the SPU will be built in.' });
+		return respond(async () => startBuild({ bucketId }, await operatorFrom(form, locals)));
+	},
+
+	// Builds from before UDIs were allocated: give one its number and SPU record.
+	assignUdi: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const form = await request.formData();
+		const buildId = str(form.get('buildId')).trim();
+		if (!buildId) return fail(400, { error: 'Build reference missing.' });
+		return respond(async () => assignUdi({ buildId }, await operatorFrom(form, locals)));
+	},
+
 	// Everything from the scan bar: buckets (open / new) and bag lot labels. See handleScan().
 	scan: async ({ request, locals }) => {
 		requirePermission(locals.user, 'spu:write');
@@ -157,7 +189,64 @@ export const actions: Actions = {
 		const stepId = str(form.get('stepId'));
 		const materialId = str(form.get('materialId'));
 		if (!buildId || sectionNumber == null || !stepId || !materialId) return fail(400, { error: 'Part reference missing. Reload the page.' });
-		return respond(async () => recordUncataloguedPart({ buildId, sectionNumber, stepId, materialId }, await operatorFrom(form, locals)));
+		return respond(async () => recordWithoutScan({ buildId, sectionNumber, stepId, materialId }, await operatorFrom(form, locals)));
+	},
+
+	// A step's Yes/No question (e.g. "Is the heat shield already on the heater block?").
+	answer: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const form = await request.formData();
+		const buildId = str(form.get('buildId'));
+		const sectionNumber = num(form.get('sectionNumber'));
+		const stepId = str(form.get('stepId'));
+		if (!buildId || sectionNumber == null || !stepId) return fail(400, { error: 'Step reference missing. Reload the page.' });
+		return respond(async () => answerQuestion({ buildId, sectionNumber, stepId, answer: str(form.get('answer')) }, await operatorFrom(form, locals)));
+	},
+
+	// The operator's badge scan that marks a step finished (its parts, serials and question are done).
+	finishStep: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const form = await request.formData();
+		const buildId = str(form.get('buildId'));
+		const sectionNumber = num(form.get('sectionNumber'));
+		const stepId = str(form.get('stepId'));
+		if (!buildId || sectionNumber == null || !stepId) return fail(400, { error: 'Step reference missing. Reload the page.' });
+		return respond(async () => finishStep({ buildId, sectionNumber, stepId, badge: str(form.get('finishBadge')) }, await operatorFrom(form, locals)));
+	},
+
+	recordSerial: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const form = await request.formData();
+		const buildId = str(form.get('buildId'));
+		const sectionNumber = num(form.get('sectionNumber'));
+		const stepId = str(form.get('stepId'));
+		const field = str(form.get('field'));
+		if (!buildId || sectionNumber == null || !stepId || !field) return fail(400, { error: 'Step reference missing. Reload the page.' });
+		return respond(async () => recordSerial({ buildId, sectionNumber, stepId, field, serial: str(form.get('serial')) }, await operatorFrom(form, locals)));
+	},
+
+	changeSerial: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const form = await request.formData();
+		const buildId = str(form.get('buildId'));
+		const stepId = str(form.get('stepId'));
+		const field = str(form.get('field'));
+		if (!buildId || !stepId || !field) return fail(400, { error: 'Step reference missing. Reload the page.' });
+		return respond(async () => changeSerial({ buildId, stepId, field, reason: reasonFrom(form) }, await operatorFrom(form, locals)));
+	},
+
+	changeAnswer: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const form = await request.formData();
+		const buildId = str(form.get('buildId'));
+		const stepId = str(form.get('stepId'));
+		if (!buildId || !stepId) return fail(400, { error: 'Step reference missing. Reload the page.' });
+		return respond(async () => changeAnswer({ buildId, stepId, reason: reasonFrom(form) }, await operatorFrom(form, locals)));
 	},
 
 	// One button at the end of a section's steps: the operator confirms the whole section done.
@@ -168,7 +257,7 @@ export const actions: Actions = {
 		const buildId = str(form.get('buildId'));
 		const sectionNumber = num(form.get('sectionNumber'));
 		if (!buildId || sectionNumber == null) return fail(400, { error: 'Section reference missing. Reload the page.' });
-		return respond(async () => completeSection({ buildId, sectionNumber }, await operatorFrom(form, locals)));
+		return respond(async () => completeSection({ buildId, sectionNumber, verifierBadge: str(form.get('verifierBadge')) }, await operatorFrom(form, locals)));
 	},
 
 	// ── corrections ──

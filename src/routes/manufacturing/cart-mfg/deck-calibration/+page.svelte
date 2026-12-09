@@ -15,7 +15,7 @@
 
 	let { data } = $props();
 
-	type Well = { name: string; x: number; y: number; z: number };
+	type Well = { name: string; x: number; y: number; z: number; depth?: number };
 
 	type LwOpt = { loadName: string; namespace: string; version: number };
 	const decks = $derived(data.decks as LwOpt[]);
@@ -49,6 +49,14 @@
 	// that for racks since 2026-10-26, when R04's +2/+5 reached B07 and broke its
 	// pick-ups), the whole rack moves together, and the run needs a reload.
 	const isRack = $derived(kind === 'tip' || kind === 'tube');
+	// Which line's rack offsets this page teaches (2026-11-19): 'arm' when rendered from
+	// the robot-arm Tube Rack 10 / Tip Rack 11 pages, else the normal fills'. The server
+	// decides it from the page path; the maintenance verbs pass it on so Move To Hole and
+	// Pick Up land where that line's runs will.
+	const rackLine = $derived<'standard' | 'arm'>(data.rackLine === 'arm' ? 'arm' : 'standard');
+	const armLine = $derived(rackLine === 'arm');
+	const ARM_CAL = '/manufacturing/cart-mfg/robot-arm/calibrate';
+	const armHref = (path: string) => `${ARM_CAL}/${path}${selectedRobotId ? `?robot=${encodeURIComponent(selectedRobotId)}` : ''}`;
 	type RackOffsetRow = { _id: string; robotId: string; loadName: string; definitionUri: string; slotName: string; vector: Vec3; taughtBy: { _id?: string; username?: string } | null; taughtAt: string | null; source: string; note: string | null; historyCount: number };
 	const rackOffsetRows = $derived((data.rackOffsets ?? {}) as Record<string, RackOffsetRow[]>);
 	/** A robot's row for the SELECTED rack (keyed on definition URI + slot), or null = never taught = zero. */
@@ -61,6 +69,46 @@
 	const rackVector = $derived<Vec3>(currentRackOffset?.vector ?? ZERO3);
 	const rackLabel = $derived(kind === 'tip' ? 'tip rack' : 'tube rack');
 	const fmtVec = (v: Vec3) => `(${v.x}, ${v.y}, ${v.z})`;
+	/**
+	 * Where a hole IS for this robot and line, in the rack's own frame: the shared
+	 * definition + this robot's offset (racks), or the hole as stored (decks). The
+	 * grid, its tooltips and hover readout, the Hole Position panel and Set Position
+	 * all show this one number, so a saved offset moves all of them at once
+	 * (2026-11-19: the grid showed the bare definition and the panel deck mm, and
+	 * they never agreed).
+	 */
+	function framePos(w: { x: number; y: number; z: number }): Vec3 {
+		if (!isRack) return { x: w.x, y: w.y, z: w.z };
+		const v = rackVector;
+		return { x: +(w.x + v.x).toFixed(3), y: +(w.y + v.y).toFixed(3), z: +(w.z + v.z).toFixed(3) };
+	}
+	/**
+	 * The numbers shown to the operator. On a rack tab these are DECK mm, the same
+	 * frame the JOG panel reads (2026-11-19: A3 read y 73 against the jog's 344.5):
+	 * the OT-2 slot origin (slot 10 = y 271.5) + the shared definition + this robot's
+	 * offset, exactly how the robot places the rack. framePos (the rack's own frame)
+	 * is only for drawing on the canvas. Decks sit in slot 1, whose origin is zero.
+	 */
+	function shownPos(w: { x: number; y: number; z: number }): Vec3 {
+		const p = framePos(w);
+		if (!isRack) return p;
+		const o = rackStdOrigin();
+		return { x: +(o.x + p.x).toFixed(3), y: +(o.y + p.y).toFixed(3), z: +(o.z + p.z).toFixed(3) };
+	}
+	function rackStdOrigin(): Vec3 {
+		return OT2_SLOT_ORIGIN[String(data.rackSlot ?? data.slot ?? '')] ?? ZERO3;
+	}
+	/**
+	 * How far above a rack hole's Z (its bottom) Move To Hole parks the tip: 40 mm
+	 * on the tube racks (the tube is 38.6 / 39.3 mm deep, so the tip is just over
+	 * the rim), and the first whole mm 2 mm over the rim on a rack deeper than that
+	 * (tip racks: 45.7 / 52.6 mm), so a tip is never driven into the rack.
+	 */
+	const RACK_PARK_MM = 40;
+	function rackParkMm(w: Well): number {
+		const depth = Number(w.depth ?? 0);
+		return depth + 2 <= RACK_PARK_MM || !Number.isFinite(depth) ? RACK_PARK_MM : Math.ceil(depth + 2);
+	}
 	/**
 	 * Where a rack's slot sits on the OT-2 deck (ot2_standard: columns 0 / 132.5 /
 	 * 265 mm, rows 0 / 90.5 / 181 / 271.5 mm). A rack's wells are defined in the
@@ -76,9 +124,20 @@
 		'7': { x: 0, y: 181, z: 0 }, '8': { x: 132.5, y: 181, z: 0 }, '9': { x: 265, y: 181, z: 0 },
 		'10': { x: 0, y: 271.5, z: 0 }, '11': { x: 132.5, y: 271.5, z: 0 }, '12': { x: 265, y: 271.5, z: 0 }
 	};
-	/** The selected rack's slot origin in deck mm: the run-learned one when there is one, else the standard slot. */
-	function rackOriginNow(): Vec3 {
-		return slotOrigin ?? OT2_SLOT_ORIGIN[String(data.rackSlot ?? data.slot ?? '')] ?? ZERO3;
+
+	/**
+	 * The tip-probe adjust applies to CARTRIDGE HOLES only. Every fill protocol
+	 * (wax carriage, wax arm stage, reagent) aspirates from the
+	 * tube rack at `source_well.top(...)` and picks up from the tip rack with NO
+	 * adjust; only the deck / stage holes get `+ adjust`. Before 2026-11-19 the
+	 * Studio folded the adjust into every Move To Hole, racks included, so a tube
+	 * rack taught with a calibrated tip (B07: adjust about x -6.5, y -1.2) landed
+	 * there in the Studio and ~6.5 mm away in the run. Racks now move exactly as
+	 * the run moves them.
+	 */
+	function moveAdjust(): { x: number; y: number } {
+		if (isRack) return { x: 0, y: 0 };
+		return { x: tipAdjust?.x ?? 0, y: tipAdjust?.y ?? 0 };
 	}
 
 	// ── Fill-mistake marks from the reagent run-page well tracker (2026-10-08) ──
@@ -323,10 +382,11 @@
 		if (!hover || !wells.length) return null;
 		let best: Well | null = null, bestD = Infinity;
 		for (const w of wells) {
-			const ddx = w.x - hover.x, ddy = w.y - hover.y, d = ddx * ddx + ddy * ddy;
+			const p = framePos(w);
+			const ddx = p.x - hover.x, ddy = p.y - hover.y, d = ddx * ddx + ddy * ddy;
 			if (d < bestD) { bestD = d; best = w; }
 		}
-		return best ? { well: best, dist: Math.sqrt(bestD) } : null;
+		return best ? { well: best, pos: shownPos(best), dist: Math.sqrt(bestD) } : null;
 	});
 
 	function onCanvasPointerMove(e: PointerEvent) {
@@ -339,7 +399,7 @@
 		const y0 = Math.min(boxStart.y, boxNow.y), y1 = Math.max(boxStart.y, boxNow.y);
 		const moved = Math.abs(x1 - x0) > 1 || Math.abs(y1 - y0) > 1;
 		if (moved) {
-			const hits = wells.filter((w) => isActiveRole(w.name) && w.x >= x0 && w.x <= x1 && w.y >= y0 && w.y <= y1).map((w) => w.name);
+			const hits = wells.filter((w) => { const p = framePos(w); return isActiveRole(w.name) && p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1; }).map((w) => w.name);
 			if (deselectMode) {
 				// Deselect mode: a box REMOVES the boxed holes from the selection.
 				const next = new Set(selection);
@@ -380,9 +440,7 @@
 			// origin was left out: the field prefilled with the labware-frame well
 			// (x 14 for H1), the operator typed the deck x (146), and the "offset"
 			// came out one slot width (132 mm) — rejected by the ±10 mm bound.
-			const v = isRack ? rackVector : ZERO3;
-			const o = isRack ? rackOriginNow() : ZERO3;
-			if (w) { setX = +(o.x + w.x + v.x).toFixed(3); setY = +(o.y + w.y + v.y).toFixed(3); setZ = +(o.z + w.z + v.z).toFixed(3); }
+			if (w) { const p = shownPos(w); setX = p.x; setY = p.y; setZ = p.z; }
 		}
 	});
 
@@ -495,6 +553,71 @@
 		}
 	}
 
+	// ── Hole Position (rack tabs, 2026-11-19) ────────────────────────────────────
+	// One hole, its X / Y / Z in deck mm exactly where this line's run sends the tip
+	// (slot origin + shared definition + this robot's offset; no tip adjust, which
+	// the fills never apply at a rack). Typing a position and saving moves the whole
+	// rack so that hole lands there: the robot's offset becomes typed − origin −
+	// shared definition. Racks move as one piece (Labware.set_offset), so this is
+	// the per-robot way to put one hole, e.g. the wax tube A3, where it really is.
+	const HOLE_DEFAULT = 'A3'; // the wax tube every wax fill aspirates from
+	let hpHole = $state('');
+	let hpX = $state(0), hpY = $state(0), hpZ = $state(0);
+	$effect(() => {
+		if (!isRack) return;
+		if (!hpHole || !wellByName.has(hpHole)) hpHole = wellByName.has(HOLE_DEFAULT) ? HOLE_DEFAULT : (wells[0]?.name ?? '');
+	});
+	function holeRunPosition(name: string): Vec3 | null {
+		const w = wellByName.get(name);
+		return w ? shownPos(w) : null;
+	}
+	const hpRun = $derived(isRack && hpHole ? holeRunPosition(hpHole) : null);
+	// Refill the boxes whenever the hole or where it lands changes (a save, a revert, a Move To Hole).
+	$effect(() => {
+		const p = hpRun;
+		if (p) { hpX = p.x; hpY = p.y; hpZ = p.z; }
+	});
+	const hpChanged = $derived(!!hpRun && (hpX !== hpRun.x || hpY !== hpRun.y || hpZ !== hpRun.z));
+
+	async function moveToHolePosition() {
+		if (!runId || !pipetteId) { errMsg = 'Open a maintenance run first'; return; }
+		if (!hpHole) { errMsg = 'Pick a hole'; return; }
+		clearMsg();
+		busy = true;
+		try {
+			await moveToWellSafe(hpHole);
+			await refreshPosition();
+			nominal = liveX !== null ? { x: liveX!, y: liveY!, z: liveZ!, hasTip } : null;
+			refWell = hpHole;
+			msg = `At ${hpHole}${hasTip ? ' (tip on)' : ' (no tip)'}.`;
+		} catch (e) { errMsg = e instanceof Error ? e.message : String(e); } finally { busy = false; }
+	}
+
+	// The jog readback is the critical point parked APPROACH_Z_MM over the hole top
+	// (moveToWellSafe), so Z comes back down by that much to read in the same frame.
+	// The jog readback and Hole Position are both deck mm. Z: Move To Hole parks
+	// rackParkMm above the hole, so the hole is the tip's Z minus that.
+	async function useCurrentPosition() {
+		if (!runId || !pipetteId) { errMsg = 'Open a maintenance run first'; return; }
+		const w = wellByName.get(hpHole);
+		if (!w) { errMsg = 'Pick a hole'; return; }
+		await refreshPosition();
+		if (liveX === null || liveY === null || liveZ === null) { errMsg = 'Position read failed'; return; }
+		hpX = +liveX.toFixed(2);
+		hpY = +liveY.toFixed(2);
+		hpZ = +(liveZ - rackParkMm(w)).toFixed(2);
+	}
+
+	async function saveHolePosition() {
+		const w = wellByName.get(hpHole);
+		if (!w) { errMsg = 'Pick a hole'; return; }
+		if (![hpX, hpY, hpZ].every((n) => Number.isFinite(Number(n)))) { errMsg = 'X, Y and Z must be numbers'; return; }
+		const o = rackStdOrigin();
+		const v = { x: +(Number(hpX) - o.x - w.x).toFixed(3), y: +(Number(hpY) - o.y - w.y).toFixed(3), z: +(Number(hpZ) - o.z - w.z).toFixed(3) };
+		if (v.x === rackVector.x && v.y === rackVector.y && v.z === rackVector.z) { errMsg = 'Position unchanged'; return; }
+		await saveRackOffsetFor(v, 'absolute', `hole ${hpHole} → (${hpX}, ${hpY}, ${hpZ})`);
+	}
+
 	// ── Align selection to the anchor hole (straighten every line) ───────────────
 	// The anchor is the jog-verified, trusted hole. Every OTHER selected hole of the
 	// SAME role snaps onto a clean grid ruled by the anchor's row + column:
@@ -554,7 +677,9 @@
 		if (isRack) {
 			// Whole rack, this robot only — the selection is irrelevant (CALIB-5).
 			if (dx === 0 && dy === 0 && dz === 0) { errMsg = 'Capture or enter a non-zero offset'; return; }
-			await saveRackOffsetFor({ x: dx, y: dy, z: dz }, 'delta', `offset (${dx}, ${dy}, ${dz})`);
+			// Clear on success: the vector is cumulative, so a second Apply of the same
+			// capture doubled it (B07 arm tube, 2026-11-19 18:05).
+			if (await saveRackOffsetFor({ x: dx, y: dy, z: dz }, 'delta', `offset (${dx}, ${dy}, ${dz})`)) { dx = 0; dy = 0; dz = 0; }
 			return;
 		}
 		if (selection.size === 0) { errMsg = 'Select at least one hole'; return; }
@@ -582,10 +707,10 @@
 			// absolute set, not a delta. The origin is the run-learned one when a
 			// Move to hole has happened in this run (exact for this robot), else the
 			// standard OT-2 slot.
-			const o = rackOriginNow();
+			const o = rackStdOrigin();
 			const v = { x: +(setX - o.x - a.x).toFixed(3), y: +(setY - o.y - a.y).toFixed(3), z: +(setZ - o.z - a.z).toFixed(3) };
 			if (v.x === rackVector.x && v.y === rackVector.y && v.z === rackVector.z) { errMsg = 'Position equals current — nothing to change'; return; }
-			await saveRackOffsetFor(v, 'absolute', `set ${aName} → (${setX}, ${setY}, ${setZ})${slotOrigin ? '' : ' (standard slot origin)'}`);
+			await saveRackOffsetFor(v, 'absolute', `set ${aName} → (${setX}, ${setY}, ${setZ})`);
 			return;
 		}
 		const d = { x: +(setX - a.x).toFixed(3), y: +(setY - a.y).toFixed(3), z: +(setZ - a.z).toFixed(3) };
@@ -733,6 +858,7 @@
 	// reflects edits instantly — no run close needed.
 	let slotOrigin = $state<{ x: number; y: number; z: number } | null>(null);
 	let loadedWells = $state<Map<string, { x: number; y: number; z: number }> | null>(null);
+	let loadedRackVector = $state<Vec3>({ x: 0, y: 0, z: 0 });
 	const APPROACH_Z_MM = 2; // critical point parks this far above the well top
 
 	// Deck floor for the tip, derived from the deck's OWN dimensions (data.dimensions
@@ -772,16 +898,16 @@
 		const text = await res.text();
 		let body: any = null;
 		try { body = text ? JSON.parse(text) : null; } catch { body = text; }
-		if (!res.ok) throw new Error((body && body.message) || (typeof body === 'string' ? body : `HTTP ${res.status}`));
+		if (!res.ok) throw Object.assign(new Error((body && body.message) || (typeof body === 'string' ? body : `HTTP ${res.status}`)), { code: body?.code });
 		return body;
 	}
 
-	async function startMaintenance() {
-		if (!selectedRobotId) { errMsg = 'Pick a robot'; return; }
+	async function startMaintenance(opts: { keepProtocolRun?: boolean } = {}): Promise<'open' | 'protocolRun' | 'failed'> {
+		if (!selectedRobotId) { errMsg = 'Pick a robot'; return 'failed'; }
 		clearMsg();
 		connecting = true;
 		try {
-			const res = await api(`/api/opentrons-lab/robots/${selectedRobotId}/maintenance`, { method: 'POST', body: JSON.stringify({ mount: desiredMount }) });
+			const res = await api(`/api/opentrons-lab/robots/${selectedRobotId}/maintenance`, { method: 'POST', body: JSON.stringify({ mount: desiredMount, keepProtocolRun: opts.keepProtocolRun === true }) });
 			runId = res.runId ?? null;
 			pipetteId = res.pipetteId ?? null;
 			pipetteMount = res.mount ?? null;
@@ -814,7 +940,12 @@
 				await homeZAndPlungers();
 				msg = `Connected. pipette ${pipetteName} on ${pipetteMount}. If a tip is still on the pipette from an earlier session, remove it by hand before moving — a fresh session assumes a bare nozzle.`;
 			}
-		} catch (e) { errMsg = e instanceof Error ? e.message : String(e); } finally { connecting = false; }
+			return 'open';
+		} catch (e) {
+			if (opts.keepProtocolRun && (e as { code?: string })?.code === 'PROTOCOL_RUN_OPEN') return 'protocolRun';
+			errMsg = e instanceof Error ? e.message : String(e);
+			return 'failed';
+		} finally { connecting = false; }
 	}
 
 	/** Home both Z axes and both plungers (not X/Y — that is the slow full home). Throws. */
@@ -904,13 +1035,15 @@
 		const d = labwareOptions.find((x) => x.loadName === data.selected);
 		const lw = await api(`/api/opentrons-lab/robots/${selectedRobotId}/maintenance/${runId}/load-labware`, {
 			method: 'POST',
-			body: JSON.stringify({ namespace: d?.namespace, loadName: data.selected, version: d?.version ?? 1, slot: deckSlot })
+			body: JSON.stringify({ namespace: d?.namespace, loadName: data.selected, version: d?.version ?? 1, slot: deckSlot, rackLine })
 		});
 		loadedLabwareId = lw?.labwareId ?? null;
 		if (!loadedLabwareId) throw new Error('load-labware did not return a labwareId');
 		// Snapshot the coords the run was loaded with (so we can derive the slot origin
 		// even after subsequent edits change the live Mongo coords). Re-derive origin.
 		loadedWells = new Map(wells.map((w) => [w.name, { x: w.x, y: w.y, z: w.z }]));
+		// The rack offset the server registered for this load (rackOriginNow takes it back out).
+		loadedRackVector = isRack ? { ...rackVector } : ZERO3;
 		slotOrigin = null;
 		return loadedLabwareId;
 	}
@@ -932,7 +1065,29 @@
 	// the origin from the load-time snapshot.
 	async function moveToWellSafe(name: string): Promise<void> {
 		const lid = await ensureDeckLoaded();
-		const ax = tipAdjust?.x ?? 0, ay = tipAdjust?.y ?? 0;
+		const { x: ax, y: ay } = moveAdjust();
+
+		if (isRack) {
+			// A rack hole goes exactly where Hole Position says (deck mm, this robot's
+			// current offset), with the tip rackParkMm above its Z: one absolute move,
+			// so a just-saved offset needs no reload and the JOG panel then reads the
+			// same X / Y and Z + 40 (2026-11-19). The run-learned origin follows the
+			// same numbers so Tour / Fill motion stay in step.
+			const w = wellByName.get(name);
+			if (!w) throw new Error(`Unknown well ${name}`);
+			const p = shownPos(w);
+			const park = rackParkMm(w);
+			await api(`/api/opentrons-lab/robots/${selectedRobotId}/maintenance/${runId}/move-to`, {
+				method: 'POST',
+				body: JSON.stringify({ pipetteId, x: p.x, y: p.y, z: +(p.z + park).toFixed(3), minimumZHeight: Math.max(safeArcZ, +(p.z + park).toFixed(3)), forceDirect: false })
+			});
+			const o = rackStdOrigin();
+			loadedRackVector = { ...rackVector };
+			// z as the deck path learns it: origin + offset + the hole depth (fill motion adds aboveTop to that).
+			slotOrigin = { x: o.x + rackVector.x, y: o.y + rackVector.y, z: o.z + rackVector.z + Number(w.depth ?? 0) };
+			void lid;
+			return;
+		}
 
 		if (slotOrigin) {
 			// Absolute move from LIVE coords → reflects edits instantly, tip-independent.
@@ -1095,8 +1250,7 @@
 	async function fillMoveAbs(name: string, aboveTopMm: number, o: { forceDirect: boolean; arc?: boolean }) {
 		const w = wellByName.get(name);
 		if (!w || !slotOrigin) throw new Error('Deck origin not established yet');
-		const ax = tipAdjust?.x ?? 0,
-			ay = tipAdjust?.y ?? 0;
+		const { x: ax, y: ay } = moveAdjust();
 		const zAbs = slotOrigin.z + w.z + aboveTopMm;
 		await api(`/api/opentrons-lab/robots/${selectedRobotId}/maintenance/${runId}/move-to`, {
 			method: 'POST',
@@ -1380,13 +1534,17 @@
 		return `A${col}`;
 	}
 
-	/** Drop the modelled tip into the trash. Resolves false when the engine modelled none. */
-	async function doDropTip(): Promise<boolean> {
+	/**
+	 * Eject over the trash. `unknownTip`: this page does not know of a tip, but one
+	 * may be on from an earlier run, so home everything first and stop higher.
+	 */
+	async function doDropTip(unknownTip = false): Promise<boolean> {
+		if (unknownTip) await api(`/api/opentrons-lab/robots/${selectedRobotId}/maintenance/${runId}/home`, { method: 'POST', body: JSON.stringify({}) });
 		const res = await robotFetch(`/api/opentrons-lab/robots/${selectedRobotId}/maintenance/${runId}/drop-tip`, {
 			method: 'POST',
 			credentials: 'same-origin',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ pipetteId })
+			body: JSON.stringify({ pipetteId, unknownTip })
 		});
 		const body = await res.json().catch(() => ({}) as any);
 		if (!res.ok) throw new Error(body?.message || `HTTP ${res.status}`);
@@ -1400,7 +1558,7 @@
 				method: 'POST',
 				credentials: 'same-origin',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ pipetteId, tiprackLoadName: tiprackForProfile, slot: '11', tipWell })
+				body: JSON.stringify({ pipetteId, tiprackLoadName: tiprackForProfile, slot: '11', tipWell, rackLine })
 			}
 		);
 		if (res.ok) {
@@ -1494,6 +1652,31 @@
 			await doPickUpTip();
 			msg = `Fresh tip on (${tiprackForProfile} ${from}). Its bend is unknown — run "Calibrate tip" before capturing, or move to a hole to eyeball it.`;
 		} catch (e) { errMsg = e instanceof Error ? e.message : String(e); } finally { busy = false; }
+	}
+
+	// Drop Tip is never grayed out: it is how a tip left by an earlier run comes off,
+	// so it opens a run when none is open and does not depend on hasTip.
+	async function dropTipAction() {
+		if (busy || connecting) { errMsg = 'Robot Is Busy. Press Drop Tip When This Move Finishes.'; return; }
+		busy = true;
+		try {
+			if (!runId) {
+				const opened = await startMaintenance({ keepProtocolRun: true });
+				if (opened === 'protocolRun') {
+					if (!confirm('Drop Tip Will Stop The Protocol Run Waiting On This Robot. Continue?')) { msg = 'Tip Not Dropped.'; return; }
+					await startMaintenance();
+				}
+				if (!runId) return;
+			}
+			if (!pipetteId) { errMsg = 'No Pipette Loaded In This Run. Close The Run And Press Drop Tip Again.'; return; }
+			clearMsg();
+			const knownTip = hasTip;
+			msg = knownTip ? 'Dropping The Tip In The Trash…' : 'Homing, Then Ejecting Over The Trash…';
+			await doDropTip(!knownTip);
+			hasTip = false; tipAdjust = null; nominal = null; refWell = null;
+			await refreshPosition();
+			msg = knownTip ? 'Tip Dropped In The Trash.' : 'Ejected Over The Trash.';
+		} catch (e) { msg = null; errMsg = e instanceof Error ? e.message : String(e); } finally { busy = false; }
 	}
 
 	// Park at the fixture without probing — the first step of the teach loop
@@ -1608,9 +1791,11 @@
 <div class="mx-auto max-w-[1400px] space-y-4 overflow-x-clip p-4">
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<div>
-			<h1 class="text-2xl font-bold" style="color: var(--color-tron-cyan)">Deck Calibration Studio</h1>
+			<h1 class="text-2xl font-bold" style="color: var(--color-tron-cyan)">{armLine ? (kind === 'tip' ? 'Robot Arm Tip Rack 11' : 'Robot Arm Tube Rack 10') : 'Deck Calibration Studio'}</h1>
 			<p class="text-xs" style="color: var(--color-tron-text-secondary)">
-				{#if isRack}
+				{#if armLine}
+					Robot Arm Line
+				{:else if isRack}
 					Jog to a hole, capture the real offset, apply it. On a rack it is saved as <strong>{robot?.name ?? 'the selected robot'}'s</strong> offset for the whole {rackLabel} (slot {data.slot}) — the shared definition and the other robots stay put, and {robot?.name ?? 'the robot'}'s next run picks it up by itself.
 				{:else}
 					Jog to a hole, capture the real offset, select a group of holes, apply it. Corrections persist in BIMS and reach the robot on Sync.
@@ -1619,16 +1804,24 @@
 		</div>
 		<!-- Text tuner (deck-tuner, CALIB-1) deleted 2026-08-28: superseded by this
 		     Studio since June; no recorded usage. -->
+		{#if !armLine}
 		<a href="/manufacturing/cart-mfg/deck-calibration/barcode-positions"
 			class="rounded border border-[var(--color-tron-cyan)]/50 bg-[var(--color-tron-cyan)]/10 px-3 py-1.5 text-xs font-medium text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/20 transition-colors">
 			Teach barcode positions →
 		</a>
+		{/if}
 	</div>
 
 	<!-- Pickers -->
 	<div class="flex flex-wrap items-end gap-4 rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
 		<div class="text-xs" style="color: var(--color-tron-text-secondary)">Labware
 			<div class="mt-1 flex overflow-hidden rounded border border-[var(--color-tron-border)] text-[11px]">
+				{#if armLine}
+					<!-- The arm line's three labware pages: the stage, then its own two racks. -->
+					<a href={armHref('stage')} class="px-2.5 py-1.5 transition-colors text-[var(--color-tron-text-secondary)] hover:bg-white/5 hover:text-[var(--color-tron-cyan)]">Cartridge On Stage</a>
+					<a href={armHref('tube-rack')} class="px-2.5 py-1.5 transition-colors {kind === 'tube' ? 'bg-[var(--color-tron-cyan)]/20 text-[var(--color-tron-cyan)]' : 'text-[var(--color-tron-text-secondary)] hover:bg-white/5'}">Tube Rack 10</a>
+					<a href={armHref('tip-rack')} class="px-2.5 py-1.5 transition-colors {kind === 'tip' ? 'bg-[var(--color-tron-cyan)]/20 text-[var(--color-tron-cyan)]' : 'text-[var(--color-tron-text-secondary)] hover:bg-white/5'}">Tip Rack 11</a>
+				{:else}
 				{#each [['deck', 'Deck', '1'], ['tube', 'Tube rack', '10'], ['tip', 'Tip rack', '11'], ['calibrator', 'Calibrator', '—']] as [k, lbl, sl] (k)}
 					<button
 						type="button"
@@ -1637,6 +1830,7 @@
 						title={sl === '—' ? 'Tip-calibrator fixture' : `Slot ${sl}`}
 					>{lbl}</button>
 				{/each}
+				{/if}
 			</div>
 		</div>
 		{#if kind !== 'calibrator'}
@@ -1708,6 +1902,26 @@
 	{#if errMsg}<div class="rounded border border-red-500/40 bg-red-900/20 p-2 text-xs text-red-300">{errMsg}</div>{/if}
 	{#if msg}<div class="rounded border border-green-500/30 bg-green-900/15 p-2 text-xs text-green-300">{msg}</div>{/if}
 
+	{#if isRack}
+		<!-- Hole Position: one hole's deck X / Y / Z exactly as this line's run goes to it. -->
+		<section class="rounded-lg border border-[var(--color-tron-cyan)]/50 bg-[var(--color-tron-surface)] p-3">
+			<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-cyan)">Hole Position{armLine ? ' · Robot Arm Line' : ''} · {robot?.name ?? ''}</h2>
+			<div class="mt-2 flex flex-wrap items-end gap-3 text-xs" style="color: var(--color-tron-text-secondary)">
+				<label>Hole
+					<select bind:value={hpHole} class="mt-0.5 block rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1 font-mono" style="color: var(--color-tron-text)">
+						{#each wells as w (w.name)}<option value={w.name}>{w.name}</option>{/each}
+					</select>
+				</label>
+				<label>X (mm) <input type="number" step="0.1" bind:value={hpX} class="mt-0.5 block w-24 rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-1 font-mono" style="color: var(--color-tron-text)" /></label>
+				<label>Y (mm) <input type="number" step="0.1" bind:value={hpY} class="mt-0.5 block w-24 rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-1 font-mono" style="color: var(--color-tron-text)" /></label>
+				<label>Z (mm) <input type="number" step="0.1" bind:value={hpZ} class="mt-0.5 block w-24 rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-1 font-mono" style="color: var(--color-tron-text)" /></label>
+				<button type="button" onclick={moveToHolePosition} disabled={busy || !pipetteId || !hpHole} class="rounded border border-[var(--color-tron-cyan)]/40 px-3 py-1.5 text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40">Move To Hole</button>
+				<button type="button" onclick={useCurrentPosition} disabled={busy || !pipetteId} class="rounded border border-[var(--color-tron-border)] px-3 py-1.5 hover:border-[var(--color-tron-cyan)]/60 disabled:opacity-40" style="color: var(--color-tron-text)">Use Current Position</button>
+				<button type="button" onclick={saveHolePosition} disabled={busy || !hpHole || !hpChanged} class="rounded border border-green-500/50 bg-green-900/20 px-3 py-1.5 font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40">Save Hole Position</button>
+			</div>
+		</section>
+	{/if}
+
 	<div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
 		<!-- Canvas -->
 		<section class="flex min-w-0 flex-col rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
@@ -1730,7 +1944,7 @@
 						<span class="text-[11px]" style="color: var(--color-tron-text-secondary)" title="The canvas draws the shared definition, which every robot loads. The selected robot's offset is added on top when its rack is loaded.">shared definition (every robot) · {robot?.name ?? 'robot'} adds <span class="font-mono">{fmtVec(rackVector)}</span> at load</span>
 					{/if}
 					<span class="font-mono text-[11px]" style="color: var(--color-tron-cyan)" title="Cursor position in deck mm; z is the nearest hole's calibrated height">
-						{#if hover}x {hover.x.toFixed(2)}  y {hover.y.toFixed(2)}{#if hoverNearest}  ·  {hoverNearest.well.name} z {hoverNearest.well.z.toFixed(2)} ({hoverNearest.dist.toFixed(1)}mm){/if}{:else}<span style="color: var(--color-tron-text-secondary)">hover deck for coords</span>{/if}
+						{#if hover}x {(hover.x + (isRack ? rackStdOrigin().x : 0)).toFixed(2)}  y {(hover.y + (isRack ? rackStdOrigin().y : 0)).toFixed(2)}{#if hoverNearest}  ·  {hoverNearest.well.name} z {hoverNearest.pos.z.toFixed(2)} ({hoverNearest.dist.toFixed(1)}mm){/if}{:else}<span style="color: var(--color-tron-text-secondary)">hover deck for coords</span>{/if}
 					</span>
 				</div>
 				<div class="flex items-center gap-2 text-xs" style="color: var(--color-tron-text-secondary)">
@@ -1783,8 +1997,10 @@
 							{@const sel = selection.has(w.name)}
 							{@const active = isActiveRole(w.name)}
 							{@const role = kind === 'tube' ? null : roleOf(w.name)}
+							{@const fp = framePos(w)}
+							{@const sp = shownPos(w)}
 							<circle
-								cx={w.x} cy={cy(w.y)} r={wellR}
+								cx={fp.x} cy={cy(fp.y)} r={wellR}
 								fill={!active
 									? 'rgba(120,140,160,0.10)'
 									: sel
@@ -1802,13 +2018,14 @@
 								onpointerdown={(e) => { e.stopPropagation(); }}
 								onclick={(e) => { e.stopPropagation(); toggleWell(w.name, e.shiftKey || e.ctrlKey || e.metaKey); }}
 								role="button" tabindex="-1"
-							><title>{w.name}{role ? ` (${role})` : ''} — x {w.x.toFixed(2)} y {w.y.toFixed(2)} z {w.z.toFixed(2)}{issueTitle(w.name)}</title></circle>
+							><title>{w.name}{role ? ` (${role})` : ''} — x {sp.x.toFixed(2)} y {sp.y.toFixed(2)} z {sp.z.toFixed(2)}{issueTitle(w.name)}</title></circle>
 						{/each}
 						<!-- Fill-mistake rings (reagent run-page well tracker), drawn over the dots. -->
 						{#each wells as w (`issue-${w.name}`)}
 							{@const n = issueByWell.get(w.name)?.length ?? 0}
 							{#if n > 0}
-								<circle cx={w.x} cy={cy(w.y)} r={wellR + 0.9} fill="none" stroke={n > 1 ? '#ef4444' : '#f87171'} stroke-width={n > 1 ? 0.6 : 0.4} style="pointer-events:none;" />
+								{@const ip = framePos(w)}
+								<circle cx={ip.x} cy={cy(ip.y)} r={wellR + 0.9} fill="none" stroke={n > 1 ? '#ef4444' : '#f87171'} stroke-width={n > 1 ? 0.6 : 0.4} style="pointer-events:none;" />
 							{/if}
 						{/each}
 						{#if boxRect}
@@ -1835,7 +2052,7 @@
 				<div class="flex items-center justify-between">
 					<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Jog</h2>
 					{#if !runId}
-						<button type="button" onclick={startMaintenance} disabled={connecting || !selectedRobotId} class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-3 py-1.5 text-xs font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">{connecting ? 'Opening…' : 'Open run'}</button>
+						<button type="button" onclick={() => startMaintenance()} disabled={connecting || !selectedRobotId} class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-3 py-1.5 text-xs font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">{connecting ? 'Opening…' : 'Open run'}</button>
 					{:else}
 						<div class="flex gap-2">
 							<button type="button" onclick={homeRobot} disabled={busy} class="rounded border border-[var(--color-tron-border)] px-2 py-1 text-xs hover:border-[var(--color-tron-cyan)] disabled:opacity-40" style="color: var(--color-tron-text)">Home</button>
@@ -1976,6 +2193,7 @@
 					<button type="button" onclick={pickUpTipAction} disabled={!pipetteId || busy || !tipProfile} class="mt-1 w-full rounded border border-[var(--color-tron-cyan)]/40 px-2 py-1.5 text-[11px] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Just picks up a tip of the selected type from slot 11 — no travel to the calibrator, no probe.">
 						{hasTip ? 'Pick up tip (another one)' : 'Pick up tip (no probe)'}
 					</button>
+					<button type="button" onclick={dropTipAction} class="mt-1 w-full rounded border border-[var(--color-tron-border)] px-2 py-1.5 text-[11px] hover:border-amber-400/60" style="color: var(--color-tron-text-secondary)">Drop Tip</button>
 					{#if currentCalibrator?.inheritedFromGlobal}
 						<!-- Provenance of the point the button above will probe at. Conditional and
 						     rare, so it stays in the main view rather than hiding in the disclosure. -->
@@ -2153,9 +2371,7 @@
 	<!-- Set absolute position (selection, anchor-translate) -->
 	<section class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
 		<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Set position → selection</h2>
-		{#if isRack}
-			<p class="mt-1 text-[10px]" style="color: var(--color-tron-text-secondary)">Type an EXACT x/y/z (deck mm, as the jog panel reads them) where the <strong>anchor</strong> hole should land on <strong>{robot?.name ?? 'this robot'}</strong>. Prefilled with where it lands now (slot {data.rackSlot ?? data.slot} origin + shared definition + {robot?.name ?? 'the robot'}'s offset {fmtVec(rackVector)}); the whole {rackLabel} moves with it, and the saved offset becomes typed − slot origin − shared definition.{#if !slotOrigin} Before a Move to hole in this run the slot origin is the standard OT-2 one; after one it is this robot's own.{/if}</p>
-		{:else}
+		{#if !isRack}
 			<p class="mt-1 text-[10px]" style="color: var(--color-tron-text-secondary)">Type an EXACT x/y/z (deck mm) for the <strong>anchor</strong> hole — not a change. With several holes selected, the whole group translates by the same delta (relative spacing preserved). Prefilled with the anchor's current coords; edit and apply.</p>
 		{/if}
 		<div class="mt-1 text-[10px] font-mono" style="color: var(--color-tron-text-secondary)">

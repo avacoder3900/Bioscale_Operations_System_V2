@@ -42,17 +42,18 @@
 	import TransportPill from '$lib/components/opentrons/TransportPill.svelte';
 	import type { CalibrationView } from '$lib/server/arm-wax-fill';
 	import {
-		DISPENSE_DEPTH_DEFAULT_MM,
-		DISPENSE_DEPTH_LIMITS,
 		HOLE_OFFSET_LIMIT_MM,
+		LINE_FOR_SIZE,
+		STAGE_LINE_SPEC,
 		STAGE_PREJUMP_MM,
 		STAGE_ROTATION_DEFAULT_DEG,
 		WAX_HOLE_DEPTH_MM,
-		WAX_HOLE_DIAMETER_MM,
 		depthFromLive,
 		dispenseZ,
-		stageTargets,
-		type StageHole
+		lineTargets,
+		type PipetteSize,
+		type StageHole,
+		type StageLine
 	} from '$lib/robot-arm/stage-geometry';
 
 	let { data, form } = $props();
@@ -61,26 +62,33 @@
 	const robotId = $derived(data.robotId as string | null);
 	const robotName = $derived((data.robotName as string | null) ?? 'robot');
 	/**
-	 * The tube rack (slot 10) and tip rack (slot 11) are ordinary labware, taught
-	 * in the Deck Calibration Studio — this page only teaches the cartridge on the
-	 * stage. The labware strip links to the Studio with that kind selected and the
-	 * arm's OT-2 preselected (`?robot=`), so the operator lands on the right robot.
+	 * The tube rack (slot 10) and tip rack (slot 11) have the ARM LINE's own pages
+	 * (2026-11-19): robot-arm/calibrate/tube-rack and tip-rack, the Studio on the
+	 * arm line's offsets. Before, these links opened the normal Deck Calibration
+	 * Studio, so teaching B07's tube rack for the arm moved B07's normal wax fill.
+	 * This page's own tube / tip loads ask for the arm line too (rackLine 'arm').
 	 */
-	const studioHref = (kind: 'tube' | 'tip') =>
-		`/manufacturing/cart-mfg/deck-calibration?kind=${kind}${robotId ? `&robot=${encodeURIComponent(robotId)}` : ''}`;
+	const armRackHref = (page: 'tube-rack' | 'tip-rack') =>
+		`/manufacturing/cart-mfg/robot-arm/calibrate/${page}${robotId ? `?robot=${encodeURIComponent(robotId)}` : ''}`;
 
-	// ── which tip this page teaches with ─────────────────────────────────────
-	// The protocol on the robot decides (stageTipProfile on the server): the
-	// production stage fill → the p20 on the 20 µL rack, probe Z = zCalWax; the
-	// p300 / air REHEARSAL → the p300 on the 200 µL rack, probe Z = zCalReagent
-	// (its z_cal_p300). Every pick-up, probe and label below follows it.
-	const tipProfile = $derived<'wax' | 'reagent'>(data.teach?.tipProfile ?? 'wax');
-	const pip = $derived(data.teach?.pipette ?? 'p20');
-	const tipUl = $derived(data.teach?.tipUl ?? 20);
-	const zCalKey = $derived(data.teach?.zCalKey ?? 'zCalWax');
+	// ── Pipette Size: which fill this page teaches (2026-12-07) ──────────────
+	// p20 = the wax holes (20 µL rack, probe Z = zCalWax); p300 = the reagent
+	// wells (200 µL rack, probe Z = zCalReagent). Neither is picked on arrival and
+	// nothing is remembered: the operator picks the size and the mount every visit.
+	// Picking a size puts that fill's stage protocol on the robot when it is not
+	// there yet ("Updating Protocol", motion locked meanwhile), once per version.
+	let size = $state<PipetteSize | null>(null);
+	let updatingProtocol = $state(false);
+	const line = $derived<StageLine>(size ? LINE_FOR_SIZE[size] : 'wax');
+	const L = $derived(data.lines[line]);
+	const spec = $derived(STAGE_LINE_SPEC[line]);
+	const tipProfile = $derived<'wax' | 'reagent'>(line === 'reagent' ? 'reagent' : 'wax');
+	const pip = $derived(L.teach?.pipette ?? 'p20');
+	const tipUl = $derived(L.teach?.tipUl ?? 20);
+	const zCalKey = $derived(L.teach?.zCalKey ?? 'zCalWax');
 
 	// ── the cartridge on the stage ───────────────────────────────────────────
-	let calibration = $state<CalibrationView | null>(data.calibration);
+	let calibration = $state<CalibrationView | null>(L.calibration);
 
 	// Recent Edits is hidden by default (2026-11-04); only an explicit Show is remembered as open.
 	const EDITS_HIDDEN_KEY = 'robot-arm:stage-recent-edits-hidden';
@@ -101,13 +109,13 @@
 		}
 	}
 	$effect(() => {
-		calibration = data.calibration;
+		calibration = L.calibration;
 	});
 	const rim = $derived(calibration?.cartLocation ?? null);
 	const taught = $derived(!!calibration?.holes);
 	// Untaught: draw the lattice at the origin so the plane still shows the cart's shape.
 	const rotation = $derived(calibration?.stageRotationDeg ?? STAGE_ROTATION_DEFAULT_DEG);
-	const wells = $derived<StageHole[]>(calibration?.holes ?? stageTargets(0, 0, 0, rotation));
+	const wells = $derived<StageHole[]>(calibration?.holes ?? lineTargets(line, 0, 0, 0, rotation));
 	// Orientation arrows on the plane: the gate direction (gate 4 → 1) and the row
 	// direction (row 1 → 3) of the lattice as it sits on the deck at this rotation.
 	const gateDir = $derived.by(() => {
@@ -175,7 +183,7 @@
 	let zoom = $state(1);
 	let showGrid = $state(true);
 	let showRigid = $state(true);
-	const wellR = WAX_HOLE_DIAMETER_MM / 2; // real bore — the cart is small enough to draw to scale
+	const wellR = $derived(spec.diameter / 2); // real bore — the cart is small enough to draw to scale
 	const VIEW_PAD = 6;
 	const bounds = $derived.by(() => {
 		const xs = wells.flatMap((w) => [w.x, w.rigid.x, w.reagent.x]);
@@ -300,6 +308,7 @@
 		busy = true;
 		try {
 			const fd = new FormData();
+			fd.set('line', line);
 			for (const [k, v] of Object.entries(fields)) fd.set(k, v);
 			const res = await fetch(`?/${action}`, { method: 'POST', body: fd, headers: { 'x-sveltekit-action': 'true' } });
 			const result = deserialize(await res.text());
@@ -459,12 +468,51 @@
 	let pipetteId = $state<string | null>(null);
 	let pipetteMount = $state<string | null>(null);
 	let pipetteName = $state<string | null>(null);
-	let desiredMount = $state<'left' | 'right'>(data.teach?.defaultMount ?? (data.calibration?.pipetteMount === 'right' ? 'right' : 'left'));
+	let desiredMount = $state<'left' | 'right' | null>(null);
 	let connecting = $state(false);
 	let stepSize = $state(1);
-	let zAxis = $state<'leftZ' | 'rightZ'>(desiredMount === 'right' ? 'rightZ' : 'leftZ');
-	/** The run's pipette is not the one the protocol on the robot uses (p20 run while the p300 rehearsal is deployed, or the reverse). */
-	const pipetteMismatch = $derived(!!pipetteName && !new RegExp(pip, 'i').test(pipetteName));
+	let zAxis = $state<'leftZ' | 'rightZ'>('leftZ');
+	/** Both pickers set and no protocol upload under way: only then may a run open. */
+	const pickersReady = $derived(!!size && !!desiredMount && !updatingProtocol);
+
+	/**
+	 * Pipette Size picked. The other fill's selection, undo and nominal point mean
+	 * nothing here, so they go; the tip cursor follows the size's rack. When the
+	 * robot does not hold this fill's stage protocol yet it is uploaded now, once
+	 * (the server keeps it on the robot, so the next pick of this size is instant).
+	 */
+	async function pickSize(next: PipetteSize) {
+		if (runId || updatingProtocol || next === size) return;
+		clearMsg();
+		size = next;
+		selection = new Set();
+		undoStack = [];
+		nominal = null;
+		refWell = null;
+		tipWell = L.teach?.nextTipWell ?? 'A1';
+		if (L.protocolReady) return;
+		updatingProtocol = true;
+		try {
+			const fd = new FormData();
+			fd.set('size', next);
+			const res = await fetch('?/pipetteSize', { method: 'POST', body: fd, headers: { 'x-sveltekit-action': 'true' } });
+			const result = deserialize(await res.text());
+			if (result.type === 'failure' || result.type === 'error') {
+				size = null;
+				errMsg = result.type === 'failure' ? ((result.data as any)?.error ?? 'Protocol Update Failed.') : (result.error?.message ?? 'Protocol Update Failed.');
+				return;
+			}
+			const out = (result as any).data ?? {};
+			if (out.success) msg = out.success;
+			await invalidateAll();
+			tipWell = L.teach?.nextTipWell ?? 'A1';
+		} catch (e) {
+			size = null;
+			errMsg = e instanceof Error ? e.message : 'Protocol Update Failed.';
+		} finally {
+			updatingProtocol = false;
+		}
+	}
 	let liveX = $state<number | null>(null);
 	let liveY = $state<number | null>(null);
 	let liveZ = $state<number | null>(null);
@@ -489,21 +537,29 @@
 	}
 	const mx = (tail: string) => `/api/opentrons-lab/robots/${robotId}/maintenance/${runId}/${tail}`;
 
-	async function startMaintenance() {
+	async function startMaintenance(opts: { keepProtocolRun?: boolean } = {}): Promise<'open' | 'protocolRun' | 'failed'> {
 		clearMsg();
+		if (!size || !desiredMount || updatingProtocol) {
+			errMsg = updatingProtocol ? 'Updating Protocol. Wait For It To Finish.' : 'Pick A Pipette Size And A Pipette Mount.';
+			return 'failed';
+		}
 		connecting = true;
 		try {
-			const res = await api(`/api/opentrons-lab/robots/${robotId}/maintenance`, { method: 'POST', body: JSON.stringify({ mount: desiredMount }) });
+			const path = `/api/opentrons-lab/robots/${robotId}/maintenance`;
+			const r = await apiRaw(path, { method: 'POST', body: JSON.stringify({ mount: desiredMount, keepProtocolRun: opts.keepProtocolRun === true }) });
+			if (opts.keepProtocolRun && r.status === 409 && r.body?.code === 'PROTOCOL_RUN_OPEN') return 'protocolRun';
+			if (!r.ok) throw new Error(`POST ${path} → HTTP ${r.status}: ${r.body?.message ?? (typeof r.body === 'string' ? r.body : JSON.stringify(r.body))}`);
+			const res = r.body;
 			runId = res.runId ?? null;
 			pipetteId = res.pipetteId ?? null;
 			pipetteMount = res.mount ?? null;
 			pipetteName = res.pipetteName ?? null;
 			zAxis = pipetteMount === 'right' ? 'rightZ' : 'leftZ';
 			msg = pipetteId ? `Run open: ${pipetteName} on ${pipetteMount}.` : 'Run opened but no pipette could be loaded — jog will fail.';
-			if (pipetteId && pipetteMismatch)
-				errMsg = `The run opened ${pipetteName} on the ${pipetteMount} mount, but this protocol teaches with the ${pip}. Close the run and open the other mount.`;
+			return 'open';
 		} catch (e) {
 			errMsg = e instanceof Error ? e.message : String(e);
+			return 'failed';
 		} finally {
 			connecting = false;
 		}
@@ -723,7 +779,7 @@
 		fillStop = false;
 		fillPaused = false;
 		busy = true;
-		const dispenseAbove = -(depthMm ?? DISPENSE_DEPTH_DEFAULT_MM);
+		const dispenseAbove = -(depthMm ?? spec.depthDefault);
 		try {
 			for (let i = 0; i < chosen.length; i++) {
 				await fillWaitIfPaused();
@@ -769,23 +825,22 @@
 	}
 
 	// ── Dry Fill All Holes (rebuilt 2026-11-06) ──────────────────────────────
-	// The stage protocol's fill of one cart, step for step (data.dryFill.plan from
+	// The stage protocol's fill of one cart, step for step (L.dryFill.plan from
 	// $lib/robot-arm/dry-fill-plan: tube, aspirate, settle, touch tip, every hole at
 	// the dispense height, blow out), played in THIS page's Jog run on the tip
 	// already on the pipette. No tip is picked up or dropped, so the same tip runs
 	// it again or keeps jogging. Stop ends after the current step, all the way up.
-	const dryPlan = $derived(data.dryFill?.plan ?? null);
+	const dryPlan = $derived(L.dryFill?.plan ?? null);
 	let dryRunning = $state(false);
 	let dryPaused = $state(false);
 	let dryStop = false;
 	let dryStatus = $state<string | null>(null);
-	let tubeLabware: { runId: string; labwareId: string } | null = null;
+	let tubeLabware: { runId: string; labwareId: string; loadName: string } | null = null;
 	/** Why Dry Fill cannot run now, or null. */
 	const dryBlocked = $derived.by((): string | null => {
-		if (!dryPlan) return data.dryFill?.why ?? 'Dry Fill is not available.';
+		if (!dryPlan) return L.dryFill?.why ?? 'Dry Fill is not available.';
 		if (!taught) return 'Teach the first hole first.';
 		if (!runId || !pipetteId) return 'Open a Jog run first.';
-		if (pipetteMismatch) return `The run's pipette is ${pipetteName}, not the ${pip}.`;
 		if (!hasTip) return `Put a tip on first: Pick Up A ${pip} Tip And Calibrate.`;
 		if (!tipAdjust) return 'Calibrate the tip first: the holes use its probe adjust.';
 		return null;
@@ -804,13 +859,13 @@
 		const body = await res.json().catch(() => null);
 		if (!res.ok) throw new Error(body?.message ?? `${commandType}: HTTP ${res.status}`);
 	}
-	/** The wax tube's rack, loaded once per Jog run (slot 10, with this robot's rack offset, as a run loads it). */
+	/** The tube rack, loaded once per Jog run and rack (slot 10, with this robot's arm-line rack offset, as a run loads it). */
 	async function tubeLabwareId(): Promise<string> {
-		if (tubeLabware && tubeLabware.runId === runId) return tubeLabware.labwareId;
-		const tube = data.dryFill!.tube;
-		const r = await api(mx('load-labware'), { method: 'POST', body: JSON.stringify({ loadName: tube.loadName, slot: tube.slot }) });
+		const tube = L.dryFill!.tube;
+		if (tubeLabware && tubeLabware.runId === runId && tubeLabware.loadName === tube.loadName) return tubeLabware.labwareId;
+		const r = await api(mx('load-labware'), { method: 'POST', body: JSON.stringify({ loadName: tube.loadName, slot: tube.slot, rackLine: 'arm' }) });
 		if (!r?.labwareId) throw new Error(`Could not load ${tube.loadName} in slot ${tube.slot}.`);
-		tubeLabware = { runId: String(runId), labwareId: r.labwareId };
+		tubeLabware = { runId: String(runId), labwareId: r.labwareId, loadName: tube.loadName };
 		return r.labwareId;
 	}
 	function recordDryFill(event: 'start' | 'done' | 'stopped' | 'failed', detail = '') {
@@ -829,7 +884,7 @@
 			return;
 		}
 		const plan = dryPlan!;
-		const tube = data.dryFill!.tube;
+		const tube = L.dryFill!.tube;
 		clearMsg();
 		dryRunning = true;
 		dryPaused = false;
@@ -860,25 +915,25 @@
 						await lift();
 						break;
 					case 'tube':
-						await api(mx('move-to-well'), { method: 'POST', body: JSON.stringify({ pipetteId, labwareId, wellName: tube.well, zOffsetMm: -step.belowRimMm }) });
+						await api(mx('move-to-well'), { method: 'POST', body: JSON.stringify({ pipetteId, labwareId, wellName: step.well ?? tube.well, zOffsetMm: -step.belowRimMm }) });
 						break;
 					case 'prepare':
 						await mxCommand('prepareToAspirate', {});
 						break;
 					case 'aspirate':
 						row += 1;
-						dryStatus = `Aspirate, Row ${row} Of ${plan.batches.length}`;
+						dryStatus = `Aspirate, ${plan.kind === 'reagent' ? 'Trip' : 'Row'} ${row} Of ${plan.batches.length}`;
 						await mxCommand('aspirateInPlace', { volume: step.volume, flowRate: step.flowRate });
 						break;
 					case 'dispense':
 						await mxCommand('dispenseInPlace', { volume: step.volume, flowRate: step.flowRate });
 						break;
 					case 'blowOut':
-						dryStatus = `Blow Out, Row ${row} Of ${plan.batches.length}`;
+						dryStatus = `Blow Out, ${plan.kind === 'reagent' ? 'Trip' : 'Row'} ${row} Of ${plan.batches.length}`;
 						await mxCommand('blowOutInPlace', { flowRate: step.flowRate });
 						break;
 					case 'touchTip':
-						await mxCommand('touchTip', { labwareId, wellName: tube.well, wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: -step.belowRimMm } }, radius: step.radius, speed: step.speed });
+						await mxCommand('touchTip', { labwareId, wellName: step.well ?? tube.well, wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: -step.belowRimMm } }, radius: step.radius, speed: step.speed });
 						break;
 					case 'delay':
 						await sleep(step.seconds * 1000);
@@ -887,7 +942,7 @@
 						const w = wellByName.get(step.name);
 						if (!w) throw new Error(`Unknown hole ${step.name}`);
 						const a = adj();
-						const z = step.at === 'prejump' ? w.z + STAGE_PREJUMP_MM : dispenseZ(w.z, depthMm);
+						const z = step.at === 'prejump' ? w.z + STAGE_PREJUMP_MM : dispenseZ(w.z, depthMm ?? spec.depthDefault);
 						if (step.at === 'dispense') {
 							selection = new Set([step.name]);
 							refWell = step.name;
@@ -901,7 +956,7 @@
 			if (outcome === 'stopped') {
 				await lift();
 				msg = 'Dry Fill stopped. The tip is still on.';
-			} else msg = 'Dry Fill complete: all 12 holes. The tip is still on.';
+			} else msg = `Dry Fill Complete: All 12 ${spec.wells}. The Tip Is Still On.`;
 		} catch (e) {
 			outcome = 'failed';
 			errMsg = `Dry Fill: ${e instanceof Error ? e.message : String(e)}`;
@@ -918,7 +973,7 @@
 
 	// ── OT-2 robot bar (the Run page's, 2026-11-06) ──────────────────────────
 	// The same bar as on Wax Fill → Run: robot menu, bridge health (polled every
-	// 10 s), Identify, Lights, Home, Conveyor, Recover. No Stage Calibration link:
+	// 10 s), Lights, Recover. No Stage Calibration link:
 	// this is that page. Home and the robot menu wait while this page's Jog run
 	// (a Dry Fill plays in it) or a loop holds the robot; Recover ends all of them.
 	let robotMenuOpen = $state(false);
@@ -927,7 +982,7 @@
 	$effect(() => {
 		health = data.health;
 	});
-	let robotBusy = $state<'restart' | 'reset' | 'home' | 'lights' | 'identify' | null>(null);
+	let robotBusy = $state<'restart' | 'reset' | 'lights' | null>(null);
 	let robotMsg = $state<{ text: string; level: 'info' | 'warn' | 'error' } | null>(null);
 	let lightsOn = $state<boolean | null>(null);
 	const robotHeld = $derived(!!runId || locked);
@@ -1072,23 +1127,6 @@
 		}
 	}
 
-	/** Home the OT-2 gantry (not while this page's Jog run or a loop holds the robot). */
-	async function homeGantry() {
-		if (!robotId || robotBusy) return;
-		if (!confirm(`Home all axes on ${robotName}? Make sure the deck is clear.`)) return;
-		robotBusy = 'home';
-		robotMsg = null;
-		try {
-			const res = await fetch(`/api/opentrons-lab/robots/${robotId}/home`, { method: 'POST', credentials: 'same-origin' });
-			const body = await res.json().catch(() => ({}));
-			say(res.ok ? 'Homed.' : (body.message ?? body.error ?? 'Home failed.'), res.ok ? 'info' : 'error');
-		} catch (e) {
-			say(`Home failed: ${e instanceof Error ? e.message : String(e)}`, 'error');
-		} finally {
-			robotBusy = null;
-		}
-	}
-
 	async function toggleLights() {
 		if (!robotId || robotBusy) return;
 		robotBusy = 'lights';
@@ -1108,29 +1146,15 @@
 		}
 	}
 
-	async function identify() {
-		if (!robotId || robotBusy) return;
-		robotBusy = 'identify';
-		try {
-			const res = await fetch(`/api/opentrons-lab/robots/${robotId}/identify`, { method: 'POST', credentials: 'same-origin' });
-			if (!res.ok) say('Could not reach the robot to blink its lights.', 'error');
-		} catch {
-			say('Could not reach the robot to blink its lights.', 'error');
-		} finally {
-			robotBusy = null;
-		}
-	}
-
-	const ctl = 'rounded border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50';
-	const ctlPlain = `${ctl} border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)] hover:border-[var(--color-tron-cyan)] hover:text-[var(--color-tron-text)]`;
+	const ctl = 'rounded border px-2.5 py-1 text-[length:var(--cal-stage-header-button-small)] font-medium transition-colors disabled:opacity-50';
 
 	// ── Tip: pick up, probe on the calibrator, swap, drop; fixture teach ─────
 	let hasTip = $state(false);
 	let tipAdjust = $state<{ x: number; y: number } | null>(null);
 	/** Which calibrate button is running: with a fresh pick-up, or on the tip already on. */
 	let calibrating = $state<'pickUp' | 'noPickUp' | null>(null);
-	let tipWell = $state<string>(data.teach?.nextTipWell ?? 'A1');
-	const tiprack = $derived(data.teach?.tiprackLoadName ?? 'cosmasanddamian_96_tiprack_20ul');
+	let tipWell = $state<string>('A1');
+	const tiprack = $derived(L.teach?.tiprackLoadName ?? 'cosmasanddamian_96_tiprack_20ul');
 	const CAL_Z_MIN = 5,
 		CAL_Z_MAX = 200;
 	const CAL_AT_TOLERANCE_MM = 3;
@@ -1140,13 +1164,13 @@
 	// Approach Z this much above it, and Calibrate Tip refuses a tip below Probe Z.
 	const CAL_APPROACH_CLEARANCE_MM = 5;
 	const CAL_PROBE_Z_SLACK_MM = 0.3;
-	let calX = $state(data.teach?.calibrator?.x ?? 125.181);
-	let calY = $state(data.teach?.calibrator?.y ?? 173.247);
-	let calZ = $state(data.teach?.calibrator?.approachZ ?? 38.5);
-	let probeZ = $state(data.teach?.calibrator?.probeZ ?? 34.491);
-	let maxAdjust = $state<number | ''>(data.teach?.calibrator?.maxTipAdjust ?? '');
+	let calX = $state(L.teach?.calibrator?.x ?? 125.181);
+	let calY = $state(L.teach?.calibrator?.y ?? 173.247);
+	let calZ = $state(L.teach?.calibrator?.approachZ ?? 38.5);
+	let probeZ = $state(L.teach?.calibrator?.probeZ ?? 34.491);
+	let maxAdjust = $state<number | ''>(L.teach?.calibrator?.maxTipAdjust ?? '');
 	$effect(() => {
-		const c = data.teach?.calibrator;
+		const c = L.teach?.calibrator;
 		if (c) {
 			calX = c.x;
 			calY = c.y;
@@ -1165,15 +1189,20 @@
 		}
 		return v;
 	}
-	async function doDropTip(): Promise<boolean> {
-		await lift(); // the trash move then travels at the top
-		const r = await apiRaw(mx('drop-tip'), { method: 'POST', body: JSON.stringify({ pipetteId }) });
+	/**
+	 * Eject over the trash. `unknownTip`: this page does not know of a tip, but one
+	 * may be on from an earlier run, so home everything first and stop higher.
+	 */
+	async function doDropTip(unknownTip = false): Promise<boolean> {
+		if (unknownTip) await api(mx('home'), { method: 'POST', body: JSON.stringify({}) });
+		else await lift(); // the trash move then travels at the top
+		const r = await apiRaw(mx('drop-tip'), { method: 'POST', body: JSON.stringify({ pipetteId, unknownTip }) });
 		if (!r.ok) throw new Error(r.body?.message || `HTTP ${r.status}`);
 		return !!r.body?.dropped;
 	}
 	async function doPickUp(allowRecover: boolean) {
 		await lift(); // the pick-up's own move then travels at the top
-		const r = await apiRaw(mx('pick-up-tip'), { method: 'POST', body: JSON.stringify({ pipetteId, tiprackLoadName: tiprack, slot: '11', tipWell }) });
+		const r = await apiRaw(mx('pick-up-tip'), { method: 'POST', body: JSON.stringify({ pipetteId, tiprackLoadName: tiprack, slot: '11', tipWell, rackLine: 'arm' }) });
 		if (r.ok) {
 			if (r.body?.nextTipWell) tipWell = r.body.nextTipWell;
 			return;
@@ -1217,7 +1246,6 @@
 		calibrating = pickUp ? 'pickUp' : 'noPickUp';
 		await act(async () => {
 			let pickedUpNow = false;
-			if (pipetteMismatch) throw new Error(`The run's pipette is ${pipetteName}, not the ${pip}.`);
 			if (pickUp) {
 				if (hasTip) {
 					msg = 'Dropping the current tip in the trash…';
@@ -1279,16 +1307,56 @@
 			await doPickUpTip();
 			msg = `${dropped ? 'Dropped the old tip and picked' : 'Picked'} a fresh tip (not probed).`;
 		});
-	const dropTipAction = () =>
-		act(async () => {
-			await doDropTip();
+	// Drop Tip is never grayed out: it is how a tip left by an earlier run comes off,
+	// so it opens a run when none is open and does not depend on hasTip. The robot's
+	// own run state decides if it may move, so a stale loop lock cannot block it.
+	async function dropTipAction() {
+		if (busy || connecting) {
+			errMsg = 'Robot Is Busy. Press Drop Tip When This Move Finishes.';
+			return;
+		}
+		if (!robotId) {
+			errMsg = 'Pick A Robot.';
+			return;
+		}
+		busy = true;
+		try {
+			if (!runId) {
+				if (!pickersReady) {
+					errMsg = 'Pick A Pipette Size And A Pipette Mount.';
+					return;
+				}
+				const opened = await startMaintenance({ keepProtocolRun: true });
+				if (opened === 'protocolRun') {
+					if (!confirm('Drop Tip Will Stop The Protocol Run Waiting On This Robot. Continue?')) {
+						msg = 'Tip Not Dropped.';
+						return;
+					}
+					await startMaintenance();
+				}
+				if (!runId) return;
+			}
+			if (!pipetteId) {
+				errMsg = 'No Pipette Loaded In This Run. Close The Run And Press Drop Tip Again.';
+				return;
+			}
+			clearMsg();
+			const knownTip = hasTip;
+			msg = knownTip ? 'Dropping The Tip In The Trash…' : 'Homing, Then Ejecting Over The Trash…';
+			await doDropTip(!knownTip);
 			hasTip = false;
 			tipAdjust = null;
 			nominal = null;
 			refWell = null;
-			msg = 'Tip dropped in the trash.';
 			await refreshPosition();
-		});
+			msg = knownTip ? 'Tip Dropped In The Trash.' : 'Ejected Over The Trash.';
+		} catch (e) {
+			msg = null;
+			errMsg = e instanceof Error ? e.message : String(e);
+		} finally {
+			busy = false;
+		}
+	}
 	const goToCalibrator = () =>
 		act(async () => {
 			const z = checkedZ(calZ, 'Approach Z');
@@ -1393,12 +1461,12 @@
 			if (!hasTip) throw new Error('Pick up a tip first.');
 			const a = adj();
 			await moveAbs({ x: rim.x + a.x, y: rim.y + a.y, z: rim.z + STAGE_PREJUMP_MM }, { lift: true });
-			await moveAbs({ x: rim.x + a.x, y: rim.y + a.y, z: dispenseZ(rim.z, depthMm) }, { direct: true });
-			msg = depthMm === null ? `At the protocol's default (${Math.abs(DISPENSE_DEPTH_DEFAULT_MM)} mm above the rim).` : `At the taught dispense height (${Math.abs(depthMm)} mm ${depthMm >= 0 ? 'below' : 'above'} the rim).`;
+			await moveAbs({ x: rim.x + a.x, y: rim.y + a.y, z: dispenseZ(rim.z, depthMm ?? spec.depthDefault) }, { direct: true });
+			msg = depthMm === null ? `At the protocol's default (${Math.abs(spec.depthDefault)} mm above the rim).` : `At the taught dispense height (${Math.abs(depthMm)} mm ${depthMm >= 0 ? 'below' : 'above'} the rim).`;
 			await refreshPosition();
 		});
 	const liveDepth = $derived(rim && liveZ !== null ? depthFromLive(rim.z, liveZ) : null);
-	const liveDepthOk = $derived(liveDepth !== null && liveDepth >= DISPENSE_DEPTH_LIMITS.min && liveDepth <= DISPENSE_DEPTH_LIMITS.max);
+	const liveDepthOk = $derived(liveDepth !== null && liveDepth >= spec.depthLimits.min && liveDepth <= spec.depthLimits.max);
 	const saveDispenseDepth = () =>
 		act(async () => {
 			if (!rim) throw new Error('Teach the first hole first.');
@@ -1407,9 +1475,9 @@
 			const r = await postAction('saveDispenseDepth', { z: String(p.z), hasTip: 'true' });
 			if (r) msg = r.success;
 		});
-	let rotationDeg = $state<number>(data.calibration?.stageRotationDeg ?? STAGE_ROTATION_DEFAULT_DEG);
+	let rotationDeg = $state<number>(L.calibration?.stageRotationDeg ?? STAGE_ROTATION_DEFAULT_DEG);
 	$effect(() => {
-		rotationDeg = data.calibration?.stageRotationDeg ?? STAGE_ROTATION_DEFAULT_DEG;
+		rotationDeg = L.calibration?.stageRotationDeg ?? STAGE_ROTATION_DEFAULT_DEG;
 	});
 	async function saveGeometry() {
 		const r = await postAction('saveStageGeometry', { rotationDeg: String(rotationDeg) });
@@ -1425,19 +1493,19 @@
 
 	const fmt3 = (n: number) => n.toFixed(2);
 	const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString() : '');
-	const pad = 'rounded border border-[var(--color-tron-border)] py-2 text-xs hover:border-[var(--color-tron-cyan)] disabled:opacity-40';
+	const pad = 'rounded border border-[var(--color-tron-border)] py-2 text-[length:var(--cal-stage-header-button)] hover:border-[var(--color-tron-cyan)] disabled:opacity-40';
 </script>
 
 <svelte:window onkeydown={onWindowKeydown} />
 
 <div class="mx-auto max-w-[1400px] space-y-3 overflow-x-clip">
 	<div class="flex flex-wrap items-center justify-between gap-2">
-		<h1 class="text-base font-semibold" style="color: var(--color-tron-cyan)">Stage</h1>
-		<a href={WAX_FILL_HREF} class="rounded border border-[var(--color-tron-cyan)]/50 bg-[var(--color-tron-cyan)]/10 px-2.5 py-1 text-xs font-medium text-[var(--color-tron-cyan)] transition-colors hover:bg-[var(--color-tron-cyan)]/20">Wax Fill →</a>
+		<h1 class="text-[length:var(--cal-stage-header-heading)] font-semibold" style="color: var(--color-tron-cyan)">Stage</h1>
+		<a href={WAX_FILL_HREF} class="rounded border border-[var(--color-tron-cyan)]/50 bg-[var(--color-tron-cyan)]/10 px-2.5 py-1 text-[length:var(--cal-stage-header-button)] font-medium text-[var(--color-tron-cyan)] transition-colors hover:bg-[var(--color-tron-cyan)]/20">Wax Fill →</a>
 	</div>
 
-	<!-- The OT-2 robot bar, as on Wax Fill → Run: health, robot menu, Identify, Lights, Home, Conveyor, Recover. -->
-	<div class="rounded border px-3 py-2 text-xs {health?.status === 'hung' ? 'border-red-500/50 bg-red-900/10' : 'border-[var(--color-tron-border)] bg-black/30'}" aria-label="Robot controls">
+	<!-- The OT-2 robot bar, as on Wax Fill → Run: health, robot menu, Lights, Recover. -->
+	<div class="rounded border px-3 py-2 text-[length:var(--cal-stage-header-text)] {health?.status === 'hung' ? 'border-red-500/50 bg-red-900/10' : 'border-[var(--color-tron-border)] bg-black/30'}" aria-label="Robot controls">
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<div class="flex min-w-0 items-center gap-2">
 				<span class="h-2.5 w-2.5 shrink-0 rounded-full {healthDot(health?.status)}" title={health ? `${health.label}: ${health.detail}` : 'No health data'}></span>
@@ -1454,7 +1522,7 @@
 							class="absolute left-0 top-full z-20 mt-1 min-w-40 rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-primary)] p-1 shadow-lg">
 							{#each data.robots as r (r._id)}
 								<button type="submit" name="robotId" value={r._id} role="menuitem" disabled={switchingRobot}
-									class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-xs hover:bg-[var(--color-tron-bg-tertiary)] {r._id === robotId ? 'text-[var(--color-tron-cyan)]' : ''}"
+									class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[length:var(--cal-stage-header-button)] hover:bg-[var(--color-tron-bg-tertiary)] {r._id === robotId ? 'text-[var(--color-tron-cyan)]' : ''}"
 									style={r._id === robotId ? '' : 'color: var(--color-tron-text)'}>
 									<span class="w-3 shrink-0">{r._id === robotId ? '•' : ''}</span>
 									<span class="truncate">{r.name}</span>
@@ -1472,18 +1540,10 @@
 				<ArmLinkChip link={data.link} />
 			</div>
 			<div class="flex flex-wrap items-center gap-1">
-				<button type="button" onclick={identify} disabled={!robotId || robotBusy !== null} title="Blink the rail lights to find this robot" class={ctlPlain}>
-					{robotBusy === 'identify' ? 'Blinking…' : 'Identify'}
-				</button>
 				<button type="button" onclick={toggleLights} disabled={!robotId || robotBusy !== null} title="Toggle the rail lights"
 					class="{ctl} {lightsOn ? 'border-[var(--color-tron-cyan)]/60 bg-[var(--color-tron-cyan)]/10 text-[var(--color-tron-cyan)]' : 'border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)] hover:border-[var(--color-tron-cyan)] hover:text-[var(--color-tron-text)]'}">
 					{lightsOn === null ? 'Lights' : lightsOn ? 'Lights On' : 'Lights Off'}
 				</button>
-				<button type="button" onclick={homeGantry} disabled={!robotId || robotBusy !== null || robotHeld}
-					title={locked ? 'Not while a run is on' : runId ? 'Close the Jog run first' : 'Home all axes'} class={ctlPlain}>
-					{robotBusy === 'home' ? 'Homing…' : 'Home'}
-				</button>
-				<a href="/manufacturing/cart-mfg/robot-arm/teach" title="Pulse the cooling belt (Teach tab)" class={ctlPlain}>Conveyor</a>
 				<button type="button" onclick={(e) => void recover(e.shiftKey)} disabled={!robotId || robotBusy !== null}
 					title="Ends any loop or Dry Fill, aborts any stale run and forces this robot back to idle; restarts the robot server only if it is hung or unreachable (shift-click: always restart)"
 					class="{ctl} {health?.status === 'hung' ? 'border-red-500/60 bg-red-900/30 text-red-200 hover:bg-red-900/50' : 'border-red-500/40 bg-red-900/15 text-red-300 hover:bg-red-900/30'}">
@@ -1492,64 +1552,71 @@
 			</div>
 		</div>
 		{#if robotMsg}
-			<p class="mt-1.5 text-[11px] {robotMsg.level === 'error' ? 'text-red-300' : robotMsg.level === 'warn' ? 'text-amber-300' : ''}" style={robotMsg.level === 'info' ? 'color: var(--color-tron-text-secondary)' : ''}>{robotMsg.text}</p>
+			<p class="mt-1.5 text-[length:var(--cal-stage-header-message-small)] {robotMsg.level === 'error' ? 'text-red-300' : robotMsg.level === 'warn' ? 'text-amber-300' : ''}" style={robotMsg.level === 'info' ? 'color: var(--color-tron-text-secondary)' : ''}>{robotMsg.text}</p>
 		{/if}
 	</div>
 
 	<!-- Pickers -->
 	<div class="flex flex-wrap items-end gap-3 rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
-		<div class="text-xs" style="color: var(--color-tron-text-secondary)">Labware
-			<div class="mt-1 flex overflow-hidden rounded border border-[var(--color-tron-border)] text-[11px]">
+		<div class="text-[length:var(--cal-stage-header-text)]" style="color: var(--color-tron-text-secondary)">Labware
+			<div class="mt-1 flex overflow-hidden rounded border border-[var(--color-tron-border)] text-[length:var(--cal-stage-header-text-small)]">
 				<span class="bg-[var(--color-tron-cyan)]/20 px-2.5 py-1.5 text-[var(--color-tron-cyan)]" title="One Gen7 cartridge on the arm's elevated stage">Cartridge On Stage</span>
-				<a href={studioHref('tube')} class="px-2.5 py-1.5 transition-colors hover:bg-white/5 hover:text-[var(--color-tron-cyan)]" title="Tube rack · slot 10 — taught in the Deck Calibration Studio on this robot (opens it)">Tube Rack 10 ↗</a>
-				<a href={studioHref('tip')} class="px-2.5 py-1.5 transition-colors hover:bg-white/5 hover:text-[var(--color-tron-cyan)]" title="Tip rack · slot 11 — taught in the Deck Calibration Studio on this robot (opens it)">Tip Rack 11 ↗</a>
+				<a href={armRackHref('tube-rack')} class="px-2.5 py-1.5 transition-colors hover:bg-white/5 hover:text-[var(--color-tron-cyan)]">Tube Rack</a>
+				<a href={armRackHref('tip-rack')} class="px-2.5 py-1.5 transition-colors hover:bg-white/5 hover:text-[var(--color-tron-cyan)]">Tip Rack</a>
 			</div>
 		</div>
-		<div class="text-xs" style="color: var(--color-tron-text-secondary)">Robot
-			<div class="mt-1 rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 text-xs" style="color: var(--color-tron-text)">{robotName}</div>
+		<div class="text-[length:var(--cal-stage-header-text)]" style="color: var(--color-tron-text-secondary)">Robot
+			<div class="mt-1 rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5 text-[length:var(--cal-stage-header-text)]" style="color: var(--color-tron-text)">{robotName}</div>
 			{#if robotId}<span class="mt-1 block"><TransportPill state={robotConn} onRetry={() => void robotSession?.retryDirect()} /></span>{/if}
 		</div>
-		<div class="text-xs" style="color: var(--color-tron-text-secondary)">Pipette Mount
-			<div class="mt-1 flex overflow-hidden rounded border border-[var(--color-tron-border)] text-[11px]">
+		<div class="text-[length:var(--cal-stage-header-text)]" style="color: var(--color-tron-text-secondary)">Pipette Mount
+			<div class="mt-1 flex overflow-hidden rounded border {desiredMount ? 'border-[var(--color-tron-border)]' : 'border-amber-500/50'} text-[length:var(--cal-stage-header-text-small)]">
 				{#each [['left', 'Left'], ['right', 'Right']] as [m, lbl] (m)}
 					<button type="button" disabled={!!runId} onclick={() => { desiredMount = m as 'left' | 'right'; zAxis = m === 'right' ? 'rightZ' : 'leftZ'; }}
-						class="px-2.5 py-1.5 transition-colors disabled:opacity-50 {desiredMount === m ? 'bg-[var(--color-tron-cyan)]/20 text-[var(--color-tron-cyan)]' : 'text-[var(--color-tron-text-secondary)] hover:bg-white/5'}"
-						title={runId ? 'Close the run to switch mounts' : `Open the run on the ${lbl.toLowerCase()} mount (the ${pip} is normally on the ${data.teach?.defaultMount ?? 'right'})`}>{lbl}</button>
+						class="px-2.5 py-1.5 transition-colors disabled:opacity-50 {desiredMount === m ? 'bg-[var(--color-tron-cyan)]/20 text-[var(--color-tron-cyan)]' : 'text-[var(--color-tron-text-secondary)] hover:bg-white/5'}">{lbl}</button>
 				{/each}
 			</div>
 		</div>
-		<div class="text-xs" style="color: var(--color-tron-text-secondary)">Tip
-			<div class="mt-1 rounded border px-2 py-1.5 text-xs {data.protocol?.rehearsal ? 'border-amber-500/50 bg-amber-900/15 text-amber-200' : 'border-[var(--color-tron-border)] bg-black/30'}" style={data.protocol?.rehearsal ? '' : 'color: var(--color-tron-text)'}
-				title="Follows the wax-filling protocol on the robot: the production stage fill teaches with the p20 (20 µL rack, probe Z = zCalWax); the p300 / air rehearsal teaches with the p300 (200 µL rack, probe Z = zCalReagent → z_cal_p300).">
-				<span class="font-semibold">{pip}</span> · {tipUl} µL Rack · Slot 11
-				{#if data.protocol?.rehearsal}<span class="ml-1 font-bold uppercase">· Rehearsal On The Robot</span>{:else}<span class="ml-1 opacity-60">· Production Stage Fill</span>{/if}
+		<div class="text-[length:var(--cal-stage-header-text)]" style="color: var(--color-tron-text-secondary)">Pipette Size
+			<div class="mt-1 flex overflow-hidden rounded border {size ? 'border-[var(--color-tron-border)]' : 'border-amber-500/50'} text-[length:var(--cal-stage-header-text-small)]">
+				{#each ['p20', 'p300'] as const as s (s)}
+					<button type="button" disabled={!!runId || updatingProtocol} onclick={() => void pickSize(s)}
+						class="px-2.5 py-1.5 transition-colors disabled:opacity-50 {size === s ? 'bg-[var(--color-tron-cyan)]/20 text-[var(--color-tron-cyan)]' : 'text-[var(--color-tron-text-secondary)] hover:bg-white/5'}">{s}</button>
+				{/each}
+			</div>
+			{#if updatingProtocol}<span class="mt-1 block text-[length:var(--cal-stage-header-message)] text-amber-300">Updating Protocol…</span>{/if}
+		</div>
+		<div class="text-[length:var(--cal-stage-header-text)]" style="color: var(--color-tron-text-secondary)">Tip
+			<div class="mt-1 rounded border px-2 py-1.5 text-[length:var(--cal-stage-header-message)] border-[var(--color-tron-border)] bg-black/30" style="color: var(--color-tron-text)">
+				{#if size}<span class="font-semibold">{pip}</span> · {tipUl} µL Rack · Slot 11{:else}—{/if}
 			</div>
 		</div>
-		<div class="text-xs" style="color: var(--color-tron-text-secondary)">
-			12 wax holes · 6 × 9 mm lattice · rotation {rotation}° ({facing}) ·
-			{#if taught}first hole <span class="font-mono">({fmt3(rim!.x)}, {fmt3(rim!.y)}, {fmt3(rim!.z)})</span>{:else}<span class="text-amber-300">first hole not taught</span>{/if}
+		<div class="text-[length:var(--cal-stage-header-text)]" style="color: var(--color-tron-text-secondary)">
+			12 {line === 'reagent' ? 'reagent wells' : 'wax holes'} · 6 × 9 mm lattice · rotation {rotation}° ({facing}) ·
+			{#if calibration?.cartLocationDerived}<span class="text-amber-300">first well placed from the first wax hole</span> ·{/if}
+			{#if taught}first {line === 'reagent' ? 'well' : 'hole'} <span class="font-mono">({fmt3(rim!.x)}, {fmt3(rim!.y)}, {fmt3(rim!.z)})</span>{:else}<span class="text-amber-300">first hole not taught</span>{/if}
 		</div>
-		{#if locked}<div class="text-xs text-amber-300">A wax-fill loop is running on this robot; motion is locked.</div>{/if}
+		{#if locked}<div class="text-[length:var(--cal-stage-header-message)] text-amber-300">A wax-fill loop is running on this robot; motion is locked.</div>{/if}
 	</div>
 
 	{#if !robotId}
-		<div class="rounded border border-amber-500/40 bg-amber-900/15 p-3 text-xs text-amber-200">No OT-2 chosen: <a href={WAX_FILL_HREF} class="underline">Wax Fill → Setup</a></div>
+		<div class="rounded border border-amber-500/40 bg-amber-900/15 p-3 text-[length:var(--cal-stage-header-message)] text-amber-200">No OT-2 chosen: <a href={WAX_FILL_HREF} class="underline">Wax Fill → Setup</a></div>
 	{/if}
-	{#if form?.error}<div class="rounded border border-red-500/40 bg-red-900/20 p-2 text-xs text-red-300">{form.error}</div>{/if}
-	{#if errMsg}<div class="rounded border border-red-500/40 bg-red-900/20 p-2 text-xs text-red-300">{errMsg}</div>{/if}
-	{#if msg}<div class="rounded border border-green-500/30 bg-green-900/15 p-2 text-xs text-green-300">{msg}</div>{/if}
+	{#if form?.error}<div class="rounded border border-red-500/40 bg-red-900/20 p-2 text-[length:var(--cal-stage-header-message)] text-red-300">{form.error}</div>{/if}
+	{#if errMsg}<div class="rounded border border-red-500/40 bg-red-900/20 p-2 text-[length:var(--cal-stage-header-message)] text-red-300">{errMsg}</div>{/if}
+	{#if msg}<div class="rounded border border-green-500/30 bg-green-900/15 p-2 text-[length:var(--cal-stage-header-message)] text-green-300">{msg}</div>{/if}
 
 	<div class="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_340px]">
 		<!-- Canvas (left) -->
 		<section class="flex min-w-0 flex-col rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
 			<div class="mb-2 flex flex-wrap items-center justify-between gap-2">
 				<div class="flex flex-wrap items-center gap-3">
-					<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Cartridge — {selCount} Selected</h2>
-					<span class="font-mono text-[11px]" style="color: var(--color-tron-cyan)" title="Cursor position in deck mm; z is the nearest hole's rim">
+					<h2 class="text-[length:var(--cal-stage-cartridge-selected-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Cartridge — {selCount} Selected</h2>
+					<span class="font-mono text-[length:var(--cal-stage-cartridge-selected-value)]" style="color: var(--color-tron-cyan)" title="Cursor position in deck mm; z is the nearest hole's rim">
 						{#if hover}x {hover.x.toFixed(2)}  y {hover.y.toFixed(2)}{#if hoverNearest}  ·  {hoverNearest.well.name} z {hoverNearest.well.z.toFixed(2)} ({hoverNearest.dist.toFixed(1)}mm){/if}{:else}<span style="color: var(--color-tron-text-secondary)">Hover For Coords</span>{/if}
 					</span>
 				</div>
-				<div class="flex flex-wrap items-center gap-2 text-xs" style="color: var(--color-tron-text-secondary)">
+				<div class="flex flex-wrap items-center gap-2 text-[length:var(--cal-stage-cartridge-selected-text)]" style="color: var(--color-tron-text-secondary)">
 					<label>Zoom <input type="range" min="0.6" max="4" step="0.2" bind:value={zoom} /> {zoom.toFixed(1)}×</label>
 					<button type="button" onclick={() => (zoom = 1)} class="rounded border border-[var(--color-tron-border)] px-2 py-1 hover:border-[var(--color-tron-cyan)]" style="color: var(--color-tron-text)">Fit</button>
 					<span class="ml-2 inline-flex overflow-hidden rounded border border-[var(--color-tron-cyan)]/50" title="Turn the whole cart a quarter turn about the taught first hole and save it (the stage protocol reads the rotation at run start)">
@@ -1641,29 +1708,29 @@
 		<!-- Jog (right) -->
 		<section class="rounded-lg border border-[var(--color-tron-cyan)]/30 bg-[var(--color-tron-surface)]/40 p-3">
 			<div class="flex items-center justify-between">
-				<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Jog</h2>
+				<h2 class="text-[length:var(--cal-stage-jog-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Jog</h2>
 				{#if !runId}
-					<button type="button" onclick={startMaintenance} disabled={connecting || !robotId || locked} class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-3 py-1.5 text-xs font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">{connecting ? 'Opening…' : 'Open Run'}</button>
+					<button type="button" onclick={() => startMaintenance()} disabled={connecting || !robotId || locked || !pickersReady} class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-3 py-1.5 text-[length:var(--cal-stage-jog-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">{connecting ? 'Opening…' : 'Open Run'}</button>
 				{:else}
 					<div class="flex gap-2">
-						<button type="button" onclick={homeRobot} disabled={busy} class="rounded border border-[var(--color-tron-border)] px-2 py-1 text-xs hover:border-[var(--color-tron-cyan)] disabled:opacity-40" style="color: var(--color-tron-text)">Home</button>
-						<button type="button" onclick={stopMaintenance} disabled={busy} class="rounded border border-amber-500/40 bg-amber-900/15 px-2 py-1 text-xs text-amber-300 disabled:opacity-40">Close</button>
+						<button type="button" onclick={homeRobot} disabled={busy} class="rounded border border-[var(--color-tron-border)] px-2 py-1 text-[length:var(--cal-stage-jog-button)] hover:border-[var(--color-tron-cyan)] disabled:opacity-40" style="color: var(--color-tron-text)">Home</button>
+						<button type="button" onclick={stopMaintenance} disabled={busy} class="rounded border border-amber-500/40 bg-amber-900/15 px-2 py-1 text-[length:var(--cal-stage-jog-button)] text-amber-300 disabled:opacity-40">Close</button>
 					</div>
 				{/if}
 			</div>
-			{#if runId}<p class="mt-1 text-[11px]" style="color: var(--color-tron-text-secondary)">Pipette {pipetteName} ({pipetteMount})</p>{/if}
-			<div class="mt-2 flex flex-wrap items-center gap-2 text-xs" style="color: var(--color-tron-text-secondary)">
-				<label>Step <select bind:value={stepSize} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-0.5 font-mono text-xs" style="color: var(--color-tron-text)">
+			{#if runId}<p class="mt-1 text-[length:var(--cal-stage-jog-text-large)]" style="color: var(--color-tron-text-secondary)">Pipette {pipetteName} ({pipetteMount})</p>{/if}
+			<div class="mt-2 flex flex-wrap items-center gap-2 text-[length:var(--cal-stage-jog-text-larger)]" style="color: var(--color-tron-text-secondary)">
+				<label>Step <select bind:value={stepSize} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-0.5 font-mono text-[length:var(--cal-stage-jog-field)]" style="color: var(--color-tron-text)">
 					<option value={0.1}>0.1</option><option value={0.5}>0.5</option><option value={1}>1</option><option value={5}>5</option><option value={10}>10</option><option value={25}>25</option>
 				</select> mm</label>
-				<label>Z <select bind:value={zAxis} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-0.5 font-mono text-xs" style="color: var(--color-tron-text)"><option value="leftZ">leftZ</option><option value="rightZ">rightZ</option></select></label>
+				<label>Z <select bind:value={zAxis} class="rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-0.5 font-mono text-[length:var(--cal-stage-jog-field)]" style="color: var(--color-tron-text)"><option value="leftZ">leftZ</option><option value="rightZ">rightZ</option></select></label>
 			</div>
 			<div class="mt-2 grid grid-cols-3 gap-1">
 				<div></div>
 				<button type="button" disabled={!pipetteId || busy} onclick={() => jogAxis('y', stepSize)} class={pad} style="color: var(--color-tron-text)">Y +</button>
 				<div></div>
 				<button type="button" disabled={!pipetteId || busy} onclick={() => jogAxis('x', -stepSize)} class={pad} style="color: var(--color-tron-text)">X −</button>
-				<div class="flex items-center justify-center text-[10px]" style="color: var(--color-tron-text-secondary)">XY</div>
+				<div class="flex items-center justify-center text-[length:var(--cal-stage-jog-text)]" style="color: var(--color-tron-text-secondary)">XY</div>
 				<button type="button" disabled={!pipetteId || busy} onclick={() => jogAxis('x', stepSize)} class={pad} style="color: var(--color-tron-text)">X +</button>
 				<div></div>
 				<button type="button" disabled={!pipetteId || busy} onclick={() => jogAxis('y', -stepSize)} class={pad} style="color: var(--color-tron-text)">Y −</button>
@@ -1673,63 +1740,60 @@
 				<button type="button" disabled={!pipetteId || busy} onclick={() => jogAxis(zAxis, stepSize)} class={pad} style="color: var(--color-tron-text)">Z + Up</button>
 				<button type="button" disabled={!pipetteId || busy} onclick={() => jogAxis(zAxis, -stepSize)} class={pad} style="color: var(--color-tron-text)">Z − Down</button>
 			</div>
-			<div class="mt-2 flex items-center justify-between rounded border border-[var(--color-tron-border)] bg-black/30 p-2 font-mono text-xs" style="color: var(--color-tron-text)">
+			<div class="mt-2 flex items-center justify-between rounded border border-[var(--color-tron-border)] bg-black/30 p-2 font-mono text-[length:var(--cal-stage-jog-value)]" style="color: var(--color-tron-text)">
 				<span>x {liveX !== null ? liveX.toFixed(2) : '—'}</span>
 				<span>y {liveY !== null ? liveY.toFixed(2) : '—'}</span>
 				<span>z {liveZ !== null ? liveZ.toFixed(2) : '—'}</span>
 			</div>
 			{#if rim && liveZ !== null}
-				<p class="mt-1 text-[10px]" style="color: var(--color-tron-text-secondary)">tip end {Math.abs(liveDepth ?? 0).toFixed(2)} mm {(liveDepth ?? 0) >= 0 ? 'below' : 'above'} the taught rim</p>
+				<p class="mt-1 text-[length:var(--cal-stage-jog-text)]" style="color: var(--color-tron-text-secondary)">tip end {Math.abs(liveDepth ?? 0).toFixed(2)} mm {(liveDepth ?? 0) >= 0 ? 'below' : 'above'} the taught rim</p>
 			{/if}
 			{#if runId && !hasTip}
-				<p class="mt-2 rounded border border-amber-400/40 bg-amber-900/15 px-1.5 py-1 text-[10px] leading-tight text-amber-200">⚠ No Tip In This Run: Move To Hole Sends The Bare Pipette To The Hole Height, So A Tip On The Pipette Goes A Full Tip Length Lower Into The Cart.</p>
+				<p class="mt-2 rounded border border-amber-400/40 bg-amber-900/15 px-1.5 py-1 text-[length:var(--cal-stage-jog-message)] leading-tight text-amber-200">⚠ No Tip In This Run: Move To Hole Sends The Bare Pipette To The Hole Height, So A Tip On The Pipette Goes A Full Tip Length Lower Into The Cart.</p>
 			{/if}
 			<div class="mt-2 grid grid-cols-2 gap-2">
-				<button type="button" onclick={moveToSelectedHole} disabled={!pipetteId || busy || selCount !== 1 || !taught} class="rounded border border-[var(--color-tron-cyan)]/40 px-2 py-2 text-xs text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Select exactly one hole — parks the tip 2 mm above its rim, this tip's adjust applied">Move To Hole</button>
-				<button type="button" onclick={captureOffset} disabled={!pipetteId || busy || !nominal} class="rounded border border-green-500/50 bg-green-900/20 px-2 py-2 text-xs font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40">Capture Offset</button>
+				<button type="button" onclick={moveToSelectedHole} disabled={!pipetteId || busy || selCount !== 1 || !taught} class="rounded border border-[var(--color-tron-cyan)]/40 px-2 py-2 text-[length:var(--cal-stage-jog-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Select exactly one hole — parks the tip 2 mm above its rim, this tip's adjust applied">Move To {spec.well}</button>
+				<button type="button" onclick={captureOffset} disabled={!pipetteId || busy || !nominal} class="rounded border border-green-500/50 bg-green-900/20 px-2 py-2 text-[length:var(--cal-stage-jog-button)] font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40">Capture Offset</button>
 			</div>
 
 			<!-- Tip -->
 			<div class="mt-3 rounded border border-[var(--color-tron-border)] bg-black/20 p-2">
-				<div class="mb-1 flex items-center justify-between text-[11px]" style="color: var(--color-tron-text-secondary)">
+				<div class="mb-1 flex items-center justify-between text-[length:var(--cal-stage-jog-text-large)]" style="color: var(--color-tron-text-secondary)">
 					<span class="font-bold uppercase tracking-wider">Tip</span>
 					<span>{hasTip ? '🟢 Tip On' : 'No Tip'} · {pip} · {tipUl} µL Rack{tipAdjust ? ` · Zeroed (${tipAdjust.x}, ${tipAdjust.y})` : ''}</span>
 				</div>
-				<div class="mb-2 flex items-center gap-2 text-[10px]" style="color: var(--color-tron-text-secondary)">
+				<div class="mb-2 flex items-center gap-2 text-[length:var(--cal-stage-jog-text)]" style="color: var(--color-tron-text-secondary)">
 					<span>Pick From</span>
-					<input type="text" bind:value={tipWell} disabled={busy} class="w-12 rounded border border-[var(--color-tron-border)] bg-black/40 px-1 py-0.5 text-center font-mono text-[11px]" style="color: var(--color-tron-text)" title="Rack position of the next fresh tip (column-major). Overtype if the rack was reloaded." />
-					{#if data.teach?.nextTipWell}<span title="Where the robot's tip tracker / Studio cursor says the next fresh tip is">Next Fresh: <span class="font-mono">{data.teach.nextTipWell}</span> · {data.teach.nextTipSource}</span>{/if}
+					<input type="text" bind:value={tipWell} disabled={busy} class="w-12 rounded border border-[var(--color-tron-border)] bg-black/40 px-1 py-0.5 text-center font-mono text-[length:var(--cal-stage-jog-field-small)]" style="color: var(--color-tron-text)" title="Rack position of the next fresh tip (column-major). Overtype if the rack was reloaded." />
+					{#if L.teach?.nextTipWell}<span title="Where the robot's tip tracker / Studio cursor says the next fresh tip is">Next Fresh: <span class="font-mono">{L.teach.nextTipWell}</span> · {L.teach.nextTipSource}</span>{/if}
 					<button type="button" onclick={() => (tipWell = 'A1')} disabled={busy} class="rounded border border-[var(--color-tron-border)] px-1.5 py-0.5 hover:border-[var(--color-tron-cyan)]/60" title="Rack was refilled — start from A1 again">Refilled → A1</button>
 				</div>
-				{#if !data.teach?.calibrator || data.teach.calibrator.source === 'default'}
-					<p class="mb-1 rounded border border-amber-400/40 bg-amber-900/15 px-1.5 py-1 text-[10px] leading-tight text-amber-200">No calibrator point taught for {robotName}; the probe uses the protocol default.</p>
+				{#if !L.teach?.calibrator || L.teach.calibrator.source === 'default'}
+					<p class="mb-1 rounded border border-amber-400/40 bg-amber-900/15 px-1.5 py-1 text-[length:var(--cal-stage-jog-message)] leading-tight text-amber-200">No calibrator point taught for {robotName}; the probe uses the protocol default.</p>
 				{/if}
-				{#if pipetteMismatch}
-					<p class="mb-1 rounded border border-red-400/50 bg-red-900/20 px-1.5 py-1 text-[10px] leading-tight text-red-200">The run's pipette is <span class="font-mono">{pipetteName}</span>, not the <strong>{pip}</strong>. Close the run and open the other mount.</p>
-				{/if}
-				<button type="button" onclick={() => calibrateTip()} disabled={busy || !!calibrating || !pipetteId || pipetteMismatch} class="w-full rounded border border-purple-400/50 bg-purple-900/20 px-2 py-2 text-xs font-bold text-purple-200 hover:bg-purple-900/30 disabled:opacity-40" title="Drops any tip already on, picks up a fresh {pip} tip, travels to the tip calibrator, then runs the slow limit-switch probe ({tipProfile} profile, probe Z = {zCalKey}). Keeps the tip on for tuning.">
+				<button type="button" onclick={() => calibrateTip()} disabled={busy || !!calibrating || !pipetteId } class="w-full rounded border border-purple-400/50 bg-purple-900/20 px-2 py-2 text-[length:var(--cal-stage-jog-button)] font-bold text-purple-200 hover:bg-purple-900/30 disabled:opacity-40" title="Drops any tip already on, picks up a fresh {pip} tip, travels to the tip calibrator, then runs the slow limit-switch probe ({tipProfile} profile, probe Z = {zCalKey}). Keeps the tip on for tuning.">
 					{calibrating === 'pickUp' ? 'Calibrating Tip…' : `Pick Up A ${pip} Tip And Calibrate`}
 				</button>
-				<button type="button" onclick={() => calibrateTip(false)} disabled={busy || !!calibrating || !pipetteId || pipetteMismatch} class="mt-1 w-full rounded border border-purple-400/50 bg-purple-900/20 px-2 py-1.5 text-[11px] font-semibold text-purple-200 hover:bg-purple-900/30 disabled:opacity-40" title="Probes the tip already on the pipette ({tipProfile} profile, probe Z = {zCalKey}). No pick-up.">{calibrating === 'noPickUp' ? 'Calibrating Tip…' : 'Calibrate Without Picking Up Tip'}</button>
-				<button type="button" onclick={swapTipAction} disabled={!pipetteId || busy} class="mt-1 w-full rounded border border-amber-400/50 bg-amber-900/15 px-2 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-900/25 disabled:opacity-40" title="Drops the current tip in the trash, then picks the next fresh one from slot 11. Clears the probe adjust — Calibrate tip again before capturing.">Swap Tip</button>
-				<button type="button" onclick={pickUpTipAction} disabled={!pipetteId || busy} class="mt-1 w-full rounded border border-[var(--color-tron-cyan)]/40 px-2 py-1.5 text-[11px] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Just picks up a tip from slot 11 — no travel to the calibrator, no probe.">{hasTip ? 'Pick Up Another Tip' : 'Pick Up Tip Without Probing'}</button>
-				<button type="button" onclick={dropTipAction} disabled={!pipetteId || busy || !hasTip} class="mt-1 w-full rounded border border-[var(--color-tron-border)] px-2 py-1.5 text-[11px] hover:border-amber-400/60 disabled:opacity-40" style="color: var(--color-tron-text-secondary)">Drop Tip</button>
+				<button type="button" onclick={() => calibrateTip(false)} disabled={busy || !!calibrating || !pipetteId } class="mt-1 w-full rounded border border-purple-400/50 bg-purple-900/20 px-2 py-1.5 text-[length:var(--cal-stage-jog-button-small)] font-semibold text-purple-200 hover:bg-purple-900/30 disabled:opacity-40" title="Probes the tip already on the pipette ({tipProfile} profile, probe Z = {zCalKey}). No pick-up.">{calibrating === 'noPickUp' ? 'Calibrating Tip…' : 'Calibrate Without Picking Up Tip'}</button>
+				<button type="button" onclick={swapTipAction} disabled={!pipetteId || busy} class="mt-1 w-full rounded border border-amber-400/50 bg-amber-900/15 px-2 py-1.5 text-[length:var(--cal-stage-jog-button-small)] font-semibold text-amber-200 hover:bg-amber-900/25 disabled:opacity-40" title="Drops the current tip in the trash, then picks the next fresh one from slot 11. Clears the probe adjust — Calibrate tip again before capturing.">Swap Tip</button>
+				<button type="button" onclick={pickUpTipAction} disabled={!pipetteId || busy} class="mt-1 w-full rounded border border-[var(--color-tron-cyan)]/40 px-2 py-1.5 text-[length:var(--cal-stage-jog-button-small)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Just picks up a tip from slot 11 — no travel to the calibrator, no probe.">{hasTip ? 'Pick Up Another Tip' : 'Pick Up Tip Without Probing'}</button>
+				<button type="button" onclick={dropTipAction} class="mt-1 w-full rounded border border-[var(--color-tron-border)] px-2 py-1.5 text-[length:var(--cal-stage-jog-button-small)] hover:border-amber-400/60" style="color: var(--color-tron-text-secondary)">Drop Tip</button>
 				{#if tipAdjust}
-					<button type="button" onclick={() => (tipAdjust = null)} class="mt-1 w-full rounded border border-[var(--color-tron-border)] px-2 py-1 text-[10px] hover:border-amber-400/60" style="color: var(--color-tron-text-secondary)">Clear Tip Adjust</button>
+					<button type="button" onclick={() => (tipAdjust = null)} class="mt-1 w-full rounded border border-[var(--color-tron-border)] px-2 py-1 text-[length:var(--cal-stage-jog-button-smaller)] hover:border-amber-400/60" style="color: var(--color-tron-text-secondary)">Clear Tip Adjust</button>
 				{/if}
 			</div>
 
 			<!-- Offset → selection -->
 			<div class="mt-3 rounded border border-[var(--color-tron-border)] bg-black/20 p-2">
-				<div class="mb-1 text-[11px] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Offset → Selection</div>
-				<div class="mt-2 grid grid-cols-3 gap-2 text-xs" style="color: var(--color-tron-text-secondary)">
+				<div class="mb-1 text-[length:var(--cal-stage-jog-heading-small)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Offset → Selection</div>
+				<div class="mt-2 grid grid-cols-3 gap-2 text-[length:var(--cal-stage-jog-text-larger)]" style="color: var(--color-tron-text-secondary)">
 					<label>dx <input type="number" step="0.01" bind:value={dx} class="mt-0.5 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-1 font-mono" style="color: var(--color-tron-text)" /></label>
 					<label>dy <input type="number" step="0.01" bind:value={dy} class="mt-0.5 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-1 font-mono" style="color: var(--color-tron-text)" /></label>
 					<label>dz <input type="number" step="0.01" bind:value={dz} class="mt-0.5 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-1 font-mono" style="color: var(--color-tron-text)" /></label>
 				</div>
-				<button type="button" onclick={applyToSelection} disabled={busy || selCount === 0 || !taught} class="mt-2 w-full rounded border border-green-500/50 bg-green-900/20 px-3 py-2 text-sm font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40">Apply To {selCount} Selected Hole{selCount === 1 ? '' : 's'}</button>
-				<button type="button" onclick={applyGlobalShift} disabled={busy || !taught} class="mt-2 w-full rounded border border-[var(--color-tron-cyan)]/50 bg-[var(--color-tron-cyan)]/10 px-3 py-2 text-xs font-semibold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/20 disabled:opacity-40">⤧ Shift Whole Cart By This Offset</button>
-				<button type="button" onclick={undoLast} disabled={busy || undoStack.length === 0} class="mt-2 w-full rounded border border-amber-500/50 bg-amber-900/15 px-3 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-900/25 disabled:opacity-40" title="Revert the last applied shift (offset, whole cart, set-position or align)">↶ Undo Last {undoStack.length ? `(${undoStack.length})` : ''}</button>
+				<button type="button" onclick={applyToSelection} disabled={busy || selCount === 0 || !taught} class="mt-2 w-full rounded border border-green-500/50 bg-green-900/20 px-3 py-2 text-[length:var(--cal-stage-jog-button-large)] font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40">Apply To {selCount} Selected {selCount === 1 ? spec.well : spec.wells}</button>
+				<button type="button" onclick={applyGlobalShift} disabled={busy || !taught} class="mt-2 w-full rounded border border-[var(--color-tron-cyan)]/50 bg-[var(--color-tron-cyan)]/10 px-3 py-2 text-[length:var(--cal-stage-jog-button)] font-semibold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/20 disabled:opacity-40">⤧ Shift Whole Cart By This Offset</button>
+				<button type="button" onclick={undoLast} disabled={busy || undoStack.length === 0} class="mt-2 w-full rounded border border-amber-500/50 bg-amber-900/15 px-3 py-2 text-[length:var(--cal-stage-jog-button)] font-semibold text-amber-300 hover:bg-amber-900/25 disabled:opacity-40" title="Revert the last applied shift (offset, whole cart, set-position or align)">↶ Undo Last {undoStack.length ? `(${undoStack.length})` : ''}</button>
 			</div>
 		</section>
 	</div>
@@ -1738,137 +1802,134 @@
 	<div class="-mb-3 columns-1 gap-3 sm:columns-2 lg:columns-3 xl:columns-4">
 		<!-- The stage's own teach points: what a deck definition would otherwise carry -->
 		<section class="mb-3 break-inside-avoid rounded-lg border {taught ? 'border-[var(--color-tron-border)]' : 'border-amber-500/40'} bg-[var(--color-tron-surface)] p-3 space-y-2">
-			<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Stage · First Hole</h2>
-			<div class="font-mono text-xs" style="color: var(--color-tron-cyan)">{rim ? `x ${fmt3(rim.x)} · y ${fmt3(rim.y)} · z ${fmt3(rim.z)}` : 'not taught'}</div>
-			<p class="text-[11px]" style="color: var(--color-tron-text-secondary)">
+			<h2 class="text-[length:var(--cal-stage-first-hole-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Stage · First {spec.well}</h2>
+			<div class="font-mono text-[length:var(--cal-stage-first-hole-value)]" style="color: var(--color-tron-cyan)">{rim ? `x ${fmt3(rim.x)} · y ${fmt3(rim.y)} · z ${fmt3(rim.z)}` : 'not taught'}</div>
+			<p class="text-[length:var(--cal-stage-first-hole-text)]" style="color: var(--color-tron-text-secondary)">
 				{#if rim?.taughtAt}Taught {when(rim.taughtAt)}{rim.taughtBy ? ` by ${rim.taughtBy}` : ''}.{/if}
 				{#if rim?.tipAdjust}Probe at teach <span class="font-mono">{rim.tipAdjust.x}, {rim.tipAdjust.y}</span>.{:else if rim}<span class="text-amber-300"> Taught without a probed tip — teach again.</span>{/if}
 			</p>
-			<button type="button" onclick={saveFirstHole} disabled={!pipetteId || busy || !hasTip || !tipAdjust || locked} class="w-full rounded border border-green-500/50 bg-green-900/20 px-3 py-2 text-xs font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40" title={!hasTip || !tipAdjust ? 'Calibrate the tip first — the point is saved tip-neutral' : ''}>Save Here As First Hole</button>
+			<button type="button" onclick={saveFirstHole} disabled={!pipetteId || busy || !hasTip || !tipAdjust || locked} class="w-full rounded border border-green-500/50 bg-green-900/20 px-3 py-2 text-[length:var(--cal-stage-first-hole-button)] font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40" title={!hasTip || !tipAdjust ? 'Calibrate the tip first — the point is saved tip-neutral' : ''}>Save Here As First {spec.well}</button>
 		</section>
 		<section class="mb-3 break-inside-avoid rounded-lg border {depthMm === null ? 'border-amber-500/40' : 'border-[var(--color-tron-border)]'} bg-[var(--color-tron-surface)] p-3 space-y-2">
-			<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Stage · Dispense Depth</h2>
-			<div class="font-mono text-xs" style="color: var(--color-tron-cyan)">{#if depthMm !== null}{Math.abs(depthMm)} mm {depthMm >= 0 ? 'below' : 'above'} the rim{#if rim} · tip end z {dispenseZ(rim.z, depthMm).toFixed(2)}{/if}{:else}not taught — protocol would hover {Math.abs(DISPENSE_DEPTH_DEFAULT_MM)} mm above{/if}</div>
-			<p class="text-[11px]" style="color: var(--color-tron-text-secondary)">Allowed {DISPENSE_DEPTH_LIMITS.min} to {DISPENSE_DEPTH_LIMITS.max} mm.{#if calibration?.dispenseDepth?.taughtAt} Taught {when(calibration.dispenseDepth.taughtAt)}.{/if}</p>
-			{#if rim && liveZ !== null}<p class="text-[11px] {liveDepthOk ? 'text-green-300' : 'text-amber-300'}">Tip end now {Math.abs(liveDepth ?? 0).toFixed(2)} mm {(liveDepth ?? 0) >= 0 ? 'below' : 'above'} the rim{liveDepthOk ? '' : ' — outside the allowed range'}.</p>{/if}
+			<h2 class="text-[length:var(--cal-stage-dispense-depth-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Stage · Dispense Depth</h2>
+			<div class="font-mono text-[length:var(--cal-stage-dispense-depth-value)]" style="color: var(--color-tron-cyan)">{#if depthMm !== null}{Math.abs(depthMm)} mm {depthMm >= 0 ? 'below' : 'above'} the rim{#if rim} · tip end z {dispenseZ(rim.z, depthMm ?? spec.depthDefault).toFixed(2)}{/if}{:else}not taught — protocol would hover {Math.abs(spec.depthDefault)} mm above{/if}</div>
+			<p class="text-[length:var(--cal-stage-dispense-depth-text)]" style="color: var(--color-tron-text-secondary)">Allowed {spec.depthLimits.min} to {spec.depthLimits.max} mm.{#if calibration?.dispenseDepth?.taughtAt} Taught {when(calibration.dispenseDepth.taughtAt)}.{/if}</p>
+			{#if rim && liveZ !== null}<p class="text-[length:var(--cal-stage-dispense-depth-message)] {liveDepthOk ? 'text-green-300' : 'text-amber-300'}">Tip end now {Math.abs(liveDepth ?? 0).toFixed(2)} mm {(liveDepth ?? 0) >= 0 ? 'below' : 'above'} the rim{liveDepthOk ? '' : ' — outside the allowed range'}.</p>{/if}
 			<div class="grid grid-cols-2 gap-2">
 				<button type="button" onclick={goToDispenseHeight} disabled={!pipetteId || busy || !hasTip || !rim} class={pad} style="color: var(--color-tron-text)">Go To Dispense Height</button>
-				<button type="button" onclick={saveDispenseDepth} disabled={!pipetteId || busy || !hasTip || !rim || !liveDepthOk || locked} class="rounded border border-green-500/50 bg-green-900/20 py-2 text-xs font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40">Save Depth Here</button>
+				<button type="button" onclick={saveDispenseDepth} disabled={!pipetteId || busy || !hasTip || !rim || !liveDepthOk || locked} class="rounded border border-green-500/50 bg-green-900/20 py-2 text-[length:var(--cal-stage-dispense-depth-button)] font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40">Save Depth Here</button>
 			</div>
 		</section>
 		<section class="mb-3 break-inside-avoid rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3 space-y-2">
-			<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Stage · Geometry</h2>
-			<div class="grid grid-cols-2 gap-2 text-xs" style="color: var(--color-tron-text-secondary)">
+			<h2 class="text-[length:var(--cal-stage-geometry-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Stage · Geometry</h2>
+			<div class="grid grid-cols-2 gap-2 text-[length:var(--cal-stage-geometry-text)]" style="color: var(--color-tron-text-secondary)">
 				<label>Cart Rotation (°) <input type="number" step="0.5" min="-360" max="360" bind:value={rotationDeg} class="mt-0.5 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-1 font-mono" style="color: var(--color-tron-text)" /></label>
-				<div class="text-[11px]">Travel Height<span class="mt-0.5 block" style="color: var(--color-tron-text-secondary)">All The Way Up</span></div>
+				<div class="text-[length:var(--cal-stage-geometry-text-small)]">Travel Height<span class="mt-0.5 block" style="color: var(--color-tron-text-secondary)">All The Way Up</span></div>
 			</div>
 			<div class="grid grid-cols-3 gap-2">
-				<button type="button" onclick={() => void rotateCart(-90)} disabled={busy || locked} class="rounded border border-[var(--color-tron-cyan)]/50 px-2 py-2 text-xs text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Quarter turn counter-clockwise, saved immediately">⟲ 90°</button>
-				<button type="button" onclick={saveGeometry} disabled={busy || locked} class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-3 py-2 text-xs font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">Save Geometry</button>
-				<button type="button" onclick={() => void rotateCart(90)} disabled={busy || locked} class="rounded border border-[var(--color-tron-cyan)]/50 px-2 py-2 text-xs text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Quarter turn clockwise, saved immediately">90° ⟳</button>
+				<button type="button" onclick={() => void rotateCart(-90)} disabled={busy || locked} class="rounded border border-[var(--color-tron-cyan)]/50 px-2 py-2 text-[length:var(--cal-stage-geometry-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Quarter turn counter-clockwise, saved immediately">⟲ 90°</button>
+				<button type="button" onclick={saveGeometry} disabled={busy || locked} class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-3 py-2 text-[length:var(--cal-stage-geometry-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">Save Geometry</button>
+				<button type="button" onclick={() => void rotateCart(90)} disabled={busy || locked} class="rounded border border-[var(--color-tron-cyan)]/50 px-2 py-2 text-[length:var(--cal-stage-geometry-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Quarter turn clockwise, saved immediately">90° ⟳</button>
 			</div>
 		</section>
 		<section class="mb-3 break-inside-avoid rounded-lg border {calibration?.scanPosition ? 'border-[var(--color-tron-border)]' : 'border-amber-500/40'} bg-[var(--color-tron-surface)] p-3 space-y-2">
 			<div class="flex items-center justify-between">
-				<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Stage · Scan Position</h2>
-				<button type="button" onclick={fireTestScan} disabled={testScanInFlight || !runId} class="rounded border border-[var(--color-tron-cyan)] px-2 py-1 text-[11px] font-bold text-[var(--color-tron-cyan)] disabled:opacity-40">{testScanInFlight ? 'Reading…' : 'Test Scan'}</button>
+				<h2 class="text-[length:var(--cal-stage-scan-position-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Stage · Scan Position</h2>
+				<button type="button" onclick={fireTestScan} disabled={testScanInFlight || !runId} class="rounded border border-[var(--color-tron-cyan)] px-2 py-1 text-[length:var(--cal-stage-scan-position-button-small)] font-bold text-[var(--color-tron-cyan)] disabled:opacity-40">{testScanInFlight ? 'Reading…' : 'Test Scan'}</button>
 			</div>
-			<div class="font-mono text-xs" style="color: var(--color-tron-cyan)">{calibration?.scanPosition ? `x ${fmt3(calibration.scanPosition.x)} · y ${fmt3(calibration.scanPosition.y)} · z ${fmt3(calibration.scanPosition.z)}` : 'not taught'}</div>
-			<p class="text-[11px]" style="color: var(--color-tron-text-secondary)">{#if calibration?.scanPosition?.testScanBarcode}Test read <span class="font-mono">{calibration.scanPosition.testScanBarcode}</span>.{/if}</p>
-			{#if testScanLatest}<div class="break-all rounded bg-black/40 p-2 font-mono text-xs" style="color: var(--color-tron-cyan)">{testScanLatest}</div>{:else if testScanError}<p class="text-[11px] text-red-300">{testScanError}</p>{/if}
+			<div class="font-mono text-[length:var(--cal-stage-scan-position-value)]" style="color: var(--color-tron-cyan)">{calibration?.scanPosition ? `x ${fmt3(calibration.scanPosition.x)} · y ${fmt3(calibration.scanPosition.y)} · z ${fmt3(calibration.scanPosition.z)}` : 'not taught'}</div>
+			<p class="text-[length:var(--cal-stage-scan-position-text)]" style="color: var(--color-tron-text-secondary)">{#if calibration?.scanPosition?.testScanBarcode}Test read <span class="font-mono">{calibration.scanPosition.testScanBarcode}</span>.{/if}</p>
+			{#if testScanLatest}<div class="break-all rounded bg-black/40 p-2 font-mono text-[length:var(--cal-stage-scan-position-value)]" style="color: var(--color-tron-cyan)">{testScanLatest}</div>{:else if testScanError}<p class="text-[length:var(--cal-stage-scan-position-message)] text-red-300">{testScanError}</p>{/if}
 			<div class="grid grid-cols-2 gap-2">
 				<button type="button" onclick={() => void act(async () => { await moveAbs(calibration!.scanPosition!, { lift: true }); msg = 'At the scan position.'; await refreshPosition(); })} disabled={!pipetteId || busy || !calibration?.scanPosition} class={pad} style="color: var(--color-tron-text)">Move To</button>
-				<button type="button" onclick={saveScanPosition} disabled={!pipetteId || busy || hasTip || locked} class="rounded border border-green-500/50 bg-green-900/20 py-2 text-xs font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40" title={hasTip ? 'Drop the tip first — the sweep runs without one' : ''}>Save Here (No Tip)</button>
+				<button type="button" onclick={saveScanPosition} disabled={!pipetteId || busy || hasTip || locked} class="rounded border border-green-500/50 bg-green-900/20 py-2 text-[length:var(--cal-stage-scan-position-button)] font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40" title={hasTip ? 'Drop the tip first — the sweep runs without one' : ''}>Save Here (No Tip)</button>
 			</div>
 		</section>
 		<!-- Tip calibrator: the fixture point the probe uses — taught here, robot-keyed (the arm's OT-2 has no deck). -->
 		<section class="mb-3 break-inside-avoid rounded-lg border border-purple-400/40 bg-[var(--color-tron-surface)] p-3">
 			<div class="flex items-center justify-between">
-				<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Tip Calibrator</h2>
-				<span class="text-[10px] {data.teach?.calibrator?.source === 'default' ? 'text-amber-300' : ''}" style={data.teach?.calibrator?.source === 'default' ? '' : 'color: var(--color-tron-text-secondary)'}>
-					{#if !data.teach?.calibrator || data.teach.calibrator.source === 'default'}Not Taught · Protocol Defaults{:else}{data.teach.calibrator.source}{data.teach.calibrator.taughtAt ? ` · ${when(data.teach.calibrator.taughtAt)}` : ''}{data.teach.calibrator.taughtBy ? ` · ${data.teach.calibrator.taughtBy}` : ''}{/if}
+				<h2 class="text-[length:var(--cal-stage-tip-calibrator-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Tip Calibrator</h2>
+				<span class="text-[length:var(--cal-stage-tip-calibrator-message)] {L.teach?.calibrator?.source === 'default' ? 'text-amber-300' : ''}" style={L.teach?.calibrator?.source === 'default' ? '' : 'color: var(--color-tron-text-secondary)'}>
+					{#if !L.teach?.calibrator || L.teach.calibrator.source === 'default'}Not Taught · Protocol Defaults{:else}{L.teach.calibrator.source}{L.teach.calibrator.taughtAt ? ` · ${when(L.teach.calibrator.taughtAt)}` : ''}{L.teach.calibrator.taughtBy ? ` · ${L.teach.calibrator.taughtBy}` : ''}{/if}
 				</span>
 			</div>
-			<div class="mt-2 grid grid-cols-3 gap-1 text-[10px]" style="color: var(--color-tron-text-secondary)">
+			<div class="mt-2 grid grid-cols-3 gap-1 text-[length:var(--cal-stage-tip-calibrator-text)]" style="color: var(--color-tron-text-secondary)">
 				<label>calX <input type="number" step="0.1" bind:value={calX} class="mt-0.5 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-0.5 font-mono" style="color: var(--color-tron-text)" /></label>
 				<label>calY <input type="number" step="0.1" bind:value={calY} class="mt-0.5 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-0.5 font-mono" style="color: var(--color-tron-text)" /></label>
 				<label title="Pre-probe travel height: where the tip parks before the probe runs. Never the touch-off depth.">Approach Z <input type="number" step="0.1" min={CAL_Z_MIN} max={CAL_Z_MAX} bind:value={calZ} class="mt-0.5 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-0.5 font-mono" style="color: var(--color-tron-text)" /></label>
 			</div>
-			<div class="mt-2 grid grid-cols-2 gap-2 rounded border border-purple-400/30 bg-purple-900/10 p-1.5 text-[10px]" style="color: var(--color-tron-text-secondary)">
-				<label class="block" title={tipProfile === 'reagent' ? 'Touch-off depth the limit-switch probe descends to with the p300 / 200 µL tip — the rehearsal\'s z_cal_p300 for this robot' : 'Touch-off depth the limit-switch probe descends to — production z_cal for this robot'}>Probe Z · {pip} ({zCalKey})
+			<div class="mt-2 grid grid-cols-2 gap-2 rounded border border-purple-400/30 bg-purple-900/10 p-1.5 text-[length:var(--cal-stage-tip-calibrator-text)]" style="color: var(--color-tron-text-secondary)">
+				<label class="block" title="Touch-off depth the limit-switch probe descends to — z_cal for this robot">Probe Z · {pip} ({zCalKey})
 					<input type="number" step="0.1" min={CAL_Z_MIN} max={CAL_Z_MAX} bind:value={probeZ} class="mt-0.5 w-full rounded border border-purple-400/40 bg-black/30 px-1 py-0.5 font-mono" style="color: var(--color-tron-text)" />
 				</label>
 				<label class="block" title="Largest probe adjust the fill accepts before it stops (raw, carries this fixture's baseline). Blank = the protocol's 4.0">Max Tip Adjust (mm)
 					<input type="number" step="0.1" min="0.3" max="12" bind:value={maxAdjust} class="mt-0.5 w-full rounded border border-purple-400/40 bg-black/30 px-1 py-0.5 font-mono" style="color: var(--color-tron-text)" />
 				</label>
 			</div>
-			<button type="button" onclick={goToCalibrator} disabled={!pipetteId || busy} class="mt-2 w-full rounded border border-[var(--color-tron-cyan)]/40 px-2 py-1.5 text-[11px] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Park at the approach point so you can jog onto the fixture — no probe">Go To Calibrator</button>
+			<button type="button" onclick={goToCalibrator} disabled={!pipetteId || busy} class="mt-2 w-full rounded border border-[var(--color-tron-cyan)]/40 px-2 py-1.5 text-[length:var(--cal-stage-tip-calibrator-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Park at the approach point so you can jog onto the fixture — no probe">Go To Calibrator</button>
 			<div class="mt-1 grid grid-cols-2 gap-2">
-				<button type="button" onclick={captureCalibratorFromLive} disabled={busy || liveX === null} class="rounded border border-[var(--color-tron-border)] px-2 py-1.5 text-[11px] hover:border-[var(--color-tron-cyan)] disabled:opacity-40" style="color: var(--color-tron-text)" title="Jog the tip between the prongs at the depth the probe should touch them, then press: calX / calY and Probe Z come from the live position, Approach Z 5 mm above it">From Live ↧</button>
-				<button type="button" onclick={saveCalibratorPosition} disabled={busy || !robotId} class="rounded border border-green-500/40 bg-green-900/15 px-2 py-1.5 text-[11px] font-semibold text-green-300 hover:bg-green-900/25 disabled:opacity-40">Save → {robotName}</button>
+				<button type="button" onclick={captureCalibratorFromLive} disabled={busy || liveX === null} class="rounded border border-[var(--color-tron-border)] px-2 py-1.5 text-[length:var(--cal-stage-tip-calibrator-button)] hover:border-[var(--color-tron-cyan)] disabled:opacity-40" style="color: var(--color-tron-text)" title="Jog the tip between the prongs at the depth the probe should touch them, then press: calX / calY and Probe Z come from the live position, Approach Z 5 mm above it">From Live ↧</button>
+				<button type="button" onclick={saveCalibratorPosition} disabled={busy || !robotId} class="rounded border border-green-500/40 bg-green-900/15 px-2 py-1.5 text-[length:var(--cal-stage-tip-calibrator-button)] font-semibold text-green-300 hover:bg-green-900/25 disabled:opacity-40">Save → {robotName}</button>
 			</div>
 		</section>
 		<!-- Protocol on robot (the Studio's "Sync" — nothing to upload here) -->
 		<section class="mb-3 break-inside-avoid rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
-			<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Protocol On Robot</h2>
-			<div class="mt-2 space-y-1 text-[11px]">
-				{#if !data.protocol}
-					<p class="text-amber-300">No wax-filling protocol on {robotName}.</p>
-				{:else if !data.protocol.declaresCartLocation}
-					<p class="text-amber-300"><span class="font-mono">{data.protocol.protocolName}</span> is the carriage protocol; it reads no stage calibration.</p>
+			<h2 class="text-[length:var(--cal-stage-protocol-on-robot-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Protocol On Robot</h2>
+			<div class="mt-2 space-y-1 text-[length:var(--cal-stage-protocol-on-robot-text)]">
+				{#if !L.protocol}
+					<p class="text-amber-300">No {line === 'reagent' ? 'reagent stage' : 'wax-filling'} protocol on {robotName}.</p>
+				{:else if !L.protocol.declaresCartLocation}
+					<p class="text-amber-300"><span class="font-mono">{L.protocol.protocolName}</span> is the carriage protocol; it reads no stage calibration.</p>
 				{:else}
-					<p style="color: var(--color-tron-text)">✓ <span class="font-mono">{data.protocol.protocolName}</span> reads the first hole, rotation and dispense depth.</p>
-					{#if data.protocol.rehearsal}
-						<p class="text-amber-300">REHEARSAL (p300): re-teach the cart location with the p20 before a production fill.</p>
-					{/if}
-					<p class={data.teach?.protocolDeclaresHoleOffsets ? '' : 'text-amber-300'} style={data.teach?.protocolDeclaresHoleOffsets ? 'color: var(--color-tron-text)' : ''}>
-						{data.teach?.protocolDeclaresHoleOffsets ? '✓ reads the per-hole corrections (hole_01…12).' : '○ This upload predates per-hole corrections; Apply / Align will not reach the fill.'}
+					<p style="color: var(--color-tron-text)">✓ <span class="font-mono">{L.protocol.protocolName}</span> reads the first hole, rotation and dispense depth.</p>
+					<p class={L.teach?.protocolDeclaresHoleOffsets ? '' : 'text-amber-300'} style={L.teach?.protocolDeclaresHoleOffsets ? 'color: var(--color-tron-text)' : ''}>
+						{L.teach?.protocolDeclaresHoleOffsets ? '✓ reads the per-hole corrections (hole_01…12).' : '○ This upload predates per-hole corrections; Apply / Align will not reach the fill.'}
 					</p>
 				{/if}
 			</div>
-			<button type="button" onclick={() => void invalidateAll()} class="mt-2 w-full rounded border border-[var(--color-tron-border)] px-2 py-1.5 text-[11px] hover:border-[var(--color-tron-cyan)]" style="color: var(--color-tron-text)">Re-Check</button>
+			<button type="button" onclick={() => void invalidateAll()} class="mt-2 w-full rounded border border-[var(--color-tron-border)] px-2 py-1.5 text-[length:var(--cal-stage-protocol-on-robot-button)] hover:border-[var(--color-tron-cyan)]" style="color: var(--color-tron-text)">Re-Check</button>
 		</section>
 		<section class="mb-3 break-inside-avoid rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
-			<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Tour / Fill Motion</h2>
+			<h2 class="text-[length:var(--cal-stage-tour-fill-motion-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Tour / Fill Motion</h2>
 			{#if dryRunning}
-				<div class="mb-1 text-center text-[11px] {dryPaused ? 'text-amber-300' : ''}" style={dryPaused ? '' : 'color: var(--color-tron-cyan)'}>{dryPaused ? 'Paused' : `Dry Fill${dryStatus ? `: ${dryStatus}` : ''}`}</div>
+				<div class="mb-1 text-center text-[length:var(--cal-stage-tour-fill-motion-message)] {dryPaused ? 'text-amber-300' : ''}" style={dryPaused ? '' : 'color: var(--color-tron-cyan)'}>{dryPaused ? 'Paused' : `Dry Fill${dryStatus ? `: ${dryStatus}` : ''}`}</div>
 				<div class="grid grid-cols-2 gap-1">
 					{#if dryPaused}
-						<button type="button" onclick={() => (dryPaused = false)} class="rounded border border-[var(--color-tron-cyan)]/40 py-2 text-xs text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">Resume</button>
+						<button type="button" onclick={() => (dryPaused = false)} class="rounded border border-[var(--color-tron-cyan)]/40 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">Resume</button>
 					{:else}
-						<button type="button" onclick={() => (dryPaused = true)} class="rounded border border-amber-500/40 bg-amber-900/15 py-2 text-xs text-amber-300">Pause</button>
+						<button type="button" onclick={() => (dryPaused = true)} class="rounded border border-amber-500/40 bg-amber-900/15 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-amber-300">Pause</button>
 					{/if}
-					<button type="button" onclick={() => { dryStop = true; dryPaused = false; }} class="rounded border border-red-500/40 bg-red-900/15 py-2 text-xs text-red-300">Stop</button>
+					<button type="button" onclick={() => { dryStop = true; dryPaused = false; }} class="rounded border border-red-500/40 bg-red-900/15 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-red-300">Stop</button>
 				</div>
 			{:else if touring}
-				<div class="mb-1 text-center text-[11px]" style="color: var(--color-tron-cyan)">{tourIndex + 1} / {tourWells.length} — {tourWells[tourIndex]}</div>
+				<div class="mb-1 text-center text-[length:var(--cal-stage-tour-fill-motion-text)]" style="color: var(--color-tron-cyan)">{tourIndex + 1} / {tourWells.length} — {tourWells[tourIndex]}</div>
 				<div class="grid grid-cols-4 gap-1">
 					<button type="button" onclick={tourPrev} disabled={busy || tourIndex === 0} class={pad} style="color: var(--color-tron-text)">‹ Prev</button>
 					<button type="button" onclick={tourNext} disabled={busy || tourIndex >= tourWells.length - 1} class={pad} style="color: var(--color-tron-text)">Next ›</button>
 					{#if tourPlaying}
-						<button type="button" onclick={() => (tourPlaying = false)} class="rounded border border-amber-500/40 bg-amber-900/15 py-1.5 text-xs text-amber-300">Pause</button>
+						<button type="button" onclick={() => (tourPlaying = false)} class="rounded border border-amber-500/40 bg-amber-900/15 py-1.5 text-[length:var(--cal-stage-tour-fill-motion-button)] text-amber-300">Pause</button>
 					{:else}
-						<button type="button" onclick={tourPlay} disabled={busy || tourIndex >= tourWells.length - 1} class="rounded border border-[var(--color-tron-cyan)]/40 py-1.5 text-xs text-[var(--color-tron-cyan)] disabled:opacity-40">Play</button>
+						<button type="button" onclick={tourPlay} disabled={busy || tourIndex >= tourWells.length - 1} class="rounded border border-[var(--color-tron-cyan)]/40 py-1.5 text-[length:var(--cal-stage-tour-fill-motion-button)] text-[var(--color-tron-cyan)] disabled:opacity-40">Play</button>
 					{/if}
-					<button type="button" onclick={tourStop} class="rounded border border-red-500/40 bg-red-900/15 py-1.5 text-xs text-red-300">Stop</button>
+					<button type="button" onclick={tourStop} class="rounded border border-red-500/40 bg-red-900/15 py-1.5 text-[length:var(--cal-stage-tour-fill-motion-button)] text-red-300">Stop</button>
 				</div>
 			{:else if fillMotionRunning}
-				{#if fillPaused}<div class="mb-1 text-center text-[11px] text-amber-300">Paused</div>{/if}
+				{#if fillPaused}<div class="mb-1 text-center text-[length:var(--cal-stage-tour-fill-motion-message)] text-amber-300">Paused</div>{/if}
 				<div class="grid grid-cols-2 gap-1">
 					{#if fillPaused}
-						<button type="button" onclick={resumeFillMotion} class="rounded border border-[var(--color-tron-cyan)]/40 py-2 text-xs text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">▶ Resume</button>
+						<button type="button" onclick={resumeFillMotion} class="rounded border border-[var(--color-tron-cyan)]/40 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">▶ Resume</button>
 					{:else}
-						<button type="button" onclick={pauseFillMotion} class="rounded border border-amber-500/40 bg-amber-900/15 py-2 text-xs text-amber-300">❚❚ Pause</button>
+						<button type="button" onclick={pauseFillMotion} class="rounded border border-amber-500/40 bg-amber-900/15 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-amber-300">❚❚ Pause</button>
 					{/if}
-					<button type="button" onclick={stopFillMotion} class="rounded border border-red-500/40 bg-red-900/15 py-2 text-xs text-red-300">■ Stop</button>
+					<button type="button" onclick={stopFillMotion} class="rounded border border-red-500/40 bg-red-900/15 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-red-300">■ Stop</button>
 				</div>
 			{:else}
 				<div class="grid grid-cols-2 gap-1">
-					<button type="button" onclick={startTour} disabled={!pipetteId || busy || !taught} class="rounded border border-[var(--color-tron-cyan)]/40 px-2 py-2 text-xs text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Drive through all 12 holes in fill order">Run Through All Holes</button>
-					<button type="button" onclick={runFillMotion} disabled={!pipetteId || busy || selCount === 0 || !taught} class="rounded border border-[var(--color-tron-cyan)]/40 px-2 py-2 text-xs text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="The stage protocol's exact approach at the selected hole(s): all the way up → pre-jump → dispense depth → dwell → pre-jump → all the way up">▶ Fill Motion ({selCount} Selected)</button>
-					<button type="button" onclick={runDryFill} disabled={!robotId || busy || locked} class="col-span-2 rounded border border-[var(--color-tron-cyan)]/40 px-2 py-2 text-xs text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title={dryBlocked ?? "The wax fill's own steps at all 12 holes in this Jog run, on the tip already on: wax tube, aspirate, every hole, blow out. The tip stays on."}>Dry Fill All Holes</button>
+					<button type="button" onclick={startTour} disabled={!pipetteId || busy || !taught} class="rounded border border-[var(--color-tron-cyan)]/40 px-2 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" >Run Through All {spec.wells}</button>
+					<button type="button" onclick={runFillMotion} disabled={!pipetteId || busy || selCount === 0 || !taught} class="rounded border border-[var(--color-tron-cyan)]/40 px-2 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="The stage protocol's exact approach at the selected hole(s): all the way up → pre-jump → dispense depth → dwell → pre-jump → all the way up">▶ Fill Motion ({selCount} Selected)</button>
+					<button type="button" onclick={runDryFill} disabled={!robotId || busy || locked} class="col-span-2 rounded border border-[var(--color-tron-cyan)]/40 px-2 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title={dryBlocked ?? ''}>Dry Fill All {spec.wells}</button>
 				</div>
-				<div class="mt-2 flex flex-wrap items-center gap-2 text-[11px]" style="color: var(--color-tron-text-secondary)">
+				<div class="mt-2 flex flex-wrap items-center gap-2 text-[length:var(--cal-stage-tour-fill-motion-text)]" style="color: var(--color-tron-text-secondary)">
 					<span class="opacity-70">Fill:</span>
 					<label class="flex items-center gap-1"><input type="checkbox" bind:checked={fillMatchProtocol} /> Protocol Speed</label>
 					{#if !fillMatchProtocol}<label>Cap <input type="number" min="1" max="400" step="1" bind:value={fillSpeed} class="w-14 rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-0.5 font-mono" style="color: var(--color-tron-text)" /> mm/s</label>{/if}
@@ -1877,22 +1938,22 @@
 			{/if}
 		</section>
 		<section class="mb-3 break-inside-avoid rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
-			<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Set Position → Selection</h2>
-			<div class="mt-1 text-[10px] font-mono" style="color: var(--color-tron-text-secondary)">{anchor ? `Anchor: ${anchor}${selCount > 1 ? ` (+${selCount - 1} more)` : ''}` : 'Select One Or More Holes'}</div>
-			<div class="mt-2 grid grid-cols-3 gap-2 text-xs" style="color: var(--color-tron-text-secondary)">
+			<h2 class="text-[length:var(--cal-stage-set-position-selection-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Set Position → Selection</h2>
+			<div class="mt-1 text-[length:var(--cal-stage-set-position-selection-value)] font-mono" style="color: var(--color-tron-text-secondary)">{anchor ? `Anchor: ${anchor}${selCount > 1 ? ` (+${selCount - 1} more)` : ''}` : `Select One Or More ${spec.wells}`}</div>
+			<div class="mt-2 grid grid-cols-3 gap-2 text-[length:var(--cal-stage-set-position-selection-text)]" style="color: var(--color-tron-text-secondary)">
 				<label>x <input type="number" step="0.01" bind:value={setX} class="mt-0.5 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-1 font-mono" style="color: var(--color-tron-text)" /></label>
 				<label>y <input type="number" step="0.01" bind:value={setY} class="mt-0.5 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-1 font-mono" style="color: var(--color-tron-text)" /></label>
 				<label>z <input type="number" step="0.01" bind:value={setZ} class="mt-0.5 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-1 font-mono" style="color: var(--color-tron-text)" /></label>
 			</div>
-			<button type="button" onclick={applyAbsolute} disabled={busy || selCount === 0 || !taught} class="mt-2 w-full rounded border border-green-500/50 bg-green-900/20 px-3 py-2 text-sm font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40">
-				{selCount === 0 ? 'Select One Or More Holes' : selCount === 1 ? `Set ${anchor} To This Position` : `Move ${selCount} Holes (Anchor ${anchor})`}
+			<button type="button" onclick={applyAbsolute} disabled={busy || selCount === 0 || !taught} class="mt-2 w-full rounded border border-green-500/50 bg-green-900/20 px-3 py-2 text-[length:var(--cal-stage-set-position-selection-button)] font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40">
+				{selCount === 0 ? `Select One Or More ${spec.wells}` : selCount === 1 ? `Set ${anchor} To This Position` : `Move ${selCount} ${spec.wells} (Anchor ${anchor})`}
 			</button>
 		</section>
 		<section class="mb-3 break-inside-avoid rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
-			<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Align Selection → Anchor Hole</h2>
-			<div class="mt-1 text-[10px] font-mono" style="color: var(--color-tron-text-secondary)">{anchor && selCount >= 2 ? `Anchor: ${anchor} (correction ${wellByName.get(anchor)?.offset.dx ?? 0}, ${wellByName.get(anchor)?.offset.dy ?? 0}) — ${selCount - 1} other hole(s) selected` : 'Select Holes · Anchor Last'}</div>
-			<button type="button" onclick={alignSelectionToAnchor} disabled={busy || selCount < 2 || !taught} class="mt-2 w-full rounded border border-cyan-500/50 bg-cyan-900/20 px-3 py-2 text-sm font-bold text-cyan-300 hover:bg-cyan-900/30 disabled:opacity-40">
-				{selCount < 2 ? 'Select Holes And An Anchor' : `⌗ Align ${selCount - 1} Hole(s) To ${anchor}`}
+			<h2 class="text-[length:var(--cal-stage-align-selection-anchor-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Align Selection → Anchor {spec.well}</h2>
+			<div class="mt-1 text-[length:var(--cal-stage-align-selection-anchor-value)] font-mono" style="color: var(--color-tron-text-secondary)">{anchor && selCount >= 2 ? `Anchor: ${anchor} (correction ${wellByName.get(anchor)?.offset.dx ?? 0}, ${wellByName.get(anchor)?.offset.dy ?? 0}) — ${selCount - 1} other hole(s) selected` : `Select ${spec.wells} · Anchor Last`}</div>
+			<button type="button" onclick={alignSelectionToAnchor} disabled={busy || selCount < 2 || !taught} class="mt-2 w-full rounded border border-cyan-500/50 bg-cyan-900/20 px-3 py-2 text-[length:var(--cal-stage-align-selection-anchor-button)] font-bold text-cyan-300 hover:bg-cyan-900/30 disabled:opacity-40">
+				{selCount < 2 ? `Select ${spec.wells} And An Anchor` : `⌗ Align ${selCount - 1} ${spec.wells} To ${anchor}`}
 			</button>
 		</section>
 	</div>
@@ -1902,11 +1963,11 @@
 	{#if calibration?.edits?.length}
 		<section class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
 			<div class="flex items-center justify-between gap-2">
-				<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Recent Edits</h2>
+				<h2 class="text-[length:var(--cal-stage-recent-edits-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Recent Edits</h2>
 				<button
 					type="button"
 					onclick={() => setEditsHidden(!editsHidden)}
-					class="min-h-[36px] rounded border px-3 text-xs"
+					class="min-h-[36px] rounded border px-3 text-[length:var(--cal-stage-recent-edits-button)]"
 					style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
 					aria-expanded={!editsHidden}
 				>
@@ -1915,8 +1976,8 @@
 			</div>
 			{#if !editsHidden}
 			<div class="mt-2 overflow-x-auto">
-				<table class="w-full text-left text-[11px]">
-					<thead style="color: var(--color-tron-text-secondary)"><tr><th class="px-2 py-1">Hole</th><th class="px-2 py-1">Δ (x,y,z)</th><th class="px-2 py-1">After</th><th class="px-2 py-1">What</th><th class="px-2 py-1">By</th><th class="px-2 py-1">When</th></tr></thead>
+				<table class="w-full text-left text-[length:var(--cal-stage-recent-edits-table)]">
+					<thead style="color: var(--color-tron-text-secondary)"><tr><th class="px-2 py-1">{spec.well}</th><th class="px-2 py-1">Δ (x,y,z)</th><th class="px-2 py-1">After</th><th class="px-2 py-1">What</th><th class="px-2 py-1">By</th><th class="px-2 py-1">When</th></tr></thead>
 					<tbody style="color: var(--color-tron-text)">
 						{#each calibration.edits as h (h._id)}
 							<tr class="border-t border-[var(--color-tron-border)]">

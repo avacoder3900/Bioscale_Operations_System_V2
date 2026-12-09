@@ -82,8 +82,7 @@ const armWaxFillSettingsSchema = new Schema(
 		 * Barcode present only (Alejandro, 2026-11-06): the scan only asks whether a
 		 * barcode is there. Any barcode passes — unknown cart, bucket label, any
 		 * status — nothing is looked up, the cart is not put on the wax run and
-		 * not advanced; only an empty read takes the fail route. The rehearsal
-		 * protocol always behaves this way; this box applies it to any protocol.
+		 * not advanced; only an empty read takes the fail route.
 		 */
 		scanPresenceOnly: { type: Boolean, default: false },
 		/**
@@ -97,6 +96,36 @@ const armWaxFillSettingsSchema = new Schema(
 		withdrawAnimation: animationRefSchema,
 		/** Plays when a cycle takes the fail route (today: the scan failed). May equal the withdraw animation. */
 		failAnimation: animationRefSchema,
+		/**
+		 * Run Mode per OT-2 (STEP-PROGRAM-1 §9.4, 2026-12-04): robotId → 'protocol' |
+		 * 'step-program'. A robot missing here runs the Protocol mode. Written only by
+		 * $lib/server/step-program saveRunMode.
+		 */
+		runModeByRobot: { type: Map, of: { type: String, enum: ['protocol', 'step-program'] }, default: undefined },
+		/**
+		 * The Step Program run's own settings (Run tab ▸ Setup ▸ Run Mode, shown only in
+		 * Step Program mode, saved by Save Setup). Protocol mode never reads them.
+		 */
+		stepRunOptions: {
+			type: new Schema(
+				{
+					cartCheck: { type: String, enum: ['live', 'prefetched'], default: 'prefetched' },
+					cartCheckMaxAgeS: { type: Number, default: 1800 },
+					/** Touch Tip Speed, mm/s (1–80). */
+					touchTipSpeed: { type: Number, default: 60 },
+					/** Touch Tip Radius, fraction of the well radius (0.1–1). */
+					touchTipRadius: { type: Number, default: 1 },
+					/** Lift Mode: 'home' (Z home every lift) or 'safeHeight' (straight rise to safeTravelZ). */
+					liftMode: { type: String, enum: ['home', 'safeHeight'], default: 'safeHeight' },
+					/** Safe Travel Z, tip end, mm (130–149). */
+					safeTravelZ: { type: Number, default: 140 },
+					/** Rows filled per trip to the wax tube (1 or 2). */
+					rowsPerTrip: { type: Number, enum: [1, 2], default: 2 }
+				},
+				{ _id: false }
+			),
+			default: undefined
+		},
 		animationsChangedAt: Date,
 		animationsChangedBy: { _id: String, username: String },
 		updatedBy: { _id: String, username: String }

@@ -3,8 +3,7 @@
 The robot's analysis rejects a protocol whose RTP metadata is too long — e.g.
 `ParameterNameError: Description "..." greater than 100 characters` — and the
 analysis then "completes with errors", which the run-start freshness gate
-refuses. Caught on 2026-10-29 on the arm's rehearsal (and the production stage
-.py had the same three descriptions).
+refuses. Caught on 2026-10-29 on the arm's stage .py.
 
     python -I protocols/tests/test_rtp_limits.py
 """

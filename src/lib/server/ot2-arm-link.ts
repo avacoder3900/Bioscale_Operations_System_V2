@@ -19,7 +19,7 @@
  */
 import { connectDB } from './db/connection';
 import { ArmWaxFillSettings, RobotArmMove } from './db/models';
-import { robotArmFetchRaw } from './robot-arm-client';
+import { afterResponse, robotArmFetchRaw } from './robot-arm-client';
 import { robotDelete, robotGet, robotPost } from './opentrons/proxy';
 
 export type ArmLinkMethod = 'GET' | 'POST' | 'DELETE' | 'PATCH' | 'PUT';
@@ -54,6 +54,8 @@ export interface ArmLinkView {
 	enabled: boolean;
 	status: ArmLinkStatus | null;
 	checkedAt: string;
+	/** The robot asked about (its name), so the Run tab's chip can re-check the link live. */
+	robotName?: string | null;
 }
 
 const CACHE_MS = 20_000;
@@ -84,25 +86,56 @@ export function markLinkDown(reason: string): void {
 	cache = { at: Date.now() - CACHE_MS + DOWN_MS, status: null, error: reason };
 }
 
+/** Usable or not for a robot named robotName, from one /ot2/link read. No database: the live chip calls it every few seconds. */
+export function judgeLink(status: ArmLinkStatus | null, error: string | null, robotName: string | null | undefined): { usable: boolean; reason: string | null } {
+	if (!status) return { usable: false, reason: `Arm Pi: ${error ?? 'unreachable'}` };
+	if (!status.active) return { usable: false, reason: `No path to the OT-2 from the Pi (cable: ${status.cable.error ?? 'down'}; LAN: ${status.lan.error ?? 'down'})` };
+	const want = robotSlot(robotName);
+	const got = robotSlot(status.robot.name);
+	if (want && got && want !== got) return { usable: false, reason: `The Pi's cable reaches ${status.robot.name}, not ${robotName}` };
+	return { usable: true, reason: null };
+}
+
 /** Is the cable link usable for this robot? The Setup switch, the Pi, a path up, and the right robot on it. */
 export async function armLinkFor(robot: { _id?: unknown; name?: string } | null | undefined, opts: { fresh?: boolean } = {}): Promise<ArmLinkView> {
 	const checkedAt = new Date().toISOString();
 	await connectDB();
 	const settings = (await ArmWaxFillSettings.findById('default').select('useArmLink robotId').lean()) as { useArmLink?: boolean; robotId?: string } | null;
 	const enabled = settings?.useArmLink !== false;
-	const out = (usable: boolean, reason: string | null, status: ArmLinkStatus | null): ArmLinkView => ({ usable, reason, enabled, status, checkedAt });
+	const robotName = robot?.name ?? null;
+	const out = (usable: boolean, reason: string | null, status: ArmLinkStatus | null): ArmLinkView => ({ usable, reason, enabled, status, checkedAt, robotName });
 	if (!enabled) return out(false, 'Cable link off in Setup', null);
 	if (!robot) return out(false, 'No robot', null);
 	const { status, error } = await armLinkStatus(opts);
-	if (!status) return out(false, `Arm Pi: ${error ?? 'unreachable'}`, null);
-	if (!status.active) return out(false, `No path to the OT-2 from the Pi (cable: ${status.cable.error ?? 'down'}; LAN: ${status.lan.error ?? 'down'})`, status);
-	const want = robotSlot(robot.name);
-	const got = robotSlot(status.robot.name);
-	if (want && got && want !== got) return out(false, `The Pi's cable reaches ${status.robot.name}, not ${robot.name}`, status);
-	return out(true, null, status);
+	const v = judgeLink(status, error, robotName);
+	return out(v.usable, v.reason, status);
 }
 
 // ── Movement Log rows ────────────────────────────────────────────────────
+
+/** The robot server's own logs, read after an OT-2 5xx (2026-11-20). */
+const ROBOT_LOGS = ['server.log', 'api.log'] as const;
+const ROBOT_LOG_RECORDS = 40;
+const ROBOT_LOG_CHARS = 6000;
+
+/**
+ * An OT-2 answered 5xx (2026-11-18/19: a 500 ExceptionGroup on POST /maintenance_runs,
+ * "robot server is restarting"): BIMS saw only the status. The last lines of the
+ * robot server's own logs (GET /logs/<name> on :31950, through the same Pi link)
+ * go onto the row, after the response so the caller never waits. Never throws.
+ */
+async function attachRobotLogs(rowId: string): Promise<void> {
+	const logs: Record<string, string> = {};
+	for (const name of ROBOT_LOGS) {
+		try {
+			const r = await robotArmFetchRaw(`/ot2/api/logs/${name}?format=text&records=${ROBOT_LOG_RECORDS}&timeout_s=8`, { timeoutMs: 11_000 });
+			logs[name] = r.ok ? r.text.slice(-ROBOT_LOG_CHARS) : `not read: HTTP ${r.status} ${r.text.slice(0, 160)}`;
+		} catch (e) {
+			logs[name] = `not read: ${e instanceof Error ? e.message : String(e)}`.slice(0, 200);
+		}
+	}
+	await RobotArmMove.updateOne({ _id: rowId }, { $set: { 'detail.robotLogs': logs, 'detail.robotLogsAt': new Date() } }).catch(() => null);
+}
 
 async function logHop(o: { method: string; path: string; status: number | null; link: string | null; ms: number; robotMs: number | null; error: string | null; robot: any }): Promise<void> {
 	if (process.env.VITEST) return;
@@ -110,7 +143,7 @@ async function logHop(o: { method: string; path: string; status: number | null; 
 		await connectDB();
 		const via = o.link ? `via ${o.link}` : 'via queue';
 		const robotPart = o.robotMs != null ? ` (robot ${o.robotMs.toFixed(0)} ms)` : '';
-		await RobotArmMove.create({
+		const row = await RobotArmMove.create({
 			device: 'link',
 			at: new Date(Date.now() - o.ms),
 			endAt: new Date(),
@@ -124,6 +157,8 @@ async function logHop(o: { method: string; path: string; status: number | null; 
 			movedBy: null,
 			robot: o.robot ? { _id: String(o.robot._id ?? ''), name: String(o.robot.name ?? '') } : undefined
 		});
+		// The robot's own 5xx (it answered through the link): what its server logged.
+		if (o.link && o.status != null && o.status >= 500 && !o.path.startsWith('/logs/')) afterResponse(attachRobotLogs(String(row._id)));
 	} catch (err) {
 		console.warn('[ot2-arm-link] log row failed:', err instanceof Error ? err.message : err);
 	}

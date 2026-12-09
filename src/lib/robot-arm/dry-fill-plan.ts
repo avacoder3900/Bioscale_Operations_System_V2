@@ -71,14 +71,14 @@ export interface DryFillInput {
 export type DryFillStep =
 	/** ALL THE WAY UP: the Z-only home (lift()). */
 	| { op: 'lift' }
-	/** To the wax tube, `belowRimMm` below its rim (0 = the top); planned, as the protocol's source_well.top(…). */
-	| { op: 'tube'; belowRimMm: number }
+	/** To the tube, `belowRimMm` below its rim (0 = the top); planned, as the protocol's source_well.top(…). `well` = which tube (default: the plan's tube). */
+	| { op: 'tube'; belowRimMm: number; well?: string }
 	/** The plunger to its aspirate start, in place (what aspirate() does first after a blow-out). */
 	| { op: 'prepare' }
 	| { op: 'aspirate'; volume: number; flowRate: number }
 	| { op: 'dispense'; volume: number; flowRate: number }
 	| { op: 'blowOut'; flowRate: number }
-	| { op: 'touchTip'; belowRimMm: number; radius: number; speed: number }
+	| { op: 'touchTip'; belowRimMm: number; radius: number; speed: number; well?: string }
 	| { op: 'delay'; seconds: number }
 	/**
 	 * Over a hole: `at` prejump = STAGE_PREJUMP_MM above its rim, dispense = the
@@ -96,6 +96,8 @@ export interface DryFillBatch {
 }
 
 export interface DryFillPlan {
+	/** Which fill this plays (absent = wax). */
+	kind?: 'wax' | 'reagent';
 	batches: DryFillBatch[];
 	steps: DryFillStep[];
 	/** What one cart takes, µL. */
@@ -200,5 +202,5 @@ export function planDryFill(input: DryFillInput): DryFillPlan {
 	}
 	// The run would park in the wax here; the Dry Fill ends all the way up with the tip still on.
 	steps.push({ op: 'lift' });
-	return { batches, steps, cartVolume };
+	return { kind: 'wax', batches, steps, cartVolume };
 }

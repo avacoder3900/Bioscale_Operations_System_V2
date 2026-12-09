@@ -169,7 +169,7 @@ export function changesFromAudit(a: AuditRowLike, names: AuditNames): AuditChang
 			return out;
 		}
 		case 'arm_wax_fill.deploy_protocol':
-			return [{ page: 'run', hardware: 'ot2', key: 'ot2.protocol', target: `robot:${robot}`, newValue: String(d.fileName ?? 'Unknown'), source: 'ui', note: d.rehearsal ? 'Rehearsal' : null }];
+			return [{ page: 'run', hardware: 'ot2', key: 'ot2.protocol', target: `robot:${robot}`, newValue: String(d.fileName ?? 'Unknown'), source: 'ui' }];
 		case 'deploy': {
 			// The arm's own deploys come as arm_wax_fill.deploy_protocol (its 'deploy' row is the same deploy).
 			if (a.tableName !== 'opentrons_protocols' || d.from === 'arm-wax-fill') return [];

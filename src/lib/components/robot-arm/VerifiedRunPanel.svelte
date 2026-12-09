@@ -53,42 +53,42 @@
 		return '';
 	});
 
-	const btn = 'min-h-[36px] rounded px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40';
+	const btn = 'min-h-[36px] rounded px-3 text-[length:var(--teach-verified-run-button,14px)] font-semibold disabled:cursor-not-allowed disabled:opacity-40';
 	const red = 'background: rgba(239,68,68,0.15); color: #fca5a5; border: 1px solid #ef4444;';
 	const muted = 'color: var(--color-tron-text-secondary)';
 </script>
 
 {#if run || vr.error || vr.busy}
 	{@const st = run ? (STATUS[run.status] ?? { label: run.status, color: '#fbbf24' }) : null}
-	<div class="rounded border p-3 text-sm sm:p-4" style="border-color: {st?.color ?? 'var(--color-tron-border)'}; background: var(--color-tron-surface);">
+	<div class="rounded border p-3 text-[length:var(--teach-verified-run-title,14px)] sm:p-4" style="border-color: {st?.color ?? 'var(--color-tron-border)'}; background: var(--color-tron-surface);">
 		<div class="flex flex-wrap items-center gap-3">
 			<span class="font-semibold" style="color: var(--color-tron-text)">Verified Run{run ? `: ${friendlyName(run.name)}` : ''}</span>
-			{#if st}<span class="rounded px-2 py-0.5 text-[11px] font-semibold" style="background: rgba(0,0,0,0.3); color: {st.color}">{st.label}</span>{/if}
-			{#if run}<span class="text-xs" style={muted}>{run.passedSteps} / {run.verifiedSteps} checks passed · camera {run.cameraName}</span>{/if}
+			{#if st}<span class="rounded px-2 py-0.5 text-[length:var(--teach-verified-run-status-chip,11px)] font-semibold" style="background: rgba(0,0,0,0.3); color: {st.color}">{st.label}</span>{/if}
+			{#if run}<span class="text-[length:var(--teach-verified-run-summary,12px)]" style={muted}>{run.passedSteps} / {run.verifiedSteps} checks passed · camera {run.cameraName}</span>{/if}
 			<span class="grow"></span>
 			{#if run?.status === 'running'}
 				<button type="button" class={btn} style={red} onclick={() => vr.stop()} disabled={vr.busy && !vr.active}>Stop</button>
 			{:else if run}
-				<button type="button" class="text-xs underline" style={muted} onclick={() => vr.clear()}>Close</button>
+				<button type="button" class="text-[length:var(--teach-verified-run-close-button,12px)] underline" style={muted} onclick={() => vr.clear()}>Close</button>
 			{/if}
 		</div>
 
-		{#if vr.error}<p class="mt-2 text-xs text-red-300">{vr.error}</p>{/if}
-		{#if vr.stopNote}<p class="mt-2 text-xs" style="color: #fbbf24">{vr.stopNote}</p>{/if}
-		{#if run?.error}<p class="mt-2 text-xs text-red-300">{run.error}</p>{/if}
-		{#if phaseText}<p class="mt-2 text-xs" style="color: #4ade80">{phaseText}</p>{/if}
+		{#if vr.error}<p class="mt-2 text-[length:var(--teach-verified-run-message,12px)] text-red-300">{vr.error}</p>{/if}
+		{#if vr.stopNote}<p class="mt-2 text-[length:var(--teach-verified-run-detail,12px)]" style="color: #fbbf24">{vr.stopNote}</p>{/if}
+		{#if run?.error}<p class="mt-2 text-[length:var(--teach-verified-run-message,12px)] text-red-300">{run.error}</p>{/if}
+		{#if phaseText}<p class="mt-2 text-[length:var(--teach-verified-run-detail,12px)]" style="color: #4ade80">{phaseText}</p>{/if}
 
 		{#if run?.failure}
-			<div class="mt-2 rounded border border-red-500/50 bg-red-900/15 p-2 text-xs text-red-200">
+			<div class="mt-2 rounded border border-red-500/50 bg-red-900/15 p-2 text-[length:var(--teach-verified-run-message,12px)] text-red-200">
 				Stopped at step {run.failure.step + 1}: {run.failure.message} Arm holding (torque on).
 			</div>
 		{:else if run?.status === 'passed'}
-			<p class="mt-2 text-xs" style="color: #4ade80">All Checks Passed</p>
+			<p class="mt-2 text-[length:var(--teach-verified-run-detail,12px)]" style="color: #4ade80">All Checks Passed</p>
 		{/if}
 
 		{#if run}
 			<div class="mt-3 grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-				<ol class="space-y-0.5 text-xs">
+				<ol class="space-y-0.5 text-[length:var(--teach-verified-run-detail,12px)]">
 					{#each run.steps as s, i (i)}
 						{@const g = stepState(i)}
 						{@const r = resultByStep.get(i)}
@@ -110,11 +110,11 @@
 				{#if shown?.snapshotDataUrl}
 					<div>
 						<VisionStage src={shown.snapshotDataUrl} width={1920} height={1080} tags={stageTags} alt="Camera at the last check" />
-						<p class="mt-1 text-[11px]" style={muted}>Camera at step {shown.step + 1}{shown.elapsedMs != null ? ` · check took ${(shown.elapsedMs / 1000).toFixed(1)} s` : ''}</p>
+						<p class="mt-1 text-[length:var(--teach-verified-run-camera-note,11px)]" style={muted}>Camera at step {shown.step + 1}{shown.elapsedMs != null ? ` · check took ${(shown.elapsedMs / 1000).toFixed(1)} s` : ''}</p>
 					</div>
 				{/if}
 			</div>
-			{#if run.warnings.length}<p class="mt-2 text-xs" style="color: #f59e0b">{[...new Set(run.warnings)].join(' ')}</p>{/if}
+			{#if run.warnings.length}<p class="mt-2 text-[length:var(--teach-verified-run-detail,12px)]" style="color: #f59e0b">{[...new Set(run.warnings)].join(' ')}</p>{/if}
 		{/if}
 	</div>
 {/if}

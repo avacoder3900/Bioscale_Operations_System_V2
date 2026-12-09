@@ -52,7 +52,7 @@
 		{#each blocks as b, i (i)}
 			<button
 				type="button"
-				class="absolute top-0 h-full truncate border-r text-[10px] font-semibold"
+				class="absolute top-0 h-full truncate border-r text-[length:var(--teach-step-strip-button,10px)] font-semibold"
 				style="left: {pct(b.from)}; width: {pct(b.to - b.from)}; background: {fill[b.kind]}; border-color: rgba(0,0,0,0.35); color: {b.kind === 'fire' ? '#111' : 'transparent'}; outline: {selectedIndex != null && b.index === selectedIndex && b.index >= 0 ? '2px solid var(--color-tron-cyan)' : 'none'}; outline-offset: -2px"
 				title={b.title}
 				disabled={b.index < 0 || !onselect}
@@ -67,7 +67,7 @@
 			<div class="pointer-events-none absolute top-0 h-full w-0.5" style="left: {pct(playheadS)}; background: #ffffff"></div>
 		{/if}
 	</div>
-	<div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px]" style="color: var(--color-tron-text-secondary)">
+	<div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[length:var(--teach-step-strip-text,10px)]" style="color: var(--color-tron-text-secondary)">
 		<span><span class="mr-1 inline-block h-2 w-3 align-middle" style="background: {fill.move}"></span>Move</span>
 		<span><span class="mr-1 inline-block h-2 w-3 align-middle" style="background: {fill.hold}"></span>Hold</span>
 		<span><span class="mr-1 inline-block h-2 w-3 align-middle" style="background: {fill.fire}"></span>Fire</span>
