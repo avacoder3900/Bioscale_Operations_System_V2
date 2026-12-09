@@ -30088,6 +30088,10 @@ compiler: with Safe Height every lift gets toZ except ot2.start.lift and the Saf
 Runner 0.6.4 (live guard scan only). ORDER: install runner 0.6.4 on B07 before running a program compiled after this deploy,
 or the old runner's live guard stops it with "Collision Guard: Arm Moving". Existing compiled programs keep their homes until recompiled.
 vitest step-program (19 files, 415 tests) pass; safe-height.json vector regenerated; runner unittest 274 OK; npm run check 16 errors (baseline).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/7PSNeEmx2qxdxkzFJndiLgNrbo3G
+Source: branch master @ commit b5ca32b2
+Retrieve this exact code: git checkout master at commit b5ca32b2
+What this deployment is for: collision rule covers only the barcode scanner; Safe Height on every lift except the first and the Safe Stop
 
 ================================================================================
 2026-12-09 — fix/runner-silence-120 + feat/skip-tip-cal-protocol — runner 0.6.5; Skip Tip Cal in Protocol mode
