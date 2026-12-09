@@ -11,6 +11,7 @@
 	import { page } from '$app/state';
 	import { untrack, type Snippet } from 'svelte';
 	import type { StepRunView } from '$lib/server/step-program/service';
+	import StepRunCarts from './StepRunCarts.svelte';
 	import { STEP_RUN_STATUS_LABEL, isTerminalStepRun, runButtons, type StepProgramPanelData } from './step-view';
 	import {
 		CLOUD_POLL_FLOOR_MS,
@@ -81,6 +82,15 @@
 	let pollError = $state<string | null>(null);
 
 	const active = $derived(!!run && !isTerminalStepRun(run.status));
+	/** The cart the run is on (from the OT-2's or the arm's current step id, ot2.c4.fill… / arm.c4.…), while active. */
+	const currentCart = $derived.by(() => {
+		if (!run || !active) return null;
+		for (const cur of [run.current.ot2, run.current.arm]) {
+			const m = cur?.stepId?.match(/^(?:ot2|arm)\.c(\d+)\./);
+			if (m) return Number(m[1]);
+		}
+		return null;
+	});
 	// BIMS is polled until BIMS has the run ended (the helper may know first).
 	const pollId = $derived(cloudRun && !isTerminalStepRun(cloudRun.status) ? cloudRun._id : null);
 
@@ -342,33 +352,10 @@
 			<p class="rounded border border-amber-500/50 bg-amber-900/15 px-2 py-1 text-[length:var(--step-message)] font-semibold text-amber-300">⚠ {run.checkDisagreements === 1 ? '1 Cart Check Disagrees' : `${run.checkDisagreements} Cart Checks Disagree`}</p>
 		{/if}
 
-		{#if run.cartOutcomes.length}
-			{@const piChecks = run.cartOutcomes.some((c) => c.decidedOnPi || c.checkDisagrees)}
-			<table class="w-full text-left text-[length:var(--step-table)]">
-				<thead style="color: var(--color-tron-text-secondary)"><tr><th class="pr-3 py-1">Cart</th><th class="pr-3">Barcode</th><th class="pr-3">Decision</th><th class={piChecks ? 'pr-3' : ''}>Outcome</th>{#if piChecks}<th>Cart Check</th>{/if}</tr></thead>
-				<tbody>
-					{#each run.cartOutcomes as c (c.cart)}
-						<tr style="color: var(--color-tron-text)">
-							<td class="pr-3 py-0.5 font-mono">{c.cart}</td>
-							<td class="pr-3 font-mono">{c.barcode ?? '—'}</td>
-							<td class="pr-3">{c.decision === 'fill' ? 'Fill' : c.decision === 'skip' ? 'Skip' : '—'}</td>
-							<td class="{c.outcome === 'filled' ? 'text-green-300' : c.outcome === 'skipped' ? 'text-red-300' : ''} {piChecks ? 'pr-3' : ''}">{c.outcome === 'filled' ? 'Filled' : c.outcome === 'skipped' ? 'Skipped' : '—'}</td>
-							{#if piChecks}
-								<td>
-									{#if c.checkDisagrees}
-										<span class="rounded border border-amber-500/50 bg-amber-900/15 px-1.5 font-semibold text-amber-300" title={c.checkDisagrees.reason ?? ''}>⚠ BIMS Says {c.checkDisagrees.decision === 'fill' ? 'Fill' : 'Skip'}</span>
-									{:else if c.decidedOnPi}
-										On Pi
-									{:else}
-										Live
-									{/if}
-								</td>
-							{/if}
-						</tr>
-					{/each}
-				</tbody>
-			</table>
-		{/if}
 	</div>
+
+	{#if run.cartOutcomes.length}
+		<StepRunCarts carts={run.cartOutcomes} total={run.carts} {currentCart} />
+	{/if}
 </div>
 {/if}
