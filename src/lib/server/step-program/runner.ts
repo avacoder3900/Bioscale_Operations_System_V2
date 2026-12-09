@@ -355,6 +355,71 @@ async function applyTips(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 	await auditQuiet(STEP_RUNNER_USER, 'step_program.tips', 'wax_filling_runs', String(run.waxRunId), { stepProgramRunId: String(run._id), nextTipIndex: next, used: e.detail?.used ?? null });
 }
 
+// ── local (floor helper) controls, runner 0.6.0 ───────────────────────────
+
+const LOCAL_ACTION_RE = /^(?:pause|resume|stop|abort|retryTip:[A-H](?:[1-9]|1[0-2]))$/;
+
+export interface LocalControl {
+	seq: number;
+	action: RunnerControlAction;
+	by: { _id: string | null; username: string | null };
+	at: Date | null;
+	/** The runner's state when it applied the control. */
+	state: string | null;
+}
+
+/**
+ * The floor helper control a journal note reports (docs/prds/FLOOR-HELPER-CONTRACT.md): the runner
+ * journals each local control it applies as a note whose detail.control is {source 'local', seq,
+ * action, by {username, _id?}, at?, state}. null for every other note. Its seq is the helper's own
+ * counter, never a BIMS control seq.
+ */
+export function localControlOf(e: RunnerEvent): LocalControl | null {
+	if (e.kind !== 'note') return null;
+	const c = o(e.detail?.control);
+	if (c.source !== 'local') return null;
+	const seq = Number(c.seq);
+	const action = typeof c.action === 'string' ? c.action : '';
+	if (!Number.isInteger(seq) || seq < 1 || !LOCAL_ACTION_RE.test(action)) return null;
+	const by = o(c.by);
+	let at: Date | null = null;
+	if (typeof c.at === 'number' || typeof c.at === 'string') {
+		const t = new Date(c.at);
+		if (Number.isFinite(t.getTime())) at = t;
+	}
+	return { seq, action: action as RunnerControlAction, by: { _id: s(by._id, 64), username: s(by.username, 120) }, at, state: s(c.state, 32) };
+}
+
+/**
+ * One local control from the uploaded journal: kept on the run in localControls (never in
+ * `control`, whose seqs the runner long-polls and the acks count) and given the audit row a
+ * cloud control gets (step_program.control, by the operator who pressed it). Once per control:
+ * the claim on localControlSeq only moves forward, and the runner applies local seqs in order.
+ */
+async function applyLocalControl(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> {
+	const c = localControlOf(e);
+	if (!c) return;
+	const runId = String(run._id);
+	const claimed = await StepProgramRun.updateOne(
+		{ _id: runId, $or: [{ localControlSeq: null }, { localControlSeq: { $lt: c.seq } }] },
+		{
+			$set: { localControlSeq: c.seq },
+			$push: { localControls: { seq: c.seq, action: c.action, by: { _id: c.by._id, username: c.by.username }, at: c.at ?? eventAt(e, now), eventSeq: e.seq, recordedAt: now } }
+		}
+	);
+	if (!(claimed as { modifiedCount?: number }).modifiedCount) return;
+	const user = { _id: c.by._id ?? 'floor-helper', username: c.by.username ?? 'Floor Helper' };
+	await auditQuiet(user, 'step_program.control', 'step_program_runs', runId, {
+		action: c.action,
+		seq: null,
+		localSeq: c.seq,
+		source: 'local',
+		status: c.state ?? run.status,
+		at: (c.at ?? eventAt(e, now)).toISOString(),
+		eventSeq: e.seq
+	});
+}
+
 export async function runnerEvents(
 	deviceId: string,
 	runId: string,
@@ -414,6 +479,10 @@ export async function runnerEvents(
 					break;
 				case 'link':
 					if (e.detail?.peer === 'arm' || e.detail?.peer === 'bims') set[`links.${e.detail.peer}`] = e.detail.up !== false;
+					break;
+				case 'note':
+					// Runner 0.6.0: a control the operator sent through the floor helper.
+					await applyLocalControl(run, e, now);
 					break;
 			}
 			appliedThrough = Math.max(appliedThrough, e.seq);
@@ -502,6 +571,9 @@ const LIVE_STATES = new Set(['preflight', 'running', 'paused', 'stopping']);
  * carries `run` {runId, state, reason, controlSeq, seq, current{ot2, arm}}. What the events
  * did live is done here: the status (never a terminal one: that and the end effects come with
  * the whole journal), the controls it answered, the current steps, links.bims, lastEventAt.
+ * Runner 0.6.0 adds localControlSeq (and carts, tips): the floor helper's own control counter.
+ * It is never read as a BIMS seq: only controlSeq acks `control`; local controls are recorded
+ * from the journal (applyLocalControl).
  */
 async function applyHeartbeatRun(run: RunDoc, raw: Record<string, unknown>, now: Date): Promise<void> {
 	const runId = String(run._id);

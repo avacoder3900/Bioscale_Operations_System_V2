@@ -29,6 +29,26 @@ const controlSchema = new Schema(
 	{ _id: false }
 );
 
+/**
+ * A control the operator sent through the lab floor helper (runner 0.6.0,
+ * docs/prds/FLOOR-HELPER-CONTRACT.md): applied by the runner over the cables,
+ * recorded here from the uploaded journal. Its seq is the helper's own counter,
+ * never a `control` seq: kept apart so the runner's long-poll and the acks never mix them.
+ */
+const localControlSchema = new Schema(
+	{
+		seq: { type: Number, required: true },
+		action: { type: String, required: true },
+		by: { type: userRef, default: null },
+		/** When the operator pressed it (the helper's clock), else when the runner applied it. */
+		at: { type: Date, default: null },
+		/** The journal event that reported it. */
+		eventSeq: { type: Number, default: null },
+		recordedAt: { type: Date, required: true }
+	},
+	{ _id: false }
+);
+
 const cartRecheckSchema = new Schema(
 	{
 		decision: { type: String, enum: ['fill', 'skip'], required: true },
@@ -92,6 +112,10 @@ const stepProgramRunSchema = new Schema(
 		control: { type: [controlSchema], default: [] },
 		/** The newest control's seq (0 = none); the atomic guard for the next one. */
 		controlSeq: { type: Number, default: 0 },
+		/** Floor helper controls the runner applied (runner 0.6.0), from its journal; never sent back to the runner. */
+		localControls: { type: [localControlSchema], default: undefined },
+		/** The highest localControls seq recorded: the once-only guard for the next one. */
+		localControlSeq: { type: Number, default: null },
 		cartOutcomes: { type: [cartOutcomeSchema], default: [] },
 		/**
 		 * Cart Check Pre-fetched (§14.22): the first snapshot handed out with the assignment (summary; the

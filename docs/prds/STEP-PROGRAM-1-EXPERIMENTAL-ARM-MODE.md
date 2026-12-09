@@ -286,6 +286,15 @@ params. Never guess.
 **Control:** a thread long-polls `GET /api/agent/step-runner/control?deviceId=&runId=&after=<seq>&waitMs=20000`.
 Controls are also piggybacked on the heartbeat answer (runner 0.5.0; event upload answers before it).
 
+**Local controls (runner 0.6.0, `docs/prds/FLOOR-HELPER-CONTRACT.md`):** with `FLOOR_HELPER_URL` and
+`FLOOR_HELPER_KEY` set, the runner also posts its run summary to the lab iMac's floor helper (every change, every
+5 s, once at the end; 1 s timeout, own thread, never waits) and long-polls its `GET /runner/control`. Local controls
+have their own seq (`localControlSeq`), tracked apart from BIMS's `controlSeq`; each is applied once through the same
+path. Each is journalled as a `note` whose `detail.control` is `{source:'local', seq, action, by, at, state}`; when
+the journal uploads, BIMS keeps it in the run's `localControls` (never in `control`) and writes the
+`step_program.control` audit row a cloud control writes, by the operator who pressed it, once per control.
+`localControlSeq` never acks a BIMS control. The helper going down or coming back is a `link` event, peer `floor`.
+
 **Pause:**
 - Each track finishes its current step (the OT-2 drains its queue; a playing arm finishes its play), then holds.
 - `run_state paused`.

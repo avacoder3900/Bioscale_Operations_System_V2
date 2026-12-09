@@ -9,7 +9,10 @@ One process (systemd ot2-step-runner.service), installed to /data/ot2-step-runne
     tracks → end (executor.py);
   - the journal uploader: a run's journal is written all run long and uploaded
     once the run has ended, before the runner reports idle (0.5.0); journals
-    left from before a restart upload whenever no run is active.
+    left from before a restart upload whenever no run is active;
+  - the floor helper link (0.6.0, floor_helper.py, FLOOR_HELPER_URL/KEY): the run
+    summary to the lab iMac's helper on every change and every 5 s, and the
+    operator's local controls from it, beside the BIMS ones. Off when unset.
 
 Configuration comes from the .env next to this file (see .env.example).
 Python 3.10, standard library + pyserial.
@@ -26,6 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import floor_helper  # noqa: E402
 import journal as journal_mod  # noqa: E402
 import robot_state  # noqa: E402
 from arm import ArmClient  # noqa: E402
@@ -59,7 +63,7 @@ def load_config(env_path=None, environ=None):
     """The .env next to runner.py, then the process environment on top."""
     cfg = read_env_file(env_path or os.path.join(HERE, '.env'))
     for k, v in (environ if environ is not None else os.environ).items():
-        if k in cfg or k in DEFAULTS or k in REQUIRED:
+        if k in cfg or k in DEFAULTS or k in REQUIRED or k in OPTIONAL:
             cfg[k] = v
     for k, v in DEFAULTS.items():
         if not cfg.get(k):
@@ -75,6 +79,8 @@ DEFAULTS = {
     'DATA_DIR': '/data',
 }
 REQUIRED = ('BIMS_BASE_URL', 'BIMS_AGENT_API_KEY', 'ROBOT_ARM_API_KEY', 'RUNNER_DEVICE_ID')
+# 0.6.0 floor helper (docs/prds/FLOOR-HELPER-CONTRACT.md): both set = on; unset = off, as 0.5.0.
+OPTIONAL = ('FLOOR_HELPER_URL', 'FLOOR_HELPER_KEY')
 
 
 def missing_config(cfg):
@@ -102,6 +108,8 @@ class Runner(object):
         self._hb_bims_up = None
         self._health = None          # (monotonic time, robot health subset)
         self.finishing = None        # run id whose journal is uploading at the run's end
+        self.floor = floor_helper.client_from_config(cfg, http=http, log=lambda m: log.warning(m))
+        self.floor_link = None       # the running run's FloorLink (0.6.0)
 
     # ── callbacks ────────────────────────────────────────────────────────
     def _piggyback_control(self, run_id, ctl):
@@ -259,6 +267,7 @@ class Runner(object):
             raise
         ex.on_summary = self.wake_heartbeat
         self.executor = ex
+        link = self.start_floor_link(ex)
         try:
             # The step-run signal (stepactive.py): the bridge and the arm Pi skip GET /runs while it is fresh.
             with StepActiveKeeper(ex.run_id, ArmClient(ex.arm.base, ex.arm.key, http=self.http),
@@ -266,8 +275,34 @@ class Runner(object):
                 state = ex.run()
             log.info('run %s ended: %s', ex.run_id, state)
         finally:
+            if link is not None:
+                # One last post of the terminal state (1 s timeout), then the link closes.
+                link.finish()
+                ex.on_change = None
+                self.floor_link = None
             self.finish_upload(ex.run_id, j)
         return state
+
+    def start_floor_link(self, ex):
+        """0.6.0: the run's link to the floor helper, or None when it is not configured.
+        The run never waits on it; the helper going down / coming back is journalled once each."""
+        if self.floor is None:
+            return None
+        device_id = self.cfg['RUNNER_DEVICE_ID']
+
+        def on_link(up):
+            ex.emit('runner', None, 'link', bool(up), {'peer': 'floor', 'up': bool(up)},
+                    None if up else 'Floor Helper Not Answering')
+
+        link = floor_helper.FloorLink(
+            self.floor, ex.run_id,
+            summary=lambda: floor_helper.stamp_summary(ex.run_summary(), device_id, RUNNER_VERSION),
+            on_control=lambda ctl: ex.handle_control(ctl, source='local'),
+            local_seq=lambda: ex.local_control_seq,
+            on_link=on_link, log=lambda m: log.warning(m))
+        ex.on_change = link.notify
+        self.floor_link = link
+        return link.start()
 
     def finish_upload(self, run_id, j):
         """0.5.0: the run has ended (or its executor raised): upload its whole journal before the

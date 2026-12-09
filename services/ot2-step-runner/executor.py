@@ -4,6 +4,8 @@ resume / stop, Safe Stop, live guards, the end.
 Threads during a run:
   ot2 track, arm track      one each; they meet only at signals
   control poller            long-polls BIMS for pause/resume/stop
+  floor link (0.6.0)        floor_helper.py, started by runner.py: posts the summary
+                            to the lab iMac's helper and long-polls its local controls
   arm watchdog              1 s poll of the arm Pi; a lost link pauses the run
 The journal uploader and the heartbeat live in runner.py and outlive a run.
 
@@ -29,7 +31,7 @@ from probe import ProbeRejected, calibrate_tip
 from robot import CLIENT_KEY, CommandFailed, RobotError, RunGone, duration_ms
 from stallwatch import WATCH
 
-RUNNER_VERSION = 'ot2-step-runner/0.5.0'
+RUNNER_VERSION = 'ot2-step-runner/0.6.0'
 
 # 0.5.0 pre-run storage check (preflight, before any motion). The journal is written all
 # run long and uploaded at the end, so it must fit on the Pi even if the internet is down
@@ -65,7 +67,19 @@ def early_heartbeat(before, after):
         return True
     if state == 'running' and (before or {}).get('state') == 'paused':
         return True   # resumed
-    return after.get('controlSeq') != (before or {}).get('controlSeq')   # a control answered without a change
+    if after.get('controlSeq') != (before or {}).get('controlSeq'):
+        return True   # a BIMS control answered without a change
+    # 0.6.0: a local (floor helper) control answered without a change: BIMS hears of it too.
+    return after.get('localControlSeq') != (before or {}).get('localControlSeq')
+
+
+# 0.6.0 floor helper: how a local control reads in the journal note.
+def control_title(action):
+    if not isinstance(action, str):
+        return 'Unknown'
+    if action.startswith('retryTip:'):
+        return 'Grab Tip %s' % action.split(':', 1)[1].strip().upper()
+    return {'pause': 'Pause', 'resume': 'Resume', 'stop': 'Stop', 'abort': 'Recover'}.get(action, action)
 
 
 def disk_free(path):
@@ -261,7 +275,12 @@ class Executor(object):
         self.control = Control(self._emit_run_state)
         self.control.resume_blocker = self._resume_blocker
         self.control_seq = int(assignment.get('controlSeq') or 0)
+        # 0.6.0: the floor helper's controls carry its own seq (1, 2, 3 … per run), never
+        # compared with BIMS's: each source is tracked apart and each control applied once.
+        self.local_control_seq = 0
         self._control_lock = threading.Lock()
+        # One control applied at a time, whichever source it came from.
+        self._apply_lock = threading.Lock()
         self._live = threading.Lock()
         self._vars = threading.Lock()
         self._drain_lock = threading.Lock()
@@ -318,9 +337,13 @@ class Executor(object):
         # 0.5.0: the journal uploads at the end of the run, so what BIMS shows live (state,
         # acknowledged controls, current steps) rides the heartbeat as this small summary.
         self._summary_lock = threading.Lock()
-        self._summary = {'state': 'preflight', 'reason': None, 'controlSeq': self.control_seq, 'seq': None}
+        self._summary = {'state': 'preflight', 'reason': None, 'controlSeq': self.control_seq,
+                         'localControlSeq': self.local_control_seq, 'seq': None}
         self._current = {'ot2': None, 'arm': None}
-        self.on_summary = None   # runner.py: wakes the heartbeat when the summary changes
+        self._carts = {}         # 0.6.0: cart number -> what the cart events said so far
+        self._tips = None        # 0.6.0: the last tips event
+        self.on_summary = None   # runner.py: wakes the heartbeat when the summary changes (early ones only)
+        self.on_change = None    # runner.py (0.6.0): any summary change, step changes included (floor helper)
         self.disk_free = self.config.get('disk_free') or disk_free
 
     # ── events ───────────────────────────────────────────────────────────
@@ -330,7 +353,7 @@ class Executor(object):
         except Exception as e:  # the journal never stops motion
             self._log('journal append failed: %s' % e)
             ev = None
-        if kind == 'run_state' or (kind == 'step_start' and track in ('ot2', 'arm')):
+        if kind in ('run_state', 'cart', 'tips') or (kind == 'step_start' and track in ('ot2', 'arm')):
             self._note_summary(track, step_id, kind, detail, ev)
         if ev is not None and WATCH.pending_count():
             self.write_stall_reports()
@@ -344,14 +367,37 @@ class Executor(object):
                 before = self._summary
                 self._summary = {'state': d.get('state'), 'reason': d.get('reason'),
                                  'controlSeq': d.get('controlSeq', self.control_seq),
+                                 'localControlSeq': d.get('localControlSeq', self.local_control_seq),
                                  'seq': ev['seq'] if ev else None}
                 wake = early_heartbeat(before, self._summary)
+            elif kind == 'cart':
+                try:
+                    n = int(d.get('cart'))
+                except (TypeError, ValueError):
+                    n = None
+                if n is not None:
+                    row = dict(self._carts.get(n) or {'cart': n})
+                    for k in ('barcode', 'decision', 'outcome', 'reason'):
+                        if k in d:
+                            row[k] = d[k]
+                    self._carts[n] = row
+            elif kind == 'tips':
+                self._tips = {'nextTipIndex': d.get('nextTipIndex'), 'used': d.get('used')}
             else:
                 # Step changes ride the regular 10 s heartbeat: fewer trips to the cloud.
                 self._current[track] = {'stepId': step_id, 'label': d.get('label') or step_id,
                                         'at': ev['at'] if ev else journal_now()}
         cb = self.on_summary
         if wake and cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
+        self._changed()
+
+    def _changed(self):
+        cb = self.on_change
+        if cb is not None:
             try:
                 cb()
             except Exception:
@@ -365,6 +411,9 @@ class Executor(object):
             out = dict(self._summary)
             out['runId'] = self.run_id
             out['current'] = {'ot2': self._current['ot2'], 'arm': self._current['arm']}
+            out['carts'] = [dict(self._carts[k]) for k in sorted(self._carts)]
+            if self._tips is not None:
+                out['tips'] = dict(self._tips)
         return out
 
     def write_stall_reports(self):
@@ -382,7 +431,8 @@ class Executor(object):
 
     def _emit_run_state(self, state, reason, ok=True, error=None):
         self.state = state
-        detail = {'state': state, 'runId': self.run_id, 'controlSeq': self.control_seq}
+        detail = {'state': state, 'runId': self.run_id, 'controlSeq': self.control_seq,
+                  'localControlSeq': self.local_control_seq}
         if reason:
             detail['reason'] = reason
         self.emit('runner', None, 'run_state', ok, detail, error)
@@ -418,18 +468,42 @@ class Executor(object):
                    'worstDelta': round(worst, 1), 'endPose': step.get('endPose')},
                   None if not misses else 'Arm Did Not Arrive')
 
-    # ── control from BIMS ────────────────────────────────────────────────
-    def handle_control(self, ctl):
-        """{seq, action}: applied once, in seq order."""
+    # ── control from BIMS and from the floor helper ──────────────────────
+    def handle_control(self, ctl, source='bims'):
+        """{seq, action}: applied once, in seq order, per source.
+
+        source 'bims': the BIMS control long-poll and the heartbeat answer (controlSeq).
+        source 'local' (0.6.0): the floor helper's long-poll and state answer
+        (localControlSeq, its own counter); journalled as a note BIMS turns into the
+        same audit row a cloud control writes once the journal uploads."""
         try:
             seq = int(ctl.get('seq'))
         except (TypeError, ValueError, AttributeError):
             return
         action = ctl.get('action')
-        with self._control_lock:
-            if seq <= self.control_seq:
-                return
-            self.control_seq = seq
+        local = source == 'local'
+        with self._apply_lock:
+            with self._control_lock:
+                if local:
+                    if seq <= self.local_control_seq:
+                        return
+                    self.local_control_seq = seq
+                else:
+                    if seq <= self.control_seq:
+                        return
+                    self.control_seq = seq
+            if local:
+                by = ctl.get('by') if isinstance(ctl.get('by'), dict) else {}
+                who = {'username': str(by.get('username') or '')[:120] or None}
+                if by.get('_id'):
+                    who['_id'] = str(by['_id'])[:64]
+                self.emit('runner', None, 'note', True, {
+                    'text': 'Local Control: %s' % control_title(action),
+                    'control': {'source': 'local', 'seq': seq, 'action': action, 'by': who,
+                                'at': ctl.get('at'), 'state': self.state}})
+            self._apply_control(action)
+
+    def _apply_control(self, action):
         # BIMS acknowledges a control only from a run_state event carrying its
         # controlSeq. A control that changes nothing (Resume refused, Pause while
         # already paused, a second Stop) still answers with the current state,
@@ -458,6 +532,9 @@ class Executor(object):
                 self._emit_run_state('stopping', ABORT_REASON)
             else:
                 self._emit_run_state(self.state, self.control.reason)
+        else:
+            # An action this runner does not know: answered with the current state, so it is not left pending.
+            self._emit_run_state(self.state, self.control.reason)
 
     def _handle_retry(self, well):
         """0.3.9 Try Again At <well> (the operator saw the pick-up miss). Taken from a pick-up

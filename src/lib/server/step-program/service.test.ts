@@ -141,7 +141,7 @@ import {
 	getStepModeSettings
 } from './service';
 import { stampOf } from './common';
-import { cartListHash } from './runner';
+import { cartListHash, localControlOf } from './runner';
 
 const M = db as unknown as Record<string, FakeModel>;
 const USER = { _id: 'u1', username: 'alejandro' };
@@ -1316,5 +1316,77 @@ describe('Cart Check Pre-fetched: BIMS re-checks every Pi decision', () => {
 		expect(run.cartOutcomes[1]).not.toHaveProperty('basis');
 		expect(run.cartOutcomes[1]).not.toHaveProperty('recheck');
 		expect(M.AuditLog.all().filter((r) => r.action === 'step_program.cart_check_disagrees')).toEqual([]);
+	});
+});
+
+describe('runner 0.6.0: floor helper (local) controls from the journal', () => {
+	const local = (seq: number, localSeq: number, action: string, by: Record<string, unknown> = { username: 'sam' }, state = 'running') =>
+		ev(seq, 'note', { text: `Local Control: ${action}`, control: { source: 'local', seq: localSeq, action, by, at: Date.UTC(2026, 11, 4, 11, 59, localSeq), state } });
+	const audits = () => M.AuditLog.all().filter((a: any) => a.action === 'step_program.control');
+
+	it('reads only well-formed local control notes', () => {
+		expect(localControlOf(local(3, 1, 'pause') as any)).toMatchObject({ seq: 1, action: 'pause', by: { username: 'sam', _id: null }, state: 'running' });
+		expect(localControlOf(local(3, 2, 'retryTip:C4') as any)?.action).toBe('retryTip:C4');
+		expect(localControlOf(ev(3, 'note', { text: 'Grab Tip From C4' }) as any)).toBeNull();
+		expect(localControlOf(local(3, 1, 'retryTip:Z9') as any)).toBeNull();
+		expect(localControlOf(local(3, 0, 'pause') as any)).toBeNull();
+		expect(localControlOf(ev(3, 'note', { control: { source: 'bims', seq: 1, action: 'pause' } }) as any)).toBeNull();
+		expect(localControlOf(ev(3, 'run_state', { control: { source: 'local', seq: 1, action: 'pause' } }) as any)).toBeNull();
+	});
+
+	it('each local control gets the audit row a cloud control gets, once, and stays out of the BIMS control list', async () => {
+		seedRun({ status: 'running' });
+		await controlStepRun(USER, 'r1', 'pause'); // a cloud control: seq 1
+		const batch = [
+			ev(1, 'run_state', { state: 'running', controlSeq: 0, localControlSeq: 0 }),
+			local(2, 1, 'resume', { username: 'sam', _id: 'u2' }),
+			ev(3, 'run_state', { state: 'running', controlSeq: 0, localControlSeq: 1 }),
+			local(4, 2, 'stop'),
+			ev(5, 'run_state', { state: 'stopping', reason: 'Operator Stop', controlSeq: 0, localControlSeq: 2 })
+		];
+		await runnerEvents(DEVICE, 'r1', batch as any);
+		const rows = audits();
+		// The cloud one, then the two local ones, by the operators who pressed them.
+		expect(rows).toHaveLength(3);
+		expect(rows[1]).toMatchObject({ tableName: 'step_program_runs', recordId: 'r1', changedBy: 'sam', newData: { action: 'resume', seq: null, localSeq: 1, source: 'local', status: 'running', userId: 'u2', eventSeq: 2 } });
+		expect(rows[2]).toMatchObject({ changedBy: 'sam', newData: { action: 'stop', localSeq: 2, source: 'local', userId: 'floor-helper' } });
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.localControls.map((c: any) => [c.seq, c.action, c.by.username, c.eventSeq])).toEqual([
+			[1, 'resume', 'sam', 2],
+			[2, 'stop', 'sam', 4]
+		]);
+		expect(run.localControlSeq).toBe(2);
+		// The BIMS control list and its seq are untouched; local seq 1 never acked BIMS seq 1 (only the action-matching stop/pause rules apply).
+		expect(run.controlSeq).toBe(1);
+		expect(run.control).toHaveLength(1);
+		expect(run.control[0]).toMatchObject({ seq: 1, action: 'pause', ackedAt: null });
+		// The runner's long-poll is never handed a local control.
+		expect(await runnerControl(DEVICE, 'r1', 1, 0)).toBeNull();
+		// Movement Log rows show them as notes.
+		expect(M.RobotArmMove.get('sp-r1-2')).toMatchObject({ device: 'link', kind: 'step_runner_note', line: 'Note  Local Control: resume' });
+
+		// The same batch again, and a re-applied one (appliedThroughSeq reset, a concurrent upload): no second row.
+		await runnerEvents(DEVICE, 'r1', batch as any);
+		await M.StepProgramRun.updateOne({ _id: 'r1' }, { $set: { appliedThroughSeq: 0 } });
+		await runnerEvents(DEVICE, 'r1', batch as any);
+		expect(audits()).toHaveLength(3);
+		expect(M.StepProgramRun.get('r1')!.localControls).toHaveLength(2);
+	});
+
+	it('a heartbeat localControlSeq never acks a BIMS control', async () => {
+		seedRun({ status: 'running', stateSeq: 1 });
+		await controlStepRun(USER, 'r1', 'pause');
+		await controlStepRun(USER, 'r1', 'stop').catch(() => null);
+		await runnerHeartbeat(DEVICE, { deviceId: DEVICE, state: 'running', runId: 'r1', armLink: { up: true }, run: { runId: 'r1', state: 'running', reason: null, controlSeq: 0, localControlSeq: 5, seq: 2, current: { ot2: null, arm: null }, carts: [], tips: null } });
+		expect(M.StepProgramRun.get('r1')!.control.every((c: any) => c.ackedAt === null)).toBe(true);
+		expect((await getStepRun('r1'))!.control).toMatchObject({ acked: false });
+	});
+
+	it('a late journal (run ended in BIMS) still records its local controls', async () => {
+		seedRun({ status: 'failed', error: 'Recover', finalizedAt: new Date() });
+		await runnerEvents(DEVICE, 'r1', [local(1, 1, 'abort', { username: 'alejandro' }, 'paused')] as any);
+		expect(audits()).toHaveLength(1);
+		expect(audits()[0]).toMatchObject({ changedBy: 'alejandro', newData: { action: 'abort', localSeq: 1, source: 'local', status: 'paused' } });
+		expect(M.StepProgramRun.get('r1')!.status).toBe('failed');
 	});
 });
