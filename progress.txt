@@ -29550,3 +29550,24 @@ nobody at the bench). Nobody can scan SONIC- at night, so runs are started remot
   scripts/sonic-overnight/*.
 - npm run check: 14 errors = baseline 14 (unrelated files). vitest src/lib/server/sonic: 6 files,
   49 pass (1 skipped, as before). Merged to master on request (Alejandro, 2026-12-09).
+
+================================================================================
+2026-12-09 — feat/sonic-overnight-remote — Overnight Sonic: remote assay load + quiet-room check
+================================================================================
+Follow-up for tonight's unattended Sonic session (Alejandro: load the Sonic assay instead of skipping
+units without it; check the room is quiet first; test every online SPU instead of a list).
+
+- POST /api/agent/validation/sonic/assay {spu}: device load_assay("A78C7989") on an idle unit (device
+  downloads + CRC-checks the BCODE and caches it; a failed download never replaces the cached copy).
+  AuditLog sonic_assay_load_requested / _failed + journal. A run refused with -3 now requests a load
+  and is retryable. Firmware reference: load_assay(String) in brevitest-firmware.ino (returns 0 =
+  published, else the id length).
+- Laptop script: spus "auto" (every online SPU among the 32 released candidates); at start records a
+  2 min room baseline (ambient/baseline_start.wav) and loads the Sonic assay fresh onto every online
+  unit (3 tries each, then 60 s for the downloads); before every run listens 15 s and waits (up to
+  10 min, 1 min steps) while the room is louder than the baseline (+6 dB typical or +12 dB in the
+  loudest 10 %), then runs anyway and notes it on the session. Every listen is saved under ambient/.
+- Files: src/lib/server/sonic/remote-run.ts (+ remote-run.test.ts),
+  src/routes/api/agent/validation/sonic/assay/+server.ts, scripts/sonic-overnight/*.
+- npm run check: 14 errors = baseline 14. vitest src/lib/server/sonic: 7 files, 56 pass (1 skipped).
+  Script tested end to end against a local fake BIMS (normal + forced-noisy room).
