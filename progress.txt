@@ -29976,3 +29976,7 @@ still pauses), runnerAssignment carries the flag. 274 runner tests pass; npm run
 Installed runner 0.6.3 on B07 (backups *.bak-pre-0.6.3) while idle. Localhost 5180 ff'd to
 4afb401c. The runner reads its assignment from production BIMS, so the box reaches the robot only
 once this is on master. Not merged.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/FBTDP4N49ncgQXjZ3h6e2DV4nnZV
+Source: branch master @ commit fdc1b87f (merge of feat/skip-tip-cal, incl. feat/runner-read-retry)
+Retrieve this exact code: git checkout master at commit fdc1b87f
+What this deployment is for: Skip Tip Calibration Error reaching the B07 runner (0.6.3); runner 0.6.2 read retry
