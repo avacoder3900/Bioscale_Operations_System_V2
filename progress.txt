@@ -29972,3 +29972,25 @@ stats 362,836 frames, 0 errors, 0 invalid. The torn rows are exact copies of the
 frame, a keyframe is up to 64 KB every 2 s). So at 1 Mbit/s 720p ultrafast the encoder runs out of bits during
 motion and skips the rest of the frame (copies the old picture), separately in each half. Fix candidates (Pi
 video.py, not changed yet): bigger VBV buffer, no sliced threads, cheaper keyframes; or simply 3 Mbit/s / Auto.
+
+================================================================================
+2026-12-09 — feat/arm-video-bitrate-menu — arm video: one slice per frame, Auto Ceiling menu, Auto quality High (CRF 20)
+================================================================================
+Asked (Alejandro): do the encoder changes, add an Auto Ceiling to the Auto bitrate, Auto quality High (20).
+His test: a fixed 6 Mbit/s stopped the tearing but added a strong delay (more than the route carries).
+Pi services/robot-arm/src/server/video.py:
+  - one encoder thread, x264 sliced-threads=0:slices=1 (was 2 sliced threads = 2 halves per frame);
+  - VBV buffer 2 s of the rate (was 1 s), env VIDEO_VBV_SECONDS;
+  - keyframe every 4 s (was 2 s), env VIDEO_KEYFRAME_S;
+  - Auto CRF 20 (was 25), env VIDEO_CRF;
+  - ?ceiling=500..8000 kbit/s on video.h264 and video.ws: Auto's ceiling (else the old per-resolution default);
+    ceiling_setting in the stream log rows and samples.
+BIMS: RobotArmCameraPanel Auto Ceiling menu (Ceiling 2 / 3 / 4 Mbit/s, default 3, shown only on Auto Bitrate,
+sent as &ceiling=); video-events.ts settingsText adds "Ceiling N Mbit/s" to Auto rows (+2 test cases).
+Installed on arm-pi 21:19 UTC by copy (backup video.py.bak-pre-onepiece, md5 7b92196f -> a8f5bb45), restarted
+with /sessions/active null. Checked through the tunnel, 720p Auto ceiling 3000: 1 slice per frame, keyframes at
+0/120/240/360/480, 29.6-29.8 fps, encoder 42 % of a core (old 2-slice 6 Mbit/s: 44-46 %), 56-60 °C.
+Finding: at CRF 20 the still scene already costs ~3 Mbit/s, so Auto runs at its ceiling all the time with this
+camera (the grain costs bits at High). Not yet done: moving-camera recording to confirm no tearing; Change Log
+row for this Pi install (copied by hand, not through an install script).
+npm run check: 14 errors, all in pre-existing files. vitest video-events + h264-stream: 20/20.
