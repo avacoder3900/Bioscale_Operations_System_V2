@@ -29836,3 +29836,17 @@ Source: branch feat/experimental-local @ commit 7a46da8b (pushed as master)
 Retrieve this exact code: git checkout master at commit 7a46da8b
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: Experimental mode local-first (logs at run end, local controls via the lab iMac).
+
+================================================================================
+2026-12-09 — feat/experimental-local — Floor installs: arm Pi outbox + forward, B07 runner 0.6.0 + bridge 1.7.3
+================================================================================
+Installed after the laptop run ended (B07 idle, arm /sessions/active null).
+Arm Pi: install_outbox.py applied (outbox.py added; barcode.py and app.py backed up as *.bak-pre-outbox).
+Arm Pi: install_floor_forward.sh adds the eth1:8790 -> 10.77.0.81:8790 DNAT; robot-arm restarted.
+Arm Pi checks: /system/storage answers (49.6 GB free, 0 held) and /servos returns 200.
+B07: /data/ot2-step-runner backed up to /data/ot2-step-runner.bak-pre-0.6.0, then runner 0.6.0 files copied in.
+B07: FLOOR_HELPER_URL and FLOOR_HELPER_KEY added to the runner .env.
+B07: bridge backed up as ot2-bridge.py.bak-20261209-v1.7.0, then 1.7.3 installed.
+B07: both services restarted; the logs show ot2-step-runner/0.6.0 and ot2-bridge/1.7.3 starting.
+Open: the Mac helper is not yet listening on 10.77.0.81:8790, so the runner falls back to the cloud path.
+Open: B07 logged a 2.0 s journal-state lock hold by the journal-uploader at 17:21 (pre-0.6.0 runner); watch for it on 0.6.0.
