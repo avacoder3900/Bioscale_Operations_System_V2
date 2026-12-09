@@ -7,6 +7,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 const h = vi.hoisted(() => ({
 	settings: {
@@ -437,6 +438,14 @@ describe('controls', () => {
 		expect(controlRefusal('running', 'pause', [{ action: 'stop', ackedAt: null }])).toBe('Stop Already Sent');
 		expect(controlRefusal('completed', 'stop', [])).toBe('Run Already Ended');
 		expect(controlRefusal('paused', 'stop', [])).toBeNull();
+	});
+
+	// The floor helper (services/floor-helper) ports controlRefusal; both run these same cases.
+	it('controlRefusal matches the floor helper cases', () => {
+		const file = new URL('../../../../services/floor-helper/test/refusal-cases.json', import.meta.url);
+		const cases = JSON.parse(readFileSync(file, 'utf8')) as { status: string; action: string; controls: { action: string; ackedAt: string | null }[]; expect: string | null }[];
+		expect(cases.length).toBeGreaterThan(10);
+		for (const c of cases) expect(controlRefusal(c.status, c.action as never, c.controls), `${c.status} ${c.action}`).toBe(c.expect);
 	});
 
 	it('numbers controls 1, 2, 3; the runner long-poll gets the newest after its seq; a run_state acks', async () => {

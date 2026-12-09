@@ -1,0 +1,12 @@
+{
+	"name": "bims-floor-helper",
+	"private": true,
+	"type": "module",
+	"description": "BIMS floor helper: local Step Program run status and controls on the lab iMac. Zero dependencies.",
+	"main": "all-tests.mjs",
+	"engines": { "node": ">=20" },
+	"scripts": {
+		"start": "node server.mjs",
+		"test": "node --test test/"
+	}
+}

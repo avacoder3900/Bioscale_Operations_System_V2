@@ -3,35 +3,60 @@
 	 * Run tab ▸ the Step Program run (STEP-PROGRAM-1 §10, reworked 2026-12-07).
 	 * The Run card's own controls start it; this shows the run and, while it runs,
 	 * Pause / Resume / Grab Tip From / Stop (GET /api/robot-arm/step-runs/:id every second). The
-	 * runner on the OT-2 drives the run; this page never paces it.
+	 * runner on the OT-2 drives the run; this page never paces it. On the lab iMac the floor helper
+	 * (localhost:8790, floor-path.ts) carries the status and the controls locally when it answers for this run.
 	 */
 	import { deserialize } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
+	import { page } from '$app/state';
 	import { untrack, type Snippet } from 'svelte';
 	import type { StepRunView } from '$lib/server/step-program/service';
 	import { STEP_RUN_STATUS_LABEL, isTerminalStepRun, type StepProgramPanelData } from './step-view';
+	import {
+		CLOUD_POLL_FLOOR_MS,
+		CLOUD_POLL_MS,
+		FLOOR_POLL_WAIT_MS,
+		FLOOR_PROBE_TIMEOUT_MS,
+		floorAction,
+		floorCarriesRun,
+		floorFetch,
+		floorPollQuery,
+		floorRunUsable,
+		floorUser,
+		mapFloorRun,
+		sendFloorControl,
+		withSentControl,
+		type FloorRunResponse
+	} from './floor-path';
 
 	// recover: the page's Recover button, shown beside Stop only when something stops answering (2026-12-08).
 	let { panel, robotId, recover }: { panel: StepProgramPanelData; robotId: string | null; recover?: Snippet } = $props();
 
-	let run = $state<StepRunView | null>(null);
+	// cloudRun: the run as BIMS has it. On the lab iMac the floor helper (floor-path.ts) lays the
+	// runner's live state over it and takes the controls; without the helper this is the run shown.
+	let cloudRun = $state<StepRunView | null>(null);
 	$effect(() => {
 		// A reload brings the robot's active run; a finished one stays on screen until the next start.
 		// After a robot switch, a run of another robot is dropped so it never hides this robot's Start Run.
 		const a = panel.activeRun;
 		const rid = robotId;
 		untrack(() => {
-			if (a) run = a;
-			else if (run && run.robot._id !== rid) run = null;
+			if (a) cloudRun = a;
+			else if (cloudRun && cloudRun.robot._id !== rid) cloudRun = null;
 		});
 	});
+
+	let floor = $state<FloorRunResponse | null>(null);
+	let floorLive = $state(false);
+	const run = $derived(cloudRun && floorLive ? mapFloorRun(cloudRun, floor) : cloudRun);
 
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let pollError = $state<string | null>(null);
 
 	const active = $derived(!!run && !isTerminalStepRun(run.status));
-	const pollId = $derived(run && !isTerminalStepRun(run.status) ? run._id : null);
+	// BIMS is polled until BIMS has the run ended (the helper may know first).
+	const pollId = $derived(cloudRun && !isTerminalStepRun(cloudRun.status) ? cloudRun._id : null);
 
 	$effect(() => {
 		const id = pollId;
@@ -44,9 +69,9 @@
 				const body = await res.json().catch(() => ({}));
 				if (stopped) return;
 				if (res.ok && body?.run) {
-					run = body.run as StepRunView;
+					cloudRun = body.run as StepRunView;
 					pollError = null;
-					if (isTerminalStepRun(run.status)) {
+					if (isTerminalStepRun(cloudRun.status)) {
 						void invalidateAll();
 						return;
 					}
@@ -54,12 +79,53 @@
 			} catch {
 				if (!stopped) pollError = 'Cannot Reach BIMS';
 			}
-			if (!stopped) timer = setTimeout(tick, 1000);
+			// While the helper carries the run, BIMS only fills in what the helper lacks.
+			if (!stopped) timer = setTimeout(tick, floorLive ? CLOUD_POLL_FLOOR_MS : CLOUD_POLL_MS);
 		};
-		timer = setTimeout(tick, 1000);
+		timer = setTimeout(tick, CLOUD_POLL_MS);
 		return () => {
 			stopped = true;
 			if (timer) clearTimeout(timer);
+		};
+	});
+
+	// The floor helper: probe /health; while its runner carries this run, long-poll /run/:id.
+	// No helper, another run, or a silent runner: BIMS as always; probed again every 5 s.
+	$effect(() => {
+		const id = pollId;
+		if (!id) return;
+		let stopped = false;
+		const abort = new AbortController();
+		const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+		const drive = async () => {
+			while (!stopped) {
+				const h = await floorFetch(fetch, '/health', { timeoutMs: FLOOR_PROBE_TIMEOUT_MS, signal: abort.signal });
+				if (stopped) return;
+				if (h.ok && floorCarriesRun(h.body, id, Date.now())) {
+					let last: FloorRunResponse | null = null;
+					while (!stopped) {
+						const r = await floorFetch(fetch, `/run/${encodeURIComponent(id)}?${floorPollQuery(last)}`, {
+							timeoutMs: FLOOR_POLL_WAIT_MS + 5_000,
+							signal: abort.signal
+						});
+						if (stopped) return;
+						if (!r.ok || !floorRunUsable(r.body, id)) break;
+						last = r.body as FloorRunResponse;
+						floor = last;
+						floorLive = true;
+					}
+				}
+				floorLive = false;
+				floor = null;
+				if (!stopped) await pause(5_000);
+			}
+		};
+		void drive();
+		return () => {
+			stopped = true;
+			abort.abort();
+			floorLive = false;
+			floor = null;
 		};
 	});
 
@@ -89,16 +155,41 @@
 	let retryWell = $state('A1');
 	async function retryTip() {
 		if (!run || busy) return;
+		if (await viaFloor(floorAction('retryTip', retryWell))) return;
 		const v = await post('retryTipStepRun', { runId: run._id, well: retryWell });
-		if (v) run = v;
+		if (v) cloudRun = v;
 	}
 
 	async function control(action: 'pause' | 'resume' | 'stop') {
 		if (!run || busy) return;
 		if (action === 'stop' && !confirm('Stop This Step Program Run?')) return;
+		if (await viaFloor(floorAction(action))) return;
 		const name = action === 'pause' ? 'pauseStepRun' : action === 'resume' ? 'resumeStepRun' : 'stopStepRun';
 		const v = await post(name, { runId: run._id });
-		if (v) run = v;
+		if (v) cloudRun = v;
+	}
+
+	/** While the helper carries the run, a control goes to it; true when it took or refused it. No answer: BIMS. */
+	async function viaFloor(action: ReturnType<typeof floorAction>): Promise<boolean> {
+		const user = floorUser(page.data);
+		if (!run || !floorLive || !floor || !user) return false;
+		busy = true;
+		error = null;
+		try {
+			const r = await sendFloorControl(fetch, run._id, action, user);
+			if (r.result === 'sent') {
+				if (floor) floor = withSentControl(floor, r.seq, action, user, Date.now());
+				return true;
+			}
+			if (r.result === 'refused') {
+				error = r.error;
+				return true;
+			}
+			floorLive = false;
+			return false;
+		} finally {
+			busy = false;
+		}
 	}
 
 	const when = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString() : '—');
@@ -168,7 +259,7 @@
 		</div>
 
 		<div class="flex flex-wrap gap-x-6 gap-y-1 text-[length:var(--step-detail)]" style="color: var(--color-tron-text-secondary)">
-			{#if pollError}<span class="text-red-300">{pollError}</span>{/if}
+			{#if pollError && !floorLive}<span class="text-red-300">{pollError}</span>{/if}
 		</div>
 
 		{#if run.error}<p class="text-[length:var(--step-message)] text-red-300">{run.error}</p>{/if}
