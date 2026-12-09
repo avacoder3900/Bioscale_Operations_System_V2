@@ -29966,3 +29966,9 @@ newest picture, below it the picture from 2 frames earlier, and the cut moves do
 (rows ~130 to ~500). 2 frames back = the old contents of the same V4L2 buffer (CAP_PROP_BUFFERSIZE 2), so the
 camera/driver hands over partly filled frames and OpenCV cannot see the error flag. Capture runs at 29.7 fps.
 Not caused by two viewers or by the bitrate. Next: Pi diagnostics over SSH (USB speed, uvcvideo errors in dmesg).
+Correction, same day: the camera is NOT sending partial frames. arm-pi: D415 on USB 3 (5000M), uvcvideo debugfs
+stats 362,836 frames, 0 errors, 0 invalid. The torn rows are exact copies of the previous decoded frame (pixel diff
+< 0.05), and the torn frames are tiny (top slice 1-4 KB, bottom slice 130-500 bytes; a 1 Mbit/s budget is ~4.2 KB a
+frame, a keyframe is up to 64 KB every 2 s). So at 1 Mbit/s 720p ultrafast the encoder runs out of bits during
+motion and skips the rest of the frame (copies the old picture), separately in each half. Fix candidates (Pi
+video.py, not changed yet): bigger VBV buffer, no sliced threads, cheaper keyframes; or simply 3 Mbit/s / Auto.
