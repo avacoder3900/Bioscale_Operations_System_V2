@@ -13,7 +13,10 @@ So while a run is active this module keeps two short-lived signals fresh:
      every REFRESH_S. The bridge (same machine) reads its mtime: active only
      while it is younger than FRESH_S, so a runner that crashes without
      deleting it silences nothing for longer than FRESH_S. /run is tmpfs, so a
-     reboot clears it too.
+     reboot clears it too. Since 0.4.2 the bridge also pauses its scanner
+     trigger poll (POST /api/agent/scanner/triggers every 0.5 s) while it is
+     fresh, and the marker carries {runId, pid, at, until}: until = at + the
+     keeper's ttl, a second stop the bridge honours on top of the mtime rule.
   2. POST /ot2/step-run {active, run_id, ttl_s} to the arm Pi, every
      REFRESH_S. The Pi forgets it after ttl_s; the run's end sends
      active=false so it clears at once. A Pi without the route answers 404,
@@ -42,12 +45,14 @@ def is_active(path=MARKER_PATH, fresh_s=FRESH_S, now=None):
     return -fresh_s < age < fresh_s
 
 
-def write_marker(path, run_id):
-    """Write the marker (its mtime is the freshness). Returns True on success."""
+def write_marker(path, run_id, ttl_s=FRESH_S):
+    """Write the marker atomically (temp + rename; its mtime is the freshness).
+    until (0.4.2) = now + ttl_s. Returns True on success."""
     try:
         tmp = path + '.tmp'
+        at = time.time()
         with open(tmp, 'w') as f:
-            json.dump({'runId': run_id, 'pid': os.getpid(), 'at': time.time()}, f)
+            json.dump({'runId': run_id, 'pid': os.getpid(), 'at': at, 'until': at + float(ttl_s)}, f)
         os.replace(tmp, path)
         return True
     except Exception:
@@ -87,7 +92,7 @@ class Keeper(object):
             self._log('step-run signal to the arm Pi failed: %s' % e)
 
     def tick(self):
-        write_marker(self.path, self.run_id)
+        write_marker(self.path, self.run_id, self.ttl_s)
         self._tell_arm(True)
 
     def _loop(self):
@@ -96,7 +101,7 @@ class Keeper(object):
             self.tick()
 
     def start(self):
-        write_marker(self.path, self.run_id)
+        write_marker(self.path, self.run_id, self.ttl_s)
         self._thread = threading.Thread(target=self._loop, name='step-active', daemon=True)
         self._thread.start()
         return self
