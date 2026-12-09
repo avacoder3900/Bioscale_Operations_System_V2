@@ -30107,6 +30107,10 @@ calibration writes /data/last_tip_adjust_<host>.json; the stand-in uses the newe
 step runner's state. arm-wax-fill.ts loopRunForm sends param_skip_tip_cal_error (computeRunParameters
 reads only declared RTPs). protocols/tests/* pass (new test_skip_tip_cal.py). npm run check 14;
 914 unit tests pass. The new .py reaches B07 through Run tab Add To Library + Deploy To Robot.
+Deployment: production — https://vercel.com/alejandro-valdezs-projects/bioscale-operations-system-mongodb/2mCAdsn1gGVFnteCiWZHpdCBGFVD
+Source: branch master @ commit 0f804b54
+Retrieve this exact code: git checkout master at commit 0f804b54
+What this deployment is for: Protocol mode Skip Tip Calibration Error (sends param_skip_tip_cal_error); runner 0.6.5
 
 ================================================================================
 2026-12-09 — feat/step-run-carts-panel — Step Run panel: Carts box of its own, six rows tall and scrolling
