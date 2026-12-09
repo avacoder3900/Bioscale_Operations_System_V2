@@ -30048,3 +30048,16 @@ Deployment: production — https://vercel.com/brevitest/bioscale-operations-syst
 Source: branch master @ commit 2cc2b028 (merge of feat/setup-autosave)
 Retrieve this exact code: git checkout master at commit 2cc2b028
 What this deployment is for: Run tab Setup saves each change; Save Setup button removed
+
+================================================================================
+2026-12-09 — master — merge feat/arm-video-bitrate-menu (arm video one slice per frame, Auto Ceiling, CRF 20)
+================================================================================
+Merged into master. Another session's commit (84cea00b, "log production deploy 2cc2b028") ran while this
+merge was stopped on a progress.txt conflict, so it concluded the merge with the conflict markers in
+progress.txt and pushed it. 7dfe30f3 removes those three marker lines (both entries kept). Six older lone
+"=======" lines from earlier merges remain in progress.txt (around 2026-11-04 to 11-24 entries), left as is.
+Pi side was already installed on arm-pi at 21:19 UTC (video.py md5 a8f5bb45).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/EvudKPZLTjCQ9SF1sDmAJrLft87V
+Source: branch master @ commit 7dfe30f3 (merge of feat/arm-video-bitrate-menu in 84cea00b)
+Retrieve this exact code: git checkout master at commit 7dfe30f3
+What this deployment is for: arm camera Bitrate Auto/0.5/1/3 Mbit/s, Auto Ceiling 2/3/4 Mbit/s menu, Auto ceiling in the Movement Log
