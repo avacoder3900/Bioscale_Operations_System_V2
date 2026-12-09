@@ -20,6 +20,7 @@ Python 3.10, standard library plus `pyserial`. No pip installs.
 | `journal.py` | Per-run event journal and uploader |
 | `robot_state.py` | What the last run left (`$DATA_DIR/ot2-step-runner-robot.json`): decides whether setup homes |
 | `watchdog.py` | Arm link watchdog and clock offset |
+| `floor_helper.py` | Floor helper link (0.6.0): run summary to the lab iMac's helper, local controls from it |
 
 ## Install
 
@@ -39,10 +40,16 @@ Logs: `journalctl -u ot2-step-runner -f`.
 (`ot2-<slot>-steprunner`), `ARM_PI_URL`, `BRIDGE_ENV`. Defaults: `OT2_BASE_URL=http://localhost:31950`,
 `JOURNAL_DIR=/data/ot2-step-runner`, `DATA_DIR=/data`.
 
+Optional (0.6.0, `docs/prds/FLOOR-HELPER-CONTRACT.md`): `FLOOR_HELPER_URL` (e.g. `http://169.254.42.1:8790`)
+and `FLOOR_HELPER_KEY` (the local-only key in the helper's config, sent as `x-floor-key`; never a cloud key).
+Both set: the run summary goes to the helper on every change and every 5 s, and Pause / Resume / Stop / Recover /
+Grab Tip sent from the Run page through the helper are applied over the cables. Either unset: off, as 0.5.0.
+
 ## Reading The Journal
 
 Each run writes `/data/ot2-step-runner/journal-<runId>.jsonl`, one event per line, never rewritten.
 `journal-<runId>.state.json` holds `uploadedThrough`, the last event BIMS accepted.
+Since 0.5.0 the journal uploads once the run has ended, so `uploadedThrough` stays 0 during a run.
 
 ```sh
 tail -f /data/ot2-step-runner/journal-<runId>.jsonl
@@ -51,7 +58,8 @@ grep '"ok":false' /data/ot2-step-runner/journal-<runId>.jsonl
 ```
 
 Event kinds: `run_state`, `step_start`, `step_end`, `robot_command`, `arm_call`, `signal`, `var`, `cart`, `tips`,
-`link`, `note`. Arm session polls are summarised once per play. `clockOffsetMs` is the arm Pi's clock minus this
+`link`, `note`. A local control is a `note` with `detail.control` (`source: 'local'`); the helper going down or coming
+back is a `link` with `peer: 'floor'`. Arm session polls are summarised once per play. `clockOffsetMs` is the arm Pi's clock minus this
 robot's.
 
 ## Robot Commands

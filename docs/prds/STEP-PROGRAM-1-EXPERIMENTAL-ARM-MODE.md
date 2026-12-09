@@ -219,6 +219,7 @@ params. Never guess.
 ### 7.1 Lifecycle
 
 1. **Heartbeat:** `POST /api/agent/step-runner/heartbeat` every 10 s. Body: `{deviceId, version, robot: GET /health subset {api_version, system_version, robot_serial, name}, armLink: {up, rttMs, clockOffsetMs}, state, runId}`.
+   - Runner 0.5.0: during a run it also carries `run: {runId, state, reason, controlSeq, seq, current: {ot2, arm}}` and goes early (at most every 2 s) only for a run state that answers a control or pauses, resumes, stops or ends the run; step changes wait for the 10 s heartbeat. BIMS takes the live status (never a terminal one), the answered controls and the current steps from it, and answers with the newest `control`. While the ended run's journal uploads, `state` is `uploading`.
 2. **Assignment:** long-poll `GET /api/agent/step-runner/assignment?deviceId=&waitMs=20000` → a `RunnerAssignment` or 204.
 3. **Verify the program:**
    - `sha256(programJson bytes) == stamp`; otherwise refuse with the event `run_state failed "Program Stamp Mismatch"`.
@@ -283,7 +284,16 @@ params. Never guess.
 ### 7.3 Pause, Resume, Stop, Safe Stop
 
 **Control:** a thread long-polls `GET /api/agent/step-runner/control?deviceId=&runId=&after=<seq>&waitMs=20000`.
-Controls are also piggybacked on event upload answers.
+Controls are also piggybacked on the heartbeat answer (runner 0.5.0; event upload answers before it).
+
+**Local controls (runner 0.6.0, `docs/prds/FLOOR-HELPER-CONTRACT.md`):** with `FLOOR_HELPER_URL` and
+`FLOOR_HELPER_KEY` set, the runner also posts its run summary to the lab iMac's floor helper (every change, every
+5 s, once at the end; 1 s timeout, own thread, never waits) and long-polls its `GET /runner/control`. Local controls
+have their own seq (`localControlSeq`), tracked apart from BIMS's `controlSeq`; each is applied once through the same
+path. Each is journalled as a `note` whose `detail.control` is `{source:'local', seq, action, by, at, state}`; when
+the journal uploads, BIMS keeps it in the run's `localControls` (never in `control`) and writes the
+`step_program.control` audit row a cloud control writes, by the operator who pressed it, once per control.
+`localControlSeq` never acks a BIMS control. The helper going down or coming back is a `link` event, peer `floor`.
 
 **Pause:**
 - Each track finishes its current step (the OT-2 drains its queue; a playing arm finishes its play), then holds.
@@ -314,6 +324,9 @@ Controls are also piggybacked on event upload answers.
 - Never blocks motion.
 - Events are written first to the journal `/data/ot2-step-runner/journal-<runId>.jsonl`, then uploaded in batches of up to 200 by `POST /api/agent/step-runner/events {deviceId, runId, events}`, with retry and backoff.
 - The journal survives a reboot, and pending uploads resume on start.
+- Runner 0.5.0: a run's journal is uploaded once the run has ended (completed, stopped, failed), before the runner reports idle; nothing uploads while a run is on. BIMS down at the end: retried with backoff; after 10 min the runner goes idle and keeps retrying, the run listed in `pendingRunIds`. Journals from earlier runs upload only while no run is on.
+- A journal that lands after BIMS ended the run (Recover, silent-runner Stop, lost run) still records its cart effects once each: re-checks against live data, tips, outcomes, and every reported fill (the cart is put back on the wax run and advanced to wax_filled, claimed per cart by `cartOutcomes.lateRecordedAt`), after the run's end effects. The status, error and end BIMS set stay.
+- Runner 0.5.0 preflight, before any motion: free space on the journal's disk must be at least 50 MB + carts × 350 events × 1 KB × 20, or the run is refused `Not Enough Storage For Run Logs`. The arm Pi's `GET /system/storage` must report 200 MB free (`Not Enough Storage On Arm Pi`); a Pi without the route is noted `Arm Pi Storage Check Skipped`.
 - `checkCart` is the only step that needs BIMS. It waits up to `timeoutMs`, then applies `offline`: `pause` pauses (Resume retries), `skip` decides skip.
 
 ### 7.5 Tips

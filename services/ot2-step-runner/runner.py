@@ -3,9 +3,16 @@
 
 One process (systemd ot2-step-runner.service), installed to /data/ot2-step-runner/:
   - heartbeat to BIMS every 10 s (robot /health versions, arm link, state);
+    during a run it also carries the run's summary (state, answered controls,
+    current steps) and goes early when that changes (0.5.0);
   - assignment long-poll; each run: verify stamp → preflight → setup → two
     tracks → end (executor.py);
-  - the journal uploader, which also resumes uploads left from before a restart.
+  - the journal uploader: a run's journal is written all run long and uploaded
+    once the run has ended, before the runner reports idle (0.5.0); journals
+    left from before a restart upload whenever no run is active;
+  - the floor helper link (0.6.0, floor_helper.py, FLOOR_HELPER_URL/KEY): the run
+    summary to the lab iMac's helper on every change and every 5 s, and the
+    operator's local controls from it, beside the BIMS ones. Off when unset.
 
 Configuration comes from the .env next to this file (see .env.example).
 Python 3.10, standard library + pyserial.
@@ -22,6 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import floor_helper  # noqa: E402
 import journal as journal_mod  # noqa: E402
 import robot_state  # noqa: E402
 from arm import ArmClient  # noqa: E402
@@ -39,6 +47,14 @@ from watchdog import ArmWatchdog  # noqa: E402
 log = logging.getLogger('ot2-step-runner')
 
 HEARTBEAT_S = 10.0
+# 0.5.0: a run state that answers an operator control or ends / holds the run sends the
+# heartbeat early, at most this often (executor.early_heartbeat); step changes wait for the 10 s one.
+HEARTBEAT_MIN_GAP_S = 2.0
+# 0.5.0: how long the end of a run waits for its journal to upload before the runner goes
+# idle anyway (BIMS down). The uploader keeps retrying after that, with backoff, until
+# BIMS takes it; the heartbeat lists it in pendingRunIds meanwhile.
+END_UPLOAD_S = 600.0
+END_UPLOAD_STOPPING_S = 30.0
 ASSIGNMENT_WAIT_MS = 20000
 ASSIGNMENT_SKIP_WAIT_S = 10.0
 
@@ -47,7 +63,7 @@ def load_config(env_path=None, environ=None):
     """The .env next to runner.py, then the process environment on top."""
     cfg = read_env_file(env_path or os.path.join(HERE, '.env'))
     for k, v in (environ if environ is not None else os.environ).items():
-        if k in cfg or k in DEFAULTS or k in REQUIRED:
+        if k in cfg or k in DEFAULTS or k in REQUIRED or k in OPTIONAL:
             cfg[k] = v
     for k, v in DEFAULTS.items():
         if not cfg.get(k):
@@ -63,6 +79,8 @@ DEFAULTS = {
     'DATA_DIR': '/data',
 }
 REQUIRED = ('BIMS_BASE_URL', 'BIMS_AGENT_API_KEY', 'ROBOT_ARM_API_KEY', 'RUNNER_DEVICE_ID')
+# 0.6.0 floor helper (docs/prds/FLOOR-HELPER-CONTRACT.md): both set = on; unset = off, as 0.5.0.
+OPTIONAL = ('FLOOR_HELPER_URL', 'FLOOR_HELPER_KEY')
 
 
 def missing_config(cfg):
@@ -83,7 +101,15 @@ class Runner(object):
         self._skipped = set()   # runs this runner already has a journal for: never executed twice
         self.uploader = journal_mod.Uploader(self.bims, on_control=self._piggyback_control, on_link=self._bims_link,
                                              log=lambda m: log.warning(m))
+        self.uploader.abort = self._stop          # shutdown: the end upload gets END_UPLOAD_STOPPING_S more
+        self.uploader.abort_grace_s = END_UPLOAD_STOPPING_S
         self._idle_arm = ArmClient(cfg['ARM_PI_URL'], cfg['ROBOT_ARM_API_KEY'], http=http)
+        self._hb_wake = threading.Event()
+        self._hb_bims_up = None
+        self._health = None          # (monotonic time, robot health subset)
+        self.finishing = None        # run id whose journal is uploading at the run's end
+        self.floor = floor_helper.client_from_config(cfg, http=http, log=lambda m: log.warning(m))
+        self.floor_link = None       # the running run's FloorLink (0.6.0)
 
     # ── callbacks ────────────────────────────────────────────────────────
     def _piggyback_control(self, run_id, ctl):
@@ -97,11 +123,20 @@ class Runner(object):
             ex.emit('runner', None, 'link', bool(up), {'peer': 'bims', 'up': bool(up)})
 
     # ── heartbeat ────────────────────────────────────────────────────────
-    def heartbeat_body(self):
+    def _robot_health(self):
+        """The robot /health subset, read at most once per regular heartbeat period."""
+        now = time.monotonic()
+        if self._health is not None and now - self._health[0] < HEARTBEAT_S - 1.0:
+            return self._health[1]
         try:
             robot = self.robot.health_subset()
         except Exception:
             robot = None
+        self._health = (now, robot)
+        return robot
+
+    def heartbeat_body(self):
+        robot = self._robot_health()
         ex = self.executor
         if ex is not None and ex.watchdog is not None:
             arm_link = ex.watchdog.snapshot()
@@ -112,45 +147,92 @@ class Runner(object):
                 arm_link = {'up': True, 'rttMs': round((time.monotonic() - t0) * 1000.0, 1), 'clockOffsetMs': None}
             except Exception:
                 arm_link = {'up': False, 'rttMs': None, 'clockOffsetMs': None}
-        return {
+        finishing = self.finishing
+        if ex is not None:
+            state, run_id = ex.state, ex.run_id
+        elif finishing is not None:
+            # 0.5.0: the run has ended and its journal is uploading: not idle yet.
+            state, run_id = 'uploading', finishing
+        else:
+            state, run_id = 'idle', None
+        body = {
             'deviceId': self.cfg['RUNNER_DEVICE_ID'],
             'version': RUNNER_VERSION,
             'robot': robot,
             'armLink': arm_link,
-            'state': ex.state if ex is not None else 'idle',
-            'runId': ex.run_id if ex is not None else None,
+            'state': state,
+            'runId': run_id,
             # Runs whose journal BIMS has not taken in full yet: BIMS must not
             # call such a run lost while this runner says it is idle.
             'pendingRunIds': self.uploader.pending_run_ids(),
             # Cart Check Pre-fetched (0.3.1): BIMS answers with a new list only when this differs.
             'cartsHash': ex.carts_hash() if ex is not None else None,
         }
+        if ex is not None:
+            # 0.5.0: the run's journal uploads at its end; BIMS takes what it shows live from here.
+            body['run'] = ex.run_summary()
+        return body
+
+    def wake_heartbeat(self):
+        self._hb_wake.set()
+
+    def _heartbeat_link(self, up):
+        """BIMS reachable or not, as the heartbeat finds it: journalled once per change (0.5.0:
+        the uploader is quiet during a run, so the heartbeat is what notices an outage)."""
+        if self._hb_bims_up is up:
+            return
+        self._hb_bims_up = up
+        self._bims_link(up)
+
+    def heartbeat_once(self):
+        """One heartbeat POST and what its answer carries for the run. True when BIMS answered."""
+        ex = self.executor
+        if ex is None and WATCH.pending_count():
+            WATCH.drain()  # no run to write them into: journalctl already has them
+        try:
+            with WATCH.expect('Build Heartbeat', 1.0):
+                body = self.heartbeat_body()
+            t_post = time.monotonic()
+            try:
+                res = self.bims.heartbeat(body)
+            finally:
+                WATCH.slow('Heartbeat To BIMS', time.monotonic() - t_post)
+        except Exception as e:
+            log.debug('heartbeat failed: %s', e)
+            self._heartbeat_link(False)
+            return False
+        self._heartbeat_link(True)
+        ex = self.executor
+        if ex is not None and isinstance(res, dict):
+            if res.get('cartRefresh'):
+                ex.apply_cart_refresh(res['cartRefresh'])
+            ctl = res.get('control')
+            # The newest operator control, as the events answer carried it before 0.5.0.
+            if isinstance(ctl, dict) and ctl.get('runId') == ex.run_id:
+                ex.handle_control(ctl)
+        return True
 
     def _heartbeat_loop(self):
+        last = None
         while not self._stop.is_set():
-            ex = self.executor
-            if ex is None and WATCH.pending_count():
-                WATCH.drain()  # no run to write them into: journalctl already has them
-            try:
-                with WATCH.expect('Build Heartbeat', 1.0):
-                    body = self.heartbeat_body()
-                t_post = time.monotonic()
-                try:
-                    res = self.bims.heartbeat(body)
-                finally:
-                    WATCH.slow('Heartbeat To BIMS', time.monotonic() - t_post)
-                ex = self.executor
-                if ex is not None and isinstance(res, dict) and res.get('cartRefresh'):
-                    ex.apply_cart_refresh(res['cartRefresh'])
-            except Exception as e:
-                log.debug('heartbeat failed: %s', e)
-            self._stop.wait(HEARTBEAT_S)
+            last = time.monotonic()
+            self._hb_wake.clear()
+            self.heartbeat_once()
+            deadline = last + HEARTBEAT_S
+            while not self._stop.is_set():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                if self._hb_wake.wait(left):
+                    gap = last + HEARTBEAT_MIN_GAP_S - time.monotonic()
+                    if gap > 0:
+                        self._stop.wait(gap)
+                    break
 
     # ── a run ────────────────────────────────────────────────────────────
     def make_executor(self, assignment):
         cfg = self.cfg
         j = journal_mod.Journal(cfg['JOURNAL_DIR'], assignment['runId'])
-        self.uploader.add(j, first=True)
         arm_url = cfg['ARM_PI_URL']
         try:
             import json
@@ -176,8 +258,16 @@ class Runner(object):
         ), j
 
     def run_assignment(self, assignment):
-        ex, j = self.make_executor(assignment)
+        # 0.5.0: nothing uploads while the run is on; its journal goes once it has ended.
+        self.uploader.pause()
+        try:
+            ex, j = self.make_executor(assignment)
+        except Exception:
+            self.uploader.resume()
+            raise
+        ex.on_summary = self.wake_heartbeat
         self.executor = ex
+        link = self.start_floor_link(ex)
         try:
             # The step-run signal (stepactive.py): the bridge and the arm Pi skip GET /runs while it is fresh.
             with StepActiveKeeper(ex.run_id, ArmClient(ex.arm.base, ex.arm.key, http=self.http),
@@ -185,13 +275,55 @@ class Runner(object):
                 state = ex.run()
             log.info('run %s ended: %s', ex.run_id, state)
         finally:
-            self.executor = None
-            self.uploader.poke()
-            self.uploader.flush(j, 30.0)
+            if link is not None:
+                # One last post of the terminal state (1 s timeout), then the link closes.
+                link.finish()
+                ex.on_change = None
+                self.floor_link = None
+            self.finish_upload(ex.run_id, j)
         return state
+
+    def start_floor_link(self, ex):
+        """0.6.0: the run's link to the floor helper, or None when it is not configured.
+        The run never waits on it; the helper going down / coming back is journalled once each."""
+        if self.floor is None:
+            return None
+        device_id = self.cfg['RUNNER_DEVICE_ID']
+
+        def on_link(up):
+            ex.emit('runner', None, 'link', bool(up), {'peer': 'floor', 'up': bool(up)},
+                    None if up else 'Floor Helper Not Answering')
+
+        link = floor_helper.FloorLink(
+            self.floor, ex.run_id,
+            summary=lambda: floor_helper.stamp_summary(ex.run_summary(), device_id, RUNNER_VERSION),
+            on_control=lambda ctl: ex.handle_control(ctl, source='local'),
+            local_seq=lambda: ex.local_control_seq,
+            on_link=on_link, log=lambda m: log.warning(m))
+        ex.on_change = link.notify
+        self.floor_link = link
+        return link.start()
+
+    def finish_upload(self, run_id, j):
+        """0.5.0: the run has ended (or its executor raised): upload its whole journal before the
+        runner reports idle. BIMS down: retried with backoff; after END_UPLOAD_S the runner goes
+        idle anyway and the uploader keeps trying (pendingRunIds keeps the run from being lost)."""
+        self.finishing = run_id
+        self.executor = None
+        try:
+            self.uploader.add(j, first=True)
+            self.uploader.resume()
+            self.uploader.poke()
+            self.wake_heartbeat()
+            if not self.uploader.flush(j, END_UPLOAD_S):
+                log.warning('run %s: journal not all in BIMS yet; the uploader keeps trying', run_id)
+        finally:
+            self.finishing = None
+            self.wake_heartbeat()
 
     def stop(self):
         self._stop.set()
+        self._hb_wake.set()
         ex = self.executor
         if ex is not None and ex.control.stop('Runner Shutdown'):
             ex._emit_run_state('stopping', 'Runner Shutdown')
