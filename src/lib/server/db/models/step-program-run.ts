@@ -52,6 +52,8 @@ const cartOutcomeSchema = new Schema(
 		attached: { type: Boolean, default: false },
 		outcome: { type: String, enum: ['filled', 'skipped', null], default: null },
 		outcomeAt: { type: Date, default: null },
+		/** Runner 0.5.0: a fill reported after BIMS had ended the run, recorded on the cart late (once per cart). */
+		lateRecordedAt: { type: Date, default: null },
 		/** Cart Check Pre-fetched (§14.22): how the runner decided — {mode:'prefetched', rule} or {mode:'live', why}, + snapshot time/age. */
 		basis: { type: Schema.Types.Mixed, default: undefined },
 		/** Cart Check Pre-fetched: BIMS's live re-check of a decision made on the Pi. agrees false = flagged. */

@@ -11,7 +11,7 @@ import { connectDB, RobotArmMove, StepProgramRun, StepProgramRunner, WaxFillingR
 import type { RunnerControlAction, RunnerEvent, StepProgram } from '$lib/step-program/types';
 import { STEP_RUNNER_USER, auditQuiet, clampWait, isActive, isTerminal, sleep } from './common';
 import { cleanEvents, eventAt, eventRowId, eventToMoveRow } from './events';
-import { AttachError, attachCart, cartScanProblem } from './cart-effects';
+import { AttachError, attachCart, cartScanProblem, recordLateFill } from './cart-effects';
 import { RUNNER_FRESH_MS, ensureFinalized, endRunInBims, reapStaleQueued, renewRunLease } from './runs';
 import { isRunnerDeviceId, robotIdForRunnerDevice } from './devices';
 import { recordRobotSoftwareVersion, versionFromHealth } from './software-version';
@@ -276,7 +276,10 @@ async function applyCart(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 	if (basis) set[`cartOutcomes.${i}.basis`] = basis;
 	let recheck: CartRecheck | null = null;
 	if (basis?.mode === 'prefetched' && (d.decision === 'fill' || d.decision === 'skip') && !known.recheck) {
-		recheck = recheckOf(d.decision, await liveCartVerdict(run, i, String(barcode ?? known.barcode ?? '')), now);
+		// A journal landing after BIMS ended the run is still checked against live cart data, as it
+		// would have been had it arrived in time (runner 0.5.0 uploads at the end of the run).
+		const asLive = isActive(run.status) ? run : { ...run, status: 'running' };
+		recheck = recheckOf(d.decision, await liveCartVerdict(asLive, i, String(barcode ?? known.barcode ?? '')), now);
 	}
 	if (d.decision === 'fill' && recordsCarts && fillBarcode && run.waxRunId && !known.attached) {
 		if (recheck && !recheck.agrees) {
@@ -298,6 +301,9 @@ async function applyCart(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 		}
 	}
 	if (recheck) set[`cartOutcomes.${i}.recheck`] = recheck;
+	if (d.outcome === 'filled' && !isActive(run.status) && recordsCarts && run.waxRunId) {
+		await recordLateFilled(run, i, cart, { ...known, ...(barcode ? { barcode } : {}) }, e, set);
+	}
 	if (!Object.keys(set).length) return;
 	await StepProgramRun.updateOne({ _id: run._id }, { $set: set });
 	// Keep the in-memory copy current for later events of the same batch.
@@ -309,6 +315,34 @@ async function applyCart(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 	}
 	if (d.outcome || d.decision) {
 		await auditQuiet(STEP_RUNNER_USER, 'step_program.cart', 'step_program_runs', String(run._id), { cart, barcode: fillBarcode, decision: d.decision ?? null, outcome: d.outcome ?? null, seq: e.seq });
+	}
+}
+
+/**
+ * A 'filled' outcome for a run BIMS had already ended and finalized (its journal came late):
+ * record the fill on the cart exactly once. The per-cart claim (lateRecordedAt) makes it once
+ * even across a re-sent batch or a concurrent upload; appliedThroughSeq already makes each
+ * event apply once. The run's status, error and end stay as BIMS set them.
+ */
+async function recordLateFilled(run: RunDoc, i: number, cart: number, known: RunDoc, e: RunnerEvent, set: Record<string, unknown>): Promise<void> {
+	const barcode = typeof known.barcode === 'string' ? known.barcode.trim() : '';
+	if (known.decision !== 'fill' || !barcode) return;
+	if (known.recheck && known.recheck.agrees === false) return; // flagged: the operator decides, as during a run
+	const runId = String(run._id);
+	const claimed = await StepProgramRun.updateOne({ _id: runId, [`cartOutcomes.${i}.lateRecordedAt`]: null }, { $set: { [`cartOutcomes.${i}.lateRecordedAt`]: new Date() } });
+	if (!(claimed as { modifiedCount?: number }).modifiedCount) return;
+	try {
+		const r = await recordLateFill(STEP_RUNNER_USER, run as any, String(run.waxRunId), barcode, !!run.testMode);
+		set[`cartOutcomes.${i}.attached`] = true;
+		await auditQuiet(STEP_RUNNER_USER, 'step_program.cart_late_recorded', 'step_program_runs', runId, { cart, barcode, seq: e.seq, runStatus: run.status, advanced: r.advanced });
+	} catch (err) {
+		if (!(err instanceof AttachError)) {
+			// A database error: give the claim back so the runner's retry of the batch records it.
+			await StepProgramRun.updateOne({ _id: runId }, { $set: { [`cartOutcomes.${i}.lateRecordedAt`]: null } });
+			throw err;
+		}
+		set[`cartOutcomes.${i}.reason`] = `Not Recorded: ${err.message}`.slice(0, 500);
+		await auditQuiet(STEP_RUNNER_USER, 'step_program.cart_not_recorded', 'step_program_runs', runId, { cart, barcode, error: err.message, attachError: true, late: true });
 	}
 }
 
@@ -341,6 +375,15 @@ export async function runnerEvents(
 	// idempotent (conditional updates), so a concurrent duplicate is harmless.
 	const appliedFrom = Number(run.appliedThroughSeq ?? run.lastEventSeq ?? 0) || 0;
 	const toApply = cleaned.events.filter((e) => e.seq > appliedFrom).sort((a, b) => a.seq - b.seq);
+	// A late journal's cart outcomes for a run BIMS ended are recorded after its end effects,
+	// never alongside them: finish those first; still in progress elsewhere → the runner retries.
+	if (isTerminal(run.status) && !run.finalizedAt && toApply.some((e) => e.kind === 'cart' && e.detail?.outcome === 'filled')) {
+		await ensureFinalized(String(run._id));
+		const again = (await StepProgramRun.findById(run._id).select('finalizedAt cartOutcomes').lean()) as RunDoc | null;
+		if (!again?.finalizedAt) throw new StepProgramError(503, 'Run End Still Being Recorded');
+		run.finalizedAt = again.finalizedAt;
+		run.cartOutcomes = again.cartOutcomes;
+	}
 	let appliedThrough = appliedFrom;
 	let failure: unknown = null;
 

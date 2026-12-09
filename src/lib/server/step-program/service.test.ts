@@ -27,7 +27,9 @@ const h = vi.hoisted(() => ({
 	bucketRefusals: new Map<string, string>(),
 	/** The mocked attachCart moves an existing CartridgeRecord to wax_filling, as the real one does. */
 	attachMovesCart: false,
-	finalize: [] as any[]
+	finalize: [] as any[],
+	/** recordLateFill calls (runner 0.5.0: a fill reported after BIMS ended the run). */
+	late: [] as { barcode: string; waxRunId: string }[]
 }));
 
 vi.mock('$lib/server/db', async () => {
@@ -95,6 +97,11 @@ vi.mock('./cart-effects', () => {
 				const { CartridgeRecord } = (await import('$lib/server/db')) as any;
 				await CartridgeRecord.updateOne({ _id: barcode }, { $set: { status: 'wax_filling', 'waxFilling.runId': waxRunId } });
 			}
+		}),
+		recordLateFill: vi.fn(async (_u: unknown, _run: unknown, waxRunId: string, barcode: string) => {
+			if (h.attachFail) throw new AttachError(h.attachFail);
+			h.late.push({ barcode, waxRunId });
+			return { advanced: 1 };
 		}),
 		finalizeWaxRun: vi.fn(async (_u: unknown, f: unknown) => {
 			h.finalize.push(f);
@@ -190,6 +197,7 @@ beforeEach(() => {
 	h.bucketRefusals = new Map();
 	h.attachMovesCart = false;
 	h.finalize = [];
+	h.late = [];
 	vi.mocked(compileArmWaxLine).mockReset();
 	vi.mocked(checkProgram).mockReset();
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -854,6 +862,79 @@ describe('runner 0.5.0: heartbeat-carried run state, journal at the end', () => 
 		expect(h.attach).toEqual([]);
 	});
 
+	it('a run BIMS ended first: the full journal that lands later records every fill once, keeps the status', async () => {
+		seedRun({ status: 'running', stateSeq: 2, testMode: true });
+		await recoverStepRun(USER, 'robot-b14');
+		const ended = M.StepProgramRun.get('r1')!;
+		expect(ended.status).toBe('failed');
+		expect(h.finalize).toEqual([expect.objectContaining({ filledBarcodes: [] })]);
+		const journal = [
+			ev(1, 'run_state', { state: 'preflight' }),
+			ev(2, 'run_state', { state: 'running' }),
+			ev(3, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }),
+			ev(4, 'cart', { cart: 1, outcome: 'filled' }),
+			ev(5, 'cart', { cart: 2, barcode: 'CART-B', decision: 'fill' }),
+			ev(6, 'cart', { cart: 2, outcome: 'skipped' }),
+			ev(7, 'tips', { used: ['F1', 'F2'], nextTipIndex: 7 }),
+			ev(8, 'run_state', { state: 'stopped', reason: 'Recover' })
+		];
+		// Two batches, then the whole journal again (a lost answer; a runner that ran it already).
+		await runnerEvents(DEVICE, 'r1', journal.slice(0, 4) as any);
+		await runnerEvents(DEVICE, 'r1', journal.slice(4) as any);
+		await runnerEvents(DEVICE, 'r1', journal as any);
+		expect(h.late).toEqual([{ barcode: 'CART-A', waxRunId: 'w1' }]);
+		expect(h.attach).toEqual([]);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run).toMatchObject({ status: 'failed', error: ended.error, eventCount: 8 });
+		expect(new Date(run.endedAt).getTime()).toBe(new Date(ended.endedAt).getTime());
+		expect(run.cartOutcomes[0]).toMatchObject({ barcode: 'CART-A', decision: 'fill', outcome: 'filled', attached: true });
+		expect(run.cartOutcomes[0].lateRecordedAt).toBeInstanceOf(Date);
+		expect(run.cartOutcomes[1]).toMatchObject({ barcode: 'CART-B', outcome: 'skipped' });
+		expect(run.cartOutcomes[1].attached).toBeFalsy();
+		expect(M.WaxFillingRun.get('w1')!.pipetteTipState.after).toMatchObject({ nextTipIndex: 7 });
+		expect(h.finalize).toHaveLength(1);
+		expect(M.RobotArmMove.all()).toHaveLength(8);
+		expect(M.AuditLog.all().filter((a: any) => a.action === 'step_program.cart_late_recorded')).toHaveLength(1);
+	});
+
+	it('the same late fill uploaded twice concurrently (a reset appliedThroughSeq) is recorded once', async () => {
+		seedRun({ status: 'stopped', error: 'Stopped In BIMS: Runner Silent', finalizedAt: new Date(), endedAt: new Date() });
+		const batch = [ev(3, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(4, 'cart', { cart: 1, outcome: 'filled' })];
+		await Promise.all([runnerEvents(DEVICE, 'r1', batch as any), runnerEvents(DEVICE, 'r1', batch as any)]);
+		M.StepProgramRun.docs.get('r1')!.appliedThroughSeq = 0;
+		await runnerEvents(DEVICE, 'r1', batch as any);
+		expect(h.late).toEqual([{ barcode: 'CART-A', waxRunId: 'w1' }]);
+		expect(M.StepProgramRun.get('r1')!.status).toBe('stopped');
+	});
+
+	it('a late fill the cart side refuses is kept as Not Recorded; a database error lets the retry record it', async () => {
+		seedRun({ status: 'stopped', finalizedAt: new Date(), endedAt: new Date(), error: 'x' });
+		h.attachFail = 'Cartridge CART-A is at "wax_filled"';
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' })] as any);
+		expect(M.StepProgramRun.get('r1')!.cartOutcomes[0].reason).toBe('Not Recorded: Cartridge CART-A is at "wax_filled"');
+		h.attachFail = null;
+		seedRun({ status: 'stopped', finalizedAt: new Date(), endedAt: new Date(), error: 'x' });
+		const { recordLateFill } = await import('./cart-effects');
+		vi.mocked(recordLateFill).mockImplementationOnce(async () => {
+			throw new Error('db hiccup');
+		});
+		const batch = [ev(1, 'cart', { cart: 1, barcode: 'CART-B', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' })];
+		await expect(runnerEvents(DEVICE, 'r1', batch as any)).rejects.toThrow('db hiccup');
+		await runnerEvents(DEVICE, 'r1', batch as any);
+		expect(h.late).toEqual([{ barcode: 'CART-B', waxRunId: 'w1' }]);
+	});
+
+	it('a late fill for a run whose end effects are not recorded yet waits for them, then lands', async () => {
+		seedRun({ status: 'stopped', endedAt: new Date(), error: 'x', finalizedAt: null, finalizeClaimAt: new Date() });
+		const batch = [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' })];
+		expect(await refusal(runnerEvents(DEVICE, 'r1', batch as any))).toBe('503 Run End Still Being Recorded');
+		expect(h.late).toEqual([]);
+		M.StepProgramRun.docs.get('r1')!.finalizeClaimAt = null;
+		await runnerEvents(DEVICE, 'r1', batch as any);
+		expect(h.finalize).toHaveLength(1);
+		expect(h.late).toEqual([{ barcode: 'CART-A', waxRunId: 'w1' }]);
+	});
+
 	it('a runner uploading its journal at the end of a run is not idle: the run is never called lost', async () => {
 		seedRun({ status: 'running', assignedAt: new Date(Date.now() - 120_000), lastEventAt: new Date(Date.now() - 120_000) });
 		await runnerHeartbeat(DEVICE, { deviceId: DEVICE, state: 'uploading', runId: 'r1', pendingRunIds: ['r1'] });
@@ -1173,7 +1254,7 @@ describe('Cart Check Pre-fetched: BIMS re-checks every Pi decision', () => {
 		expect(M.BimsAnomaly.all()).toHaveLength(1);
 	});
 
-	it('a Pi fill that uploads after BIMS ended the run is flagged Not Recorded; a Pi skip then is not flagged', async () => {
+	it('a Pi fill that uploads after BIMS ended the run is still re-checked against live data (runner 0.5.0)', async () => {
 		seedRun({ status: 'stopped', endedAt: new Date(), error: 'Stopped In BIMS: Runner Silent', programJson: prefetchedProgramJson() });
 		M.CartridgeRecord.reset([
 			{ _id: 'CART-A', status: 'backing' },
@@ -1181,17 +1262,33 @@ describe('Cart Check Pre-fetched: BIMS re-checks every Pi decision', () => {
 		]);
 		await runnerEvents(DEVICE, 'r1', [
 			ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill', reason: null, basis: piBasis() }),
-			ev(2, 'cart', { cart: 2, barcode: 'CART-B', decision: 'skip', reason: 'No Barcode Read', basis: piBasis('no-barcode') })
+			ev(2, 'cart', { cart: 2, barcode: '', decision: 'skip', reason: 'No Barcode Read', basis: piBasis('no-barcode') })
 		] as any);
+		// A decision alone records nothing on the cart: only a reported fill does (see the late journal tests).
 		expect(h.attach).toEqual([]);
+		expect(h.late).toEqual([]);
 		const run = M.StepProgramRun.get('r1')!;
-		expect(run.cartOutcomes[0].recheck).toMatchObject({ decision: 'skip', reason: 'Run Ended In BIMS', agrees: false });
-		expect(run.cartOutcomes[0].reason).toBe('Not Recorded: Run Ended In BIMS');
+		expect(run.cartOutcomes[0].recheck).toMatchObject({ decision: 'fill', agrees: true });
 		expect(run.cartOutcomes[0].attached).toBeFalsy();
 		expect(run.cartOutcomes[1].recheck).toMatchObject({ decision: 'skip', agrees: true });
+		expect(run.checkDisagreements).toBeUndefined();
+		expect(M.BimsAnomaly.all()).toEqual([]);
+		expect(run.status).toBe('stopped');
+	});
+
+	it('a late Pi fill BIMS would have skipped is still flagged, and its fill is not recorded', async () => {
+		seedRun({ status: 'stopped', endedAt: new Date(), error: 'Stopped In BIMS: Runner Silent', finalizedAt: new Date(), programJson: prefetchedProgramJson() });
+		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'wax_filled' }]);
+		h.problem = 'Cartridge CART-A is at "wax_filled"';
+		await runnerEvents(DEVICE, 'r1', [
+			ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill', reason: null, basis: piBasis() }),
+			ev(2, 'cart', { cart: 1, outcome: 'filled' })
+		] as any);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(run.cartOutcomes[0].recheck).toMatchObject({ decision: 'skip', agrees: false });
+		expect(run.cartOutcomes[0].outcome).toBe('filled');
+		expect(h.late).toEqual([]);
 		expect(run.checkDisagreements).toBe(1);
-		expect(M.AuditLog.all().filter((r) => r.action === 'step_program.cart_check_disagrees')).toHaveLength(1);
-		expect(M.BimsAnomaly.all()).toEqual([expect.objectContaining({ targetId: 'r1:1', severity: 'warning' })]);
 	});
 
 	it('a Live fill event after the run ended is still neither attached nor flagged', async () => {

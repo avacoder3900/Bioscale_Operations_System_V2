@@ -268,13 +268,32 @@ class TestHeartbeatCarriesTheRun(_RunnerCase):
         self.assertFalse(h.executor.control.stop_requested)
         r.executor = None
 
-    def test_a_summary_change_wakes_the_heartbeat(self):
+    def test_only_control_answers_holds_and_ends_wake_the_heartbeat(self):
         h, r = self.harness()
         r.executor = h.executor
         h.executor.on_summary = r.wake_heartbeat
-        r._hb_wake.clear()
-        h.executor.emit('runner', None, 'run_state', True, {'state': 'paused', 'runId': 'run-1', 'controlSeq': 0})
-        self.assertTrue(r._hb_wake.is_set())
+        ex = h.executor
+
+        def woke(track, step_id, kind, detail):
+            r._hb_wake.clear()
+            ex.emit(track, step_id, kind, True, detail)
+            return r._hb_wake.is_set()
+
+        rs = lambda state, seq=0: {'state': state, 'runId': 'run-1', 'controlSeq': seq}
+        # The run starting and every step change ride the regular 10 s heartbeat.
+        self.assertFalse(woke('runner', None, 'run_state', rs('preflight')))
+        self.assertFalse(woke('runner', None, 'run_state', rs('running')))
+        self.assertFalse(woke('ot2', 'ot2.c1.move', 'step_start', {'label': 'Move To Scan'}))
+        self.assertFalse(woke('arm', 'arm.grab', 'step_start', {'label': 'Grab'}))
+        self.assertEqual(ex.run_summary()['current']['arm']['stepId'], 'arm.grab')   # still in the next one
+        # Pause (or a hold), Resume, a control answered with no change, Stop, the end: at once.
+        self.assertTrue(woke('runner', None, 'run_state', rs('paused', 1)))
+        self.assertTrue(woke('runner', None, 'run_state', rs('running', 2)))
+        self.assertTrue(woke('runner', None, 'run_state', rs('running', 3)))
+        self.assertFalse(woke('runner', None, 'run_state', rs('running', 3)))
+        self.assertTrue(woke('runner', None, 'run_state', rs('paused', 3)))   # a hold: No Tip Detected
+        self.assertTrue(woke('runner', None, 'run_state', rs('stopping', 4)))
+        self.assertTrue(woke('runner', None, 'run_state', rs('stopped', 4)))
         r.executor = None
 
     def test_bims_outage_is_journalled_from_the_heartbeat(self):

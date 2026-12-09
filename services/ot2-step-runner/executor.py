@@ -53,6 +53,21 @@ def storage_needed(carts):
     return STORAGE_FLOOR_BYTES + carts * EVENTS_PER_CART * BYTES_PER_EVENT * STORAGE_SAFETY
 
 
+# 0.5.0: the run states that send the heartbeat early (at most every 2 s, runner.py), so the
+# operator sees Pause / Stop / a hold / the end at once; every other change waits for the 10 s one.
+EARLY_STATES = ('paused', 'stopping', 'completed', 'stopped', 'failed')
+
+
+def early_heartbeat(before, after):
+    """True when this run_state answers an operator control or ends / holds / resumes the run."""
+    state = after.get('state')
+    if state in EARLY_STATES:
+        return True
+    if state == 'running' and (before or {}).get('state') == 'paused':
+        return True   # resumed
+    return after.get('controlSeq') != (before or {}).get('controlSeq')   # a control answered without a change
+
+
 def disk_free(path):
     return shutil.disk_usage(path).free
 
@@ -323,16 +338,20 @@ class Executor(object):
 
     def _note_summary(self, track, step_id, kind, detail, ev):
         d = detail if isinstance(detail, dict) else {}
+        wake = False
         with self._summary_lock:
             if kind == 'run_state':
+                before = self._summary
                 self._summary = {'state': d.get('state'), 'reason': d.get('reason'),
                                  'controlSeq': d.get('controlSeq', self.control_seq),
                                  'seq': ev['seq'] if ev else None}
+                wake = early_heartbeat(before, self._summary)
             else:
+                # Step changes ride the regular 10 s heartbeat: fewer trips to the cloud.
                 self._current[track] = {'stepId': step_id, 'label': d.get('label') or step_id,
                                         'at': ev['at'] if ev else journal_now()}
         cb = self.on_summary
-        if cb is not None:
+        if wake and cb is not None:
             try:
                 cb()
             except Exception:

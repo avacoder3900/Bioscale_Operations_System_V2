@@ -43,8 +43,8 @@ from watchdog import ArmWatchdog  # noqa: E402
 log = logging.getLogger('ot2-step-runner')
 
 HEARTBEAT_S = 10.0
-# 0.5.0: a summary change (run state, a control answered, a new step) sends the heartbeat
-# early, at most this often, so the Run page keeps up without the live event stream.
+# 0.5.0: a run state that answers an operator control or ends / holds the run sends the
+# heartbeat early, at most this often (executor.early_heartbeat); step changes wait for the 10 s one.
 HEARTBEAT_MIN_GAP_S = 2.0
 # 0.5.0: how long the end of a run waits for its journal to upload before the runner goes
 # idle anyway (BIMS down). The uploader keeps retrying after that, with backoff, until
