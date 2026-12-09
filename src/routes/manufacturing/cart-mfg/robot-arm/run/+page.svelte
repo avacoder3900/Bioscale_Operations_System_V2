@@ -1388,7 +1388,7 @@
 					</form>
 				</div>
 			{/if}
-			<StepRunPanel panel={data.stepProgram} {robotId} recover={recoverShown && !bimsSilent ? recoverButton : undefined} />
+			<StepRunPanel panel={data.stepProgram} {robotId} liveRunId={recoverWatch.last?.runner?.runId ?? null} recover={recoverShown && !bimsSilent ? recoverButton : undefined} />
 		{:else}
 		<div class="flex flex-wrap items-center justify-between gap-3">
 			<h3 class="text-[length:var(--run-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Run</h3>

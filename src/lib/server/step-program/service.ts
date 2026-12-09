@@ -131,6 +131,8 @@ export interface StepRunView {
 	eventCount: number;
 	links: { arm: boolean | null; bims: boolean | null };
 	error: string | null;
+	/** Why the run is paused, while it is ("No Tip Detected"); null otherwise. */
+	pauseReason: string | null;
 	startedBy: string;
 	startedAt: string;
 	endedAt: string | null;

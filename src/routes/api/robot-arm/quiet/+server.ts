@@ -2,7 +2,7 @@
  * Who has gone quiet (2026-12-08): the Run tab's Recover button shows only when something stops answering.
  *
  *   GET /api/robot-arm/quiet?robot=<robotId>   (logged-in user)
- *     → { at, armPi: { answering, detail }, runner: { known, answering, quietMs, detail, macHelper }, ot2: { answering, quietMs, detail } }
+ *     → { at, armPi: { answering, detail }, runner: { known, answering, quietMs, detail, macHelper, runId }, ot2: { answering, quietMs, detail } }
  *
  * One read per part, every few seconds:
  *   armPi   GET /sessions/active on the Pi (any reply under 500 counts; no OT-2 involved).
@@ -45,7 +45,7 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 	const now = Date.now();
 	const [pi, runnerDoc, robot] = await Promise.all([
 		armPi(),
-		StepProgramRunner.findOne({ robotId }).sort({ lastSeenAt: -1 }).select('lastSeenAt floorLink').lean() as Promise<{ lastSeenAt?: Date; floorLink?: { up?: boolean | null } } | null>,
+		StepProgramRunner.findOne({ robotId }).sort({ lastSeenAt: -1 }).select('lastSeenAt floorLink runId').lean() as Promise<{ lastSeenAt?: Date; floorLink?: { up?: boolean | null }; runId?: string | null } | null>,
 		Equipment.findById(robotId).select('_id name').lean() as Promise<{ _id: string; name?: string } | null>
 	]);
 
@@ -57,6 +57,8 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 		known: !!runnerDoc,
 		answering: runnerAnswering,
 		macHelper: runnerAnswering && typeof floorUp === 'boolean' ? floorUp : null,
+		// The run the runner is on, so every browser on the Run tab picks it up (2026-12-09).
+		runId: runnerAnswering && runnerDoc?.runId ? String(runnerDoc.runId) : null,
 		// Time NOT answering: from the moment the overdue check-in should have come, not from the last one.
 		quietMs: runnerAge != null && runnerAge > RUNNER_QUIET_MS ? runnerAge - RUNNER_QUIET_MS : 0,
 		detail: runnerAge == null ? null : `Last check-in ${Math.round(runnerAge / 1000)} s ago`

@@ -148,6 +148,8 @@ const stepProgramRunSchema = new Schema(
 			bims: { type: Boolean, default: null }
 		},
 		error: { type: String, default: null },
+		/** Why the runner paused ("No Tip Detected", "Operator Pause"); null when it is not paused (2026-12-09). */
+		pauseReason: { type: String, default: null },
 		/** The WaxFillingRun this run records its carts and tips on. */
 		waxRunId: { type: String, default: null },
 		/** The runner first took the assignment. */
