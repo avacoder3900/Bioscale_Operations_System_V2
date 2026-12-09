@@ -19,8 +19,15 @@ The routes are the Floor Helper Contract v1. The control refusals are BIMS's `co
 
 ## Install (no admin password)
 
-1. Check Node: `which node` and `node --version` (20 or newer). If it is not `/usr/local/bin/node`
-   (Apple silicon Homebrew is `/opt/homebrew/bin/node`), change the first path in the plist.
+1. Node 20 on the lab iMac lives under nvm: `/Users/brevitest/.nvm/versions/node/v20.20.2/bin/node`
+   (`/usr/local/bin/node` there is an old v10, and launchd has no node on its PATH). The plist calls the nvm
+   path directly; if nvm moves to another version, change that path. Copy the helper out of the repo so a
+   branch switch in the checkout never changes the running helper:
+
+   ```sh
+   mkdir -p ~/bims-floor-helper && cp -R services/floor-helper/. ~/bims-floor-helper/
+   ```
+
 2. Make the key and the config:
 
    ```sh
