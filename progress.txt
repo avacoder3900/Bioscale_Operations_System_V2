@@ -30125,3 +30125,19 @@ Deployment: production — https://vercel.com/brevitest/bioscale-operations-syst
 Source: branch master @ commit b6d9c22f
 Retrieve this exact code: git checkout master at commit b6d9c22f
 What this deployment is for: Step Run panel Carts box (6 rows visible, scrolls, current cart highlighted)
+
+================================================================================
+2026-12-09 — feat/arm-link-from-runner — Robot Arm page: during a step run the arm status follows the runner's cable link
+================================================================================
+Asked (user): a blip on the page's own internet route to the arm Pi (Vercel -> Funnel, 3 s budget) showed red "Cannot reach the
+robot-arm Pi: This operation was aborted" / "Arm Unreachable" during run 4MyAexMIlFiX1TqYTQDZG while the run (arm over the cable) was fine;
+it only cleared on Refresh. Rely on the link that matters.
+$lib/server/step-program/arm-link.ts: the active runner (preflight/running/paused/stopping, heartbeat < 30 s) and its armLink; GET
+/api/robot-arm/arm-link (one findOne, no Pi call), polled by the layout every 5 s. Header chip, banner, ARM STATUS panel and camera card follow
+it during a run: red only when the cable link is down, a grey "The run is fine…" note when only the page's internet view is down.
+data.arm.reachable unchanged (still gates controls and camera). No active run: as before.
+vitest arm-link + robot-arm 61/61; full unit suite 2135 pass, sonic 2–3 fail also without the change. npm run check 16 errors (baseline).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/AZxgXBK6NDvAsnhAVkYCYeiDfuG3
+Source: branch master @ commit 7796ef9b
+Retrieve this exact code: git checkout master at commit 7796ef9b
+What this deployment is for: Robot Arm page arm status from the step runner's cable link during a run
