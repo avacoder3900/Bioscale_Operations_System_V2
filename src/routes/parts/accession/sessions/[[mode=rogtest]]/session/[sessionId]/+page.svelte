@@ -104,12 +104,13 @@
 	// Photograph or upload the paperwork; BIMS reads it into a PO and its lines.
 	// Each photo taken is its own read with its own bar, and reads run side by
 	// side, so the next PO can be photographed while earlier ones are still being
-	// read. Files chosen together in one upload are the pages of one PO.
+	// read. Every uploaded file is its own read too; pages of the same PO join
+	// one PO record on the server.
 	let readKind = $state('po');
 	async function readPo(input: HTMLInputElement) {
 		const files = await picked(input);
 		if (!files.length) return;
-		void readFiles(files, files.length === 1 ? files[0].name : `${files[0].name} + ${files.length - 1} More`);
+		for (const file of files) void readFiles([file], file.name);
 	}
 
 	// A read is one request with no progress of its own, so each bar is timed:
@@ -277,7 +278,11 @@
 				{/if}
 			</div>
 			{#if readJobs.length}
-				<div class="mt-4 space-y-3" role="status" aria-live="polite">
+				<div class="mt-4 space-y-3 rounded border border-[var(--color-tron-cyan)]/40 p-3" role="status" aria-live="polite">
+					<div class="text-base font-semibold text-[var(--color-tron-text)]">
+						{#if readsRunning > 1}Reading {readsRunning} Photos At The Same Time{:else if readsRunning === 1}Reading 1 Photo{:else}All Reads Finished{/if}
+						{#if readJobs.length > readsRunning} · {readJobs.length - readsRunning} Finished{/if}
+					</div>
 					{#each readJobs as job (job.id)}
 						<div>
 							<div class="mb-1 flex items-center justify-between gap-3 text-sm {job.ended !== null && !job.ok ? 'text-red-300' : 'text-[var(--color-tron-cyan)]'}">
