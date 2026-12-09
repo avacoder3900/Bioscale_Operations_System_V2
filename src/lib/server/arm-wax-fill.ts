@@ -306,7 +306,7 @@ export interface SettingsView {
 	 * only an empty read fails.
 	 */
 	scanPresenceOnly: boolean;
-	/** Skip Tip Calibration Error (2026-12-09): the probe's switches are stood in for (Step Program runs). */
+	/** Skip Tip Calibration Error (2026-12-09): the probe's switches are stood in for (both run modes). */
 	skipTipCalError: boolean;
 	grabAnimation: AnimationRef | null;
 	withdrawAnimation: AnimationRef | null;
@@ -3286,6 +3286,8 @@ function loopRunForm(
 	form.set('param_arm_scan_y', String(sp.y));
 	form.set('param_arm_scan_z', String(sp.z));
 	form.set('param_cartridges', String(requestedRuns));
+	// Setup's Skip Tip Calibration Error (2026-12-09): the probe's switches are stood in for. Sent only to a .py that declares it.
+	form.set('param_skip_tip_cal_error', settings.skipTipCalError ? 'true' : 'false');
 	return form;
 }
 

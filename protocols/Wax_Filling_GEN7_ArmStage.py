@@ -362,6 +362,50 @@ def stage_targets(x0, y0, z0, rotation_deg=0.0, offsets=None):
     return out
 
 
+# ── Skip Tip Calibration Error (Alejandro, 2026-12-09) ─────────────────────
+# The probe makes every move it makes on a real tip, but the calibrator's
+# switches are stood in for: they "click" at the shift the last REAL
+# calibration tripped at, so the run takes the same path and time and fills
+# with that calibration, with no tip and no NO TIP DETECTED pause. The same
+# idea as the step runner's StandInSwitch (services/ot2-step-runner/probe.py).
+LAST_TIP_ADJUST_FILE = '/data/last_tip_adjust_%s.json'      # this protocol's last real calibration
+STEP_RUNNER_STATE_FILE = '/data/ot2-step-runner-robot.json'  # the step runner's (its probeAdjust)
+
+
+def stand_in_trip(offset_axis, target_axis):
+    """The probe's shift (0.1 mm steps, read after the step) at which the
+    stood-in switch clicks, so that round(offset - shift, 1) == target. Kept to
+    the shifts a sweep reads (0.2 .. 5.0). target None: the adjust nearest 0."""
+    target = 0.0 if target_axis is None else float(target_axis)
+    trip = round(float(offset_axis) - target, 1)
+    return min(max(trip, 0.2), 5.0)
+
+
+def last_real_tip_adjust(paths, read=None):
+    """The newest real calibration {x, y} among `paths` (this protocol's file,
+    the step runner's state), or None. Newest by the file's time."""
+    import json as _j
+    import os as _o
+    best = None
+    for path in paths:
+        try:
+            if read is not None:
+                data, mtime = read(path)
+            else:
+                with open(path, 'r') as f:
+                    data = _j.load(f)
+                mtime = _o.path.getmtime(path)
+            adj = data.get('probeAdjust') if 'probeAdjust' in data else data.get('adjust')
+            if not isinstance(adj, dict):
+                continue
+            a = {'x': float(adj['x']), 'y': float(adj['y'])}
+        except Exception:
+            continue
+        if best is None or mtime > best[0]:
+            best = (mtime, a)
+    return None if best is None else best[1]
+
+
 def hole_offset_param(index1, axis):
     """RTP name of a hole's per-hole correction: hole_01_dx ... hole_12_dz."""
     return 'hole_%02d_%s' % (index1, axis)
@@ -454,6 +498,12 @@ def add_parameters(parameters: protocol_api.Parameters):
         display_name="USE TIP CALIBRATION",
         description="ON = shift X/Y by the calibrator probe adjust (the cart is taught tip-neutral). OFF = nominal.",
         default=True
+    )
+    parameters.add_bool(
+        variable_name="skip_tip_cal_error",
+        display_name="SKIP TIP CALIBRATION ERROR",
+        description="ON = the probe moves as usual; its switches click at the last real calibration.",
+        default=False
     )
     parameters.add_float(
         variable_name="max_tip_adjust",
@@ -950,6 +1000,30 @@ def run(protocol: protocol_api.ProtocolContext):
 
             max_adjust = float(protocol.params.max_tip_adjust)
 
+            # Skip Tip Calibration Error: where the stood-in switches click (None = real switches).
+            stand_in = None
+            if getattr(protocol.params, 'skip_tip_cal_error', False):
+                last = last_real_tip_adjust([LAST_TIP_ADJUST_FILE % hostname, STEP_RUNNER_STATE_FILE])
+                stand_in = {'x': stand_in_trip(offset['x'], last['x'] if last else None),
+                            'y': stand_in_trip(offset['y'], last['y'] if last else None)}
+                protocol.comment('Skip Tip Calibration Error: switches stood in at ' + (
+                    f'last calibration x={last["x"]}, y={last["y"]}' if last else 'adjust nearest 0 (no earlier calibration)'))
+
+            def _switch(axis, shift):
+                """The limit switch, read after a step: the calibrator's, or the stand-in's."""
+                if stand_in is not None:
+                    return round(shift, 1) >= stand_in['x' if axis == b'X' else 'y'] - 1e-9
+                original_timeout = ser.timeout
+                ser.timeout = 0.01
+                try:
+                    return ser.read(1) == axis
+                finally:
+                    ser.timeout = original_timeout
+
+            def _arm_switch(axis):
+                if stand_in is None:
+                    serial_write_with_retry(ser, axis)
+
             def _probe_once():
                 lift()  # from the tip rack / the hover / the cart: XY at the top, then down onto the calibrator
                 pipette.move_to(P(cal_x, cal_y, z_cal), speed=None)
@@ -960,7 +1034,7 @@ def run(protocol: protocol_api.ProtocolContext):
                 limit_reached = False
                 shift = 0.1
                 try:
-                    serial_write_with_retry(ser, b'X')
+                    _arm_switch(b'X')
                 except Exception as e:
                     protocol.comment(f'Error writing to serial during X calibration: {str(e)}')
                     return { 'x': 0.0, 'y': 0.0 }, False, 'serial write failed (X)'
@@ -970,13 +1044,7 @@ def run(protocol: protocol_api.ProtocolContext):
                     shift += 0.1
                     if (shift > 5):
                         break
-                    original_timeout = ser.timeout
-                    ser.timeout = 0.01
-                    try:
-                        response = ser.read(1)
-                        limit_reached = response == b'X'
-                    finally:
-                        ser.timeout = original_timeout
+                    limit_reached = _switch(b'X', shift)
                 x_ok = limit_reached
                 xOffset = round(offset['x'] - shift, 1)
 
@@ -989,7 +1057,7 @@ def run(protocol: protocol_api.ProtocolContext):
                     limit_reached = False
                     shift = 0.1
                     try:
-                        serial_write_with_retry(ser, b'Y')
+                        _arm_switch(b'Y')
                     except Exception as e:
                         protocol.comment(f'Error writing to serial during Y calibration: {str(e)}')
                         return { 'x': xOffset, 'y': 0.0 }, False, 'serial write failed (Y)'
@@ -999,13 +1067,7 @@ def run(protocol: protocol_api.ProtocolContext):
                         shift += 0.1
                         if (shift > 5):
                             break
-                        original_timeout = ser.timeout
-                        ser.timeout = 0.01
-                        try:
-                            response = ser.read(1)
-                            limit_reached = response == b'Y'
-                        finally:
-                            ser.timeout = original_timeout
+                        limit_reached = _switch(b'Y', shift)
                     y_ok = limit_reached
                     yOffset = round(offset['y'] - shift, 1)
 
@@ -1021,6 +1083,14 @@ def run(protocol: protocol_api.ProtocolContext):
                 if abs(xOffset) > max_adjust or abs(yOffset) > max_adjust:
                     return adj, False, f'adjust ({xOffset}, {yOffset}) exceeds max_tip_adjust {max_adjust}mm'
                 return adj, True, ''
+
+            def _save_real_adjust(adj):
+                """A real calibration: kept for Skip Tip Calibration Error runs."""
+                try:
+                    with open(LAST_TIP_ADJUST_FILE % hostname, 'w') as _f:
+                        _json.dump({'adjust': {'x': adj['x'], 'y': adj['y']}, 'at': time.time()}, _f)
+                except Exception as _e:
+                    protocol.comment(f'Last tip calibration not saved: {_e}')
 
             def _no_tip_prompt(attempt, why):
                 lift()
@@ -1041,8 +1111,12 @@ def run(protocol: protocol_api.ProtocolContext):
                 # calibration-check tour (over the stage) never announces.
                 arm_mark(announce)
             adj, ok, why = _probe_once()
+            if ok and stand_in is not None:
+                protocol.comment(f'Tip calibration stood in: adjust x={adj["x"]}, y={adj["y"]}')
+                return adj
             if ok:
                 protocol.comment(f'Tip calibration OK: adjust x={adj["x"]}, y={adj["y"]}')
+                _save_real_adjust(adj)
                 return adj
 
             attempt = 1
@@ -1052,6 +1126,7 @@ def run(protocol: protocol_api.ProtocolContext):
                 attempt += 1
                 if ok:
                     protocol.comment(f'Tip calibration OK on hand-inserted tip (attempt {attempt}): adjust x={adj["x"]}, y={adj["y"]}')
+                    _save_real_adjust(adj)
                     return adj
 
             protocol.comment(f'Tip calibration REJECTED ({why}) - retrying with a fresh tip.')
@@ -1072,6 +1147,7 @@ def run(protocol: protocol_api.ProtocolContext):
             adj, ok, why = _probe_once()
             if ok:
                 protocol.comment(f'Tip calibration OK on retry: adjust x={adj["x"]}, y={adj["y"]}')
+                _save_real_adjust(adj)
                 return adj
             attempt = 1
             while not ok and 'not reached' in why:
@@ -1080,6 +1156,7 @@ def run(protocol: protocol_api.ProtocolContext):
                 attempt += 1
                 if ok:
                     protocol.comment(f'Tip calibration OK on hand-inserted tip (attempt {attempt}): adjust x={adj["x"]}, y={adj["y"]}')
+                    _save_real_adjust(adj)
                     return adj
 
             # NO NOMINAL FALLBACK - the cart location is taught tip-neutral, so
