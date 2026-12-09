@@ -26,6 +26,7 @@
 		VideoRefused,
 		VideoSocketUnavailable,
 		VideoUnsupported,
+		autoCeilingKbps,
 		playH264Stream,
 		videoSupported,
 		type VideoPlayStats,
@@ -56,15 +57,12 @@
 	const VIDEO_MAX_FAILURES = 3;
 	// While No Video is shown, try again this often on our own.
 	const AUTO_RETRY_MS = 30_000;
-	// Video bitrate in kbit/s; 0 = Auto (constant quality under the Pi's
-	// per-resolution ceiling). A number is the target the Pi encodes at.
+	// Video bitrate in kbit/s; 0 = Auto (constant quality under a ceiling that
+	// autoCeilingKbps picks from resolution and fps). A number is the target the Pi encodes at.
 	// Auto, 0.5, 1, 3 Mbit/s, default Auto (Alejandro, 2026-12-09).
 	const BITRATE_OPTIONS: number[] = [0, 500, 1000, 3000];
 	// Saved bitrates from before 2026-12-09 are dropped once so every viewer starts on Auto.
 	const BITRATE_MENU_VERSION = 2;
-	// Auto Ceiling in kbit/s: the most Auto may spend while the arm moves (2026-12-09).
-	// At 1 Mbit/s 720p the encoder ran out of bits during motion and the picture tore.
-	const AUTO_CEILING_OPTIONS: number[] = [2000, 3000, 4000];
 	const STORAGE_KEY = 'bims.armCamera.v1';
 	const PROBE_TIMEOUT_MS = 8000;
 
@@ -84,7 +82,6 @@
 	let selected = $state('');
 	let directFps = $state<number>(30);
 	let bitrate = $state<number>(0);
-	let autoCeiling = $state<number>(3000);
 	let size = $state<SizeKey>('M');
 	let resolution = $state<ResolutionKey>('480p');
 	let collapsed = $state(false);
@@ -196,9 +193,6 @@
 			) {
 				bitrate = saved.bitrate;
 			}
-			if (typeof saved.autoCeiling === 'number' && AUTO_CEILING_OPTIONS.includes(saved.autoCeiling)) {
-				autoCeiling = saved.autoCeiling;
-			}
 			if (typeof saved.directFps === 'number' && DIRECT_FPS_OPTIONS.includes(saved.directFps)) {
 				directFps = saved.directFps;
 			}
@@ -229,7 +223,7 @@
 
 	$effect(() => {
 		const snapshot = JSON.stringify({ directFps, bitrate, bitrateMenu: BITRATE_MENU_VERSION,
-			autoCeiling, size, resolution, collapsed, selected });
+			size, resolution, collapsed, selected });
 		try {
 			localStorage.setItem(STORAGE_KEY, snapshot);
 		} catch {
@@ -507,7 +501,8 @@
 		const res = resolution;
 		const capFps = directFps;
 		const kbps = bitrate;
-		const ceiling = bitrate ? null : autoCeiling;
+		// Auto's ceiling follows resolution and fps; a change to either restarts the stream anyway.
+		const ceiling = kbps ? null : autoCeilingKbps(res, capFps);
 		if (!haveRoute || !name || !active || videoGaveUp || !videoSupported()) return;
 
 		const controller = new AbortController();
@@ -637,9 +632,7 @@
 						? 'tab_hidden'
 						: collapsed
 							? 'panel_hidden'
-							: resolution !== res || directFps !== capFps || bitrate !== kbps ||
-									(bitrate ? null : autoCeiling) !== ceiling ||
-									selected !== name
+							: resolution !== res || directFps !== capFps || bitrate !== kbps || selected !== name
 								? 'settings_changed'
 								: 'left_page'
 				);
@@ -869,19 +862,6 @@
 							<option value={option}>{option ? `${option / 1000} Mbit/s` : 'Auto Bitrate'}</option>
 						{/each}
 					</select>
-
-					{#if bitrate === 0}
-						<select
-							bind:value={autoCeiling}
-							class="rounded border px-2 py-1"
-							style="border-color: var(--color-tron-border); background: var(--color-tron-bg); color: var(--color-tron-text)"
-							aria-label="Auto Ceiling"
-						>
-							{#each AUTO_CEILING_OPTIONS as option (option)}
-								<option value={option}>{`Ceiling ${option / 1000} Mbit/s`}</option>
-							{/each}
-						</select>
-					{/if}
 
 					<!-- View-only: detection and coordinates keep the camera's own orientation. -->
 					<span class="inline-flex items-center gap-1">

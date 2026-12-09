@@ -194,6 +194,24 @@ export class FramePacer<T extends { key: boolean }> {
 export const VIDEO_RESOLUTIONS = ['480p', '720p', '1080p'] as const;
 export type VideoResolution = (typeof VIDEO_RESOLUTIONS)[number];
 
+/**
+ * Auto Bitrate's ceiling in kbit/s: the most the Pi's encoder may spend while
+ * the arm moves. Picked automatically from resolution and fps (2026-12-09,
+ * Alejandro: no Ceiling menu). Values at 30 fps:
+ *   720p 3 Mbit/s  - motion-tested 2026-12-09: no tearing with one slice per frame;
+ *   1080p 4 Mbit/s - under the ~4.5 Mbit/s the public route measured (a fixed
+ *                    6 Mbit/s overran it and the picture fell seconds behind);
+ *   480p 2 Mbit/s  - under half the pixels of 720p.
+ * Scaled with fps (fewer frames need fewer bits), never under 500, the Pi's minimum.
+ */
+const AUTO_CEILING_KBPS_30FPS: Record<VideoResolution, number> = { '480p': 2000, '720p': 3000, '1080p': 4000 };
+
+export function autoCeilingKbps(res: VideoResolution, fps: number): number {
+	const at30 = AUTO_CEILING_KBPS_30FPS[res] ?? AUTO_CEILING_KBPS_30FPS['720p'];
+	const scale = Math.min(Math.max(fps, 10), 30) / 30;
+	return Math.max(500, Math.round((at30 * scale) / 100) * 100);
+}
+
 export function videoSupported(): boolean {
 	return typeof window !== 'undefined' && 'VideoDecoder' in window && 'EncodedVideoChunk' in window;
 }

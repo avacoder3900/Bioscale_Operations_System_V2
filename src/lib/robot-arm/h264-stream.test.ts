@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { AnnexBSplitter, FramePacer, codecFromSps, describe as describeUnit, findStartCode } from './h264-stream';
+import {
+	AnnexBSplitter,
+	FramePacer,
+	autoCeilingKbps,
+	codecFromSps,
+	describe as describeUnit,
+	findStartCode
+} from './h264-stream';
 
 const SC4 = [0, 0, 0, 1];
 const SC3 = [0, 0, 1];
@@ -159,5 +166,20 @@ describe('socket source', () => {
 		} finally {
 			g.WebSocket = saved;
 		}
+	});
+});
+
+describe('autoCeilingKbps', () => {
+	it('picks the ceiling from resolution and fps', () => {
+		expect(autoCeilingKbps('480p', 30)).toBe(2000);
+		expect(autoCeilingKbps('720p', 30)).toBe(3000);
+		expect(autoCeilingKbps('1080p', 30)).toBe(4000);
+		expect(autoCeilingKbps('480p', 20)).toBe(1300);
+		expect(autoCeilingKbps('720p', 20)).toBe(2000);
+		expect(autoCeilingKbps('1080p', 20)).toBe(2700);
+	});
+	it('stays inside the range the Pi accepts (500..8000)', () => {
+		expect(autoCeilingKbps('480p', 1)).toBe(700);
+		expect(autoCeilingKbps('1080p', 60)).toBe(4000);
 	});
 });
