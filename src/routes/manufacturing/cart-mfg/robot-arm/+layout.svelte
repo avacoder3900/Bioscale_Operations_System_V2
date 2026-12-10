@@ -18,6 +18,7 @@
 	import { page } from '$app/stores';
 	import RobotArmCameraPanel from '$lib/components/RobotArmCameraPanel.svelte';
 	import RobotArmConnectionPanel from '$lib/components/RobotArmConnectionPanel.svelte';
+	import SetPicker from '$lib/components/robot-arm/SetPicker.svelte';
 	import { armTextStyle } from '$lib/robot-arm/text-sizes';
 	import type { CameraStatus, ArmPreflight, ArmThermal } from '$lib/server/robot-arm-client';
 	import type { RunnerArmLink } from '$lib/server/step-program/arm-link';
@@ -40,6 +41,8 @@
 			camerasError: string | null;
 			/** Pi heat / throttle state at load (null: unreachable or route not installed). */
 			thermal: ArmThermal | null;
+			/** The Set picker: every active Set and the one this browser picked. */
+			setPicker: { sets: { _id: string; name: string }[]; setId: string | null };
 		};
 	}
 
@@ -96,6 +99,14 @@
 
 	let currentPath = $derived($page.url.pathname);
 	let maintActive = $derived(currentPath.startsWith(maintenanceHref));
+	// The Set picker on Teach, Calibrate and Maintenance (2026-12-10). Run and Calibrate › Stage
+	// pick the Set from their own robot menu, so it is not shown there.
+	let showSetPicker = $derived(
+		data.setPicker.sets.length > 0 &&
+			(currentPath.startsWith(`${BASE}/teach`) ||
+				currentPath.startsWith(maintenanceHref) ||
+				(currentPath.startsWith(`${BASE}/calibrate`) && !currentPath.startsWith(`${BASE}/calibrate/stage`)))
+	);
 
 	// dry_run.ok is always true — dry-run vs live is a config choice, not a
 	// fault — so the state worth showing is `value`.
@@ -109,7 +120,7 @@
 		tiny: '12px', // A custom labware definition isn't on this robot — re-upload the protocol bundled with its labware (the Opentrons app does this automatically; the cloud import does not).,
 		//   Cable / Wi-Fi ‹rtt› ms, Queue
 		small: '13px', // Unknown error, DRY RUN, Arm Unreachable
-		body: '16px', // ‹displayStatus›, ‹visibleError›, Why it failed, Cart Mfg, ‹label›, Maintenance, Status,
+		body: '16px', // ‹Set name› / No Set Chosen, • ‹name›, ‹error› (Set picker on Teach, Calibrate, Maintenance), ‹displayStatus›, ‹visibleError›, Why it failed, Cart Mfg, ‹label›, Maintenance, Status,
 		//   Cannot reach the robot-arm Pi: ‹error›
 		label: '16px', // ▶ Resume / Play, ⏸ Pause, ■ Stop, Robot Arm
 		title: '18px' // not used anywhere now
@@ -268,6 +279,9 @@
 	-->
 	<div class="grid grid-cols-1 gap-3 {statusVisible ? 'xl:grid-cols-[minmax(0,1fr)_380px]' : ''}">
 		<div class="min-w-0 xl:order-1">
+			{#if showSetPicker}
+				<div class="mb-2"><SetPicker sets={data.setPicker.sets} setId={data.setPicker.setId} /></div>
+			{/if}
 			{@render children()}
 		</div>
 		{#if statusVisible}

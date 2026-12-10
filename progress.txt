@@ -30488,3 +30488,19 @@ Five parallel branches merged into feat/robot-arm-setup (then into feat/arm-run-
 - npm run check 13 errors (baseline); unit tests 187 files passed. Pi Python tests: the same Windows-only
   failures as master (file locks, timing); the new arm_identity tests pass.
 - Not merged to master yet.
+
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Pi identity installed on Robot 3 B07 Robot Arm Pi; 10 per-Set indexes
+================================================================================
+- Indexes created (Alejandro's go): setId indexes on robot_arm_poses, _move_sets, _sequences (setId, archivedAt, name),
+  _camera_presets, _tags, _tag_calibrations, _pose_calibrations, _archive_entries, _deleted_recordings,
+  _recording_cleanups. ensure-indexes reported exactly those 10 first.
+- Pi identity (Step 5) on arm-pi: idle checked (no session, 0 step runs, 0 wax fills). Pi copies of barcode.py,
+  bims_changes.py, outbox.py, ot2_link.py matched the pre-change repo md5s; replaced from git (LF) with
+  *.bak-pre-arm-identity-20261210; arm_identity.py + scripts/install_arm_identity.py added. Installer (backend:
+  cryptography) wrote ARM_DEVICE_ID=robot-arm-pi + ARM_DEVICE_KEY_FILE (backup .env.bak-arm-identity), key file 0600,
+  key id 1eed5a2acafebf1f. scripts/arm-pi-device-key.ts --apply wrote the public half to Set 1. robot-arm restarted
+  (up in 2 s, no errors). A Pi-signed request verifies against the key in Mongo; a tampered body does not.
+- Shared key is still sent, so production BIMS (no verifier yet) is unaffected.
+- arm-tunnel not updated: its install.sh needs a sudo password; new files staged in ~/arm-tunnel (old ones backed up).
