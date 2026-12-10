@@ -864,6 +864,17 @@ describe('runner 0.5.0: heartbeat-carried run state, journal at the end', () => 
 		expect(h.finalize).toEqual([expect.objectContaining({ status: 'completed', filledBarcodes: ['CART-A'] })]);
 	});
 
+	it('each cart outcome keeps its event time, not the time the journal landed', async () => {
+		seedRun({ status: 'running', stateSeq: 2 });
+		const bad = { ...ev(4, 'cart', { cart: 2, outcome: 'skipped' }), at: 'not a time' };
+		const before = Date.now();
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' }), ev(3, 'cart', { cart: 2, barcode: 'CART-B', decision: 'skip' }), bad] as any);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(new Date(run.cartOutcomes[0].outcomeAt).toISOString()).toBe(ev(2, 'cart').at);
+		// A bad event time falls back to the upload time.
+		expect(new Date(run.cartOutcomes[1].outcomeAt).getTime()).toBeGreaterThanOrEqual(before);
+	});
+
 	it('a journal that lands after the lease expired is still accepted and finalized once, at the time the run ended', async () => {
 		const started = new Date(Date.now() - 3 * 3600_000);
 		const endAt = new Date(started.getTime() + 20 * 60_000);

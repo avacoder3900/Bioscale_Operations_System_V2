@@ -286,7 +286,9 @@ async function applyCart(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 	if (typeof d.reason === 'string' && d.reason) set[`cartOutcomes.${i}.reason`] = d.reason.slice(0, 500);
 	if (d.outcome === 'filled' || d.outcome === 'skipped') {
 		set[`cartOutcomes.${i}.outcome`] = d.outcome;
-		set[`cartOutcomes.${i}.outcomeAt`] = now;
+		// The event's own time: since runner 0.5.0 the journal lands only at run end, so `now` is the end for every cart.
+		const at = new Date(e.at);
+		set[`cartOutcomes.${i}.outcomeAt`] = Number.isFinite(at.getTime()) ? at : now;
 	}
 	const recordsCarts = run.fluid === 'wax' && !run.scanPresenceOnly;
 	const known = run.cartOutcomes?.[i] ?? {};
