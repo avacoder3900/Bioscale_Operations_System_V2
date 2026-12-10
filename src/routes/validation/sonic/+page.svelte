@@ -287,7 +287,12 @@
 				let lastError = '';
 				for (let attempt = 0; attempt < 3; attempt++) {
 					try {
-						const res = await fetch(`/validation/sonic/parts?uploadId=${uploadId}&part=${n}`, { method: 'PUT', body: file.slice(n * PART, (n + 1) * PART) });
+						// A part with no Content-Type arrives empty at the server, so name one.
+						const res = await fetch(`/validation/sonic/parts?uploadId=${uploadId}&part=${n}`, {
+							method: 'PUT',
+							headers: { 'Content-Type': 'application/octet-stream' },
+							body: file.slice(n * PART, (n + 1) * PART)
+						});
 						if (res.ok) {
 							lastError = '';
 							break;
