@@ -197,17 +197,17 @@ An old server instance and a new one both use `'arm'` for Set 1, so no two mover
 | Pi client | `armClient(set)` returns the same method set with the Set's routes, key and caches. `robotArm` stays as `armClient(Set 1)` until every caller is moved; it resolves Set 1 per call (cached 5 min, 5 s after a failed lookup) and falls back to env with no row. |
 | Settings | One `arm_wax_fill_settings` document per Set (Step 3, done 2026-12-10): Set 1 keeps `'default'`, Set N's is keyed by its `_id`. `getSettings(set)`, `saveSetup(user, input, set)`, `getStepRunOptions(set)`. A Set's Setup before its first Save takes the Set's Opentron as its robot. |
 | Motion lease | `claimArmMotion({ set, ... })` (done 2026-12-10): Set 1 keeps `'arm'`, Set N uses `arm:<setId>`. Step Program runs claim their robot's Set's lease. A claim without `set` is the default Set's. |
-| Run holder | `deriveArmHolder(set)` filters `robot_arm_runs` by `setId`; Set 1 = its id or missing (done 2026-12-10). The webhook does not stamp `setId` yet (Step 5), so every run is Set 1's. Stop (`stopArm(user, set)`) and `/api/robot-arm/session` use the picked Set. |
+| Run holder | `deriveArmHolder(set)` filters `robot_arm_runs` by `setId`; Set 1 = its id or missing (done 2026-12-10). The session webhook does not stamp `setId` yet, so every run is Set 1's. Stop (`stopArm(user, set)`) and `/api/robot-arm/session` use the picked Set. |
 | Home | `getHome(set)` / `saveHome(user, raw, set)` (done 2026-12-10): Set 1 keeps `'home'`, Set N's is keyed by its `_id`. Before its first Save a Set falls back to its own newest tag calibration; Set 1 also reads calibrations from before Sets. |
 | Poses, move sets, sequences | Stamped with `setId` (Step 6, done 2026-12-10, `$lib/server/robot-arm-teach-scope`); Set 1 also reads rows without `setId`. Teach follows the picked Set. Import From Another Set makes an independent copy of a move set and its poses, since encoder steps differ per arm; it never plays. |
 | Camera presets, AprilTags and calibrations | Stamped with `setId` (Step 6, done 2026-12-10, `$lib/server/robot-arm-set-data`); camera names and tag ids only need to be unique within a Set. Calibrate follows the picked Set. |
 | Recordings and the R2 trash | Rows stamped with `setId` (done 2026-12-10); R2 keys get a `<setId>/` prefix for new Set N uploads; Set 1 keeps today's keys; existing objects never move. |
 | Logs (moves, changes, chute scans, GPIO events, video log, tests, verified runs) | Every write stamps `setId` (Step 4): Pi calls with the called Set, OT-2 rows with their OT-2's Set, the rest with the default Set. Reads filter by the picked Set (done 2026-12-10, `$lib/server/robot-arm-set-logs`): Movement Log page, Load More, sync and window counts; Change Log; Tests; the chute scan warning and Close; History; `activeVerifiedRun(set)`. OT-2s in no Set (R04, B14) do not show in the Robot Arm Movement Log. `/api/robot-arm/moves?set=<id or number>`; left out, every row. A row without `setId` follows Rows Written Before Step 4. |
-| Inbound Pi calls | The Pi sends `x-arm-device: <deviceId>`. BIMS maps it to the Set. A missing header means Set 1. |
+| Inbound Pi calls | The Pi sends `x-arm-device: <deviceId>` and signs with its own key (`arm-pi-auth.ts`, `services/robot-arm/PI_IDENTITY.md`). BIMS takes the Set from the key that signed. The shared key can only be Set 1: a missing header means Set 1 while one Set exists. Built 2026-12-10, not installed on the Pi yet. |
 | Runner link | `getRunnerArmLink(robotId)` filters runners by the picked Set's Opentron (done 2026-12-10). |
 | Quiet and Recover | Take the picked Set (done 2026-12-10): Quiet asks that Set's Pi; Recover stops that Set's arm (`recoverArm(user, set)`). |
 | Cable link | `armLinkFor(robot)` goes through the Pi of the robot's Set, with one 20 s status cache per Pi; a robot in no Set keeps the default Set's Pi and the `'default'` Setup (done 2026-12-10). |
-| Endpoint and device id | `setKeys(set)`: Set 1 keeps `'tunnel'` and `'robot-arm-pi'`, Set N uses `tunnel:<setId>` and its `armPi.deviceId`. The tunnel registration route still writes `'tunnel'` only: it cannot tell Pis apart until per-Pi keys land. |
+| Endpoint and device id | `setKeys(set)`: Set 1 keeps `'tunnel'` and `'robot-arm-pi'`, Set N uses `tunnel:<setId>` and its `armPi.deviceId`. The tunnel registration route writes the calling Pi's row (2026-12-10). |
 | Step Program runs | Already per robot. They gain nothing but the per-Set lease. |
 
 ## How The Robot Arm Page Picks A Set
@@ -310,8 +310,8 @@ Set 1 keeps working after every step.
 | 2 | `getRobotArmSet()` resolver and `armClient(set)` factory; `robotArm` resolves Set 1, falling back to env with no row; module caches keyed by set id (done 2026-12-10) | None |
 | 3 | Keyed singletons with legacy ids: settings, Home, lease, endpoint, `DeviceEvent` id (done 2026-12-10) | None |
 | 4 | `setId` on log collections (moves, changes, chute scans, test runs, verified runs); writes stamp it; indexes; no backfill, old rows follow the rule in Rows Written Before Step 4 (done 2026-12-10) | None |
-| 5 | Pi identity: `ARM_DEVICE_ID` env and the `x-arm-device` header via an install script; BIMS maps it, missing means Set 1 | None |
-| 6 | `setId` on poses, move sets, sequences, camera presets, calibrations, recordings; "Import From Another Set" | None |
+| 5 | Pi identity: `ARM_DEVICE_ID` env and the `x-arm-device` header via an install script; BIMS maps it, missing means Set 1; per-Pi keys (built 2026-12-10, Pi install pending) | None |
+| 6 | `setId` on poses, move sets, sequences, camera presets, calibrations, recordings; "Import From Another Set" (done 2026-12-10) | None |
 | 7 | Robot Arm Set picker in the Run and Stage robot menus; Quiet, Recover, arm-link and stream-url take the Set (done 2026-12-10) | The robot menu lists Set 1 instead of every OT-2 |
 | 8 | Bring up Set 2: build its Pi from the install recipe, register it, start its runner, calibrate, import move sets | Set 1 untouched |
 | 9 | Floor network: `lanUrl` per Set, floor-first route order (code done 2026-12-10, off until `BIMS_ROLE=floor` and a `lanUrl` are set) | None until then; then a faster route for Set 1 |

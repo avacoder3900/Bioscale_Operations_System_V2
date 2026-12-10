@@ -2,7 +2,7 @@
  * The arm Pi pushes the OT-2's commands here as they end (2026-11-06), so the
  * Movement Log fills in live instead of on page load.
  *
- *   POST /api/robot-arm/ot2-commands   header x-api-key = ROBOT_ARM_API_KEY (the Pi's key)
+ *   POST /api/robot-arm/ot2-commands   the arm Pi ($lib/server/arm-pi-auth: its own signature, or ROBOT_ARM_API_KEY as Set 1)
  *        { robotName, run: { id, status, labware, pipettes, ... }, startSeq, commands: [...ended, in order], clockOffsetMs }
  *     → { logged }
  *
@@ -14,13 +14,14 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { connectDB, OpentronsRobot, Ot2MoveSync } from '$lib/server/db';
-import { isArmPiKey } from '$lib/server/arm-pi-key';
+import { authenticateArmPi } from '$lib/server/arm-pi-auth';
 import { insertOt2Docs, ot2Docs } from '$lib/server/ot2-move-log';
 import { robotSlot } from '$lib/server/ot2-arm-link';
 import { runNames, type Ot2RowDraft } from '$lib/robot-arm/ot2-move-log';
 
 export const POST: RequestHandler = async ({ request }) => {
-	if (!isArmPiKey(request)) return json({ error: 'Unauthorized' }, { status: 401 });
+	const caller = await authenticateArmPi(request);
+	if (!caller.ok) return json({ error: caller.error }, { status: caller.status });
 	const body = (await request.json().catch(() => null)) as any;
 	const run = body?.run;
 	const runId = typeof run?.id === 'string' ? run.id : '';

@@ -26,6 +26,9 @@ export interface RobotArmSetLike {
 		hostname?: string | null;
 		lanUrl?: string | null;
 		funnelUrl?: string | null;
+		/** The Pi's Ed25519 public key (base64), once its own key is installed ($lib/server/arm-pi-auth). */
+		publicKey?: string | null;
+		keyId?: string | null;
 	};
 	cameras?: { name: string }[];
 	controls?: { kind: string; name: string; gpio?: number | null; pin?: number | null }[];
