@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Robot Arm Sets in robot-arm-client.ts (LINES-DESIGN Step 2): armTarget(),
+// Robot Arm Sets in robot-arm-client.ts (ROBOT-ARM-SETS-DESIGN Step 2): armTarget(),
 // the armClient(set) factory, robotArm's fallback to today's env when no
 // Set row exists, and caches kept per Set.
 

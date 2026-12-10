@@ -1,5 +1,5 @@
 /**
- * Which Robot Arm Set a call is for (docs/agent/LINES-DESIGN.md, Step 2).
+ * Which Robot Arm Set a call is for (docs/agent/ROBOT-ARM-SETS-DESIGN.md, Step 2).
  *
  * A Robot Arm Set is one OT-2 plus its arm Pi (robot_arm_sets). Today
  * there is one. getRobotArmSet() with no reference gives the default Set:
@@ -90,10 +90,10 @@ export async function getRobotArmSet(ref: RobotArmSetRef = {}): Promise<RobotArm
 }
 
 /**
- * The setId a new log row gets (LINES-DESIGN Step 4): a row about one OT-2
+ * The setId a new log row gets (ROBOT-ARM-SETS-DESIGN Step 4): a row about one OT-2
  * gets that OT-2's Set (none when the OT-2 has no arm); any other row gets
  * the default Set. Null before the seed runs or when the lookup fails; a row
- * without setId is read by the rule in LINES-DESIGN.md (Rows Written Before Step 4);
+ * without setId is read by the rule in ROBOT-ARM-SETS-DESIGN.md (Rows Written Before Step 4);
  * old rows are never rewritten.
  */
 export async function logSetId(robotId?: string | null): Promise<string | null> {
@@ -121,7 +121,7 @@ export async function stampMoveRows<T extends Record<string, unknown>>(rows: T[]
 	return out;
 }
 
-// ── Keyed singletons and the selected Set (LINES-DESIGN Steps 3 and 7) ─────
+// ── Keyed singletons and the selected Set (ROBOT-ARM-SETS-DESIGN Steps 3 and 7) ─────
 
 /** The singleton ids one Set uses. Set 1 keeps today's ids; Set N gets ids keyed by its _id. */
 export interface SetKeys {

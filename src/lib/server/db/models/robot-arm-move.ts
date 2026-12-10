@@ -31,7 +31,7 @@ const robotRef = new Schema({ _id: { type: String }, name: { type: String } }, {
 const robotArmMoveSchema = new Schema(
 	{
 		_id: { type: String, default: () => generateId() },
-		/** RobotArmSet._id (LINES-DESIGN Step 4). Missing on older rows, which are never rewritten (immutable log): an arm row (no robot) or a row of Set 1's OT-2 belongs to Set 1; a row of another OT-2 belongs to no Set. */
+		/** RobotArmSet._id (ROBOT-ARM-SETS-DESIGN Step 4). Missing on older rows, which are never rewritten (immutable log): an arm row (no robot) or a row of Set 1's OT-2 belongs to Set 1; a row of another OT-2 belongs to no Set. */
 		setId: { type: String, default: undefined },
 		/** 'arm' | 'ot2'; missing on rows from before 2026-11-06 (all arm). */
 		device: { type: String, default: 'arm' },
