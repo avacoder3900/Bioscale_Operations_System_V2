@@ -2,7 +2,7 @@ import mongoose, { Schema } from 'mongoose';
 import { generateId } from '../utils.js';
 
 /**
- * RobotArmSet (2026-12-10, docs/agent/LINES-DESIGN.md): one arm Pi, one robot
+ * RobotArmSet (2026-12-10, docs/agent/ROBOT-ARM-SETS-DESIGN.md): one arm Pi, one robot
  * arm and one Opentron, plus that Pi's own controls (solenoids and conveyor
  * belt on its GPIO) and its camera(s). Today there is one: Set 1 = Robot 3 B07
  * with its arm and arm Pi.

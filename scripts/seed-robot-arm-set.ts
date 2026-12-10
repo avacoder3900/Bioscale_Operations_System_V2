@@ -1,5 +1,5 @@
 /**
- * Seed Robot Arm Set 1 (docs/agent/LINES-DESIGN.md, Step 1): one arm Pi, one
+ * Seed Robot Arm Set 1 (docs/agent/ROBOT-ARM-SETS-DESIGN.md, Step 1): one arm Pi, one
  * robot arm and one Opentron, plus the Pi's solenoids, conveyor belt and camera.
  *
  *   npx tsx --tsconfig tsconfig.json scripts/seed-robot-arm-set.ts            # report only

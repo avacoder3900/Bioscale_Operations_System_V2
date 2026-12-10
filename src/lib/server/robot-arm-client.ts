@@ -10,7 +10,7 @@
 // robot_arm_endpoints via POST /api/robot-arm/tunnel. Requests go to whichever
 // route last worked, tunnel first by default, and fall over to the other.
 //
-// Robot Arm Sets (2026-12-10, docs/agent/LINES-DESIGN.md Step 2): every
+// Robot Arm Sets (2026-12-10, docs/agent/ROBOT-ARM-SETS-DESIGN.md Step 2): every
 // call goes to one Set's Pi. armClient(set) builds that Set's client;
 // robotArm is armClient(Set 1), falling back to the env above when no
 // robot_arm_sets row exists. Caches are kept per Set.
@@ -71,7 +71,7 @@ interface TunnelRoute {
 
 /**
  * Where one Robot Arm Set's Pi is and how BIMS authenticates to it
- * (LINES-DESIGN Step 2, 2026-12-10). Built by armTarget() from a Set row,
+ * (ROBOT-ARM-SETS-DESIGN Step 2, 2026-12-10). Built by armTarget() from a Set row,
  * or from today's env when there is none.
  */
 export interface ArmTarget {
@@ -999,7 +999,7 @@ export interface DepthConfig {
 }
 
 /**
- * The Pi client of one Robot Arm Set (LINES-DESIGN Step 2, 2026-12-10).
+ * The Pi client of one Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 2, 2026-12-10).
  * `resolve` gives the target on every call; `initial` is the target
  * currentRoute() reports before the first call.
  */
