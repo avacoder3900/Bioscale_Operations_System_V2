@@ -261,16 +261,18 @@
 
 	<!--
 		Status card and camera are a right rail on wide screens so they are
-		co-visible with the controls. Below 1280px they stack above the tab
-		content. Never a modal.
+		co-visible with the controls. Below 1500px they stack above the tab
+		content. Never a modal. The rail is its own panel with a solid
+		background (like the Cart Mfg icon bar), so page content can never
+		show through it (2026-12-10).
 	-->
-	<div class="grid grid-cols-1 gap-3 {statusVisible ? 'xl:grid-cols-[minmax(0,1fr)_380px]' : ''}">
-		<div class="min-w-0 xl:order-1">
+	<div class="grid grid-cols-1 gap-3 {statusVisible ? 'min-[1500px]:grid-cols-[minmax(0,1fr)_380px]' : ''}">
+		<div class="min-w-0 min-[1500px]:order-1">
 			{@render children()}
 		</div>
 		{#if statusVisible}
-			<div class="xl:order-2">
-			<div class="space-y-4 xl:sticky xl:top-4">
+			<div class="relative z-10 min-w-0 min-[1500px]:order-2">
+			<div class="tron-grid-bg space-y-4 rounded-lg border border-[var(--color-tron-border)] p-2 min-[1500px]:sticky min-[1500px]:top-4">
 				<RobotArmConnectionPanel
 					preflight={data.arm.preflight}
 					preflightError={data.arm.error}
