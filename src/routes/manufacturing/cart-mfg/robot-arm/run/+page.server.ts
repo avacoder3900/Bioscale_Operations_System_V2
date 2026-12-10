@@ -10,6 +10,7 @@ import { fail, redirect } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
 import { ArmWaxFillError, getSettings, loadArmWaxFill, recoverArm, saveAnimations, saveSetup, setNextTip, switchRobot } from '$lib/server/arm-wax-fill';
 import type { Actions, PageServerLoad } from './$types';
+import { reagentStartProblem } from '$lib/server/manufacturing/reagent-choices';
 import { CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S } from '$lib/step-program/cart-check';
 // STEP-PROGRAM-1: the Step Program panel and its run's controls.
 import {
@@ -133,6 +134,11 @@ export const actions: Actions = {
 				cartPosition: field(d, 'cartPosition'),
 				// Wax Lot menu; a form without it keeps the saved lot.
 				waxSourceLot: d.has('waxSourceLot') ? field(d, 'waxSourceLot') : undefined,
+				// Fill, and the reagent fields shown only for Reagent (2026-12-10): a form without them keeps the saved values.
+				fillKind: d.has('fillKind') ? field(d, 'fillKind') : undefined,
+				assayTypeId: d.has('assayTypeId') ? field(d, 'assayTypeId') : undefined,
+				isResearch: d.has('reagentFields') ? checked(d, 'isResearch') : undefined,
+				fillLotId: d.has('fillLotId') ? field(d, 'fillLotId') : undefined,
 				testMode: checked(d, 'testMode'),
 				channels: { c: checked(d, 'channelC'), b: checked(d, 'channelB'), a: checked(d, 'channelA') },
 				// Wax per gate is no longer on Setup (2026-11-24): a form without the volume boxes keeps the saved volumes.
@@ -212,8 +218,12 @@ export const actions: Actions = {
 	startStepRun: async (ev) => {
 		const { d, user } = await writer(ev, true);
 		try {
-			const robotId = (await getSettings()).robotId;
+			const settings = await getSettings();
+			const robotId = settings.robotId;
 			if (!robotId) return fail(400, { error: 'No Robot Chosen' });
+			// Fill = Reagent (2026-12-10): refused before anything is claimed until the reagent run path lands.
+			const reagentProblem = reagentStartProblem(settings);
+			if (reagentProblem) return fail(400, { error: reagentProblem });
 			return { stepRun: json(await startStepRunFromSetup(user, { robotId, carts: Number(field(d, 'runs')), tiprackRefilled: checked(d, 'tiprackRefilled') })) };
 		} catch (err) {
 			return stepFail(err);
