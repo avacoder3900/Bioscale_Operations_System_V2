@@ -492,7 +492,6 @@
 	let liveX = $state<number | null>(null);
 	let liveY = $state<number | null>(null);
 	let liveZ = $state<number | null>(null);
-	const locked = $derived(!!data.loopRunning);
 
 	async function apiRaw(path: string, init?: RequestInit): Promise<{ status: number; ok: boolean; body: any }> {
 		const doFetch = robotSession ? robotSession.fetchRoute.bind(robotSession) : fetch;
@@ -583,10 +582,6 @@
 	async function act(fn: () => Promise<void>) {
 		if (!runId || !pipetteId) {
 			errMsg = 'Open a maintenance run first';
-			return;
-		}
-		if (locked) {
-			errMsg = 'A wax-fill loop is running on this robot.';
 			return;
 		}
 		clearMsg();
@@ -825,7 +820,7 @@
 	let robotBusy = $state<'restart' | 'reset' | 'lights' | null>(null);
 	let robotMsg = $state<{ text: string; level: 'info' | 'warn' | 'error' } | null>(null);
 	let lightsOn = $state<boolean | null>(null);
-	const robotHeld = $derived(!!runId || locked);
+	const robotHeld = $derived(!!runId);
 
 	async function pollHealth() {
 		if (!robotId) return;
@@ -1350,7 +1345,7 @@
 				<span class="h-2.5 w-2.5 shrink-0 rounded-full {healthDot(health?.status)}" title={health ? `${health.label}: ${health.detail}` : 'No health data'}></span>
 				<div class="relative" onfocusout={(e) => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) robotMenuOpen = false; }}>
 					<button type="button" onclick={() => (robotMenuOpen = !robotMenuOpen)} disabled={robotHeld || switchingRobot}
-						title={locked ? 'Not while a run is on' : runId ? 'Close the Jog run to switch robots' : 'Switch Robot'} aria-haspopup="menu" aria-expanded={robotMenuOpen}
+						title={runId ? 'Close the Jog run to switch robots' : 'Switch Robot'} aria-haspopup="menu" aria-expanded={robotMenuOpen}
 						class="flex items-center gap-1 rounded border border-transparent px-1 py-0.5 font-semibold hover:border-[var(--color-tron-border)] disabled:opacity-100 disabled:hover:border-transparent"
 						style="color: var(--color-tron-text)">
 						<span class="truncate">{robotId ? (data.robotName ?? robotId) : 'No OT-2 Chosen'}</span>
@@ -1434,7 +1429,6 @@
 			{#if calibration?.cartLocationDerived}<span class="text-amber-300">first well placed from the first wax hole</span> ·{/if}
 			{#if taught}first {line === 'reagent' ? 'well' : 'hole'} <span class="font-mono">({fmt3(rim!.x)}, {fmt3(rim!.y)}, {fmt3(rim!.z)})</span>{:else}<span class="text-amber-300">first hole not taught</span>{/if}
 		</div>
-		{#if locked}<div class="text-[length:var(--cal-stage-header-message)] text-amber-300">A wax-fill loop is running on this robot; motion is locked.</div>{/if}
 	</div>
 
 	{#if !robotId}
@@ -1458,9 +1452,9 @@
 					<label>Zoom <input type="range" min="0.6" max="4" step="0.2" bind:value={zoom} /> {zoom.toFixed(1)}×</label>
 					<button type="button" onclick={() => (zoom = 1)} class="rounded border border-[var(--color-tron-border)] px-2 py-1 hover:border-[var(--color-tron-cyan)]" style="color: var(--color-tron-text)">Fit</button>
 					<span class="ml-2 inline-flex overflow-hidden rounded border border-[var(--color-tron-cyan)]/50" title="Turn the whole cart a quarter turn about the taught first hole and save it (the stage protocol reads the rotation at run start)">
-						<button type="button" onclick={() => void rotateCart(-90)} disabled={busy || locked} class="px-2 py-1 text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40">⟲ Rotate Cart</button>
+						<button type="button" onclick={() => void rotateCart(-90)} disabled={busy} class="px-2 py-1 text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40">⟲ Rotate Cart</button>
 						<span class="border-x border-[var(--color-tron-cyan)]/50 bg-[var(--color-tron-cyan)]/10 px-2 py-1 font-mono text-[var(--color-tron-cyan)]">{rotation}°</span>
-						<button type="button" onclick={() => void rotateCart(90)} disabled={busy || locked} class="px-2 py-1 text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40">Rotate Cart ⟳</button>
+						<button type="button" onclick={() => void rotateCart(90)} disabled={busy} class="px-2 py-1 text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40">Rotate Cart ⟳</button>
 					</span>
 					<button type="button" onclick={() => (showGrid = !showGrid)} class="rounded border px-2 py-1 {showGrid ? 'border-[var(--color-tron-cyan)]/60 text-[var(--color-tron-cyan)]' : 'border-[var(--color-tron-border)]'}" style={showGrid ? '' : 'color: var(--color-tron-text)'} title="Reference grid (0.25mm fine · 1mm · 10mm bold)">Grid{showGrid ? ' ✓' : ''}</button>
 					<button type="button" onclick={() => (showRigid = !showRigid)} class="rounded border px-2 py-1 {showRigid ? 'border-[var(--color-tron-cyan)]/60 text-[var(--color-tron-cyan)]' : 'border-[var(--color-tron-border)]'}" style={showRigid ? '' : 'color: var(--color-tron-text)'} title="Show where the rigid lattice puts each corrected hole">Lattice{showRigid ? ' ✓' : ''}</button>
@@ -1548,7 +1542,7 @@
 			<div class="flex items-center justify-between">
 				<h2 class="text-[length:var(--cal-stage-jog-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Jog</h2>
 				{#if !runId}
-					<button type="button" onclick={() => startMaintenance()} disabled={connecting || !robotId || locked || !pickersReady} class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-3 py-1.5 text-[length:var(--cal-stage-jog-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">{connecting ? 'Opening…' : 'Open Run'}</button>
+					<button type="button" onclick={() => startMaintenance()} disabled={connecting || !robotId || !pickersReady} class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-3 py-1.5 text-[length:var(--cal-stage-jog-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">{connecting ? 'Opening…' : 'Open Run'}</button>
 				{:else}
 					<div class="flex gap-2">
 						<button type="button" onclick={homeRobot} disabled={busy} class="rounded border border-[var(--color-tron-border)] px-2 py-1 text-[length:var(--cal-stage-jog-button)] hover:border-[var(--color-tron-cyan)] disabled:opacity-40" style="color: var(--color-tron-text)">Home</button>
@@ -1646,7 +1640,7 @@
 				{#if rim?.taughtAt}Taught {when(rim.taughtAt)}{rim.taughtBy ? ` by ${rim.taughtBy}` : ''}.{/if}
 				{#if rim?.tipAdjust}Probe at teach <span class="font-mono">{rim.tipAdjust.x}, {rim.tipAdjust.y}</span>.{:else if rim}<span class="text-amber-300"> Taught without a probed tip — teach again.</span>{/if}
 			</p>
-			<button type="button" onclick={saveFirstHole} disabled={!pipetteId || busy || !hasTip || !tipAdjust || locked} class="w-full rounded border border-green-500/50 bg-green-900/20 px-3 py-2 text-[length:var(--cal-stage-first-hole-button)] font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40" title={!hasTip || !tipAdjust ? 'Calibrate the tip first — the point is saved tip-neutral' : ''}>Save Here As First {spec.well}</button>
+			<button type="button" onclick={saveFirstHole} disabled={!pipetteId || busy || !hasTip || !tipAdjust} class="w-full rounded border border-green-500/50 bg-green-900/20 px-3 py-2 text-[length:var(--cal-stage-first-hole-button)] font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40" title={!hasTip || !tipAdjust ? 'Calibrate the tip first — the point is saved tip-neutral' : ''}>Save Here As First {spec.well}</button>
 		</section>
 		<section class="mb-3 break-inside-avoid rounded-lg border {depthMm === null ? 'border-amber-500/40' : 'border-[var(--color-tron-border)]'} bg-[var(--color-tron-surface)] p-3 space-y-2">
 			<h2 class="text-[length:var(--cal-stage-dispense-depth-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Stage · Dispense Depth</h2>
@@ -1655,7 +1649,7 @@
 			{#if rim && liveZ !== null}<p class="text-[length:var(--cal-stage-dispense-depth-message)] {liveDepthOk ? 'text-green-300' : 'text-amber-300'}">Tip end now {Math.abs(liveDepth ?? 0).toFixed(2)} mm {(liveDepth ?? 0) >= 0 ? 'below' : 'above'} the rim{liveDepthOk ? '' : ' — outside the allowed range'}.</p>{/if}
 			<div class="grid grid-cols-2 gap-2">
 				<button type="button" onclick={goToDispenseHeight} disabled={!pipetteId || busy || !hasTip || !rim} class={pad} style="color: var(--color-tron-text)">Go To Dispense Height</button>
-				<button type="button" onclick={saveDispenseDepth} disabled={!pipetteId || busy || !hasTip || !rim || !liveDepthOk || locked} class="rounded border border-green-500/50 bg-green-900/20 py-2 text-[length:var(--cal-stage-dispense-depth-button)] font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40">Save Depth Here</button>
+				<button type="button" onclick={saveDispenseDepth} disabled={!pipetteId || busy || !hasTip || !rim || !liveDepthOk} class="rounded border border-green-500/50 bg-green-900/20 py-2 text-[length:var(--cal-stage-dispense-depth-button)] font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40">Save Depth Here</button>
 			</div>
 		</section>
 		<section class="mb-3 break-inside-avoid rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3 space-y-2">
@@ -1665,9 +1659,9 @@
 				<div class="text-[length:var(--cal-stage-geometry-text-small)]">Travel Height<span class="mt-0.5 block" style="color: var(--color-tron-text-secondary)">All The Way Up</span></div>
 			</div>
 			<div class="grid grid-cols-3 gap-2">
-				<button type="button" onclick={() => void rotateCart(-90)} disabled={busy || locked} class="rounded border border-[var(--color-tron-cyan)]/50 px-2 py-2 text-[length:var(--cal-stage-geometry-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Quarter turn counter-clockwise, saved immediately">⟲ 90°</button>
-				<button type="button" onclick={saveGeometry} disabled={busy || locked} class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-3 py-2 text-[length:var(--cal-stage-geometry-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">Save Geometry</button>
-				<button type="button" onclick={() => void rotateCart(90)} disabled={busy || locked} class="rounded border border-[var(--color-tron-cyan)]/50 px-2 py-2 text-[length:var(--cal-stage-geometry-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Quarter turn clockwise, saved immediately">90° ⟳</button>
+				<button type="button" onclick={() => void rotateCart(-90)} disabled={busy} class="rounded border border-[var(--color-tron-cyan)]/50 px-2 py-2 text-[length:var(--cal-stage-geometry-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Quarter turn counter-clockwise, saved immediately">⟲ 90°</button>
+				<button type="button" onclick={saveGeometry} disabled={busy} class="rounded border border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 px-3 py-2 text-[length:var(--cal-stage-geometry-button)] font-bold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25 disabled:opacity-40">Save Geometry</button>
+				<button type="button" onclick={() => void rotateCart(90)} disabled={busy} class="rounded border border-[var(--color-tron-cyan)]/50 px-2 py-2 text-[length:var(--cal-stage-geometry-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="Quarter turn clockwise, saved immediately">90° ⟳</button>
 			</div>
 		</section>
 		<section class="mb-3 break-inside-avoid rounded-lg border {calibration?.scanPosition ? 'border-[var(--color-tron-border)]' : 'border-amber-500/40'} bg-[var(--color-tron-surface)] p-3 space-y-2">
@@ -1680,7 +1674,7 @@
 			{#if testScanLatest}<div class="break-all rounded bg-black/40 p-2 font-mono text-[length:var(--cal-stage-scan-position-value)]" style="color: var(--color-tron-cyan)">{testScanLatest}</div>{:else if testScanError}<p class="text-[length:var(--cal-stage-scan-position-message)] text-red-300">{testScanError}</p>{/if}
 			<div class="grid grid-cols-2 gap-2">
 				<button type="button" onclick={() => void act(async () => { await moveAbs(calibration!.scanPosition!, { lift: true }); msg = 'At the scan position.'; await refreshPosition(); })} disabled={!pipetteId || busy || !calibration?.scanPosition} class={pad} style="color: var(--color-tron-text)">Move To</button>
-				<button type="button" onclick={saveScanPosition} disabled={!pipetteId || busy || hasTip || locked} class="rounded border border-green-500/50 bg-green-900/20 py-2 text-[length:var(--cal-stage-scan-position-button)] font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40" title={hasTip ? 'Drop the tip first — the sweep runs without one' : ''}>Save Here (No Tip)</button>
+				<button type="button" onclick={saveScanPosition} disabled={!pipetteId || busy || hasTip} class="rounded border border-green-500/50 bg-green-900/20 py-2 text-[length:var(--cal-stage-scan-position-button)] font-bold text-green-300 hover:bg-green-900/30 disabled:opacity-40" title={hasTip ? 'Drop the tip first — the sweep runs without one' : ''}>Save Here (No Tip)</button>
 			</div>
 		</section>
 		<!-- Tip calibrator: the fixture point the probe uses — taught here, robot-keyed (the arm's OT-2 has no deck). -->

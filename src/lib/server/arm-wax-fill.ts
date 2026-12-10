@@ -1184,8 +1184,6 @@ export async function loadStageCalibration() {
 		scannerDeviceId: scannerDeviceIdForRobot(robotName),
 		// Setup's wax per gate: Fill Motion holds each hole for the run's dispense time.
 		gateVolumes: settings.gateVolumes,
-		// The retired Protocol loop locked this page while it ran; nothing locks it now.
-		loopRunning: false,
 		lines: { wax, reagent } as Record<StageLine, StageLineView>
 	};
 }
