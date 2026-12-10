@@ -127,3 +127,34 @@ describe('getRobotArmSetup', () => {
 		}
 	});
 });
+
+describe('log stamping', () => {
+	it('stamps a row with the default Setup, or an OT-2 row with its own OT-2 Setup', async () => {
+		const { setupStamp, logSetupId } = await load();
+		expect(await setupStamp()).toEqual({ setupId: 's1' });
+		expect(await setupStamp('b14')).toEqual({ setupId: 's2' });
+		expect(await logSetupId('b99')).toBeNull();
+	});
+
+	it('adds nothing for an OT-2 without an arm, or before the seed runs', async () => {
+		const { setupStamp } = await load();
+		expect(await setupStamp('b99')).toEqual({});
+		rows = [];
+		const fresh = await load();
+		expect(await fresh.setupStamp()).toEqual({});
+	});
+
+	it('stamps a batch of move rows by robot, keeps stamped rows, and looks each robot up once', async () => {
+		const { stampMoveRows } = await load();
+		const out = await stampMoveRows([
+			{ _id: 'a', device: 'gpio' },
+			{ _id: 'b', device: 'ot2', robot: { _id: 'b07' } },
+			{ _id: 'c', device: 'ot2', robot: { _id: 'b14' } },
+			{ _id: 'd', device: 'ot2', robot: { _id: 'b99' } },
+			{ _id: 'e', device: 'ot2', robot: { _id: 'b14' } },
+			{ _id: 'f', setupId: 'kept' }
+		]);
+		expect(out.map((r) => (r as { setupId?: string }).setupId)).toEqual(['s1', 's1', 's2', undefined, 's2', 'kept']);
+		expect(findOne).toHaveBeenCalledTimes(4); // default, b07, b14, b99
+	});
+});

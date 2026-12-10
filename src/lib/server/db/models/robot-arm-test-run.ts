@@ -13,6 +13,8 @@ const operatorRef = new Schema({ _id: { type: String }, username: { type: String
 const robotArmTestRunSchema = new Schema(
 	{
 		_id: { type: String, default: () => generateId() },
+		/** RobotArmSetup._id (LINES-DESIGN Step 4). Missing on older rows: they count as Setup 1 until the backfill stamps them. */
+		setupId: { type: String, default: undefined },
 		at: { type: Date, required: true, default: () => new Date() },
 		key: { type: String, required: true },
 		title: { type: String, required: true },
@@ -30,6 +32,7 @@ const robotArmTestRunSchema = new Schema(
 
 robotArmTestRunSchema.index({ at: -1 });
 robotArmTestRunSchema.index({ key: 1, at: -1 });
+robotArmTestRunSchema.index({ setupId: 1, at: -1 });
 
 applyImmutableMiddleware(robotArmTestRunSchema);
 

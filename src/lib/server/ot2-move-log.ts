@@ -13,6 +13,7 @@
  */
 import { connectDB } from './db/connection';
 import { Ot2MoveSync, RobotArmMove } from './db/models';
+import { stampMoveRows } from './robot-arm-setup';
 import { getRobot, robotGet } from './opentrons/proxy';
 import { armLinkStatus, robotSlot } from './ot2-arm-link';
 import { runHistoryRows, type SentAction } from '$lib/robot-arm/run-history';
@@ -109,7 +110,8 @@ export function ot2Docs(robotRef: { _id: string; name: string }, runId: string, 
 export async function insertOt2Docs(docs: unknown[]): Promise<number> {
 	if (!docs.length) return 0;
 	try {
-		await RobotArmMove.insertMany(docs, { ordered: false });
+		// Each row by its own robot (OT-2 rows), else the default Setup (GPIO and video rows).
+		await RobotArmMove.insertMany(await stampMoveRows(docs as Record<string, unknown>[]), { ordered: false });
 		return docs.length;
 	} catch (e: any) {
 		if (e?.code !== 11000 && !e?.writeErrors?.every?.((w: any) => (w.code ?? w.err?.code) === 11000)) throw e;

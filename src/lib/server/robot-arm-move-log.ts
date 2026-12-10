@@ -31,6 +31,7 @@ import {
 import { ot2ActionOf } from '$lib/robot-arm/ot2-move-log';
 import type { ArrivalReport, PoseSaveReport, ServoRegisterState, ServoTrace } from '$lib/robot-arm/arrival';
 import { generateId } from './db/utils';
+import { setupStamp } from './robot-arm-setup';
 import { groupKindQuery, moveGroup } from '$lib/robot-arm/move-types';
 
 interface ArmActor {
@@ -110,7 +111,9 @@ export async function recordArmMove(
 	startedAt: number,
 	id: string = generateId(),
 	/** A play's frames when they did not come through withPlayRecording (a Pi recording read back). */
-	given: PlayFrames | null = null
+	given: PlayFrames | null = null,
+	/** The Robot Arm Setup whose Pi was called; missing or null stamps the default Setup. */
+	setupId: string | null = null
 ): Promise<ArmMoveEntry | null> {
 	const e = describeArmMove(method, path, body, response);
 	// Unit tests drive mocked Pi calls; they must never write to the shared DB.
@@ -121,8 +124,10 @@ export async function recordArmMove(
 	const frames = e.kind === 'play' ? (play ? playFramesFromJsonl(play.jsonl) : given) : null;
 	try {
 		await connectDB();
+		const stamp = setupId ? { setupId } : await setupStamp();
 		await RobotArmMove.create({
 			_id: id,
+			...stamp,
 			at: new Date(startedAt),
 			...e,
 			line: frames ? `${moveLine(e)}  ${frames.t.length} Frames` : moveLine(e),
@@ -153,6 +158,8 @@ export async function recordArmReading(o: {
 	goal?: number | null;
 	settledMs?: number | null;
 	note?: string | null;
+	/** The Robot Arm Setup whose Pi was read; missing or null stamps the default Setup. */
+	setupId?: string | null;
 }): Promise<void> {
 	if (process.env.VITEST) return;
 	const actor = actorStore.getStore();
@@ -160,6 +167,7 @@ export async function recordArmReading(o: {
 	try {
 		await connectDB();
 		await RobotArmMove.create({
+			...(o.setupId ? { setupId: o.setupId } : await setupStamp()),
 			device: 'arm',
 			at: new Date(o.at),
 			kind: o.phase === 'before' ? 'reading_before' : 'reading_after',
@@ -204,6 +212,7 @@ export async function recordOt2Action(o: {
 	try {
 		await connectDB();
 		await RobotArmMove.create({
+			...(await setupStamp(o.robot._id ? String(o.robot._id) : null)),
 			device: 'ot2',
 			at: new Date(o.at),
 			endAt: new Date(o.at + o.durationMs),

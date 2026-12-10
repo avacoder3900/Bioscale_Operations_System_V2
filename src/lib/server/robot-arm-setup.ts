@@ -82,3 +82,34 @@ export async function getRobotArmSetup(ref: RobotArmSetupRef = {}): Promise<Robo
 	setupCache.set(key, { setup, at: Date.now(), ttl });
 	return setup;
 }
+
+/**
+ * The setupId a new log row gets (LINES-DESIGN Step 4): a row about one OT-2
+ * gets that OT-2's Setup (none when the OT-2 has no arm); any other row gets
+ * the default Setup. Null before the seed runs or when the lookup fails; a row
+ * without setupId counts as Setup 1, and the backfill stamps it later.
+ */
+export async function logSetupId(robotId?: string | null): Promise<string | null> {
+	const setup = robotId ? await getRobotArmSetup({ robotId }) : await getRobotArmSetup();
+	return setup?._id ?? null;
+}
+
+/** `{ setupId }` to spread into a new log row, or `{}` when there is none. */
+export async function setupStamp(robotId?: string | null): Promise<{ setupId?: string }> {
+	const setupId = await logSetupId(robotId);
+	return setupId ? { setupId } : {};
+}
+
+/** Stamp a batch of new robot_arm_moves rows: each by its own `robot._id`, else the default Setup. Rows already stamped are kept. */
+export async function stampMoveRows<T extends Record<string, unknown>>(rows: T[]): Promise<T[]> {
+	const out: T[] = [];
+	for (const r of rows) {
+		if (typeof r.setupId === 'string' && r.setupId) {
+			out.push(r);
+			continue;
+		}
+		const robotId = (r.robot as { _id?: unknown } | null | undefined)?._id;
+		out.push({ ...r, ...(await setupStamp(typeof robotId === 'string' && robotId ? robotId : null)) });
+	}
+	return out;
+}

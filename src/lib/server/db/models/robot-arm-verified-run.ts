@@ -82,6 +82,8 @@ const resultSchema = new Schema(
 const robotArmVerifiedRunSchema = new Schema(
 	{
 		_id: { type: String, required: true },
+		/** RobotArmSetup._id (LINES-DESIGN Step 4). Missing on older rows: they count as Setup 1 until the backfill stamps them. */
+		setupId: { type: String, default: undefined },
 		kind: { type: String, enum: ['move_set', 'sequence', 'pose'], required: true },
 		sourceId: { type: String, required: true },
 		name: { type: String, required: true },
@@ -111,6 +113,7 @@ const robotArmVerifiedRunSchema = new Schema(
 
 robotArmVerifiedRunSchema.index({ status: 1, startedAt: -1 });
 robotArmVerifiedRunSchema.index({ sourceId: 1, startedAt: -1 });
+robotArmVerifiedRunSchema.index({ setupId: 1, startedAt: -1 });
 
 export const RobotArmVerifiedRun =
 	mongoose.models.RobotArmVerifiedRun || mongoose.model('RobotArmVerifiedRun', robotArmVerifiedRunSchema, 'robot_arm_verified_runs');

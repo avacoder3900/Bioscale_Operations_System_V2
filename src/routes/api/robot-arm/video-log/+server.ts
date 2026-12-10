@@ -12,6 +12,7 @@
 import { error } from '@sveltejs/kit';
 import { connectDB, generateId } from '$lib/server/db';
 import { RobotArmMove } from '$lib/server/db/models';
+import { setupStamp } from '$lib/server/robot-arm-setup';
 import { requirePermission } from '$lib/server/permissions';
 import { syncVideoEvents } from '$lib/server/robot-arm-video-events';
 import { parseViewEvent, viewRow } from '$lib/robot-arm/video-events';
@@ -36,7 +37,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		at: new Date(),
 		user: { _id: locals.user._id, username: locals.user.username }
 	});
-	await RobotArmMove.create(row);
+	await RobotArmMove.create({ ...row, ...(await setupStamp()) });
 	if (body.event === 'view_end' || body.event === 'view_fallback') {
 		// The Pi writes its Stream End when the connection closes; give it a moment.
 		// Awaited, not a timer: a serverless function may be frozen once it answers.

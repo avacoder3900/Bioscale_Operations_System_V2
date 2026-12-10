@@ -27,6 +27,12 @@ vi.mock('./db/models', () => ({
 	}
 }));
 vi.mock('./robot-arm-setup', () => ({ getRobotArmSetup: async () => defaultSetup }));
+const recordArmMove = vi.fn(async () => null);
+vi.mock('./robot-arm-move-log', () => ({
+	currentArmActor: () => null,
+	recordArmMove: (...a: unknown[]) => recordArmMove(...(a as [])),
+	recordArmReading: async () => {}
+}));
 
 const SETUP1 = {
 	_id: 'setup-1',
@@ -161,5 +167,18 @@ describe('armClient(setup)', () => {
 		await robotArm.health();
 		await armClient(SETUP2).health();
 		expect(findById).toHaveBeenCalledTimes(5);
+	});
+});
+
+describe('Movement Log stamping', () => {
+	it('logs a command with the setupId of the Setup it went to', async () => {
+		defaultSetup = SETUP1;
+		const { robotArm, armClient } = await load();
+		fetchMock.mockImplementation(async () => ok({}));
+		recordArmMove.mockClear();
+		await robotArm.setTorque(true);
+		await armClient(SETUP2).setTorque(true);
+		await armClient(null).setTorque(true);
+		expect(recordArmMove.mock.calls.map((c) => (c as unknown[])[8])).toEqual(['setup-1', 'setup-2', null]);
 	});
 });

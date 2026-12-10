@@ -31,6 +31,7 @@
 import { archiveSuperseded } from '$lib/server/robot-arm-archive';
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmPose, RobotArmPoseCalibration, RobotArmVerifiedRun } from '$lib/server/db/models';
+import { setupStamp } from '$lib/server/robot-arm-setup';
 import { robotArm } from './robot-arm-client';
 import { detectTags, listTags, readServos, thumbnail, CALIBRATION_FRAMES, CHECK_FRAMES, CALIBRATION_AVERAGE, CHECK_AVERAGE, CALIBRATION_FRAMES_NO_STACK, CHECK_FRAMES_NO_STACK } from './robot-arm-vision';
 import {
@@ -736,6 +737,7 @@ export async function startVerifiedRun(user: User, o: { kind: PlayKind; id: stri
 	const now = new Date();
 	await RobotArmVerifiedRun.create({
 		_id,
+		...(await setupStamp()),
 		kind: o.kind,
 		sourceId: o.id,
 		name: src.name,

@@ -15,6 +15,7 @@
  */
 import { connectDB } from './db/connection';
 import { OpentronProtocol, OpentronsRobot, RobotArmChange } from './db/models';
+import { setupStamp } from './robot-arm-setup';
 import { AUDIT_CHANGE_ACTIONS, changesFromAudit, type AuditNames, type AuditRowLike } from '$lib/robot-arm/change-from-audit';
 import {
 	changeLine,
@@ -80,6 +81,7 @@ export async function logArmChange(user: ArmUser, e: ArmChangeInput, opts: { id?
 		await connectDB();
 		const doc = await RobotArmChange.create({
 			...(opts.id ? { _id: opts.id } : {}),
+			...(await setupStamp()),
 			at: e.at ?? new Date(),
 			page: e.page,
 			hardware: e.hardware,

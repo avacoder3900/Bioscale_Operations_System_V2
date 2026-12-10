@@ -284,11 +284,11 @@ async function armFetch<T>(t: ArmTarget, path: string, opts: FetchOptions = {}):
 		if (planned.kind === 'play' && !currentArmActor()?.play) {
 			entry = describeArmMove(method, path, opts.body, data);
 			afterResponse(recordPiRecordingPlay(t, method, path, opts.body, data, startedAt, moveId));
-		} else entry = await recordArmMove(method, path, opts.body, data, null, startedAt, moveId);
+		} else entry = await recordArmMove(method, path, opts.body, data, null, startedAt, moveId, null, t.setupId);
 		return data;
 	} catch (err) {
 		failure = err;
-		entry = await recordArmMove(method, path, opts.body, null, err, startedAt, moveId);
+		entry = await recordArmMove(method, path, opts.body, null, err, startedAt, moveId, null, t.setupId);
 		throw err;
 	} finally {
 		const e = entry ?? planned;
@@ -309,17 +309,17 @@ async function recordPiRecordingPlay(t: ArmTarget, method: string, path: string,
 			console.warn('[arm-move-log] recording read-back failed:', err instanceof Error ? err.message : err);
 		}
 	}
-	await recordArmMove(method, path, body, data, null, startedAt, moveId, frames);
+	await recordArmMove(method, path, body, data, null, startedAt, moveId, frames, t.setupId);
 }
 
 async function sendArmCommand<T>(t: ArmTarget, path: string, method: string, opts: FetchOptions): Promise<T> {
 	const startedAt = Date.now();
 	try {
 		const data = await armFetchJson<T>(t, path, opts);
-		await recordArmMove(method, path, opts.body, data, null, startedAt);
+		await recordArmMove(method, path, opts.body, data, null, startedAt, undefined, null, t.setupId);
 		return data;
 	} catch (err) {
-		await recordArmMove(method, path, opts.body, null, err, startedAt);
+		await recordArmMove(method, path, opts.body, null, err, startedAt, undefined, null, t.setupId);
 		throw err;
 	}
 }
@@ -394,7 +394,7 @@ async function readingsAround(
 	const watch = servo != null ? [servo] : e.goals ? Object.keys(e.goals).map(Number) : null;
 	if (before) {
 		const b = await before;
-		await recordArmReading({ phase: 'before', moveId, at: b.at, durationMs: b.ms, readings: b.readings, error: b.error, servo });
+		await recordArmReading({ phase: 'before', moveId, at: b.at, durationMs: b.ms, readings: b.readings, error: b.error, servo, setupId: t.setupId });
 	}
 	if (!SETTLING_KINDS.has(e.kind)) return;
 	let prev: ServoReading[] | null = null;
@@ -436,7 +436,8 @@ async function readingsAround(
 		servo,
 		goal: e.goal,
 		settledMs,
-		note
+		note,
+		setupId: t.setupId
 	});
 }
 
