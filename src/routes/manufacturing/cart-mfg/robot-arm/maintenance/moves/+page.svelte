@@ -20,7 +20,10 @@
 	 * unless changed; All for every row), with "Showing N Of Total".
 	 * Device, Type and Servo chips are sets (2026-12-10): click a chip to turn
 	 * it on or off; the row's All turns every chip on. A device turned off
-	 * hides its Type line. Kept in the URL (devices=, groups=, servos=).
+	 * hides its Type line. The chips and Exact Type filter the loaded rows in
+	 * the browser, at once ($lib/robot-arm/move-pages); they live in page
+	 * state only and start all on. Time and Newest (per device) still load
+	 * from the server; Load More adds each device's next older rows (./more).
 	 *
 	 * Servo readings (2026-11-06): a Reading Before and Reading After row
 	 * around each arm move; OT-2 home and rail lights outside a run.
@@ -45,25 +48,42 @@
 	 * Show In Play opens every sample against its goal, from ./inplay.
 	 */
 	import { DEFAULT_JOINT_NAMES } from '$lib/robot-arm/recording-cleanup';
-	import { goto } from '$app/navigation';
-	import { kindTitle, type PlayFrames } from '$lib/robot-arm/move-log';
+	import { goto, invalidateAll } from '$app/navigation';
+	import { onMount } from 'svelte';
+	import type { MoveLogSync } from '$lib/server/move-log-sync';
+	import { kindTitle, summarizeServoMoves, type PlayFrames } from '$lib/robot-arm/move-log';
+	import { summarizeTiming } from '$lib/robot-arm/ot2-move-log';
 	import type { ServoTrace } from '$lib/robot-arm/arrival';
-	import {
-		MOVE_DEVICES,
-		MOVE_GROUPS,
-		MOVE_SERVOS,
-		deviceOn,
-		groupOfKind,
-		groupOn,
-		moveSelectionQuery,
-		toggleChip,
-		type MoveDevice,
-		type MoveSelection
-	} from '$lib/robot-arm/move-types';
+	import { MOVE_DEVICES, MOVE_GROUPS, MOVE_SERVOS, deviceOn, groupOfKind, groupOn, toggleChip, type MoveSelection } from '$lib/robot-arm/move-types';
+	import { countMatching, devicesShowing, encodeCursors, kindCounts, mergeMoves, mergePages, moveMatches, visibleMoves, type DevicePage } from '$lib/robot-arm/move-pages';
 
 	let { data } = $props();
 
 	let logHidden = $state(false);
+
+	// The OT-2, GPIO and video reads run once the log shows (2026-12-10), so a
+	// slow bridge never holds up the page. New rows: the log is read again.
+	let dev = $state.raw<Omit<MoveLogSync, 'wrote'>>({ ot2: [], gpio: null, video: null });
+	let devReading = $state(true);
+	let devError = $state<string | null>(null);
+	onMount(() => {
+		let gone = false;
+		(async () => {
+			try {
+				const res = await fetch(`${BASE}/sync`, { method: 'POST' });
+				if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+				const body = (await res.json()) as MoveLogSync;
+				if (gone) return;
+				dev = { ot2: body.ot2, gpio: body.gpio, video: body.video };
+				if (body.wrote) await invalidateAll();
+			} catch (err) {
+				if (!gone) devError = err instanceof Error ? err.message : String(err);
+			} finally {
+				if (!gone) devReading = false;
+			}
+		})();
+		return () => (gone = true);
+	});
 
 	/** Opened plays: their frames, or the read's error. */
 	let openServos = $state<Record<string, boolean>>({});
@@ -137,66 +157,79 @@
 	const jointTitle = (sid: number) =>
 		(DEFAULT_JOINT_NAMES[sid - 1] ?? '').split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
 
-	interface View {
-		minutes: number;
-		selection: MoveSelection;
-		kind: string | null;
-		count: number | 'all';
-	}
-
-	// A chip click shows its new colour at once (`clicked`), before the log's rows
-	// finish loading; the server's selection takes over when they arrive.
-	let clicked = $state<MoveSelection | null>(null);
-	let loading = $state(false);
-	$effect(() => {
-		data.selection;
-		clicked = null;
-		loading = false;
-	});
-	const sel = $derived(clicked ?? data.selection);
-	function chipClick(e: MouseEvent, next: MoveSelection) {
-		if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-		e.preventDefault();
-		clicked = next;
-		loading = true;
-		goto(href({ selection: next }), { noScroll: true, keepFocus: true });
-	}
+	// Chips and Exact Type: page state only, all on when the page opens; a Time or Newest change keeps them.
+	let sel = $state<MoveSelection>({ devices: null, groups: null, servos: null });
+	let kind = $state<string | null>(null);
 	const armOn = $derived(deviceOn(sel, 'arm'));
 
-	/** Is the exact type still among the chips turned on? */
-	const kindFits = (s: MoveSelection, kind: string) => {
-		const ks = data.kinds.filter((k) => k.kind === kind);
-		return !ks.length || ks.some((k) => deviceOn(s, k.device) && (!groupOfKind(k.device, k.kind) || groupOn(s, groupOfKind(k.device, k.kind)!.id)));
-	};
+	// Load More's older rows, until Time or Newest loads the page again.
+	type Row = (typeof data.moves)[number];
+	let added = $state.raw<Row[]>([]);
+	let addedPages = $state.raw<DevicePage[] | null>(null);
+	let moreLoading = $state(false);
+	let moreError = $state<string | null>(null);
+	$effect(() => {
+		data.moves;
+		added = [];
+		addedPages = null;
+		moreError = null;
+	});
+	const rows = $derived(added.length ? mergeMoves(data.moves, added) : data.moves);
+	const pages = $derived(addedPages ?? data.pages);
+	const showing = $derived(devicesShowing(data.buckets, sel, kind));
+	const shown = $derived(visibleMoves(rows, sel, kind, pages, showing));
+	const total = $derived(countMatching(data.buckets, sel, kind));
+	const summary = $derived(summarizeServoMoves(shown));
+	const timing = $derived(summarizeTiming(shown));
+	const canLoadMore = $derived(pages.some((p) => p.more && showing.has(p.device)));
 
-	function href(change: Partial<View>): string {
-		const v: View = { minutes: data.minutes, selection: sel, kind: data.kind, count: data.count, ...change };
+	async function loadMore() {
+		const base = data.moves;
+		moreLoading = true;
+		moreError = null;
+		try {
+			const q = new URLSearchParams({ minutes: String(data.minutes), n: String(data.count), c: encodeCursors(pages) });
+			const res = await fetch(`${BASE}/more?${q}`);
+			if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+			const body = (await res.json()) as { moves: Row[]; pages: DevicePage[] };
+			if (base !== data.moves) return;
+			added = mergeMoves(added, body.moves);
+			addedPages = mergePages(pages, body.pages);
+		} catch (err) {
+			if (base === data.moves) moreError = err instanceof Error ? err.message : String(err);
+		} finally {
+			moreLoading = false;
+		}
+	}
+
+	/** Is the exact type still among the chips turned on? */
+	const kindFits = (s: MoveSelection, k: string) => {
+		const ks = data.buckets.filter((b) => b.kind === k);
+		return !ks.length || ks.some((b) => moveMatches(s, null, b));
+	};
+	function choose(change: Partial<MoveSelection>) {
+		sel = { ...sel, ...change };
+		if (kind && !kindFits(sel, kind)) kind = null;
+	}
+
+	function href(change: { minutes?: number; count?: number | 'all' }): string {
+		const v = { minutes: data.minutes, count: data.count, ...change };
 		const q: string[] = [];
 		if (v.minutes) q.push(`minutes=${v.minutes}`);
-		q.push(...moveSelectionQuery(v.selection));
-		if (v.kind && kindFits(v.selection, v.kind)) q.push(`kind=${encodeURIComponent(v.kind)}`);
 		if (v.count !== 100) q.push(`n=${v.count}`);
 		return q.length ? `${BASE}?${q.join('&')}` : BASE;
 	}
 
-	const nextSel = (change: Partial<MoveSelection>): MoveSelection => ({ ...sel, ...change });
-	const pick = (change: Partial<MoveSelection>) => href({ selection: nextSel(change) });
-	const deviceHref = (d: MoveDevice) => pick({ devices: toggleChip(sel.devices, MOVE_DEVICES, d) });
-	const groupHref = (id: string) => pick({ groups: toggleChip(sel.groups, GROUP_IDS, id) });
-	const servoHref = (s: number) => pick({ servos: toggleChip(sel.servos, MOVE_SERVOS, s) });
-
-	// Only groups the log has rows for, of the devices turned on.
-	const groupsLogged = $derived(new Set(data.kinds.map((k) => groupOfKind(k.device, k.kind)?.id)));
+	// Only groups the window has rows for, of the devices turned on.
+	const groupsLogged = $derived(new Set(data.buckets.map((b) => groupOfKind(b.device, b.kind)?.id)));
 	const groupsShown = $derived(MOVE_GROUPS.filter((g) => deviceOn(sel, g.device) && groupsLogged.has(g.id)));
 	const kindsShown = $derived(
-		data.kinds
-			.filter((k) => deviceOn(sel, k.device) && (!groupOfKind(k.device, k.kind) || groupOn(sel, groupOfKind(k.device, k.kind)!.id)))
-			.sort((a, b) => a.device.localeCompare(b.device) || kindTitle(a.kind).localeCompare(kindTitle(b.kind)))
+		kindCounts(data.buckets, sel).sort((a, b) => a.device.localeCompare(b.device) || kindTitle(a.kind).localeCompare(kindTitle(b.kind)))
 	);
 	const kindDevices = $derived([...new Set(kindsShown.map((k) => k.device))]);
 
 	function pickKind(e: Event) {
-		goto(href({ kind: (e.currentTarget as HTMLSelectElement).value || null }));
+		kind = (e.currentTarget as HTMLSelectElement).value || null;
 	}
 
 	let countDraft = $state('');
@@ -224,10 +257,10 @@
 	const took = (m: { endAt?: string | null; durationMs: number | null }) => (m.endAt && m.durationMs != null ? `${secs(m.durationMs / 1000)} s` : '');
 	const robotShort = (name: string | null | undefined) => (name ? name.replace(/^.*?([A-Z]\d{2})$/, '$1') : '');
 
-	const armTiming = $derived(data.timing.filter((t) => t.device === 'arm'));
-	const ot2Timing = $derived(data.timing.filter((t) => t.device === 'ot2'));
-	const linkTiming = $derived(data.timing.filter((t) => t.device === 'link'));
-	const total = (rows: { totalS: number }[]) => rows.reduce((s, t) => s + t.totalS, 0);
+	const armTiming = $derived(timing.filter((t) => t.device === 'arm'));
+	const ot2Timing = $derived(timing.filter((t) => t.device === 'ot2'));
+	const linkTiming = $derived(timing.filter((t) => t.device === 'link'));
+	const sumS = (rows: { totalS: number }[]) => rows.reduce((s, t) => s + t.totalS, 0);
 
 	const pill = 'rounded border px-2 py-0.5 text-xs transition-colors';
 	const on = `${pill} border-[var(--color-tron-cyan)] text-[var(--color-tron-cyan)]`;
@@ -240,7 +273,7 @@
 	const badge = 'rounded border px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide';
 </script>
 
-<div class="mx-auto max-w-6xl space-y-4 p-4">
+<div class="mx-auto w-full min-w-0 max-w-6xl space-y-4 p-4">
 	<div class="flex items-center justify-between">
 		<h1 class="text-base font-semibold" style="color: var(--color-tron-cyan)">Movement Log</h1>
 		<a
@@ -253,20 +286,19 @@
 	</div>
 
 	{#snippet typeChip(g: (typeof MOVE_GROUPS)[number])}
-		<a href={groupHref(g.id)} onclick={(e) => chipClick(e, nextSel({ groups: toggleChip(sel.groups, GROUP_IDS, g.id) }))} class={groupOn(sel, g.id) ? on : off}>{g.title}</a>
+		<button type="button" onclick={() => choose({ groups: toggleChip(sel.groups, GROUP_IDS, g.id) })} class={groupOn(sel, g.id) ? on : off}>{g.title}</button>
 	{/snippet}
-	<section class="space-y-2 rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3 text-xs">
+	<section class="min-w-0 space-y-2 rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3 text-xs">
 		<div class="flex flex-wrap items-center gap-2">
 			<span class={label}>Device</span>
-			<a href={pick({ devices: null })} onclick={(e) => chipClick(e, nextSel({ devices: null }))} class={allBtn}>All</a>
+			<button type="button" onclick={() => choose({ devices: null })} class={allBtn}>All</button>
 			{#each MOVE_DEVICES as d (d)}
-				<a href={deviceHref(d)} onclick={(e) => chipClick(e, nextSel({ devices: toggleChip(sel.devices, MOVE_DEVICES, d) }))} class={deviceOn(sel, d) ? on : off}>{DEVICE_TITLES[d]}</a>
+				<button type="button" onclick={() => choose({ devices: toggleChip(sel.devices, MOVE_DEVICES, d) })} class={deviceOn(sel, d) ? on : off}>{DEVICE_TITLES[d]}</button>
 			{/each}
-			{#if loading}<span class="animate-pulse text-[var(--color-tron-text-secondary)]">Loading…</span>{/if}
 		</div>
 		<div class="flex flex-wrap items-center gap-2">
 			<span class={label}>Type</span>
-			<a href={pick({ groups: null })} onclick={(e) => chipClick(e, nextSel({ groups: null }))} class={allBtn}>All Types</a>
+			<button type="button" onclick={() => choose({ groups: null })} class={allBtn}>All Types</button>
 			{#if typeDevices.length === 1}
 				{#each groupsShown as g (g.id)}{@render typeChip(g)}{/each}
 			{/if}
@@ -282,9 +314,9 @@
 		<div class="flex flex-wrap items-center gap-2">
 			<span class={label}>Exact Type</span>
 			<select
-				value={data.kind ?? ''}
+				value={kind ?? ''}
 				onchange={pickKind}
-				class="rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)] px-2 py-0.5 text-xs"
+				class="min-w-0 max-w-full rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)] px-2 py-0.5 text-xs"
 				style="color: var(--color-tron-text)"
 			>
 				<option value="">All</option>
@@ -306,9 +338,9 @@
 		{#if armOn}
 			<div class="flex flex-wrap items-center gap-2">
 				<span class={label}>Servo</span>
-				<a href={pick({ servos: null })} onclick={(e) => chipClick(e, nextSel({ servos: null }))} class={allBtn}>All Servos</a>
+				<button type="button" onclick={() => choose({ servos: null })} class={allBtn}>All Servos</button>
 				{#each MOVE_SERVOS as s (s)}
-					<a href={servoHref(s)} onclick={(e) => chipClick(e, nextSel({ servos: toggleChip(sel.servos, MOVE_SERVOS, s) }))} class={!sel.servos || sel.servos.includes(s) ? on : off}>Servo {s}</a>
+					<button type="button" onclick={() => choose({ servos: toggleChip(sel.servos, MOVE_SERVOS, s) })} class={!sel.servos || sel.servos.includes(s) ? on : off}>Servo {s}</button>
 				{/each}
 			</div>
 		{/if}
@@ -328,47 +360,52 @@
 			<a href={href({ count: 'all' })} class={data.count === 'all' ? on : off}>All</a>
 			{#if !data.movesError}
 				<span class="ml-2" style="color: var(--color-tron-text-secondary)">
-					Showing <span class="font-mono" style="color: var(--color-tron-text)">{data.moves.length}</span> Of
-					<span class="font-mono" style="color: var(--color-tron-text)">{data.total}</span>
+					Showing <span class="font-mono" style="color: var(--color-tron-text)">{shown.length}</span> Of
+					<span class="font-mono" style="color: var(--color-tron-text)">{total}</span>
 				</span>
 			{/if}
 		</div>
 	</section>
 
-	{#each data.ot2 as r, i (i)}
+	{#if devReading}
+		<p class="text-xs" style="color: var(--color-tron-text-secondary)">Reading Devices…</p>
+	{:else if devError}
+		<p class="text-xs" style="color: var(--color-tron-text-secondary)">Devices Not Read: {devError}</p>
+	{/if}
+	{#each dev.ot2 as r, i (i)}
 		{#if r.error}
 			<div class="rounded border border-red-500/40 bg-red-900/10 p-2 text-xs text-red-300">Opentron {robotShort(r.robot)} Not Read: {r.error}</div>
 		{:else if r.pending && r.logged > 0}
 			<p class="text-xs" style="color: var(--color-tron-text-secondary)">More Opentron {robotShort(r.robot)} Commands Load On Refresh</p>
 		{/if}
 	{/each}
-	{#if data.video?.error && sel.devices?.length === 1 && sel.devices[0] === 'video'}
-		<p class="text-xs" style="color: var(--color-tron-text-secondary)">Video Log Not Read: {data.video.error}</p>
+	{#if dev.video?.error && sel.devices?.length === 1 && sel.devices[0] === 'video'}
+		<p class="text-xs" style="color: var(--color-tron-text-secondary)">Video Log Not Read: {dev.video.error}</p>
 	{/if}
-	{#if data.gpio?.error}
-		<p class="text-xs" style="color: var(--color-tron-text-secondary)">GPIO Not Read: {data.gpio.error}</p>
+	{#if dev.gpio?.error}
+		<p class="text-xs" style="color: var(--color-tron-text-secondary)">GPIO Not Read: {dev.gpio.error}</p>
 	{/if}
-	{#each data.gpio?.warnings ?? [] as w (w)}
+	{#each dev.gpio?.warnings ?? [] as w (w)}
 		<div class="rounded border border-yellow-500/40 bg-yellow-900/10 p-2 text-xs text-yellow-300">{w}</div>
 	{/each}
 
 	{#if data.movesError}
 		<div class="rounded border border-red-500/40 bg-red-900/10 p-3 text-sm text-red-300">{data.movesError}</div>
 	{:else}
-		{#if data.timing.length}
-			<section class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
+		{#if timing.length}
+			<section class="min-w-0 rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
 				<h2 class="mb-2 text-sm font-semibold" style="color: var(--color-tron-cyan)">Timing</h2>
 				<div class="grid grid-cols-1 gap-4 md:grid-cols-3">
 					{#each [{ title: 'Robot Arm', rows: armTiming }, { title: 'Opentron', rows: ot2Timing }, { title: 'Link', rows: linkTiming }] as g (g.title)}
-						<div>
+						<div class="min-w-0">
 							<div class="mb-1 flex items-baseline justify-between text-xs">
 								<span class="font-semibold" style="color: var(--color-tron-text)">{g.title}</span>
-								<span class="font-mono" style="color: var(--color-tron-text-secondary)">{secs(total(g.rows))} s</span>
+								<span class="font-mono" style="color: var(--color-tron-text-secondary)">{secs(sumS(g.rows))} s</span>
 							</div>
 							{#if !g.rows.length}
 								<p class="text-xs" style="color: var(--color-tron-text-secondary)">Nothing Timed</p>
 							{:else}
-								<table class="w-full text-left text-xs">
+								<div class="overflow-x-auto"><table class="w-full text-left text-xs">
 									<thead style="color: var(--color-tron-text-secondary)">
 										<tr><th class="py-1 pr-3">Type</th><th class="pr-3">Count</th><th class="pr-3">Total</th><th class="pr-3">Average</th><th class="pr-3">Longest</th></tr>
 									</thead>
@@ -383,7 +420,7 @@
 											</tr>
 										{/each}
 									</tbody>
-								</table>
+								</table></div>
 							{/if}
 						</div>
 					{/each}
@@ -392,13 +429,13 @@
 		{/if}
 
 		{#if armOn}
-			<section class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
-				<table class="w-full text-left text-xs">
+			<section class="min-w-0 rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
+				<div class="overflow-x-auto"><table class="w-full text-left text-xs">
 					<thead style="color: var(--color-tron-text-secondary)">
 						<tr><th class="py-1 pr-3">Servo</th><th class="pr-3">Joint</th><th class="pr-3">Moves</th><th class="pr-3">Direction Changes</th></tr>
 					</thead>
 					<tbody>
-						{#each data.summary as s (s.servo)}
+						{#each summary as s (s.servo)}
 							<tr class="border-t border-[var(--color-tron-border)]" style="color: var(--color-tron-text)">
 								<td class="py-1 pr-3">{s.servo}</td>
 								<td class="pr-3">{jointTitle(s.servo)}</td>
@@ -407,12 +444,12 @@
 							</tr>
 						{/each}
 					</tbody>
-				</table>
+				</table></div>
 			</section>
 		{/if}
 
-		<section class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
-			<div class="flex items-center justify-between gap-2">
+		<section class="min-w-0 rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
+			<div class="flex flex-wrap items-center justify-between gap-2">
 				<h3 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Movement Log</h3>
 				<button
 					type="button"
@@ -425,17 +462,17 @@
 				</button>
 			</div>
 			{#if !logHidden}
-				{#if !data.moves.length}
+				{#if !shown.length}
 					<p class="mt-2 text-xs" style="color: var(--color-tron-text-secondary)">No Movements Logged</p>
 				{:else}
-					<table class="mt-2 w-full text-left text-xs">
+					<div class="mt-2 overflow-x-auto"><table class="w-full text-left text-xs">
 						<thead style="color: var(--color-tron-text-secondary)">
 							<tr>
 								<th class="py-1 pr-3">When</th><th class="pr-3">Device</th><th class="pr-3">Type</th><th class="pr-3">Movement</th><th class="pr-3">Took</th><th class="pr-3">Result</th><th class="pr-3">From</th><th class="pr-3">By</th>
 							</tr>
 						</thead>
 						<tbody>
-							{#each data.moves as m (m._id)}
+							{#each shown as m (m._id)}
 								<tr class="border-t border-[var(--color-tron-border)]" style="color: var(--color-tron-text)">
 									<td class="whitespace-nowrap py-1 pr-3" style="color: var(--color-tron-text-secondary)">{when(m.at)}<span class="opacity-60">{ms(m.at)}</span></td>
 									<td class="whitespace-nowrap pr-3">
@@ -702,7 +739,21 @@
 								{/if}
 							{/each}
 						</tbody>
-					</table>
+					</table></div>
+				{/if}
+				{#if canLoadMore}
+					<div class="mt-2 flex flex-wrap items-center gap-2">
+						<button
+							type="button"
+							onclick={loadMore}
+							disabled={moreLoading}
+							class="rounded border px-2 py-0.5 text-xs disabled:opacity-50"
+							style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
+						>
+							{moreLoading ? 'Loading…' : 'Load More'}
+						</button>
+						{#if moreError}<span class="text-xs text-red-300">{moreError}</span>{/if}
+					</div>
 				{/if}
 			{/if}
 		</section>
