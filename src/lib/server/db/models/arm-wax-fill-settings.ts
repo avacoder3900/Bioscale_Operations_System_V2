@@ -46,7 +46,11 @@ const armWaxFillSettingsSchema = new Schema(
 		robotId: String,
 		/** 1-based deck position the protocol fills (`resume_cartridge`), default 1. */
 		cartPosition: { type: Number, default: 1 },
-		/** Optional wax lot stamped on every cycle's wax run (traceability only). */
+		/**
+		 * Setup's Wax Lot (back 2026-12-10): the wax wizard's lot key ($lib/server/manufacturing/wax-lots).
+		 * An Experimental Start needs it; it is copied onto the StepProgramRun and its WaxFillingRun, and
+		 * from there onto each filled cart's waxFilling.waxSourceLot.
+		 */
 		waxSourceLot: String,
 		/** Unknown barcodes become synthetic backed carts (same as the wax wizard's test mode). */
 		testMode: { type: Boolean, default: false },

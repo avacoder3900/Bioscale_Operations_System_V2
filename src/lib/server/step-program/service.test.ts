@@ -30,7 +30,10 @@ const h = vi.hoisted(() => ({
 	attachMovesCart: false,
 	finalize: [] as any[],
 	/** recordLateFill calls (runner 0.5.0: a fill reported after BIMS ended the run). */
-	late: [] as { barcode: string; waxRunId: string }[]
+	late: [] as { barcode: string; waxRunId: string }[],
+	/** waxLotProblem's answer at Start (2026-12-10); its calls. */
+	lotProblem: null as null | string,
+	lotChecks: [] as { lot: string | null | undefined; carts: number }[]
 }));
 
 vi.mock('$lib/server/db', async () => {
@@ -54,6 +57,12 @@ vi.mock('$lib/server/opentrons/proxy', () => ({
 	}
 }));
 vi.mock('$lib/server/manufacturing/resource-locks', () => ({ findRobotConflict: async () => h.conflict }));
+vi.mock('$lib/server/manufacturing/wax-lots', () => ({
+	waxLotProblem: async (lot: string | null | undefined, carts: number) => {
+		h.lotChecks.push({ lot, carts });
+		return h.lotProblem;
+	}
+}));
 vi.mock('$lib/server/opentrons/tip-cursor', () => ({
 	nextStudioTipWell: async () => ({ ...h.tip }),
 	profileForTiprack: () => 'wax',
@@ -194,6 +203,8 @@ beforeEach(() => {
 	h.attachMovesCart = false;
 	h.finalize = [];
 	h.late = [];
+	h.lotProblem = null;
+	h.lotChecks = [];
 	vi.mocked(compileArmWaxLine).mockReset();
 	vi.mocked(checkProgram).mockReset();
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -376,6 +387,34 @@ describe('startStepRun', () => {
 		const strictOff = M.WaxFillingRun.calls.find((c) => c.op === 'updateOne' && (c.args[2] as any)?.strict === false);
 		expect(strictOff).toBeTruthy();
 		expect(M.AuditLog.all().map((a) => a.action)).toEqual(expect.arrayContaining(['step_program.run_start', 'step_program.wax_run_create']));
+	});
+
+	it('records Setup\'s Wax Lot on the run, its wax run and the audit rows (2026-12-10)', async () => {
+		seedProgram();
+		seedSettings();
+		freshRunner();
+		h.settings.waxSourceLot = 'WAX-LOT-7';
+		const v = await start();
+		expect(h.lotChecks).toEqual([{ lot: 'WAX-LOT-7', carts: 2 }]);
+		expect(v.waxSourceLot).toBe('WAX-LOT-7');
+		expect(M.StepProgramRun.get(v._id)!.waxSourceLot).toBe('WAX-LOT-7');
+		expect(M.WaxFillingRun.get(v.waxRunId!)!.waxSourceLot).toBe('WAX-LOT-7');
+		const rows = M.AuditLog.all().filter((a) => a.action === 'step_program.run_start' || a.action === 'step_program.wax_run_create');
+		expect(rows).toHaveLength(2);
+		for (const a of rows) expect(a.newData.waxSourceLot).toBe('WAX-LOT-7');
+	});
+
+	it('refuses a start when the Wax Lot check fails, before anything is claimed', async () => {
+		seedProgram();
+		seedSettings();
+		freshRunner();
+		h.lotProblem = 'No Wax Lot Chosen';
+		expect(await refusal(start())).toBe('409 No Wax Lot Chosen');
+		h.lotProblem = 'Wax Lot W1 Has 50 µL, Run Needs 119 µL';
+		expect(await refusal(start())).toBe('409 Wax Lot W1 Has 50 µL, Run Needs 119 µL');
+		expect(M.StepProgramRun.all()).toHaveLength(0);
+		expect(M.WaxFillingRun.all()).toHaveLength(0);
+		expect(h.lease.claims).toHaveLength(0);
 	});
 
 	it('refuses a dry program: real wax runs only', async () => {

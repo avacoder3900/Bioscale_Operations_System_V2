@@ -39,6 +39,7 @@ const cloud = (over: Partial<StepRunView> = {}): StepRunView => ({
 	startedAt: '2026-12-09T09:59:00.000Z',
 	endedAt: null,
 	waxRunId: 'wax1',
+	waxSourceLot: 'WBC-001',
 	...over
 });
 
@@ -113,7 +114,7 @@ describe('mapFloorRun', () => {
 		]);
 		expect(v.control).toEqual({ seq: 1, action: 'pause', acked: true });
 		expect(v.lastEventAt).toBe(new Date(T).toISOString());
-		for (const k of ['_id', 'programName', 'robot', 'carts', 'links', 'startedBy', 'startedAt', 'waxRunId', 'checkDisagreements', 'fluid', 'eventCount'] as const) {
+		for (const k of ['_id', 'programName', 'robot', 'carts', 'links', 'startedBy', 'startedAt', 'waxRunId', 'waxSourceLot', 'checkDisagreements', 'fluid', 'eventCount'] as const) {
 			expect(v[k]).toEqual(cloud()[k]);
 		}
 		expect(v.endedAt).toBeNull();

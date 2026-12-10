@@ -131,7 +131,8 @@ export const actions: Actions = {
 			await saveSetup(user, {
 				robotId: field(d, 'robotId'),
 				cartPosition: field(d, 'cartPosition'),
-				waxSourceLot: field(d, 'waxSourceLot'),
+				// Wax Lot menu; a form without it keeps the saved lot.
+				waxSourceLot: d.has('waxSourceLot') ? field(d, 'waxSourceLot') : undefined,
 				testMode: checked(d, 'testMode'),
 				channels: { c: checked(d, 'channelC'), b: checked(d, 'channelB'), a: checked(d, 'channelA') },
 				// Wax per gate is no longer on Setup (2026-11-24): a form without the volume boxes keeps the saved volumes.
