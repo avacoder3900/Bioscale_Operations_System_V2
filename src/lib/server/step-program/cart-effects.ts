@@ -18,20 +18,22 @@ import { connectDB, generateId, AuditLog, BucketCycle, CartridgeRecord, WaxFilli
 import { BACKED_STAGE, STAGE_LABELS, consumeCarts, cycleLabel, findBucketLabels, returnCarts, BucketError } from '$lib/server/services/bucket-service';
 import { hardDeleteUnfinalizedCartridges } from '$lib/server/services/cartridge-hard-delete';
 import { advanceCartsToWaxFilled } from '$lib/server/opentrons/run-lifecycle-records';
-import { audit, opRef, type User } from './common';
+import { opRef, type User } from './common';
 
 /** Why a read barcode cannot be filled, or null. Verbatim rules of arm-wax-fill cartScanProblem. */
-export async function cartScanProblem(barcode: string, testMode: boolean): Promise<string | null> {
+export async function cartScanProblem(barcode: string): Promise<string | null> {
 	const cart = (await CartridgeRecord.findById(barcode).select('_id status').lean()) as { status?: string } | null;
 	if (!cart) {
 		const labels = await findBucketLabels([barcode]);
 		if (labels.size > 0) return `${barcode} is the label on bucket ${[...labels.values()][0]}, not a cartridge.`;
-		if (testMode) return null; // synthesised as a backed cart at the fill
-		return `Cartridge ${barcode} is not in the system (a cart exists once it is scanned into a production bucket; test mode in Setup synthesises test carts).`;
+		return notInSystem(barcode);
 	}
 	if (cart.status !== 'backing') return `Cartridge ${barcode} is at "${cart.status ?? '(none)'}" — only backed carts (status backing) can be wax filled.`;
 	return null;
 }
+
+/** An unknown barcode: a cart exists once it is scanned into a production bucket. */
+const notInSystem = (barcode: string) => `Cartridge ${barcode} Is Not In The System. Scan It Into A Production Bucket First.`;
 
 /** consumeCarts' refusal for a pass past backing, as attachCart words it (Bucket <id> #<n>: …). */
 function stageRefusal(cyc: { bucketId: string; cycleNumber: number; stage?: string }): string {
@@ -73,7 +75,7 @@ export class AttachError extends Error {
 
 /**
  * Put a cart on the run's WaxFillingRun the way the Protocol mode's attachCart
- * does: it must exist at `backing` (or be synthesised in test mode), it is drawn
+ * does: it must exist at `backing`, it is drawn
  * out of its backed bucket pass, and goes to `wax_filling` pointing at the run.
  * A repeat for the same run is a no-op. Throws AttachError when it may not be filled.
  */
@@ -81,26 +83,12 @@ export async function attachCart(
 	user: User,
 	run: { _id: string; robot?: { _id?: string; name?: string } | null; cartPosition?: number | null },
 	waxRunId: string,
-	barcode: string,
-	testMode: boolean
+	barcode: string
 ): Promise<void> {
 	await connectDB();
-	const cart = (await CartridgeRecord.findById(barcode).select('_id status waxFilling.runId backing.synthetic').lean()) as any;
-	const now = new Date();
+	const cart = (await CartridgeRecord.findById(barcode).select('_id status waxFilling.runId').lean()) as any;
 	if (!cart) {
-		if (!testMode) {
-			throw new AttachError(
-				`Cartridge ${barcode} is not in the system. A cart exists once it is scanned into a production bucket; or turn on test mode in Setup to synthesise test carts.`
-			);
-		}
-		const labels = await findBucketLabels([barcode]);
-		if (labels.size > 0) throw new AttachError(`${barcode} is the label on bucket ${[...labels.values()][0]}, not a cartridge.`);
-		await CartridgeRecord.updateOne(
-			{ _id: barcode },
-			{ $setOnInsert: { _id: barcode, status: 'backing', 'backing.operator': opRef(user), 'backing.recordedAt': now, 'backing.synthetic': true } },
-			{ upsert: true }
-		);
-		await audit(user, 'step_program.synthetic_cart', 'cartridge_records', barcode, { stepProgramRunId: String(run._id), waxRunId, testMode: true });
+		throw new AttachError(notInSystem(barcode));
 	} else if (cart.status === 'wax_filling' && cart.waxFilling?.runId === waxRunId) {
 		await WaxFillingRun.updateOne({ _id: waxRunId }, { $addToSet: { cartridgeIds: barcode } });
 		return; // already on this run
@@ -144,10 +132,9 @@ export async function recordLateFill(
 	user: User,
 	run: { _id: string; robot?: { _id?: string; name?: string } | null; cartPosition?: number | null },
 	waxRunId: string,
-	barcode: string,
-	testMode: boolean
+	barcode: string
 ): Promise<{ advanced: number }> {
-	await attachCart(user, run, waxRunId, barcode, testMode);
+	await attachCart(user, run, waxRunId, barcode);
 	const wax = (await WaxFillingRun.findById(waxRunId).lean()) as any;
 	if (!wax) throw new AttachError(`Wax run ${waxRunId} not found`);
 	const { advanced } = await advanceCartsToWaxFilled(wax, [barcode], user, 'step-program late journal');

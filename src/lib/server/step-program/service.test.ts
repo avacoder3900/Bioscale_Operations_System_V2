@@ -13,7 +13,6 @@ const h = vi.hoisted(() => ({
 	settings: {
 		robotId: 'robot-b14',
 		scanPresenceOnly: false,
-		testMode: false,
 		cartPosition: 1,
 		waxSourceLot: null as string | null
 	},
@@ -192,7 +191,7 @@ async function refusal(p: Promise<unknown>): Promise<string> {
 beforeEach(() => {
 	for (const m of Object.values(M)) if (m && typeof (m as FakeModel).reset === 'function') (m as FakeModel).reset();
 	h.robots = new Map([['robot-b14', { _id: 'robot-b14', name: 'OT-2 B14' }]]);
-	h.settings = { robotId: 'robot-b14', scanPresenceOnly: false, testMode: false, cartPosition: 1, waxSourceLot: null };
+	h.settings = { robotId: 'robot-b14', scanPresenceOnly: false, cartPosition: 1, waxSourceLot: null };
 	h.conflict = null;
 	h.tip = { well: 'F1', index: 5, source: 'run', at: null };
 	h.lease = { holder: null, claims: [], releases: [] };
@@ -530,7 +529,6 @@ function seedRun(over: Record<string, unknown> = {}) {
 			fluid: 'wax',
 			carts: 2,
 			scanPresenceOnly: false,
-			testMode: false,
 			control: [],
 			controlSeq: 0,
 			cartOutcomes: [{ cart: 1 }, { cart: 2 }],

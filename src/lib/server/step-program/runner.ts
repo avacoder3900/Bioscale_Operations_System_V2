@@ -38,7 +38,7 @@ export const recordsCartsOf = (run: RunDoc): boolean => (run.fluid === 'wax' || 
 /** Put a fill on the run's record (attachCart / attachReagentCart). Throws AttachError when it may not be filled. */
 async function attachFor(run: RunDoc, barcode: string): Promise<void> {
 	if (isReagentRun(run)) await attachReagentCart(run as any, String(run.reagentRunId), barcode);
-	else await attachCart(STEP_RUNNER_USER, run as any, String(run.waxRunId), barcode, !!run.testMode);
+	else await attachCart(STEP_RUNNER_USER, run as any, String(run.waxRunId), barcode);
 }
 
 /** The run's record goes from Loading to Running when the runner starts. */
@@ -81,7 +81,7 @@ export async function runnerAssignment(deviceId: string, waitMs: number, signal?
 		check: async () => {
 			const r = (await StepProgramRun.findOne({ deviceId, status: 'queued' })
 				.sort({ createdAt: 1 })
-				.select('_id programJson stamp tiprackRefilled controlSeq assignedAt fluid scanPresenceOnly testMode skipTipCalError')
+				.select('_id programJson stamp tiprackRefilled controlSeq assignedAt fluid scanPresenceOnly skipTipCalError')
 				.lean()) as RunDoc | null;
 			return r ? { value: r } : null;
 		}
@@ -139,7 +139,6 @@ async function snapshotFor(run: RunDoc) {
 			eligible: snapshot.eligible.length,
 			complete: snapshot.complete,
 			recordsCarts: snapshot.recordsCarts,
-			testMode: snapshot.testMode,
 			maxAgeS
 		});
 		return snapshot;
@@ -380,7 +379,7 @@ async function recordLateFilled(run: RunDoc, i: number, cart: number, known: Run
 	try {
 		const r = isReagentRun(run)
 			? await recordLateReagentFill(STEP_RUNNER_USER, run as any, String(run.reagentRunId), barcode)
-			: await recordLateFill(STEP_RUNNER_USER, run as any, String(run.waxRunId), barcode, !!run.testMode);
+			: await recordLateFill(STEP_RUNNER_USER, run as any, String(run.waxRunId), barcode);
 		set[`cartOutcomes.${i}.attached`] = true;
 		await auditQuiet(STEP_RUNNER_USER, 'step_program.cart_late_recorded', 'step_program_runs', runId, { cart, barcode, seq: e.seq, runStatus: run.status, advanced: r.advanced });
 	} catch (err) {
@@ -704,7 +703,7 @@ export async function runnerHeartbeat(
 	let cartRefresh: CartRefresh | undefined;
 	let control: { runId: string; seq: number; action: RunnerControlAction } | undefined;
 	if (runId) {
-		const run = (await StepProgramRun.findById(runId).select('_id deviceId status cartSnapshot fluid scanPresenceOnly testMode waxRunId reagentRunId stateSeq control').lean()) as RunDoc | null;
+		const run = (await StepProgramRun.findById(runId).select('_id deviceId status cartSnapshot fluid scanPresenceOnly waxRunId reagentRunId stateSeq control').lean()) as RunDoc | null;
 		if (run && run.deviceId === deviceId && isActive(run.status)) {
 			const summary = o(body.run);
 			if (s(summary.runId, 64) === runId) {
@@ -777,7 +776,7 @@ export async function runnerCheckCart(deviceId: string, runId: string, cartRaw: 
 		// A reagent cart already on this run (a later cart, same barcode) is the repeat skip; the wax
 		// cart's own status says so (wax_filling), the reagent cart's does not change until the end.
 		const repeat = isReagentRun(run) && run.reagentRunId && (await onReagentRun(String(run.reagentRunId), barcode)) ? reagentRepeatReason(barcode) : null;
-		const problem = repeat ?? (isReagentRun(run) ? await reagentCartProblem(barcode) : await cartScanProblem(barcode, !!run.testMode));
+		const problem = repeat ?? (isReagentRun(run) ? await reagentCartProblem(barcode) : await cartScanProblem(barcode));
 		if (problem) {
 			decision = 'skip';
 			reason = problem;

@@ -484,8 +484,6 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 	const robotRef = { _id: String(robot._id), name: String(robot.name ?? robot._id) };
 	const fluid = reagent ? ('reagent' as const) : ('wax' as const);
 	const plural = carts === 1 ? '' : 's';
-	// No test mode for reagent (2026-12-10): a reagent cart must already exist at the wax stage.
-	const testMode = reagent ? false : settings.testMode;
 	try {
 		if (reagentRunId) {
 			await ReagentBatchRecord.create({
@@ -553,7 +551,6 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 			carts,
 			tiprackRefilled,
 			scanPresenceOnly: settings.scanPresenceOnly,
-			testMode,
 			skipTipCalError: settings.skipTipCalError,
 			cartPosition: settings.cartPosition,
 			control: [],
@@ -602,7 +599,6 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 		fluid,
 		carts,
 		scanPresenceOnly: settings.scanPresenceOnly,
-		testMode,
 		skipTipCalError: settings.skipTipCalError
 	});
 	return (await getStepRun(runId))!;

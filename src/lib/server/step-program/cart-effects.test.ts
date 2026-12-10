@@ -76,17 +76,16 @@ beforeEach(() => {
 });
 
 describe('cartScanProblem (Protocol mode rules)', () => {
-	it('backed carts pass; other statuses, bucket labels and unknown carts do not; test mode passes unknown carts', async () => {
+	it('backed carts pass; other statuses, bucket labels and unknown carts do not', async () => {
 		M.CartridgeRecord.reset([
 			{ _id: 'OK', status: 'backing' },
 			{ _id: 'DONE', status: 'wax_filled' }
 		]);
 		h.labels.set('LBL', 'B-7');
-		expect(await cartScanProblem('OK', false)).toBeNull();
-		expect(await cartScanProblem('DONE', false)).toContain('"wax_filled"');
-		expect(await cartScanProblem('LBL', true)).toBe('LBL is the label on bucket B-7, not a cartridge.');
-		expect(await cartScanProblem('NEW', false)).toContain('is not in the system');
-		expect(await cartScanProblem('NEW', true)).toBeNull();
+		expect(await cartScanProblem('OK')).toBeNull();
+		expect(await cartScanProblem('DONE')).toContain('"wax_filled"');
+		expect(await cartScanProblem('LBL')).toBe('LBL is the label on bucket B-7, not a cartridge.');
+		expect(await cartScanProblem('NEW')).toBe('Cartridge NEW Is Not In The System. Scan It Into A Production Bucket First.');
 	});
 });
 
@@ -95,26 +94,24 @@ describe('attachCart', () => {
 		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'backing' }]);
 		M.BucketCycle.reset([{ _id: 'cyc1', status: 'open', cartridgeIds: ['CART-A'], bucketId: 'B1', cycleNumber: 2 }]);
 		M.WaxFillingRun.reset([{ _id: 'w1', cartridgeIds: [] }]);
-		await attachCart(RUNNER, RUN, 'w1', 'CART-A', false);
+		await attachCart(RUNNER, RUN, 'w1', 'CART-A');
 		expect(h.consumed).toEqual([{ cycleId: 'cyc1', barcodes: ['CART-A'], waxRunId: 'w1' }]);
 		expect(M.CartridgeRecord.get('CART-A')).toMatchObject({ status: 'wax_filling', waxFilling: { runId: 'w1', robotId: 'robot-b14', robotName: 'OT-2 B14', deckPosition: 1 } });
 		expect(M.WaxFillingRun.get('w1')!.cartridgeIds).toEqual(['CART-A']);
 		// Again for the same run: a no-op, still on the run once.
-		await attachCart(RUNNER, RUN, 'w1', 'CART-A', false);
+		await attachCart(RUNNER, RUN, 'w1', 'CART-A');
 		expect(h.consumed).toHaveLength(1);
 		expect(M.WaxFillingRun.get('w1')!.cartridgeIds).toEqual(['CART-A']);
 	});
-	it('test mode synthesises an unknown cart; production refuses it; a bucket refusal is an AttachError', async () => {
+	it('an unknown cart is refused and not created; a bucket refusal is an AttachError', async () => {
 		M.WaxFillingRun.reset([{ _id: 'w1', cartridgeIds: [] }]);
-		await expect(attachCart(RUNNER, RUN, 'w1', 'NEW', false)).rejects.toBeInstanceOf(AttachError);
-		await attachCart(RUNNER, RUN, 'w1', 'NEW', true);
-		expect(M.CartridgeRecord.get('NEW')).toMatchObject({ status: 'wax_filling', backing: { synthetic: true } });
-		expect(M.AuditLog.all().some((a) => a.action === 'step_program.synthetic_cart')).toBe(true);
+		await expect(attachCart(RUNNER, RUN, 'w1', 'NEW')).rejects.toBeInstanceOf(AttachError);
+		expect(M.CartridgeRecord.get('NEW')).toBeUndefined();
 		M.CartridgeRecord.reset([{ _id: 'CART-B', status: 'backing' }]);
 		M.BucketCycle.reset([{ _id: 'cyc2', status: 'open', cartridgeIds: ['CART-B'], bucketId: 'B2', cycleNumber: 1 }]);
 		const { BucketError } = await import('$lib/server/services/bucket-service');
 		h.consumeFail = new BucketError('Pass is not open.', 404);
-		await expect(attachCart(RUNNER, RUN, 'w1', 'CART-B', false)).rejects.toThrow('Bucket B2 #1: Pass is not open.');
+		await expect(attachCart(RUNNER, RUN, 'w1', 'CART-B')).rejects.toThrow('Bucket B2 #1: Pass is not open.');
 		expect(M.CartridgeRecord.get('CART-B')!.status).toBe('backing');
 	});
 });
@@ -173,7 +170,7 @@ describe('recordLateFill (runner 0.5.0: a fill reported after BIMS ended the run
 		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'backing' }]);
 		M.BucketCycle.reset([{ _id: 'cyc1', status: 'open', cartridgeIds: ['CART-A'], bucketId: 'B1', cycleNumber: 2 }]);
 		M.WaxFillingRun.reset([{ _id: 'w1', status: 'aborted', cartridgeIds: [] }]);
-		expect(await recordLateFill(RUNNER, RUN, 'w1', 'CART-A', false)).toEqual({ advanced: 1 });
+		expect(await recordLateFill(RUNNER, RUN, 'w1', 'CART-A')).toEqual({ advanced: 1 });
 		expect(h.consumed).toEqual([{ cycleId: 'cyc1', barcodes: ['CART-A'], waxRunId: 'w1' }]);
 		expect(M.WaxFillingRun.get('w1')!.cartridgeIds).toEqual(['CART-A']);
 		expect(h.advanced).toEqual([{ cartIds: ['CART-A'], via: 'step-program late journal' }]);
@@ -182,7 +179,7 @@ describe('recordLateFill (runner 0.5.0: a fill reported after BIMS ended the run
 	it('a cart that moved on since is refused with an AttachError and not advanced', async () => {
 		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'wax_filled' }]);
 		M.WaxFillingRun.reset([{ _id: 'w1', status: 'aborted', cartridgeIds: [] }]);
-		await expect(recordLateFill(RUNNER, RUN, 'w1', 'CART-A', false)).rejects.toBeInstanceOf(AttachError);
+		await expect(recordLateFill(RUNNER, RUN, 'w1', 'CART-A')).rejects.toBeInstanceOf(AttachError);
 		expect(h.advanced).toEqual([]);
 	});
 });

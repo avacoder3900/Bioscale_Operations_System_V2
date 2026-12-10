@@ -105,9 +105,8 @@ const stepProgramRunSchema = new Schema(
 		fluid: { type: String, enum: ['wax', 'reagent', 'dry'], required: true },
 		carts: { type: Number, required: true },
 		tiprackRefilled: { type: Boolean, default: false },
-		/** Settings at start: barcode present only (nothing looked up or recorded) and test mode (synthesised carts). */
+		/** Setting at start: barcode present only (nothing looked up or recorded). Runs before 2026-12-10 may carry testMode; it is not read. */
 		scanPresenceOnly: { type: Boolean, default: false },
-		testMode: { type: Boolean, default: false },
 		/** Setup's Skip Tip Calibration Error at start: the runner stands in for the probe's switches. */
 		skipTipCalError: { type: Boolean, default: false },
 		/** Settings' cartPosition at start, stamped on attached carts like the Protocol mode's loop does. */
