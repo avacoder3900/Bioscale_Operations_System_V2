@@ -5,3 +5,4 @@
 *.sh text eol=lf
 *.service text eol=lf
 *.timer text eol=lf
+services/ot2-wifi-rejoin/50-ot2-wifi-rejoin text eol=lf
