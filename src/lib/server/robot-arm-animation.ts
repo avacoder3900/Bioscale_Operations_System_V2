@@ -169,11 +169,11 @@ function servoMessage(err: unknown): string {
 	return msg;
 }
 
-/** Follower positions (servo 1..6), temperatures and torque state. Read-only, no session needed. */
-export async function readArm(): Promise<ArmNow> {
+/** Follower positions (servo 1..6), temperatures and torque state. Read-only, no session needed. `client`: another Set's Pi. */
+export async function readArm(client: ArmClient = robotArm): Promise<ArmNow> {
 	let servos: ServoState[];
 	try {
-		servos = await robotArm.listServosRetry();
+		servos = await client.listServosRetry();
 	} catch (err) {
 		// The Pi refuses a servo read while a session owns the bus: that is "busy", not a fault (2026-11-05,
 		// it also stands in for the separate session check a play used to make first).
@@ -209,10 +209,10 @@ export function requireCool(now: ArmNow): string[] {
 	return h.hot.length ? [`Running warm: ${h.hot.map((sid) => `servo ${sid} ${now.temps[sid - 1]} °C`).join(', ')}.`] : [];
 }
 
-export async function requireIdle() {
+export async function requireIdle(client: ArmClient = robotArm) {
 	let active;
 	try {
-		active = (await robotArm.getActive()).active;
+		active = (await client.getActive()).active;
 	} catch (err) {
 		throw new AnimateError(`Cannot reach the arm: ${(err as Error).message}`, 502);
 	}

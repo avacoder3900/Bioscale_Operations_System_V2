@@ -106,6 +106,9 @@ robotArmMoveSchema.index({ device: 1, at: -1 });
 // one device's kinds newest first: the GPIO and video sync cursors, a run's Run Action Sent rows
 // (a full collection scan per open run without it) and the oldest Run Action Sent.
 robotArmMoveSchema.index({ device: 1, kind: 1, at: -1 });
+// One Robot Arm Set's device page, its Load More and its GPIO and video sync cursors (Step 7, 2026-12-10),
+// so a quiet device of one Set does not walk another Set's rows on { device, at }.
+robotArmMoveSchema.index({ setId: 1, device: 1, at: -1 });
 
 // Every write this server attempts, so a read made while the Movement Log's syncs ran can tell
 // whether it is still current (readBesideSyncs). Counted before the write, so a failed one counts too.

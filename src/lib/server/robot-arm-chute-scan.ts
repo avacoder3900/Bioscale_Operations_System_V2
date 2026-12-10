@@ -7,11 +7,16 @@
  *                     failed since the last Close (last 24 h); scans the Pi
  *                     skipped because the scanner was unplugged never count
  *   closeChuteWarning Close: every failed scan up to now is dismissed for everyone
+ *
+ * The warning and Close are per Robot Arm Set (2026-12-10) when a Set is
+ * given: its own scans, plus for Set 1 the scans from before Step 4
+ * (robot-arm-set-logs).
  */
 import { connectDB } from './db/connection';
 import { AuditLog, RobotArmChuteScan, RobotArmMove } from './db/models';
 import { generateId } from './db/utils';
-import { setStamp } from './robot-arm-set';
+import { setStamp, type RobotArmSetLike } from './robot-arm-set';
+import { andFilter, setLogFilter } from './robot-arm-set-logs';
 import { chuteScanLine, type ChuteScanInput, type ChuteScanWarning } from '$lib/robot-arm/chute-scan';
 
 const WARNING_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -69,10 +74,10 @@ export async function recordChuteScans(host: string | null, scans: ChuteScanInpu
 	return { written, duplicates, failed };
 }
 
-export async function chuteScanWarning(now: Date = new Date()): Promise<ChuteScanWarning | null> {
+export async function chuteScanWarning(now: Date = new Date(), set?: RobotArmSetLike | null): Promise<ChuteScanWarning | null> {
 	await connectDB();
 	// An unplugged scanner is not a failed scan: no warning until it is plugged back in.
-	const q = { ok: false, scannerMissing: { $ne: true }, dismissedAt: null, at: { $gte: new Date(now.getTime() - WARNING_WINDOW_MS) } };
+	const q = andFilter({ ok: false, scannerMissing: { $ne: true }, dismissedAt: null, at: { $gte: new Date(now.getTime() - WARNING_WINDOW_MS) } }, setLogFilter(set));
 	const latest = await RobotArmChuteScan.findOne(q).sort({ at: -1 }).select('at code error solenoid title').lean<{
 		_id: string;
 		at: Date;
@@ -94,10 +99,10 @@ export async function chuteScanWarning(now: Date = new Date()): Promise<ChuteSca
 	};
 }
 
-export async function closeChuteWarning(user: { _id: string; username: string }, now: Date = new Date()): Promise<number> {
+export async function closeChuteWarning(user: { _id: string; username: string }, now: Date = new Date(), set?: RobotArmSetLike | null): Promise<number> {
 	await connectDB();
 	const r = await RobotArmChuteScan.updateMany(
-		{ ok: false, dismissedAt: null, at: { $lte: now } },
+		andFilter({ ok: false, dismissedAt: null, at: { $lte: now } }, setLogFilter(set)),
 		{ $set: { dismissedAt: now, dismissedBy: { _id: user._id, username: user.username } } }
 	);
 	const closed = r.modifiedCount ?? 0;
@@ -106,7 +111,7 @@ export async function closeChuteWarning(user: { _id: string; username: string },
 		tableName: 'robot_arm_chute_scans',
 		recordId: 'warning',
 		action: 'robot_arm.chute_scan.close_warning',
-		newData: { closed, userId: user._id },
+		newData: { closed, userId: user._id, ...(set ? { setId: set._id } : {}) },
 		changedBy: user.username,
 		changedAt: now
 	});

@@ -5,17 +5,27 @@
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
-const { requirePermission, listMovePages } = vi.hoisted(() => ({
-	requirePermission: vi.fn(),
-	listMovePages: vi.fn(async () => ({ moves: [{ _id: 'm1' }], pages: [] }))
-}));
+const { requirePermission, listMovePages, selectedRobotArmSet, SET1 } = vi.hoisted(() => {
+	const SET1 = { _id: 's1', number: 1, name: 'Robot 3 B07 Set', opentron: { robotId: 'b07' }, armPi: { deviceId: 'robot-arm-pi' } };
+	return {
+		SET1,
+		requirePermission: vi.fn(),
+		listMovePages: vi.fn(async () => ({ moves: [{ _id: 'm1' }], pages: [] })),
+		// The picked Set from the cookie: Set 2 when the cookie says so, else the default Set.
+		selectedRobotArmSet: vi.fn(async (cookies: { get(n: string): string | undefined }) =>
+			cookies.get('bims_arm_set') === 's2' ? { ...SET1, _id: 's2', number: 2, name: 'Set 2' } : SET1
+		)
+	};
+});
 vi.mock('$lib/server/permissions', () => ({ requirePermission }));
 vi.mock('$lib/server/robot-arm-move-pages', () => ({ listMovePages }));
+vi.mock('$lib/server/robot-arm-set', () => ({ selectedRobotArmSet }));
 
 import { GET } from './+server';
 
-const call = (qs: string, user: unknown = { _id: 'u1', username: 'u' }) =>
-	GET({ locals: { user }, url: new URL(`http://x/more?${qs}`) } as never) as Promise<Response>;
+const cookiesOf = (picked?: string) => ({ get: (n: string) => (n === 'bims_arm_set' ? picked : undefined) });
+const call = (qs: string, user: unknown = { _id: 'u1', username: 'u' }, picked?: string) =>
+	GET({ locals: { user }, url: new URL(`http://x/more?${qs}`), cookies: cookiesOf(picked) } as never) as Promise<Response>;
 
 describe('GET more', () => {
 	beforeEach(() => {
@@ -42,7 +52,8 @@ describe('GET more', () => {
 		expect(listMovePages).toHaveBeenCalledWith({
 			sinceMinutes: 60,
 			cap: 250,
-			cursors: [{ device: 'arm', at: new Date('2026-12-10T10:40:00.000Z'), ids: ['x1'] }]
+			cursors: [{ device: 'arm', at: new Date('2026-12-10T10:40:00.000Z'), ids: ['x1'] }],
+			set: SET1
 		});
 	});
 
@@ -50,5 +61,11 @@ describe('GET more', () => {
 		const c = JSON.stringify([{ d: 'ot2', at: '2026-12-10T10:40:00.000Z', ids: [] }]);
 		await call(`minutes=0&c=${encodeURIComponent(c)}`);
 		expect(listMovePages).toHaveBeenCalledWith(expect.objectContaining({ sinceMinutes: null, cap: 100 }));
+	});
+
+	it('reads older rows of the Set picked on the arm pages', async () => {
+		const c = JSON.stringify([{ d: 'gpio', at: '2026-12-10T10:40:00.000Z', ids: [] }]);
+		await call(`c=${encodeURIComponent(c)}`, undefined, 's2');
+		expect(listMovePages).toHaveBeenCalledWith(expect.objectContaining({ set: expect.objectContaining({ _id: 's2' }) }));
 	});
 });

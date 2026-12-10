@@ -9,6 +9,7 @@
  * Posted by services/robot-arm/src/server/barcode.py after a trapdoor fire step
  * with "Scan Barcode After". A failed scan raises the warning on the arm pages
  * (RobotArmConnectionPanel); it never stops a run. Close: POST ./close.
+ * GET reads the warning of the Robot Arm Set picked on the arm pages (2026-12-10).
  */
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
@@ -18,6 +19,7 @@ import { isAgentApiKey } from '$lib/server/api-auth';
 import { requirePermission } from '$lib/server/permissions';
 import { parseChuteScansBody } from '$lib/robot-arm/chute-scan';
 import { chuteScanWarning, recordChuteScans } from '$lib/server/robot-arm-chute-scan';
+import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
 
 function armKeyMatches(given: string | null): boolean {
 	const expected = env.ROBOT_ARM_API_KEY ?? '';
@@ -36,10 +38,10 @@ export const POST: RequestHandler = async ({ request }) => {
 	return json(await recordChuteScans(host, scans));
 };
 
-export const GET: RequestHandler = async ({ locals }) => {
+export const GET: RequestHandler = async ({ locals, cookies }) => {
 	requirePermission(locals.user, 'manufacturing:read');
 	try {
-		return json({ warning: await chuteScanWarning() });
+		return json({ warning: await chuteScanWarning(new Date(), await selectedRobotArmSet(cookies)) });
 	} catch (err) {
 		return json({ warning: null, error: err instanceof Error ? err.message : String(err) });
 	}

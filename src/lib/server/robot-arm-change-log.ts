@@ -15,7 +15,8 @@
  */
 import { connectDB } from './db/connection';
 import { OpentronProtocol, OpentronsRobot, RobotArmChange } from './db/models';
-import { setStamp } from './robot-arm-set';
+import { setStamp, type RobotArmSetLike } from './robot-arm-set';
+import { andFilter, setIdStamp, setLogFilter } from './robot-arm-set-logs';
 import { AUDIT_CHANGE_ACTIONS, changesFromAudit, type AuditNames, type AuditRowLike } from '$lib/robot-arm/change-from-audit';
 import {
 	changeLine,
@@ -70,8 +71,11 @@ export function validateArmChange(e: ArmChangeInput): string | null {
 	return null;
 }
 
-/** Write one change row. Returns its id, or null when the write failed (logged, never thrown). */
-export async function logArmChange(user: ArmUser, e: ArmChangeInput, opts: { id?: string } = {}): Promise<string | null> {
+/**
+ * Write one change row. Returns its id, or null when the write failed (logged, never thrown).
+ * `opts.set`: the Robot Arm Set the change is for; left out = the default Set.
+ */
+export async function logArmChange(user: ArmUser, e: ArmChangeInput, opts: { id?: string; set?: RobotArmSetLike | null } = {}): Promise<string | null> {
 	const bad = validateArmChange(e);
 	if (bad) {
 		console.warn(`[arm-change-log] not logged: ${bad}`);
@@ -81,7 +85,7 @@ export async function logArmChange(user: ArmUser, e: ArmChangeInput, opts: { id?
 		await connectDB();
 		const doc = await RobotArmChange.create({
 			...(opts.id ? { _id: opts.id } : {}),
-			...(await setStamp()),
+			...(opts.set ? setIdStamp(opts.set) : await setStamp()),
 			at: e.at ?? new Date(),
 			page: e.page,
 			hardware: e.hardware,
@@ -103,10 +107,10 @@ export async function logArmChange(user: ArmUser, e: ArmChangeInput, opts: { id?
 	}
 }
 
-/** Newest first. */
-export async function listArmChanges(o: { limit?: number } = {}): Promise<ArmChangeRow[]> {
+/** Newest first; one Robot Arm Set's rows when `set` is given (robot-arm-set-logs). */
+export async function listArmChanges(o: { limit?: number; set?: RobotArmSetLike | null } = {}): Promise<ArmChangeRow[]> {
 	await connectDB();
-	const rows = await RobotArmChange.find({})
+	const rows = await RobotArmChange.find(setLogFilter(o.set))
 		.sort({ at: -1 })
 		.limit(Math.min(Math.max(o.limit ?? 200, 1), 1000))
 		.select('at page hardware key target oldValue newValue unit source line note changedBy details')
@@ -122,10 +126,10 @@ export async function listArmChanges(o: { limit?: number } = {}): Promise<ArmCha
 	});
 }
 
-/** The newest logged value for a key (and target): what the arm is meant to be set to. */
-export async function lastLoggedValue(key: string, target: string | null = null): Promise<{ newValue: unknown; at: Date } | null> {
+/** The newest logged value for a key (and target): what the arm is meant to be set to. Of one Robot Arm Set when `set` is given. */
+export async function lastLoggedValue(key: string, target: string | null = null, set?: RobotArmSetLike | null): Promise<{ newValue: unknown; at: Date } | null> {
 	await connectDB();
-	const row = (await RobotArmChange.findOne({ key, target, source: { $ne: 'test' } })
+	const row = (await RobotArmChange.findOne(andFilter({ key, target, source: { $ne: 'test' } }, setLogFilter(set)))
 		.sort({ at: -1 })
 		.select('newValue at')
 		.lean()) as { newValue?: unknown; at?: Date } | null;

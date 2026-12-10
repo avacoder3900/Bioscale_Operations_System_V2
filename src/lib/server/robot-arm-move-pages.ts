@@ -12,6 +12,8 @@ import { RobotArmMove } from './db/models';
 import { buildMoveQuery, MOVE_DEVICES, type MoveDevice } from '$lib/robot-arm/move-types';
 import { cursorQuery, pageOf, type DevicePage, type MoveBucket, type MoveCursor } from '$lib/robot-arm/move-pages';
 import type { ArmMoveRow } from './robot-arm-move-log';
+import type { RobotArmSetLike } from './robot-arm-set';
+import { andFilter, setMoveFilter } from './robot-arm-set-logs';
 
 /** The same fields the Movement Log list reads (listArmMoves). */
 const ROW_FIELDS =
@@ -20,8 +22,11 @@ const ROW_FIELDS =
 const NON_ARM = MOVE_DEVICES.filter((d) => d !== 'arm');
 
 /** One device's newest rows in the window, older than its cursor when given. */
-async function devicePage(device: MoveDevice, o: { sinceMinutes: number | null; cap: number | 'all'; cursor: MoveCursor | null; now: number }) {
-	const base = buildMoveQuery({ devices: [device], groups: null, servos: null }, { sinceMinutes: o.sinceMinutes, now: o.now });
+async function devicePage(
+	device: MoveDevice,
+	o: { sinceMinutes: number | null; cap: number | 'all'; cursor: MoveCursor | null; now: number; set: RobotArmSetLike | null | undefined }
+) {
+	const base = andFilter(buildMoveQuery({ devices: [device], groups: null, servos: null }, { sinceMinutes: o.sinceMinutes, now: o.now }), setMoveFilter(o.set));
 	const q = o.cursor ? { $and: [base, cursorQuery(o.cursor)] } : base;
 	let find = RobotArmMove.find(q).sort({ at: -1 });
 	if (o.cap !== 'all') find = find.limit(o.cap + 1);
@@ -34,26 +39,29 @@ async function devicePage(device: MoveDevice, o: { sinceMinutes: number | null; 
 /**
  * The newest rows of each device, newest first overall, and each device's
  * page. With cursors, only those devices are read, each from its cursor.
+ * `set` keeps the picked Robot Arm Set's rows (robot-arm-set-logs); left out
+ * or null, every row.
  */
 export async function listMovePages(o: {
 	sinceMinutes: number | null;
 	cap: number | 'all';
 	cursors?: MoveCursor[] | null;
+	set?: RobotArmSetLike | null;
 }): Promise<{ moves: ArmMoveRow[]; pages: DevicePage[] }> {
 	await connectDB();
 	const now = Date.now();
 	const jobs: { device: MoveDevice; cursor: MoveCursor | null }[] = o.cursors
 		? o.cursors.map((c) => ({ device: c.device, cursor: c }))
 		: MOVE_DEVICES.map((d) => ({ device: d, cursor: null }));
-	const got = await Promise.all(jobs.map((j) => devicePage(j.device, { sinceMinutes: o.sinceMinutes, cap: o.cap, cursor: j.cursor, now })));
+	const got = await Promise.all(jobs.map((j) => devicePage(j.device, { sinceMinutes: o.sinceMinutes, cap: o.cap, cursor: j.cursor, now, set: o.set })));
 	const moves = got.flatMap((g) => g.rows).sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
 	return { moves, pages: got.map((g) => g.page) };
 }
 
-/** The window's rows per device, kind, servo and goal servos. */
-export async function countMoveBuckets(sinceMinutes: number | null): Promise<MoveBucket[]> {
+/** The window's rows per device, kind, servo and goal servos; of one Robot Arm Set when `set` is given. */
+export async function countMoveBuckets(sinceMinutes: number | null, set?: RobotArmSetLike | null): Promise<MoveBucket[]> {
 	await connectDB();
-	const match = sinceMinutes && sinceMinutes > 0 ? { at: { $gte: new Date(Date.now() - sinceMinutes * 60_000) } } : {};
+	const match = andFilter(sinceMinutes && sinceMinutes > 0 ? { at: { $gte: new Date(Date.now() - sinceMinutes * 60_000) } } : {}, setMoveFilter(set));
 	const rows: { _id: { device: MoveDevice; kind: string; servo: number | null; gk: string[] | null }; count: number }[] = await RobotArmMove.aggregate([
 		{ $match: match },
 		{
