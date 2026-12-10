@@ -30152,4 +30152,9 @@ arm Pi cable). Rejoined by hand at 15:37 (nmcli con up), runner back at 15:38.
 New services/ot2-wifi-rejoin: wifi-rejoin.sh checks wlan0 every 60 s and after 2 misses runs nmcli con up
 on the most recently used saved Wi-Fi; boot.d/50-ot2-wifi-rejoin starts it at boot as a transient
 systemd unit (Opentrons runs /data/boot.d; nothing written outside /data). Installed and running on B07
-15:43 UTC (md5 6a7e6ec3 / f6d8e8ce). Not yet tested by dropping Wi-Fi. Shell only; npm run check not affected.
+15:43 UTC (md5 6a7e6ec3 / f6d8e8ce). Shell only; npm run check not affected.
+Tested 16:53 UTC (B07 idle): nmcli dev disconnect wlan0; the watchdog rejoined Aquinas_Townpark at 16:55:33,
+106 s after the drop (2-check rule), internet back.
+TO DO, every OT-2 (Alejandro: very important): replace the SD card with a high-endurance card, cloned
+image-for-image (software, /data and calibration unchanged). B07's is a 2019 SC16G at ~59 ms per write; its
+stalls froze B07 34 s on 2026-12-09 and 13 s on 2026-12-10. Not started.
