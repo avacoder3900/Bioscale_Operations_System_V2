@@ -34,8 +34,8 @@ vi.mock('./db/models', () => ({
 	}
 }));
 
-const SET1 = { _id: 's1', number: 1, name: 'B07 Arm', robotId: 'b07', armPi: { deviceId: 'robot-arm-pi' }, active: true };
-const SET2 = { _id: 's2', number: 2, name: 'B14 Arm', robotId: 'b14', armPi: { deviceId: 'arm-pi-2' }, active: true };
+const SET1 = { _id: 's1', number: 1, name: 'B07 Set', opentron: { robotId: 'b07' }, armPi: { deviceId: 'robot-arm-pi' }, active: true };
+const SET2 = { _id: 's2', number: 2, name: 'B14 Set', opentron: { robotId: 'b14' }, armPi: { deviceId: 'arm-pi-2' }, active: true };
 
 async function load() {
 	vi.resetModules();

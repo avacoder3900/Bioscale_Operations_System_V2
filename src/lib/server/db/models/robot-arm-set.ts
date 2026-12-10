@@ -2,9 +2,15 @@ import mongoose, { Schema } from 'mongoose';
 import { generateId } from '../utils.js';
 
 /**
- * RobotArmSet (2026-12-10, docs/agent/LINES-DESIGN.md): one OT-2 plus its arm
- * Pi and everything attached to that Pi (arm, cameras, chute scanner, conveyor,
- * solenoids, calibrations). Today there is one: Set 1 = OT-2 B07 + arm-pi.
+ * RobotArmSet (2026-12-10, docs/agent/LINES-DESIGN.md): one arm Pi, one robot
+ * arm and one Opentron, plus that Pi's own controls (solenoids and conveyor
+ * belt on its GPIO) and its camera(s). Today there is one: Set 1 = Robot 3 B07
+ * with its arm and arm Pi.
+ *
+ * `controls` is an open list: `kind` is a plain string, so a new kind of
+ * control needs no schema change. `cameras` records which cameras belong to
+ * the Set; where a camera is served from (today the Pi) is not fixed here, so
+ * it can move to the Mac or another process later.
  *
  * Set 1 keeps every legacy singleton id (`legacy`), so old rows and old server
  * instances keep working while code moves over; Set N uses ids keyed by its _id.
@@ -17,8 +23,20 @@ import { generateId } from '../utils.js';
  * Written only by scripts/seed-robot-arm-set.ts today; a service that audits
  * each change comes with the Set editor.
  */
+const opentronSchema = new Schema(
+	{
+		/** OpentronsRobot._id of the OT-2 this arm feeds. */
+		robotId: { type: String, required: true },
+		name: { type: String, default: null }
+	},
+	{ _id: false }
+);
+
+const armSchema = new Schema({ name: { type: String, default: null } }, { _id: false });
+
 const armPiSchema = new Schema(
 	{
+		name: { type: String, default: null },
 		/** The Pi's identity on inbound calls (`x-arm-device`, Step 5). Set 1: 'robot-arm-pi'. */
 		deviceId: { type: String, required: true },
 		/** e.g. 'alejandrospi3'. */
@@ -31,6 +49,24 @@ const armPiSchema = new Schema(
 		keyHash: { type: String, default: null, select: false },
 		/** When keyHash was last set. */
 		keySetAt: { type: Date, default: null }
+	},
+	{ _id: false }
+);
+
+const cameraSchema = new Schema({ name: { type: String, required: true } }, { _id: false });
+
+/**
+ * One thing the Set drives: 'solenoid', 'conveyor', or any later kind.
+ * `gpio` is the Broadcom GPIO number the Pi drives (conveyor: GPIO 22);
+ * `pin` is the physical header pin (conveyor: Pin 15), when known. They are
+ * different numbers.
+ */
+const controlSchema = new Schema(
+	{
+		kind: { type: String, required: true },
+		name: { type: String, required: true },
+		gpio: { type: Number, default: null },
+		pin: { type: Number, default: null }
 	},
 	{ _id: false }
 );
@@ -55,13 +91,13 @@ const robotArmSetSchema = new Schema(
 		/** 1, 2, 3: shown as "Set 1". */
 		number: { type: Number, required: true },
 		name: { type: String, required: true },
-		/** OpentronsRobot._id of the OT-2 this arm feeds. */
-		robotId: { type: String, required: true },
-		/** StepProgramRunner._id on that OT-2, ot2-<slot>-steprunner. */
-		runnerDeviceId: { type: String, default: null },
+		opentron: { type: opentronSchema, required: true },
+		arm: { type: armSchema, default: () => ({}) },
 		armPi: { type: armPiSchema, required: true },
-		/** Camera names on this Pi. */
-		cameras: { type: [String], default: [] },
+		cameras: { type: [cameraSchema], default: [] },
+		controls: { type: [controlSchema], default: [] },
+		/** StepProgramRunner._id on the Opentron, ot2-<slot>-steprunner. */
+		runnerDeviceId: { type: String, default: null },
 		legacy: { type: legacyIdsSchema, default: null },
 		active: { type: Boolean, default: true },
 		createdBy: { type: actorSchema, default: null },
@@ -70,7 +106,7 @@ const robotArmSetSchema = new Schema(
 	{ timestamps: true }
 );
 
-robotArmSetSchema.index({ robotId: 1 }, { unique: true });
+robotArmSetSchema.index({ 'opentron.robotId': 1 }, { unique: true });
 robotArmSetSchema.index({ 'armPi.deviceId': 1 }, { unique: true });
 robotArmSetSchema.index({ number: 1 }, { unique: true });
 

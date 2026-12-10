@@ -37,16 +37,16 @@ vi.mock('./robot-arm-move-log', () => ({
 const SET1 = {
 	_id: 'set-1',
 	number: 1,
-	name: 'Robot 3 B07 Arm',
-	robotId: 'b07',
+	name: 'Robot 3 B07 Set',
+	opentron: { robotId: 'b07', name: 'Robot 3 B07' },
 	armPi: { deviceId: 'robot-arm-pi', funnelUrl: STORED_FUNNEL },
 	legacy: { settingsId: 'default', homeId: 'home', leaseId: 'arm', endpointId: 'tunnel', deviceEventId: 'robot-arm-pi' }
 };
 const SET2 = {
 	_id: 'set-2',
 	number: 2,
-	name: 'B14 Arm',
-	robotId: 'b14',
+	name: 'B14 Set',
+	opentron: { robotId: 'b14', name: 'B14' },
 	armPi: { deviceId: 'arm-pi-2', funnelUrl: PI2_FUNNEL },
 	legacy: null
 };

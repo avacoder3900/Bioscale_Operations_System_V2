@@ -104,36 +104,30 @@ Because each arm Pi is cabled to exactly one OT-2, the OT-2 robot id is a natura
 
 ## The Robot Arm Set Data Model
 
-Built in Step 1 (2026-12-10): collection `robot_arm_sets`, model `RobotArmSet` in `src/lib/server/db/models/robot-arm-set.ts`.
+A Robot Arm Set is one arm Pi, one robot arm and one Opentron, plus that Pi's own solenoids and conveyor belt (on its GPIO) and its camera, with room for more controls later (user, 2026-12-10).
+Built in Step 1: collection `robot_arm_sets`, model `RobotArmSet` in `src/lib/server/db/models/robot-arm-set.ts`.
 
 ```ts
-const armPiSchema = new Schema(
-  {
-    deviceId: { type: String, required: true },   // 'robot-arm-pi' for Set 1
-    hostname: String,                             // 'alejandrospi3'
-    lanUrl: String,                               // http://10.42.0.11:8000 on the floor network
-    funnelUrl: String,                            // today's ROBOT_ARM_BASE_URL for Set 1
-    keyHash: { type: String, select: false },     // hash of this Pi's own key, filled later
-    keySetAt: Date
-  },
-  { _id: false }
-);
-
-const legacyIdsSchema = new Schema(
-  { settingsId: String, homeId: String, leaseId: String, endpointId: String, deviceEventId: String },
-  { _id: false }
-);
-
 const robotArmSetSchema = new Schema(
   {
     _id: { type: String, default: () => generateId() },
-    number: { type: Number, required: true },      // 1, 2, 3: shown as "Set 1"
-    name: { type: String, required: true },
-    robotId: { type: String, required: true },     // OpentronsRobot._id this arm feeds
-    runnerDeviceId: String,                        // ot2-<slot>-steprunner
-    armPi: { type: armPiSchema, required: true },
-    cameras: [{ type: String }],                   // camera names on this Pi
-    legacy: legacyIdsSchema,                       // Set 1 only
+    number: { type: Number, required: true },                  // 1, 2, 3: shown as "Set 1"
+    name: { type: String, required: true },                    // 'Robot 3 B07 Set'
+    opentron: { robotId: String /* required */, name: String },// OpentronsRobot._id, 'Robot 3 B07'
+    arm: { name: String },                                     // 'Robot 3 B07 Robot Arm'
+    armPi: {
+      name: String,                                            // 'Robot 3 B07 Robot Arm Pi'
+      deviceId: String /* required */,                         // 'robot-arm-pi' for Set 1
+      hostname: String,                                        // 'alejandrospi3'
+      lanUrl: String,                                          // http://10.42.0.11:8000 on the floor network
+      funnelUrl: String,                                       // today's ROBOT_ARM_BASE_URL for Set 1
+      keyHash: { type: String, select: false },                // hash of this Pi's own key, filled later
+      keySetAt: Date
+    },
+    cameras: [{ name: String }],                               // 'external' today; not tied to the Pi
+    controls: [{ kind: String, name: String, gpio: Number, pin: Number }],
+    runnerDeviceId: String,                                    // ot2-<slot>-steprunner
+    legacy: { settingsId, homeId, leaseId, endpointId, deviceEventId }, // Set 1 only
     active: { type: Boolean, default: true },
     createdBy: { _id: String, username: String },
     updatedBy: { _id: String, username: String }
@@ -141,6 +135,17 @@ const robotArmSetSchema = new Schema(
   { timestamps: true }
 );
 ```
+
+`controls[].kind` is a plain string (`'solenoid'`, `'conveyor'`, later kinds), so a new kind needs no schema change.
+`gpio` is the Broadcom GPIO number; `pin` is the physical header pin, set only where the repo states it.
+
+Set 1's controls:
+
+| Kind | Name | GPIO | Physical Pin |
+| --- | --- | --- | --- |
+| `solenoid` | Bottom Solenoid (A) | 17 | Not recorded |
+| `solenoid` | Top Solenoid (B) | 27 | Not recorded |
+| `conveyor` | Conveyor Belt | 22 | 15 |
 
 Rules it follows:
 - `_id` is a nanoid string; no ObjectId anywhere.
@@ -152,7 +157,7 @@ Rules it follows:
 
 | Collection | Index |
 | --- | --- |
-| `robot_arm_sets` | `{ robotId: 1 }` unique |
+| `robot_arm_sets` | `{ 'opentron.robotId': 1 }` unique |
 | `robot_arm_sets` | `{ 'armPi.deviceId': 1 }` unique |
 | `robot_arm_sets` | `{ number: 1 }` unique |
 | `robot_arm_moves` | `{ setId: 1, at: -1 }`, `{ setId: 1, servo: 1, at: -1 }` |
@@ -246,12 +251,14 @@ The floor server reaches each Pi directly, so LOCAL-FIRST Phase 5 (arm Pi to the
 ## Migration Of Today's Set Into Set 1
 
 1. `scripts/seed-robot-arm-set.ts` creates Set 1 from what exists today (report by default, `--apply` to write):
-   - `robotId` from `arm_wax_fill_settings.default.robotId`.
+   - Names from the user: Set "Robot 3 B07 Set", Opentron "Robot 3 B07", arm "Robot 3 B07 Robot Arm", Pi "Robot 3 B07 Robot Arm Pi".
+   - `opentron.robotId` = Robot 3 B07 (`2vIu0fzsbqzkZ7_Zjj3h2`), checked against `arm_wax_fill_settings.default.robotId`.
    - `armPi.funnelUrl` from `ROBOT_ARM_BASE_URL`.
    - `armPi.deviceId = 'robot-arm-pi'`, `hostname = 'alejandrospi3'`.
+   - `controls` from `SOLENOIDS` and `CONVEYOR_FIRE` in `$lib/robot-arm/animation`, as in the table above.
    - `runnerDeviceId` from the B07 runner row.
    - `legacy` ids as in the table above.
-   - `cameras` from the camera names on presets and tag calibrations.
+   - `cameras` from the camera names on presets and tag calibrations (`external`).
    - No key material: `armPi.keyHash` stays empty.
 2. The client reads Set 1 with a fallback to today's env and `'tunnel'` row, and Set 1 keeps both, so the script is safe to run at any time.
 3. Every later step reads "missing Line" as Line 1, so old rows and old Pi builds keep working.

@@ -17,15 +17,18 @@ export interface RobotArmSetLike {
 	_id: string;
 	number: number;
 	name: string;
-	robotId: string;
+	opentron: { robotId: string; name?: string | null };
+	arm?: { name?: string | null } | null;
 	runnerDeviceId?: string | null;
 	armPi: {
+		name?: string | null;
 		deviceId: string;
 		hostname?: string | null;
 		lanUrl?: string | null;
 		funnelUrl?: string | null;
 	};
-	cameras?: string[];
+	cameras?: { name: string }[];
+	controls?: { kind: string; name: string; gpio?: number | null; pin?: number | null }[];
 	legacy?: {
 		settingsId?: string | null;
 		homeId?: string | null;
@@ -39,6 +42,7 @@ export interface RobotArmSetLike {
 /** One of these picks a Set; none picks the default (Set 1). */
 export interface RobotArmSetRef {
 	setId?: string;
+	/** The Opentron's OpentronsRobot._id. */
 	robotId?: string;
 	deviceId?: string;
 	number?: number;
@@ -57,7 +61,7 @@ export function clearRobotArmSetCache(): void {
 
 function refFilter(ref: RobotArmSetRef): { key: string; filter: Record<string, unknown> } {
 	if (ref.setId) return { key: `id:${ref.setId}`, filter: { _id: ref.setId } };
-	if (ref.robotId) return { key: `robot:${ref.robotId}`, filter: { robotId: ref.robotId } };
+	if (ref.robotId) return { key: `robot:${ref.robotId}`, filter: { 'opentron.robotId': ref.robotId } };
 	if (ref.deviceId) return { key: `device:${ref.deviceId}`, filter: { 'armPi.deviceId': ref.deviceId } };
 	if (ref.number != null) return { key: `number:${ref.number}`, filter: { number: ref.number } };
 	return { key: 'default', filter: {} };
