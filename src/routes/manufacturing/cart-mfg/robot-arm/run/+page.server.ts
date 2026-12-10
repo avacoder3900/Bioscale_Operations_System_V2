@@ -17,7 +17,6 @@ import { listRobotArmSets, selectedRobotArmSet, type RobotArmSetLike } from '$li
 import { pickSet, setMenu } from '$lib/server/robot-arm-set-picker';
 import type { Actions, PageServerLoad } from './$types';
 import { reagentStartProblem } from '$lib/server/manufacturing/reagent-choices';
-import { CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S } from '$lib/step-program/cart-check';
 // STEP-PROGRAM-1: the Step Program panel and its run's controls.
 import {
 	StepProgramError,
@@ -25,7 +24,6 @@ import {
 	getActiveStepRun,
 	getStepRunOptions,
 	recoverStepRun,
-	saveStepRunOptions,
 	startStepRunFromSetup,
 	STEP_RUN_OPTIONS_DEFAULT
 } from '$lib/server/step-program/service';
@@ -160,23 +158,6 @@ export const actions: Actions = {
 			}, set);
 		} catch (err) {
 			return failFrom(err);
-		}
-		// The Step Program run's own settings: their fields are on the form while the Step Program panel is available.
-		if (d.has('stepCartCheck')) {
-			try {
-				// Snapshot Max Age is typed in minutes (2026-12-07); it is stored and sent to the Pi in seconds.
-				const ageMin = Number(field(d, 'stepCartCheckMaxAgeMin'));
-				const ageS = Math.round(ageMin * 60);
-				if (!Number.isFinite(ageMin) || ageS < CART_CHECK_MAX_AGE_MIN_S || ageS > CART_CHECK_MAX_AGE_MAX_S) {
-					return fail(400, { error: `Snapshot Max Age Must Be ${CART_CHECK_MAX_AGE_MIN_S / 60} To ${CART_CHECK_MAX_AGE_MAX_S / 60} min` });
-				}
-				await saveStepRunOptions(user, {
-					cartCheck: field(d, 'stepCartCheck'),
-					cartCheckMaxAgeS: ageS
-				}, set);
-			} catch (err) {
-				return stepFail(err);
-			}
 		}
 		return { success: 'Setup saved.' };
 	},

@@ -25,8 +25,7 @@ describe('text sizes', () => {
 			return lines.slice(start + 1, end).join('\n');
 		};
 		for (const [file, section, min] of [
-			['src/lib/components/step-program/StepRunPanel.svelte', 'step', 5],
-			['src/lib/components/step-program/RunModeSection.svelte', 'runmode', 2]
+			['src/lib/components/step-program/StepRunPanel.svelte', 'step', 5]
 		] as const) {
 			const b = block(section);
 			expect(b, section).not.toBe('');
