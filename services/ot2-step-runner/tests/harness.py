@@ -60,7 +60,9 @@ class Harness(object):
         with open(os.path.join(self.tmp, 'bridge.env'), 'w') as f:
             f.write('BRIDGE_TOKEN_SECRET = "bridge-secret"\nBRIDGE_DEVICE_ID=ot2-b14-bridge\nBRIDGE_ROBOT_ID=robot-b14\n')
         if tracker is not None:
-            with open(os.path.join(self.tmp, 'tip_tracker_testhost.json'), 'w') as f:
+            kind = ((program or {}).get('setup') or {}).get('tipTracker')
+            name = ('tip_tracker_%s_testhost.json' % kind) if kind else 'tip_tracker_testhost.json'
+            with open(os.path.join(self.tmp, name), 'w') as f:
                 f.write('{"next_tip_index": %d, "hostname": "testhost"}' % tracker)
         self.serial = fakes.FakeSerial(baseline=baseline, probes=probes or [(12, 15)], baseline_ok=baseline_ok)
         self.robot_fake.on_move = self.serial.moved

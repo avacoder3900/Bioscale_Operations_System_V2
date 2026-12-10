@@ -257,6 +257,36 @@ export const VECTOR_SPECS: Record<string, VectorSpec> = {
 		scenario: { decisions: { 1: 'fill' }, barcodes: { 1: UUID(1) }, baseline: { x: -6, y: 1.2 }, probes: [REJECTED_PROBE, REJECTED_PROBE], trackerTipIndex: 12 },
 		fails: 'Tip calibration REJECTED twice'
 	},
+	'reagent-1cart-fill': {
+		about: 'Reagent fill (Reagent_Filling_GEN7_ArmStage.py), 1 cart, all four reagents and three rows: four probed tips, one trip each, blow-out at the tube bottom + 2.4.',
+		options: { ...base, name: 'Reagent 1 Cart', carts: 1 },
+		reagent: { name: 'Reagent 1 Cart', carts: 1, chainGrab: true, finalHome: false, scanSource: 'ot2-scanner' },
+		scenario: { decisions: { 1: 'fill' }, barcodes: { 1: UUID(1) }, baseline: RECORDED_BASELINE, probes: Array.from({ length: 4 }, () => RECORDED_PROBE), trackerTipIndex: 12 }
+	},
+	'reagent-3cart-fill-skip-fill': {
+		about: 'Reagent fill, 3 carts, chainGrab; cart 2 skipped (its parked probed tip fills cart 3 first), final home on.',
+		options: { ...base, name: 'Reagent 3 Carts', carts: 3 },
+		reagent: { name: 'Reagent 3 Carts', carts: 3, chainGrab: true, finalHome: true, scanSource: 'ot2-scanner', tip: { firstTipIndex: 16, exact: false, refilled: false } },
+		scenario: {
+			decisions: { 1: 'fill', 2: 'skip', 3: 'fill' },
+			barcodes: { 1: UUID(1), 2: UUID(2), 3: UUID(3) },
+			baseline: RECORDED_BASELINE,
+			probes: Array.from({ length: 8 }, () => RECORDED_PROBE),
+			trackerTipIndex: 20
+		}
+	},
+	'reagent-probe-retry': {
+		about: 'Reagent fill, 1 cart: the first p300 tip is rejected (adjust over the limit): drop, next tip, probe again OK at the p300 start points.',
+		options: { ...base, name: 'Reagent Probe Retry', carts: 1 },
+		reagent: { name: 'Reagent Probe Retry', carts: 1, chainGrab: false, finalHome: false, scanSource: 'arm-chute' },
+		scenario: {
+			decisions: { 1: 'fill' },
+			barcodes: { 1: UUID(1) },
+			baseline: { x: -6, y: 1.2 },
+			probes: [REJECTED_PROBE, ...Array.from({ length: 4 }, () => RECORDED_PROBE)],
+			trackerTipIndex: 12
+		}
+	},
 	'safe-height': {
 		about: '2 carts, wax, Safe Travel Height 140 mm where no arm play can run alongside.',
 		options: { ...base, name: 'Safe Height', carts: 2, liftMode: 'safeHeight' },
