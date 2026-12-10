@@ -70,6 +70,43 @@
 		{/if}
 	</TronCard>
 
+	{#if data.awaiting.length}
+		<TronCard>
+			<h2 class="mb-3 text-sm font-semibold text-yellow-300">⚠ Awaiting Manager Sign-Off · {data.awaiting.length}</h2>
+			{#each data.awaiting as w (w.href)}
+				<a
+					href={w.href}
+					class="mb-2 flex min-h-[56px] flex-wrap items-center justify-between gap-2 rounded border border-yellow-400/60 bg-yellow-400/10 px-4 py-3 last:mb-0 hover:bg-yellow-400/20"
+				>
+					<span>
+						<span class="font-mono text-base text-[var(--color-tron-cyan)]">{w.partNumber}</span>
+						<span class="ml-2 text-sm text-[var(--color-tron-text)]">{w.partName}</span>
+					</span>
+					<span class="text-sm text-[var(--color-tron-text)]">Received <span class="font-mono">{w.qtyReceived}</span> {w.uom}</span>
+					<span class="text-xs text-[var(--color-tron-text-secondary)]">
+						{w.sessionNumber} · PO {w.poNumber} Line {w.lineNo} · {w.supplierName} · Operator {w.operator} · {when(w.signedAt)}
+					</span>
+				</a>
+			{/each}
+		</TronCard>
+	{/if}
+
+	{#if data.corrections.length}
+		<TronCard>
+			<h2 class="mb-3 text-sm font-semibold text-yellow-300">⚠ Corrections Awaiting Admin Approval · {data.corrections.length}</h2>
+			{#each data.corrections as c (c.id)}
+				<a
+					href={c.href}
+					class="mb-2 flex min-h-[56px] flex-wrap items-center justify-between gap-2 rounded border border-yellow-400/60 bg-yellow-400/10 px-4 py-3 last:mb-0 hover:bg-yellow-400/20"
+				>
+					<span class="font-mono text-base text-[var(--color-tron-cyan)]">PO {c.poNumber} · {c.what}</span>
+					<span class="text-sm text-[var(--color-tron-text)]">{c.reason}</span>
+					<span class="text-xs text-[var(--color-tron-text-secondary)]">{c.supplierName} · {c.fields} {c.fields === 1 ? 'Change' : 'Changes'} · Asked By {c.requestedBy} · {when(c.requestedAt)}</span>
+				</a>
+			{/each}
+		</TronCard>
+	{/if}
+
 	<TronCard>
 		<h2 class="mb-3 text-sm font-semibold text-[var(--color-tron-text)]">Open Sessions</h2>
 		{#each data.open as s (s.id)}

@@ -95,6 +95,26 @@ export const purchaseOrderSchema = new Schema({
 		default: undefined
 	},
 	lines: { type: [poLineSchema], default: [] },
+	// Changes asked for after the PO's session closed. Anyone receiving can ask,
+	// with a reason; nothing changes until an admin approves. Never deleted.
+	corrections: {
+		type: [{
+			_id: { type: String, default: () => generateId() },
+			target: { type: String, enum: ['po', 'line'] },
+			lineNo: Number,
+			changes: Schema.Types.Mixed, // field -> new value
+			before: Schema.Types.Mixed, // field -> value when it was asked for
+			reason: String,
+			status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
+			requestedAt: Date,
+			requestedBy: userRef,
+			decidedAt: Date,
+			decidedBy: userRef,
+			decidedVia: String,
+			decisionReason: String
+		}],
+		default: undefined
+	},
 	rogSessionIds: { type: [String], default: [] },
 	status: { type: String, enum: ['open', 'received_partial', 'received_complete'], default: 'open' },
 	createdBy: userRef,

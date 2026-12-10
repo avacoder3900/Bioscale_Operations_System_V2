@@ -785,23 +785,31 @@ async function nextLotNumber(ctx: RogCtx): Promise<string> {
  * one larger bag first), so there is nothing more to scan after this.
  */
 export async function scanLine(ctx: RogCtx, sessionId: string, poId: string, lineNo: number, rawCode: unknown, user: RogUser):
-	Promise<{ lotNumber: string }> {
+	Promise<{ lotNumber: string; rejected: boolean }> {
 	await requireOpenSession(ctx, sessionId);
 	const po = await requirePoInSession(ctx, sessionId, poId);
 	const line = findLine(po, lineNo);
 	const code = normalizeCode(rawCode);
 	if (!code) throw new RogError('Scan one lot barcode');
 
-	const blocker = lotIssueBlocker(line);
-	if (blocker) throw new RogError(blocker);
+	// A rejected line still gets a lot: the record of what came in and why it was
+	// turned away. It is created `rejected`, and closing a session only posts
+	// lots that are `in_progress`, so it never reaches inventory.
+	const rejected = line.status === 'rejected' && !line.lotId && !!line.partId;
+	if (!rejected) {
+		const blocker = lotIssueBlocker(line);
+		if (blocker) throw new RogError(blocker);
+	}
 	await assertCodeFree(ctx, code);
+	const from = rejected ? 'rejected' : 'confirmed';
+	const rejection = [line.signoff?.manager, line.signoff?.operator].find((s: any) => s?.decision === 'rejected');
 
 	// Claim the line first. The filter only matches while the line has no lot, so
 	// two tablets scanning the same line cannot both issue one.
 	const lotDocId = generateId();
 	const claim = await ctx.Po.updateOne(
-		{ _id: poId, lines: { $elemMatch: { lineNo, status: 'confirmed', lotId: { $in: [null, ''] } } } },
-		{ $set: { 'lines.$.lotId': lotDocId, 'lines.$.status': 'lot_issued', updatedBy: who(user) } }
+		{ _id: poId, lines: { $elemMatch: { lineNo, status: from, lotId: { $in: [null, ''] } } } },
+		{ $set: { 'lines.$.lotId': lotDocId, 'lines.$.status': rejected ? 'rejected' : 'lot_issued', updatedBy: who(user) } }
 	);
 	if (claim.modifiedCount !== 1) throw new RogError(`Line ${lineNo} already has a lot`);
 
@@ -816,15 +824,21 @@ export async function scanLine(ctx: RogCtx, sessionId: string, poId: string, lin
 			inspectionPathway: 'coc', // Phase 1: no incoming inspection, a documented gap (spec §9)
 			poReference: po.poNumber, supplier: po.supplierName, supplierId: po.supplierId,
 			purchaseOrderId: String(po._id), poLineNo: lineNo, rogSessionId: sessionId,
-			status: 'in_progress'
+			...(rejected
+				? {
+					status: 'rejected', dispositionType: 'rejected', totalRejects: lotQuantity(line),
+					dispositionExplanation: rejection?.reason ?? 'Rejected at receiving',
+					disposedAt: rejection?.at ?? new Date(), disposedBy: rejection?.by ?? who(user)
+				}
+				: { status: 'in_progress' })
 		});
 		await audit(ctx, 'receiving_lot', lotDocId, 'INSERT', user,
 			{ lotId: code, lotNumber, partNumber: line.partNumber, quantity: lotQuantity(line), poNumber: po.poNumber, poLineNo: lineNo, sessionId },
-			'Lot issued in ROG session');
-		return { lotNumber };
+			rejected ? `Rejected lot recorded in ROG session, not added to inventory: ${rejection?.reason ?? ''}` : 'Lot issued in ROG session');
+		return { lotNumber, rejected };
 	} catch (err: any) {
 		await ctx.Po.updateOne({ _id: poId, lines: { $elemMatch: { lineNo, lotId: lotDocId } } },
-			{ $set: { 'lines.$.status': 'confirmed' }, $unset: { 'lines.$.lotId': '' } });
+			{ $set: { 'lines.$.status': from }, $unset: { 'lines.$.lotId': '' } });
 		if (err?.code === 11000) throw new RogError(`Barcode ${code} is already a lot`);
 		throw err;
 	}
@@ -832,13 +846,13 @@ export async function scanLine(ctx: RogCtx, sessionId: string, poId: string, lin
 
 // ---------------------------------------------------------------- close
 
-async function syncManufacturingMaterial(partId: string, quantity: number, lotNumber: string, user: RogUser) {
+async function syncManufacturingMaterial(partId: string, quantity: number, lotNumber: string, user: RogUser, correction?: string) {
 	const material = await ManufacturingMaterial.findOne({ partDefinitionId: partId }).lean() as any;
 	if (!material) return;
 	const before = material.currentQuantity ?? 0;
 	const entry = {
-		transactionType: 'receive', quantityChanged: quantity, quantityBefore: before, quantityAfter: before + quantity,
-		operatorId: String(user._id), notes: `Received via ROG session lot ${lotNumber}`, createdAt: new Date()
+		transactionType: correction ? 'adjustment' : 'receive', quantityChanged: quantity, quantityBefore: before, quantityAfter: before + quantity,
+		operatorId: String(user._id), notes: correction ?? `Received via ROG session lot ${lotNumber}`, createdAt: new Date()
 	};
 	await ManufacturingMaterialTransaction.create({ _id: generateId(), materialId: material._id, ...entry });
 	await ManufacturingMaterial.findByIdAndUpdate(material._id, {
@@ -898,6 +912,194 @@ export async function voidSession(ctx: RogCtx, sessionId: string, reason: string
 	await ctx.Po.updateMany({ rogSessionIds: sessionId }, { $pull: { rogSessionIds: sessionId } });
 	await ctx.Session.updateOne({ _id: sessionId }, { $set: { status: 'voided', closedAt: new Date(), closedBy: who(user), notes: reason.trim(), updatedBy: who(user) } });
 	await audit(ctx, 'rog_sessions', sessionId, 'UPDATE', user, { status: 'voided' }, reason.trim(), { status: 'open' });
+}
+
+// ---------------------------------------------------------------- corrections after close
+
+/**
+ * Once a PO's session is closed the PO is locked. A change from then on is a
+ * correction: anyone receiving asks for it with a reason, and an admin (a
+ * different person) approves or rejects it. Nothing changes until approval,
+ * and every request stays on the PO with what the values were before.
+ */
+const HEADER_FIELDS = ['poNumber', 'supplierName'] as const;
+const LINE_TEXT_FIELDS = ['supplierPartNumber', 'description', 'uom'] as const;
+const LINE_NUMBER_FIELDS = ['qtyOrdered', 'unitsPerPack', 'qtyReceived'] as const;
+
+async function requireClearedPo(ctx: RogCtx, poId: string) {
+	await connectDB();
+	const po = await ctx.Po.findById(poId).lean() as any;
+	if (!po) throw new RogError('Purchase order not found');
+	const sessions = await ctx.Session.find({ _id: { $in: po.rogSessionIds ?? [] } }).select('status sessionNumber').lean() as any[];
+	const open = sessions.find((s) => s.status === 'open');
+	if (open) throw new RogError(`PO ${po.poNumber} is in open session ${open.sessionNumber}. Edit it there.`);
+	if (!sessions.some((s) => s.status === 'closed')) throw new RogError(`PO ${po.poNumber} has not been through a closed session`);
+	return po;
+}
+
+export async function requestCorrection(ctx: RogCtx, poId: string,
+	input: { lineNo?: number; fields: Record<string, string | undefined>; reason: string }, user: RogUser) {
+	const po = await requireClearedPo(ctx, poId);
+	const reason = input.reason.trim();
+	if (!reason) throw new RogError('A reason is required for a correction');
+	const target = input.lineNo ? 'line' : 'po';
+	const lineNo = input.lineNo ?? undefined;
+	if ((po.corrections ?? []).some((c: any) => c.status === 'pending' && c.target === target && (c.lineNo ?? undefined) === lineNo)) {
+		throw new RogError(`A correction to ${target === 'po' ? 'this PO' : `line ${lineNo}`} is already waiting for an admin`);
+	}
+
+	const changes: Record<string, string | number> = {};
+	const before: Record<string, string | number | null> = {};
+	const change = (field: string, value: string | number, was: string | number | null) => {
+		changes[field] = value;
+		before[field] = was;
+	};
+	if (target === 'po') {
+		for (const f of HEADER_FIELDS) {
+			const v = input.fields[f]?.trim();
+			if (v && v !== (po[f] ?? '')) change(f, v, po[f] ?? '');
+		}
+	} else {
+		const line = findLine(po, lineNo!);
+		for (const f of LINE_TEXT_FIELDS) {
+			const v = input.fields[f]?.trim();
+			if (v === undefined || (f === 'uom' && !v)) continue;
+			if (v !== (line[f] ?? '')) change(f, v, line[f] ?? '');
+		}
+		for (const f of LINE_NUMBER_FIELDS) {
+			const raw = input.fields[f]?.trim();
+			if (raw === undefined || raw === '') continue;
+			const n = Number(raw);
+			if (!Number.isFinite(n) || n < 0 || (f !== 'qtyReceived' && n === 0)) throw new RogError('Quantities must be numbers above zero');
+			const was = line[f] ?? (f === 'unitsPerPack' ? 1 : f === 'qtyOrdered' ? 0 : null);
+			if (n === Number(was ?? NaN)) continue;
+			if (f === 'qtyReceived' && line.qtyReceived == null) throw new RogError(`Line ${lineNo} was never received, so it has no received quantity to correct`);
+			change(f, n, was);
+		}
+		const pn = input.fields.partNumber?.trim();
+		if (pn && pn !== (line.partNumber ?? '')) {
+			const part = await partByNumber(pn);
+			if (!part) throw new RogError(`No BIMS part ${pn}`);
+			change('partNumber', part.partNumber, line.partNumber ?? '');
+		}
+	}
+	if (Object.keys(changes).length === 0) throw new RogError('Nothing was changed');
+
+	const entry = { _id: generateId(), target, lineNo, changes, before, reason, status: 'pending', requestedAt: new Date(), requestedBy: who(user) };
+	await ctx.Po.updateOne({ _id: poId }, { $push: { corrections: entry }, $set: { updatedBy: who(user) } });
+	await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { correctionRequested: { target, lineNo, changes } }, reason, { before });
+	return { poNumber: po.poNumber as string };
+}
+
+export async function decideCorrection(ctx: RogCtx, poId: string, correctionId: string,
+	decision: 'approve' | 'reject', reasonIn: string, signer: RogSigner, actor: RogUser) {
+	const po = await requireClearedPo(ctx, poId);
+	const c = (po.corrections ?? []).find((x: any) => String(x._id) === correctionId);
+	if (!c || c.status !== 'pending') throw new RogError('This correction is no longer waiting');
+	if (!signer.admin) throw new RogError(`${signer.username} is not an admin. A correction needs an admin to approve it.`);
+	// A test is usually one person, so only live corrections insist on two people.
+	if (!ctx.test && String(c.requestedBy?._id ?? '') === String(signer._id)) {
+		throw new RogError('A correction must be approved by a different person than the one who asked for it');
+	}
+	const reason = reasonIn.trim() || undefined;
+	if (decision === 'reject' && !reason) throw new RogError('A reason is required to reject');
+
+	// Claim it first, so two admins cannot both apply the same correction.
+	const mine = { _id: poId, corrections: { $elemMatch: { _id: correctionId, status: 'pending' } } };
+	const claim = await ctx.Po.updateOne(mine, {
+		$set: {
+			'corrections.$.status': decision === 'approve' ? 'approved' : 'rejected',
+			'corrections.$.decidedAt': new Date(), 'corrections.$.decidedBy': who(signer),
+			'corrections.$.decidedVia': signer.via, 'corrections.$.decisionReason': reason
+		}
+	});
+	if (claim.modifiedCount !== 1) throw new RogError('This correction is no longer waiting');
+	if (decision === 'approve') {
+		try {
+			await applyCorrection(ctx, po, c, actor);
+		} catch (err) {
+			await ctx.Po.updateOne({ _id: poId, 'corrections._id': correctionId }, {
+				$set: { 'corrections.$.status': 'pending' },
+				$unset: { 'corrections.$.decidedAt': 1, 'corrections.$.decidedBy': 1, 'corrections.$.decidedVia': 1, 'corrections.$.decisionReason': 1 }
+			});
+			throw err;
+		}
+	}
+	await audit(ctx, 'purchase_orders', poId, 'UPDATE', actor,
+		{ correction: correctionId, decision, decidedBy: signer.username, via: signer.via, target: c.target, lineNo: c.lineNo, changes: c.changes },
+		decision === 'approve' ? `Correction approved: ${c.reason}` : `Correction rejected: ${reason}`, { before: c.before });
+	return { decision };
+}
+
+async function applyCorrection(ctx: RogCtx, po: any, c: any, user: RogUser) {
+	const poId = String(po._id);
+	const changes = c.changes ?? {};
+	if (c.target === 'po') {
+		const poNumber = String(changes.poNumber ?? po.poNumber);
+		const supplier = changes.supplierName
+			? await findOrCreateSupplier(ctx, String(changes.supplierName), user)
+			: { _id: po.supplierId, name: po.supplierName };
+		const clash = await ctx.Po.findOne({ poNumber, supplierId: String(supplier._id), _id: { $ne: poId } }).select('_id').lean();
+		if (clash) throw new RogError(`PO ${poNumber} from ${supplier.name} already exists`);
+		await ctx.Po.updateOne({ _id: poId }, { $set: { poNumber, supplierId: String(supplier._id), supplierName: supplier.name, updatedBy: who(user) } });
+		await ctx.Lot.updateMany({ purchaseOrderId: poId }, { $set: { poReference: poNumber, supplier: supplier.name, supplierId: String(supplier._id) } });
+		return;
+	}
+
+	const line = findLine(po, c.lineNo);
+	const set: Record<string, unknown> = { updatedBy: who(user) };
+	for (const f of [...LINE_TEXT_FIELDS, ...LINE_NUMBER_FIELDS]) {
+		if (changes[f] !== undefined) set[`lines.$.${f}`] = changes[f];
+	}
+	let part: any = null;
+	if (changes.partNumber) {
+		part = await partByNumber(String(changes.partNumber));
+		if (!part) throw new RogError(`No BIMS part ${changes.partNumber}`);
+		set['lines.$.partId'] = String(part._id);
+		set['lines.$.partNumber'] = part.partNumber;
+		set['lines.$.partName'] = part.name;
+	}
+	const next = { ...line, ...changes };
+	await ctx.Po.updateOne({ _id: poId, 'lines.lineNo': c.lineNo }, { $set: set });
+
+	// The lot follows its line. Inventory only moves for a lot that was posted
+	// to it: a rejected lot never was, and test mode has no inventory.
+	const lot = line.lotId ? await ctx.Lot.findById(line.lotId).lean() as any : null;
+	if (lot) {
+		const oldQty = Number(lot.quantity ?? 0);
+		const newQty = lotQuantity(next);
+		const oldPartId = String(lot.part?._id ?? '');
+		const newPartId = part ? String(part._id) : oldPartId;
+		await ctx.Lot.updateOne({ _id: lot._id }, {
+			$set: {
+				quantity: newQty, uom: next.uom,
+				...(part ? { part: { _id: String(part._id), partNumber: part.partNumber, name: part.name } } : {}),
+				...(lot.status === 'rejected' ? { totalRejects: newQty } : {})
+			}
+		});
+		if (!ctx.test && lot.status === 'accepted') {
+			const note = `Correction to PO ${po.poNumber} line ${c.lineNo}, lot ${lot.lotNumber}: ${c.reason}`;
+			const adjust = async (partId: string, delta: number) => {
+				if (!partId || !delta) return;
+				await recordTransaction({
+					transactionType: 'adjustment', partDefinitionId: partId, lotId: lot.lotId, quantity: delta,
+					operatorId: String(user._id), operatorUsername: user.username, notes: note
+				});
+				await syncManufacturingMaterial(partId, delta, lot.lotNumber, user, note);
+			};
+			if (newPartId !== oldPartId) {
+				await adjust(oldPartId, -oldQty);
+				await adjust(newPartId, newQty);
+			} else {
+				await adjust(oldPartId, newQty - oldQty);
+			}
+		}
+	}
+	if (part) await learnMapping(ctx, po.supplierId, next.supplierPartNumber, part, user);
+
+	const fresh = await ctx.Po.findById(poId).select('lines status').lean() as any;
+	const status = poReceiptStatus(fresh?.lines ?? []);
+	if (fresh && status !== fresh.status) await ctx.Po.updateOne({ _id: poId }, { $set: { status } });
 }
 
 // ---------------------------------------------------------------- test mode only

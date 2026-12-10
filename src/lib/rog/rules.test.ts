@@ -145,3 +145,11 @@ describe('critical parts', () => {
 		expect(closeBlockers([{ poNumber: '4471', poBarcode: 'aa01', lines: [line] }])).toEqual(['PO 4471 line 2 is waiting for the manager sign-off']);
 	});
 });
+
+describe('a rejected line', () => {
+	it('keeps the session open until its lot barcode is scanned', () => {
+		const line = { lineNo: 3, partId: 'p1', status: 'rejected' as const };
+		expect(closeBlockers([{ poNumber: '4471', poBarcode: 'aa01', lines: [line] }])).toEqual(['PO 4471 line 3 was rejected and needs its lot barcode']);
+		expect(closeBlockers([{ poNumber: '4471', poBarcode: 'aa01', lines: [{ ...line, lotId: 'l9' }] }])).toEqual([]);
+	});
+});

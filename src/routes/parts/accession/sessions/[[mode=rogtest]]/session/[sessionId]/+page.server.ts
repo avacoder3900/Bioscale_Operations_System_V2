@@ -1,13 +1,13 @@
 import { error, fail } from '@sveltejs/kit';
 import { requirePermission, isAdmin } from '$lib/server/permissions';
-import { resolveBadge, BadgeError } from '$lib/server/services/badge-service';
+import { resolveSigner } from '$lib/server/services/rog-signer';
 import { PartDefinition } from '$lib/server/db';
 import { uploadToR2 } from '$lib/server/services/r2';
 import {
 	loadSession, addPurchaseOrder, updatePurchaseOrder, setPoBarcode, addLine, updateLine, setLinePart, confirmLine,
 	clearLineFlags, removeLine, addDocument, createPoFromExtraction, addSamplePo, scanLine,
-	closeSession, voidSession, partHints, rogCtx, RogError, criticalPartIds, partSpecs, addPartSpec, signLine, readBadgeHolder,
-	type RogCtx, type PoDocumentInput, type RogSigner
+	closeSession, voidSession, partHints, rogCtx, RogError, criticalPartIds, partSpecs, addPartSpec, signLine,
+	type RogCtx, type PoDocumentInput
 } from '$lib/server/services/rog';
 import { extractPurchaseOrder, PO_READ_MODEL, type PoFile } from '$lib/server/services/rog-extract';
 import { lineVariance, lineFlags, closeBlockers, signoffState } from '$lib/rog/rules';
@@ -297,22 +297,9 @@ export const actions: Actions = {
 		const decision = text(form, 'decision') === 'reject' ? 'reject' : 'approve';
 		const badge = text(form, 'badge');
 		const me = locals.user as any;
-		let signer: RogSigner = { _id: String(me._id), username: me.username, admin: isAdmin(locals.user), via: 'login' };
-		if (badge) {
-			if (ctx.test) {
-				const holder = await readBadgeHolder(badge);
-				if (!holder) return fail(400, { error: 'That badge is not an active badge' });
-				signer = { _id: holder._id, username: holder.username, admin: isAdmin({ roles: holder.roles } as any), via: 'badge' };
-			} else {
-				try {
-					const holder = await resolveBadge(badge);
-					signer = { _id: String(holder.user._id), username: holder.user.username, admin: isAdmin({ roles: holder.roles } as any), via: 'badge' };
-				} catch (err) {
-					if (err instanceof BadgeError) return fail(400, { error: err.message });
-					throw err;
-				}
-			}
-		}
+		const resolved = await run(() => resolveSigner(ctx, me, badge));
+		if (!resolved.ok) return resolved.failure;
+		const signer = resolved.value;
 		const qty = text(form, 'qtyReceived');
 		const r = await run(() => signLine(ctx, params.sessionId, text(form, 'poId'), Number(text(form, 'lineNo')),
 			{ stage, decision, reason: text(form, 'reason'), qtyReceived: qty === '' ? undefined : Number(qty) }, signer, me));
@@ -334,7 +321,7 @@ export const actions: Actions = {
 		const form = await request.formData();
 		const r = await run(() => scanLine(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'), Number(text(form, 'lineNo')), text(form, 'code'), locals.user as any));
 		if (!r.ok) return r.failure;
-		return { message: `Lot ${r.value.lotNumber} Issued` };
+		return { message: r.value.rejected ? `Rejected Lot ${r.value.lotNumber} Recorded, Not Added To Inventory` : `Lot ${r.value.lotNumber} Issued` };
 	},
 
 	upload: async ({ request, locals, params }) => {

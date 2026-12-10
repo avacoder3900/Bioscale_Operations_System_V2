@@ -151,6 +151,10 @@ export function closeBlockers(pos: { poNumber: string; poBarcode?: string | null
 			if (signoffState(line) === 'awaiting_manager' && !line.lotId) {
 				out.push(`PO ${po.poNumber} line ${line.lineNo} is waiting for the manager sign-off`);
 			}
+			// Rejected material still gets a sticker and a lot record, so the rejection stays with it.
+			if (line.status === 'rejected' && !line.lotId) {
+				out.push(`PO ${po.poNumber} line ${line.lineNo} was rejected and needs its lot barcode`);
+			}
 			if (line.status === 'confirmed' && !line.lotId) {
 				out.push(`PO ${po.poNumber} line ${line.lineNo} is confirmed but has no lot`);
 			}

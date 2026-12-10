@@ -444,7 +444,7 @@
 			<div class="mt-4 space-y-3">
 				{#each po.lines as line (line.lineNo)}
 					{@const k = key(po.id, line.lineNo)}
-					<div class="rounded border p-3 {line.flags.length ? 'border-l-4 border-yellow-400 bg-yellow-400/5' : 'border-[var(--color-tron-border)]'}">
+					<div id="line-{po.id}-{line.lineNo}" class="scroll-mt-24 rounded border p-3 {line.flags.length ? 'border-l-4 border-yellow-400 bg-yellow-400/5' : 'border-[var(--color-tron-border)]'}">
 						{#if line.flags.length}
 							<div class="mb-2 flex flex-wrap items-center gap-2">
 								{#each line.flags as flag (flag)}
@@ -572,7 +572,7 @@
 						{#if isOpen && !line.lot}
 							<div class="mt-3 flex flex-wrap items-end justify-between gap-3">
 								<!-- Always shown. Scanning before the line is matched and confirmed is refused with the reason. -->
-								<ScanBox class="w-full sm:w-80" label="Scan Lot Barcode" onScan={async (code) => { await post('scanLine', { poId: po.id, lineNo: line.lineNo, code }); }} testCode={data.test ? randomTestBarcode : undefined} />
+								<ScanBox class="w-full sm:w-80" label={line.status === 'rejected' ? 'Scan Rejected Lot Barcode' : 'Scan Lot Barcode'} onScan={async (code) => { await post('scanLine', { poId: po.id, lineNo: line.lineNo, code }); }} testCode={data.test ? randomTestBarcode : undefined} />
 								<div class="flex gap-2">
 									<TronButton size="sm" class="!border !border-[var(--color-tron-cyan)]/70 !px-3 !py-1.5" onclick={() => openLineEdit(k, line)}>Edit Line</TronButton>
 									<TronButton size="sm" class="!border !border-red-400/70 !px-3 !py-1.5 !text-red-300" onclick={() => post('removeLine', { poId: po.id, lineNo: line.lineNo })}>Remove Line</TronButton>
@@ -589,6 +589,9 @@
 										<a href="/parts/accession/{line.lot.id}" class="font-mono font-semibold text-[var(--color-tron-cyan)] hover:underline">
 											{line.lot.lotNumber || 'Lot From An Earlier Session'}
 										</a>
+									{/if}
+									{#if line.lot.status === 'rejected'}
+										<span class="rounded bg-red-500 px-2 py-1 text-xs font-bold text-white">Rejected · Not In Inventory</span>
 									{/if}
 									{#if line.lot.inThisSession}
 										<span class="font-mono text-xs text-[var(--color-tron-text-secondary)]">{line.lot.lotBarcode}</span>
