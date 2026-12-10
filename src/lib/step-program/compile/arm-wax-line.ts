@@ -10,11 +10,7 @@
  *              ifDecision i { fill: lift (§14.6) · fill_cart … signal filled:i … park_for(i+1, clear_of=i)
  *                             skip: lift · tube top · signal clear:i · park }
  *   Wind-Down  finish(): lift · tube top · (blow out if the last cart was skipped) · lift · drop tip · home · signal done
- * Arm track:
- *   wait calibrated · play grab · signal onStage:1 ·
- *   per cart: wait decided:i · ifDecision i { fill: wait filled:i · withdraw (+ grab chained)
- *                                             skip: wait clear:i · fail · grab } · signal onStage:i+1
- *   (no chainGrab: the fill branch's grab of the next cart waits for clear:i, §14.8)
+ * Arm track: ./arm-track.ts (shared with the reagent compiler).
  *
  * Decisions at integration (spec §14) this file carries:
  *   §14.6  a full lift between the scan position and the fill branch's first settle
@@ -26,7 +22,6 @@
 import type {
 	CompileOptions,
 	LiftStep,
-	PlayArmStep,
 	Point3,
 	Step,
 	StepProgram,
@@ -34,12 +29,10 @@ import type {
 } from '../types';
 import { STEP_PROGRAM_SCHEMA } from '../types';
 import { CART_CHECK_MAX_AGE_DEFAULT_S, CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S } from '../cart-check';
-import { DEFAULT_RATE_HZ } from '$lib/robot-arm/animation';
-import { composePlay, stampJsonl, type ComposedPlay } from './arm';
+import { buildArmTrack, stampRecordings } from './arm-track';
 import {
 	ARM_LINK_LOST_MS,
 	ARM_PI_URL,
-	ARRIVAL_TOLERANCE_STEPS,
 	ASPIRATE_COVER_MM,
 	ASPIRATE_FLOW_UL_S,
 	BLOWOUT_FLOW_UL_S,
@@ -78,7 +71,6 @@ import {
 	slotOrigin,
 	type DelayKey
 } from './constants';
-import { canonicalJson, hash8 } from './hash';
 import { labwareBox, tipLength, tipWells, wellDeckPoints } from './labware';
 import { fillHoles, planTrips, sourceVolume, type Batch, type FillHole } from './plan';
 import type { CompileContext, CompileInputs } from './index';
@@ -443,74 +435,9 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	if (options.finalHome) ot2.push({ id: id('ot2.end.home'), type: 'home', label: 'Home', group: W });
 	ot2.push(signal('ot2.end.done', 'done', W, 'Signal Done'));
 
-	// ── Arm track ────────────────────────────────────────────────────────────
-	const arm: Step[] = [];
-	const plays: { step: PlayArmStep; play: ComposedPlay }[] = [];
-	const play = (sid: string, label: string, group: string, parts: CompileInputs['arm']['grab'][], from: number[] | null): { step: PlayArmStep; end: number[] } => {
-		// §14.13: a single animation at its own rate (then arm.rateHz, then the default); a chain at the default, like the retired playChain.
-		const rate = parts.length === 1 ? (parts[0].rateHz ?? inputs.arm.rateHz) : DEFAULT_RATE_HZ;
-		const p = composePlay(parts, from, rate, label);
-		const step: PlayArmStep = {
-			id: id(sid),
-			type: 'playArm',
-			label,
-			group,
-			animation: p.animation,
-			recording: '',
-			jsonl: p.jsonl,
-			frameCount: p.frameCount,
-			durationS: p.durationS,
-			startPose: p.startPose,
-			endPose: p.endPose,
-			arrivalTolerance: ARRIVAL_TOLERANCE_STEPS,
-			hasFires: p.hasFires
-		};
-		plays.push({ step, play: p });
-		return { step, end: p.endPose };
-	};
+	// ── Arm track (shared with the reagent compiler: ./arm-track.ts) ────────
 	const { grab, withdraw } = inputs.arm;
-	arm.push(waitFor('arm.start.wait-calibrated', 'calibrated', S, 'Wait For Calibrated'));
-	const g1 = play('arm.start.grab', 'Play Grab', S, [grab], null);
-	arm.push(g1.step);
-	arm.push(signal('arm.start.on-stage', 'onStage:1', S, 'Signal Cart 1 On Stage'));
-	let here = g1.end;
-	for (let i = 1; i <= carts; i++) {
-		const G = `Cart ${i}`;
-		const more = i < carts;
-		arm.push(waitFor(`arm.c${i}.wait-decided`, `decided:${i}`, G, `Wait For Decided ${i}`));
-		const fillSteps: Step[] = [];
-		fillSteps.push(waitFor(`arm.c${i}.fill.wait-filled`, `filled:${i}`, G, `Wait For Filled ${i}`));
-		let fillEnd: number[];
-		if (options.chainGrab && more) {
-			const p = play(`arm.c${i}.fill.withdraw-grab`, 'Play Withdraw And Grab', G, [withdraw, grab], here);
-			fillSteps.push(p.step);
-			fillEnd = p.end;
-		} else {
-			const p = play(`arm.c${i}.fill.withdraw`, 'Play Withdraw', G, [withdraw], here);
-			fillSteps.push(p.step);
-			fillEnd = p.end;
-			if (more) {
-				// The next grab waits until the OT-2 is back at the tube ('clear'), the protocol mode's gate for a grab.
-				fillSteps.push(waitFor(`arm.c${i}.fill.wait-clear`, `clear:${i}`, G, `Wait For Clear ${i}`));
-				const g = play(`arm.c${i}.fill.grab`, 'Play Grab', G, [grab], fillEnd);
-				fillSteps.push(g.step);
-				fillEnd = g.end;
-			}
-		}
-		const skipSteps: Step[] = [waitFor(`arm.c${i}.skip.wait-clear`, `clear:${i}`, G, `Wait For Clear ${i}`)];
-		const f = play(`arm.c${i}.skip.fail`, 'Play Fail', G, [fail], here);
-		skipSteps.push(f.step);
-		let skipEnd = f.end;
-		if (more) {
-			const g = play(`arm.c${i}.skip.grab`, 'Play Grab', G, [grab], skipEnd);
-			skipSteps.push(g.step);
-			skipEnd = g.end;
-		}
-		arm.push({ id: id(`arm.c${i}.decide`), type: 'ifDecision', label: `Fill Or Skip Cart ${i}`, group: G, cart: i, fill: fillSteps, skip: skipSteps });
-		if (more) arm.push(signal(`arm.c${i}.on-stage-next`, `onStage:${i + 1}`, G, `Signal Cart ${i + 1} On Stage`));
-		// Both branches end on the grab's last pose when another cart follows.
-		here = fillEnd;
-	}
+	const { arm, plays } = buildArmTrack({ carts, chainGrab: options.chainGrab, grab, withdraw, fail, rateHz: inputs.arm.rateHz, id, startGroup: S });
 
 	// ── Safe Stop (spec §7.3) ───────────────────────────────────────────────
 	const X = 'Safe Stop';
@@ -630,14 +557,8 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 		runner: { lookahead: options.lookahead, armPiUrl: ARM_PI_URL, armLinkLostMs: ARM_LINK_LOST_MS }
 	};
 
-	// ── Recording names: 'sp-<hash8>-<stepId>', hash8 over the compiled content
-	// (recording names blank, recording headers at the epoch, no compile time / author).
-	const { meta, ...body } = program;
-	const h = hash8(canonicalJson({ compilerVersion, meta: { ...meta, compiledAt: null, compiledBy: null, name: null }, body }));
-	for (const { step } of plays) {
-		step.recording = `sp-${h}-${step.id}`;
-		step.jsonl = stampJsonl(step.jsonl, ctx.compiledAt);
-	}
+	// ── Recording names: 'sp-<hash8>-<stepId>' (arm-track.ts).
+	stampRecordings(program, plays, compilerVersion, ctx);
 	return program;
 }
 
