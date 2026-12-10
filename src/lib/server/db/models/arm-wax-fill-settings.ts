@@ -52,6 +52,17 @@ const armWaxFillSettingsSchema = new Schema(
 		 * from there onto each filled cart's waxFilling.waxSourceLot.
 		 */
 		waxSourceLot: String,
+		/**
+		 * Setup's Fill (2026-12-10): which fill the line runs. Wax uses the Wax Lot;
+		 * Reagent uses the three fields below ($lib/server/manufacturing/reagent-choices).
+		 */
+		fillKind: { type: String, enum: ['wax', 'reagent'], default: 'wax' },
+		/** Reagent only: AssayDefinition._id from the reagent wizard's assay list. Null on a Research Run. */
+		assayTypeId: { type: String, default: null },
+		/** Reagent only: a Research Run needs no assay (the wizard's research path). */
+		isResearch: { type: Boolean, default: false },
+		/** Reagent only, optional: FillLot._id, one of today's open fill lots. */
+		fillLotId: { type: String, default: null },
 		/** Unknown barcodes become synthetic backed carts (same as the wax wizard's test mode). */
 		testMode: { type: Boolean, default: false },
 		/**

@@ -102,6 +102,11 @@ const SETUP_FIELDS: { field: string; key: string; hardware: 'ot2' | 'stage' | 'n
 	{ field: 'robotId', key: 'setup.robot', hardware: 'ot2', show: (v, n) => (v ? robotSlot(v, n) : null) },
 	{ field: 'cartPosition', key: 'setup.cart_position', hardware: 'stage' },
 	{ field: 'waxSourceLot', key: 'setup.wax_source_lot', hardware: 'stage' },
+	// Fill, Assay, Research Run, Fill Lot (2026-12-10). Assay and Fill Lot are logged by name (`assay`, `fillLot`), not id.
+	{ field: 'fillKind', key: 'setup.fill', hardware: 'stage', show: (v) => (v === 'reagent' ? 'Reagent' : v === 'wax' ? 'Wax' : null) },
+	{ field: 'assay', key: 'setup.assay', hardware: 'stage' },
+	{ field: 'isResearch', key: 'setup.research_run', hardware: 'stage' },
+	{ field: 'fillLot', key: 'setup.fill_lot', hardware: 'stage' },
 	{ field: 'testMode', key: 'setup.test_mode', hardware: 'stage' },
 	{ field: 'channels', key: 'setup.channels', hardware: 'stage', show: channelsText },
 	{ field: 'gateVolumes', key: 'setup.gate_volumes', hardware: 'ot2', show: gateVolumesShow },
