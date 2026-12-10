@@ -217,3 +217,33 @@ export function parseCap(n: string | null | undefined, fallback = 100): number |
 	const v = Number(n);
 	return Number.isInteger(v) && v >= 1 ? Math.min(v, 5000) : fallback;
 }
+
+/* Auto Load More (2026-12-10): when chips thin the list below the Newest number, fetch older rows without a click. */
+
+/** Automatic fetches allowed per filter change. */
+export const AUTO_MORE_MAX = 10;
+
+export interface AutoMoreInput {
+	/** Rows the list shows now. */
+	shown: number;
+	/** The Newest number; 'all' never auto-loads. */
+	want: number | 'all';
+	canLoadMore: boolean;
+	loading: boolean;
+	/** The last fetch failed: never retry it in a loop. */
+	error: boolean;
+	/** Automatic fetches since the filter last changed. */
+	runs: number;
+	/** Rows shown before the last automatic fetch; null = none yet. */
+	before: number | null;
+}
+
+/** Should the page fetch older rows by itself now? */
+export function shouldAutoLoad(o: AutoMoreInput): boolean {
+	if (o.want === 'all' || o.shown >= o.want) return false;
+	if (!o.canLoadMore || o.loading || o.error) return false;
+	if (o.runs >= AUTO_MORE_MAX) return false;
+	// The last automatic fetch added nothing to the list: stop.
+	if (o.before !== null && o.shown <= o.before) return false;
+	return true;
+}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+	AUTO_MORE_MAX,
 	countMatching,
 	cursorQuery,
 	devicesShowing,
@@ -12,6 +13,7 @@ import {
 	pageOf,
 	parseCap,
 	parseCursors,
+	shouldAutoLoad,
 	visibleMoves,
 	type DevicePage,
 	type MoveBucket
@@ -177,5 +179,35 @@ describe('Load More cursors', () => {
 		expect(parseCap('250')).toBe(250);
 		expect(parseCap('0')).toBe(100);
 		expect(parseCap('99999')).toBe(5000);
+	});
+});
+
+describe('Auto Load More', () => {
+	const base = { shown: 12, want: 100 as number | 'all', canLoadMore: true, loading: false, error: false, runs: 0, before: null as number | null };
+
+	it('loads when the list shows fewer rows than the Newest number', () => {
+		expect(shouldAutoLoad(base)).toBe(true);
+	});
+
+	it('stops at the Newest number, on All, and when nothing older is left', () => {
+		expect(shouldAutoLoad({ ...base, shown: 100 })).toBe(false);
+		expect(shouldAutoLoad({ ...base, shown: 140 })).toBe(false);
+		expect(shouldAutoLoad({ ...base, want: 'all' })).toBe(false);
+		expect(shouldAutoLoad({ ...base, canLoadMore: false })).toBe(false);
+	});
+
+	it('waits for a fetch in flight and never retries an error', () => {
+		expect(shouldAutoLoad({ ...base, loading: true })).toBe(false);
+		expect(shouldAutoLoad({ ...base, error: true })).toBe(false);
+	});
+
+	it('stops after a fetch that added no shown rows', () => {
+		expect(shouldAutoLoad({ ...base, runs: 1, before: 12 })).toBe(false);
+		expect(shouldAutoLoad({ ...base, shown: 30, runs: 1, before: 12 })).toBe(true);
+	});
+
+	it('caps automatic fetches per filter change', () => {
+		expect(shouldAutoLoad({ ...base, shown: 50, runs: AUTO_MORE_MAX - 1, before: 40 })).toBe(true);
+		expect(shouldAutoLoad({ ...base, shown: 50, runs: AUTO_MORE_MAX, before: 40 })).toBe(false);
 	});
 });

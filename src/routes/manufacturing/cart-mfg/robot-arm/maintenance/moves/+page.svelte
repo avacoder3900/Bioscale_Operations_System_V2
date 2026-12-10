@@ -49,13 +49,13 @@
 	 */
 	import { DEFAULT_JOINT_NAMES } from '$lib/robot-arm/recording-cleanup';
 	import { goto, invalidateAll } from '$app/navigation';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import type { MoveLogSync } from '$lib/server/move-log-sync';
 	import { kindTitle, summarizeServoMoves, type PlayFrames } from '$lib/robot-arm/move-log';
 	import { summarizeTiming } from '$lib/robot-arm/ot2-move-log';
 	import type { ServoTrace } from '$lib/robot-arm/arrival';
 	import { MOVE_DEVICES, MOVE_GROUPS, MOVE_SERVOS, deviceOn, groupOfKind, groupOn, toggleChip, type MoveSelection } from '$lib/robot-arm/move-types';
-	import { countMatching, devicesShowing, encodeCursors, kindCounts, mergeMoves, mergePages, moveMatches, visibleMoves, type DevicePage } from '$lib/robot-arm/move-pages';
+	import { countMatching, devicesShowing, encodeCursors, kindCounts, mergeMoves, mergePages, moveMatches, shouldAutoLoad, visibleMoves, type DevicePage } from '$lib/robot-arm/move-pages';
 
 	let { data } = $props();
 
@@ -201,6 +201,26 @@
 			moreLoading = false;
 		}
 	}
+
+	// Auto Load More: chips that thin the list below the Newest number fetch older rows by themselves.
+	let autoRuns = $state(0);
+	let autoBefore = $state<number | null>(null);
+	$effect(() => {
+		sel;
+		kind;
+		data.moves;
+		autoRuns = 0;
+		autoBefore = null;
+	});
+	$effect(() => {
+		const n = shown.length;
+		if (!shouldAutoLoad({ shown: n, want: data.count, canLoadMore, loading: moreLoading, error: moreError !== null, runs: autoRuns, before: autoBefore })) return;
+		untrack(() => {
+			autoRuns += 1;
+			autoBefore = n;
+			void loadMore();
+		});
+	});
 
 	/** Is the exact type still among the chips turned on? */
 	const kindFits = (s: MoveSelection, k: string) => {
