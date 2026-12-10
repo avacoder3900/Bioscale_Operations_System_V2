@@ -237,6 +237,8 @@ export async function resolveReagentCompileInputs(
 	if (!calibration || !cl) return refuse('First Reagent Well Not Taught');
 	if (calibration.cartLocationDerived) refuse('First Reagent Well Placed From The Wax Hole');
 	if (!cl.tipAdjust) refuse('First Reagent Well Taught Without A Probed Tip');
+	// reagent.pipetteName, saved since 2026-12-10; a teach saved before then has none and is not refused.
+	if (/p20(?!\d)/i.test(calibration.pipetteName ?? '')) refuse('Reagent Cart Location Taught With The p20');
 	if (!calibration.dispenseDepth) return refuse('Reagent Dispense Depth Not Taught');
 	if (!calibration.scanPosition) return refuse('Scan Position Not Taught');
 

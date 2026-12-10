@@ -551,8 +551,9 @@ function calibrationView(robotId: string, d: any, line: StageLine = 'wax'): Cali
 		holes: cartLocation ? lineTargets(line, cartLocation.x, cartLocation.y, cartLocation.z, stageRotationDeg, holeOffsets) : null,
 		holeOffsets,
 		edits,
-		pipetteMount: d?.pipetteMount === 'right' ? 'right' : 'left',
-		pipetteName: d?.pipetteName ?? null
+		// Each line's own teach pipette: the reagent block's for reagent (null on a teach saved before 2026-12-10).
+		pipetteMount: ld?.pipetteMount === 'right' ? 'right' : 'left',
+		pipetteName: ld?.pipetteName ?? null
 	};
 }
 
@@ -673,18 +674,20 @@ export async function saveCartLocation(user: User, robotId: string, input: CartL
 	}
 	const p = { x: +(live.x - ax).toFixed(3), y: +(live.y - ay).toFixed(3), z: live.z };
 	const prev = (await ArmWaxFillCalibration.findById(robotId).lean()) as any;
-	const mount = mountOf(input, prev?.pipetteMount ?? 'left');
-	const pipetteName = String(input.pipetteName ?? '').trim() || prev?.pipetteName || null;
+	const prevLine = lineDoc(prev, line);
+	const mount = mountOf(input, prevLine?.pipetteMount ?? 'left');
+	const pipetteName = String(input.pipetteName ?? '').trim() || prevLine?.pipetteName || null;
 	const tipWell = String(input.tipWell ?? '').trim().toUpperCase() || null;
 	const now = new Date();
-	// The pipette the cart was last taught with is the wax line's (the Run tab's teach aid reads it).
-	const waxOnly = line === 'wax' ? { pipetteMount: mount, pipetteName } : {};
+	// The pipette each line's cart location was last taught with, on that line (pipetteName / reagent.pipetteName):
+	// the teach aid reads it, and a Step Program start refuses a teach made with the other fill's pipette.
 	await ArmWaxFillCalibration.updateOne(
 		{ _id: robotId },
 		{
 			$set: {
 				[linePath(line, 'cartLocation')]: { ...p, live, tipAdjust: { x: ax, y: ay }, tipWell, taughtAt: now, taughtBy: opRef(user) },
-				...waxOnly,
+				[linePath(line, 'pipetteMount')]: mount,
+				[linePath(line, 'pipetteName')]: pipetteName,
 				updatedBy: opRef(user)
 			}
 		},

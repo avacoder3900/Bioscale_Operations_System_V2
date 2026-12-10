@@ -114,7 +114,7 @@ function reagentCal(): any {
 		line: 'reagent',
 		cartLocationDerived: false,
 		cartLocation: { x: 150, y: 120, z: 70, tipAdjust: { x: -1.2, y: 0.4 } },
-		pipetteName: 'p20_single_gen2', // the wax teach's pipette (stored once per document); the reagent check ignores it
+		pipetteName: 'p300_single_gen2', // reagent.pipetteName: the pipette the first reagent well was taught with
 		dispenseDepth: { mm: -2 },
 		scanPosition: { x: 10, y: 20, z: 30 },
 		stageRotationDeg: 90,
@@ -253,6 +253,12 @@ describe('resolveReagentCompileInputs (§3.5)', () => {
 		expect(checkProgram(p, { checkedAt: '2026-12-10T00:00:00.000Z' }).errors).toEqual([]);
 	});
 
+	it('accepts a first well saved before the pipette was recorded (no pipette name)', async () => {
+		h.reagentCal.pipetteName = null;
+		const i = await resolveReagentCompileInputs(ROBOT, REAGENT_OPTIONS);
+		expect(i.cart).toMatchObject({ x: 150, y: 120, z: 70 });
+	});
+
 	it('starts at A1, not exact, when the tip cursor is unavailable', async () => {
 		h.tipUnavailable = true;
 		const i = await resolveReagentCompileInputs(ROBOT, REAGENT_OPTIONS);
@@ -274,6 +280,7 @@ describe('resolveReagentCompileInputs (§3.5)', () => {
 		['no first well', () => (h.reagentCal.cartLocation = null), 'First Reagent Well Not Taught'],
 		['a first well placed from the wax hole', () => (h.reagentCal.cartLocationDerived = true), 'First Reagent Well Placed From The Wax Hole'],
 		['a first well taught without a probed tip', () => (h.reagentCal.cartLocation.tipAdjust = null), 'First Reagent Well Taught Without A Probed Tip'],
+		['a first well taught with the p20', () => (h.reagentCal.pipetteName = 'p20_single_gen2'), 'Reagent Cart Location Taught With The p20'],
 		['no dispense depth', () => (h.reagentCal.dispenseDepth = null), 'Reagent Dispense Depth Not Taught'],
 		['no scan position', () => (h.reagentCal.scanPosition = null), 'Scan Position Not Taught'],
 		['a missing rack definition', () => (h.missingLabware = 'custom_2ml_24_tube_rack'), 'Labware Definition Missing: custom_2ml_24_tube_rack'],
