@@ -185,11 +185,6 @@ def context(open_streams: int) -> Dict[str, Any]:
         ctx["arm_session"] = bool(app.sessions.active()) if app is not None and hasattr(app, "sessions") else None
     except Exception:
         ctx["arm_session"] = None
-    ld = _sibling("loop_driver")
-    try:
-        ctx["loop_running"] = bool(ld.DRIVER.state.get("running")) if ld is not None else None
-    except Exception:
-        ctx["loop_running"] = None
     dp = _sibling("depth")
     try:
         ctx["depth_running"] = bool(dp.worker.status().get("running")) if dp is not None else None
