@@ -1,77 +1,46 @@
 import { error } from '@sveltejs/kit';
-import { Readable } from 'node:stream';
 import { requirePermission } from '$lib/server/permissions';
 import { connectDB, ValidationSession } from '$lib/server/db';
-import { RECORDING_BUCKET, statGridFile, streamGridFile } from '$lib/server/sonic/archive';
-import { fetchRecording } from '$lib/server/sonic/fetch';
+import { pickRange, readRecordingRange } from '$lib/server/sonic/r2-range';
 import type { RequestHandler } from './$types';
 
 /**
- * GET /validation/sonic/[sessionId]/audio — the recording's audio for the page's
- * player. Served from the MongoDB copy (GridFS) when there is one, so playback
- * keeps working if R2 has a problem, and with HTTP Range support so the player
- * can seek (trim handles, anomaly clips). Falls back to the R2 original when the
- * copy hasn't been made yet. ?source=r2 forces the original.
+ * GET /validation/sonic/[sessionId]/audio — the recording's audio for the page's player,
+ * read from R2 (the only cloud copy since 2026-12-10). Always a 206 of at most 4 MB, so
+ * 30 MB WAVs pass under Vercel's response cap; the player asks for the next range itself,
+ * and seeking (trim handles, anomaly clips) asks for the range it needs.
  */
-export const GET: RequestHandler = async ({ params, locals, request, url }) => {
+export const GET: RequestHandler = async ({ params, locals, request }) => {
 	requirePermission(locals.user, 'spu:read');
 	await connectDB();
 
 	const s = (await ValidationSession.findById(params.sessionId).select('type results.rawData').lean()) as any;
 	if (!s || s.type !== 'sonic') throw error(404, 'Sonic recording not found');
 	const raw = s.results?.[0]?.rawData ?? {};
-	const contentType: string = raw.mimeType || 'audio/mp4';
-	const baseHeaders = {
-		'Content-Type': contentType,
+	if (!raw.r2Key) throw error(404, 'This session has no stored recording');
+	const total = Number(raw.size);
+	if (!Number.isFinite(total) || total <= 0) throw error(404, 'This session has no recording size');
+
+	const headers = {
+		'Content-Type': raw.mimeType || 'audio/mp4',
 		'Accept-Ranges': 'bytes',
 		'Cache-Control': 'private, max-age=3600'
 	};
+	const range = pickRange(request.headers.get('range'), total);
+	if (!range) return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${total}` } });
 
-	const fileId: string | undefined = raw.mongoCopy?.fileId;
-	const stat = fileId && url.searchParams.get('source') !== 'r2' ? await statGridFile(RECORDING_BUCKET, fileId) : null;
-	if (fileId && stat) {
-		const total = stat.length;
-		const range = request.headers.get('range');
-		const m = range ? /^bytes=(\d*)-(\d*)$/.exec(range.trim()) : null;
-		if (m && (m[1] || m[2])) {
-			let start = m[1] ? Number(m[1]) : Math.max(0, total - Number(m[2]));
-			let end = m[1] && m[2] ? Number(m[2]) : total - 1;
-			end = Math.min(end, total - 1);
-			if (!(start <= end) || start >= total) {
-				return new Response(null, { status: 416, headers: { ...baseHeaders, 'Content-Range': `bytes */${total}` } });
-			}
-			start = Math.max(0, start);
-			const body = Readable.toWeb(streamGridFile(RECORDING_BUCKET, fileId, start, end)) as unknown as ReadableStream;
-			return new Response(body, {
-				status: 206,
-				headers: { ...baseHeaders, 'Content-Range': `bytes ${start}-${end}/${total}`, 'Content-Length': String(end - start + 1) }
-			});
-		}
-		const body = Readable.toWeb(streamGridFile(RECORDING_BUCKET, fileId)) as unknown as ReadableStream;
-		return new Response(body, { status: 200, headers: { ...baseHeaders, 'Content-Length': String(total) } });
-	}
-
-	// No MongoDB copy yet (or ?source=r2): serve the original from R2.
-	if (!raw.r2Key) throw error(404, 'This session has no stored recording');
-	let bytes: Uint8Array;
+	let piece: Awaited<ReturnType<typeof readRecordingRange>>;
 	try {
-		bytes = await fetchRecording(raw.r2Key);
+		piece = await readRecordingRange(raw.r2Key, range);
 	} catch (err) {
 		throw error(502, `Could not read the recording from R2: ${err instanceof Error ? err.message : String(err)}`);
 	}
-	const total = bytes.byteLength;
-	const range = request.headers.get('range');
-	const m = range ? /^bytes=(\d*)-(\d*)$/.exec(range.trim()) : null;
-	if (m && (m[1] || m[2])) {
-		const start = m[1] ? Number(m[1]) : Math.max(0, total - Number(m[2]));
-		const end = Math.min(m[1] && m[2] ? Number(m[2]) : total - 1, total - 1);
-		if (!(start <= end) || start >= total) {
-			return new Response(null, { status: 416, headers: { ...baseHeaders, 'Content-Range': `bytes */${total}` } });
+	return new Response(piece.body, {
+		status: 206,
+		headers: {
+			...headers,
+			'Content-Range': `bytes ${range.start}-${piece.end}/${total}`,
+			'Content-Length': String(piece.end - range.start + 1)
 		}
-		return new Response(new Uint8Array(bytes.subarray(start, end + 1)), {
-			status: 206,
-			headers: { ...baseHeaders, 'Content-Range': `bytes ${start}-${end}/${total}`, 'Content-Length': String(end - start + 1) }
-		});
-	}
-	return new Response(new Uint8Array(bytes), { status: 200, headers: { ...baseHeaders, 'Content-Length': String(total) } });
+	});
 };

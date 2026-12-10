@@ -135,8 +135,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 					referenceCount: wa.referenceSessionIds?.length ?? 0,
 					window: wa.window
 				}
-			: null,
-		mongoCopy: raw.mongoCopy ? { sha256: raw.mongoCopy.sha256 as string, size: raw.mongoCopy.size as number } : null
+			: null
 	};
 
 	// Navigation between recordings (same list and order as /validation/sonic): a

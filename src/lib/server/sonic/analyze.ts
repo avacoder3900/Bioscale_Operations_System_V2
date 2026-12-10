@@ -19,7 +19,7 @@ import {
 import { decodeRecording, NotAnalyzableError } from './decode';
 import { fingerprint, type Fingerprint } from './features';
 import { compareFingerprints } from './compare';
-import { putGridFile, readGridFile, RECORDING_BUCKET } from './archive';
+import { putGridFile } from './archive';
 import { computeSpectrogram, encodeSpectrogram, spectroTopHz, SPECTRO_VERSION } from './spectrogram';
 
 /** GridFS bucket for the fine spectrograms (derived data — recomputable from the recording). */
@@ -83,7 +83,8 @@ export async function writeProcessed(sessionId: string, resultId: string, patch:
 	if (r.matchedCount === 0) throw new Error('Sonic recording not found');
 }
 
-export async function analyzeSession(sessionId: string, who: Who) {
+/** `bytes`: the recording just uploaded, when the caller has it (saves reading it back from R2). */
+export async function analyzeSession(sessionId: string, who: Who, bytes?: Uint8Array) {
 	const s = (await ValidationSession.findById(sessionId).lean()) as any;
 	if (!s || s.type !== 'sonic') throw new Error('Sonic recording not found');
 	const result = s.results?.[0];
@@ -95,11 +96,9 @@ export async function analyzeSession(sessionId: string, who: Who) {
 	let fp: Fingerprint | null = null;
 	let spectro: Record<string, unknown> | null = null;
 	try {
-		// Prefer the MongoDB copy (no Worker round trip); the R2 original otherwise.
-		const bytes = raw.mongoCopy?.fileId
-			? await readGridFile(RECORDING_BUCKET, raw.mongoCopy.fileId).catch(() => fetchRecording(raw.r2Key))
-			: await fetchRecording(raw.r2Key);
-		const dec = await decodeRecording(bytes, raw.fileName ?? '');
+		// R2 holds the recording (2026-12-10: no MongoDB copy any more).
+		const data = bytes ?? (await fetchRecording(raw.r2Key));
+		const dec = await decodeRecording(data, raw.fileName ?? '');
 		fp = fingerprint(dec.samples, { lossless: dec.lossless });
 		// Fine spectrogram (50 ms × 64 bands) for the SONIC window analysis, in GridFS.
 		const sp = computeSpectrogram(dec.samples, { lossless: dec.lossless });

@@ -2,7 +2,6 @@ import { json } from '@sveltejs/kit';
 import { requireAgentApiKey } from '$lib/server/api-auth';
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { analyzeSession } from '$lib/server/sonic/analyze';
-import { ensureMongoCopy } from '$lib/server/sonic/archive';
 import { dropParts, joinParts, MAX_PARTS, PART_MAX_BYTES, putPart, UPLOAD_MAX_BYTES, UploadError, validUploadId } from '$lib/server/sonic/agent-upload';
 import { persistRecording, recordingKey, storeRecording } from '$lib/server/sonic/recording-store';
 import { AGENT_WHO, resolveSpuToken } from '$lib/server/sonic/remote-run';
@@ -14,7 +13,7 @@ import type { RequestHandler } from './$types';
  *
  *   PUT  ?uploadId=<id>&part=<n>   raw bytes, ≤ 4 MB          → { ok: true, part, size }
  *   POST { uploadId, parts, size, sha256, spu, fileName, notes? }
- *        joins + checks the parts, stores the file (R2 + MongoDB copy), records the
+ *        joins + checks the parts, stores the file in R2, records the
  *        session against the unit, analyzes it    → { sessionId, spuUdi, analyzed, analysisError }
  */
 export const PUT: RequestHandler = async ({ request, url }) => {
@@ -88,15 +87,14 @@ export const POST: RequestHandler = async ({ request }) => {
 		now
 	);
 	await dropParts(uploadId);
-	await ensureMongoCopy(saved.sessionId, AGENT_WHO, bytes);
 	let analysis: { ok: boolean; error: string | null };
 	try {
-		analysis = await analyzeSession(saved.sessionId, AGENT_WHO);
+		analysis = await analyzeSession(saved.sessionId, AGENT_WHO, bytes);
 	} catch (err) {
 		analysis = { ok: false, error: err instanceof Error ? err.message : String(err) };
 	}
 	return json({ sessionId: saved.sessionId, spuUdi: spu.udi, r2Key: key, analyzed: analysis.ok, analysisError: analysis.error });
 };
 
-/** Join + store + MongoDB copy + analysis of a ~30–60 MB recording. */
+/** Join + store in R2 + analysis of a ~30–60 MB recording. */
 export const config = { maxDuration: 60 };

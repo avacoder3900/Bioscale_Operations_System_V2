@@ -106,7 +106,6 @@
 	<div class="tron-card space-y-3 p-4">
 		<div class="flex flex-wrap items-center gap-3">
 			<h2 class="tron-heading text-lg font-semibold">Review</h2>
-			{#if R.mongoCopy}<span class="rounded bg-[var(--color-tron-green)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-green)]" title={`SHA-256 ${R.mongoCopy.sha256}`}>R2 ✓ · MongoDB ✓</span>{:else}<span class="rounded bg-[var(--color-tron-orange)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-orange)]">MongoDB copy missing</span>{/if}
 			{#if R.windowSummary}
 				<span class="text-xs">
 					Analyzed {R.windowSummary.at ? new Date(R.windowSummary.at).toLocaleString() : ''} by {R.windowSummary.by ?? '—'} ·

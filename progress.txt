@@ -30141,3 +30141,37 @@ Deployment: production — https://vercel.com/brevitest/bioscale-operations-syst
 Source: branch master @ commit 7796ef9b
 Retrieve this exact code: git checkout master at commit 7796ef9b
 What this deployment is for: Robot Arm page arm status from the step runner's cable link during a run
+
+================================================================================
+2026-12-10 — feat/sonic-r2-only — Sonic recordings: R2 is the only cloud copy; player streams from R2 in 4 MB pieces
+================================================================================
+Why: the overnight Sonic runs (107 WAVs, ~27 MB each) filled MongoDB with ~2.8 GB of GridFS copies.
+Alejandro chose to keep recordings on the recording laptop and in R2 only. The December GridFS copies
+were deleted from Mongo by another session (after a byte-for-byte check that all 136 sonic recordings
+are on the laptop: Documents/Brevitest/Sonic Fingerprint Validation/local-copies-manifest.csv). All 136
+are confirmed present in R2 at the recorded size. The 29 October phone recordings are still in
+sonic_recordings; nothing reads it now.
+
+What changed:
+- Audio player route (validation/sonic/[sessionId]/audio) reads R2 only. Every answer is a 206 of at
+  most 4 MB (Vercel caps a function response at 4.5 MB); audio players follow up with the next range,
+  so playback and seeking work across 30 MB WAVs. New $lib/server/sonic/r2-range.ts: pickRange (caps
+  the range), readRecordingRange (asks the Worker for the range; the deployed Worker ignores Range and
+  sends the whole file, so the slice is cut from the stream and the rest cancelled), sliceStream.
+- analyzeSession(sessionId, who, bytes?) analyzes the uploaded bytes when the caller has them (agent
+  upload), otherwise reads R2. No GridFS recording read any more.
+- Uploads (agent, proxied, direct) no longer write a MongoDB copy. Removed the archive / archiveMissing
+  actions, the "Copy missing to MongoDB" and "Retry copy" buttons, the "R2 ✓ · MongoDB ✓" / "MongoDB
+  copy missing" badges (December sessions still carry stale rawData.mongoCopy pointers, which would
+  have shown a false ✓). archive.ts keeps only the GridFS helpers the spectrograms use (47 MB).
+- R2 Worker (services/r2-upload-worker): GET /file honours Range (206 + Content-Range), CORS allows
+  Range and exposes Content-Range. NOT DEPLOYED: needs `npx wrangler login` on the Cloudflare account
+  that owns brevitest-r2-upload.alejandrov.workers.dev, then `npx wrangler deploy`. The deployed Worker
+  is older than the repo (no HEAD /file either). BIMS works with both; with Range deployed a seek near
+  the end drops from ~4.4 s to ~1.5 s.
+
+Tests: r2-range.test.ts (15 tests: range capping under 4.5 MB, seeks, suffix, 416, slicing across piece
+boundaries, early cancel, short 206, 404). All 72 sonic unit tests pass. Live check against the real
+Worker: 4 ranges of 0212_r8 (start, open 0-, middle, last 1000 bytes) byte-identical to the laptop copy.
+npm run check: 14 errors, all in pre-existing files (baseline 14), none in the changed files.
+Not merged; not deployed.
