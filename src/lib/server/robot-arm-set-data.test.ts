@@ -35,7 +35,7 @@ describe('which rows a Set reads', () => {
 	});
 
 	it('rowInSet matches the filter in memory', () => {
-		const legacy = { name: 'old preset' };
+		const legacy: { setId?: string } = {};
 		const one = { setId: SET1._id };
 		const two = { setId: 's2' };
 		expect([legacy, one, two].map((r) => rowInSet(r, SET1))).toEqual([true, true, false]);
