@@ -30288,3 +30288,16 @@ runner, video-log route. Reads unchanged. New scripts/backfill-robot-arm-setup-i
 1,340 of other OT-2s left; changes 964; chute scans 45; test runs 34; verified runs 0. Not applied.
 Indexes: run scripts/ensure-indexes.ts then --apply (moves in a quiet hour). Unit suite 152 files /
 2219 passed. npm run check: 14 errors (baseline 14). Not pushed.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — No setupId backfill; OT-2 robot logs as their own row
+================================================================================
+Decided: immutable logs are never rewritten. Removed scripts/backfill-robot-arm-setup-ids.ts (never
+applied). LINES-DESIGN.md "Rows Written Before Step 4": a row without setupId is Setup 1's when it is an
+arm row or a row of B07; another OT-2's row belongs to no Setup; changes, chute scans, test runs and
+verified runs without setupId are Setup 1's. No reader filters by setupId yet (Step 7 applies the rule).
+ot2-arm-link attachRobotLogs: the update of the hop row in robot_arm_moves was refused by the immutable
+middleware and swallowed (confirmed by a unit test against the real model), so OT-2 5xx rows never got
+the robot server's logs. Now a new row (device link, kind ot2_robot_logs, moveId = hop) carries
+detail.robotLogs; immutable rule untouched. Unit suite 153 files / 2224 passed. npm run check: 14 errors
+(baseline 14). Not pushed.
