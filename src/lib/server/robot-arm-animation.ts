@@ -32,7 +32,7 @@
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmMoveSet, RobotArmPose, RobotArmPoseCalibration, RobotArmRun, RobotArmSequence } from '$lib/server/db/models';
 import { recordingStem, robotArm, type RecordingSidecar, type ServoState } from './robot-arm-client';
-import { forgetPreviewPath, lookUpPath, PreviewWriteError, writePreviewRecording } from './robot-arm-preview';
+import { PreviewWriteError, writePreviewRecording } from './robot-arm-preview';
 import { ArmMotionBusy, claimArmMotion, releaseArmMotion } from './robot-arm-motion';
 import { withPlayRecording } from './robot-arm-move-log';
 import { logPlayArrivalLater, logPoseSave } from './robot-arm-arrival';
@@ -245,13 +245,7 @@ export interface HoldResult {
 	error: string | null;
 }
 
-/**
- * Torque on. Prefers the Pi's hold route (goal := present first, so nothing
- * moves); without it (404 — never installed on arm-pi as of 2026-10-22) a
- * plain torque-on sends each servo to its last goal, which after a play or a
- * control-arm session is where the arm already is. The page warns before
- * calling this.
- */
+/** Torque on through the Pi's hold route (goal := present first, so nothing moves). */
 export async function holdArm(user: User): Promise<HoldResult> {
 	await connectDB();
 	await requireIdle();
@@ -260,12 +254,8 @@ export async function holdArm(user: User): Promise<HoldResult> {
 		await audit(user, 'robot_arm.animate.hold', 'robot_arm_poses', 'arm', { positions: r.positions, via: 'hold' });
 		return { held: !!r.held, error: r.held ? null : 'The Pi did not confirm the hold.' };
 	} catch (err) {
-		const msg = (err as Error).message ?? String(err);
-		if (!/robot-arm 404/.test(msg)) return { held: false, error: `Torque is still OFF: ${msg}` };
+		return { held: false, error: `Torque is still OFF: ${(err as Error).message ?? String(err)}` };
 	}
-	const t = await torqueBackOn();
-	await audit(user, 'robot_arm.animate.hold', 'robot_arm_poses', 'arm', { via: 'torque', ok: t.ok, error: t.error });
-	return { held: t.ok, error: t.ok ? null : `Torque is still OFF: ${t.error}` };
 }
 
 // ── live sliders ─────────────────────────────────────────────────────────
@@ -1313,7 +1303,7 @@ export async function writeAndPlay(
 			rate_hz: o.rateHz,
 			animated: o.title
 		};
-		// Write the scratch recording (one replacing upload on an updated Pi; see robot-arm-preview.ts) and
+		// Write the scratch recording (one replacing upload; see robot-arm-preview.ts) and
 		// replay it by the path the Pi lists, exactly as the Control tab does: the live Pi's replay does not
 		// find a restored recording by bare name (seen 2026-10-21: "400: recording not found: animate-preview").
 		let source: string;
@@ -1331,21 +1321,7 @@ export async function writeAndPlay(
 			);
 		let runId: string;
 		try {
-			let started;
-			try {
-				started = await replay(source);
-			} catch (err) {
-				// A remembered path the Pi no longer knows: look it up once and retry.
-				if (!/recording not found/i.test((err as Error).message ?? '')) throw err;
-				forgetPreviewPath(PREVIEW_RECORDING);
-				try {
-					source = await lookUpPath(robotArm, PREVIEW_RECORDING);
-				} catch (lookErr) {
-					throw new AnimateError((lookErr as Error).message, 502);
-				}
-				started = await replay(source);
-			}
-			runId = started.run_id;
+			runId = (await replay(source)).run_id;
 		} catch (err) {
 			if (err instanceof AnimateError) throw err;
 			const msg = (err as Error).message ?? String(err);

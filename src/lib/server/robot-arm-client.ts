@@ -442,7 +442,7 @@ export async function robotArmFetchRaw(path: string, opts: FetchOptions = {}): P
 
 // Typed convenience wrappers for the Pi endpoints we use.
 //
-// Match shapes in robot-arm/src/server/app.py:
+// Match shapes in the Pi's app.py (services/robot-arm/tests_local/fixtures/live_pi_2026-12-09/app.py):
 //   POST /teleop/start  body: TeleopRequest
 //   POST /record/start  body: RecordRequest
 //   POST /replay/start  body: ReplayRequest
@@ -501,17 +501,6 @@ interface ProvenanceFields {
 	recorded_during_run_id?: string;
 }
 
-export interface PreflightResult {
-	ready: boolean;
-	leader_alive: boolean;
-	follower_alive: boolean;
-	expected: Record<string, number>;
-	actual: Record<string, number>;
-	deltas: Record<string, number>;
-	tolerance_steps: number;
-	issues: string[];
-}
-
 // GET /servos — raw follower state per servo (no IK needed). `load` is the
 // STS3215's signed present load (~±1000); `position` is the raw encoder step.
 export interface ServoState {
@@ -526,26 +515,12 @@ export interface ServoState {
 	torque: boolean;
 }
 
-export interface PortInfo {
-	port: string;
-	present: boolean;
-	in_use: boolean;
-}
-
 export interface PortCandidate {
 	port: string;
 	serial_number: string;
 	vid_pid: string;
 	description: string;
 	expected_role: 'leader' | 'follower' | null;
-}
-
-export interface PortStatus {
-	leader: PortInfo;
-	follower: PortInfo;
-	active: { run_id: string; kind: string } | null;
-	candidates?: PortCandidate[];
-	diagnosis?: string;
 }
 
 // GET /health/preflight — the Pi's own readiness assessment. Every check
@@ -577,7 +552,6 @@ export interface ArmPreflight {
 	active: { run_id: string; kind: string } | null;
 }
 
-// GET /tasks — the registry parsed from the Pi's src/config/tasks.yaml.
 export interface GpioPulseResult {
 	pins: number[];
 	ms: number;
@@ -632,22 +606,6 @@ export interface ConveyorStatus {
 	replay_busy?: boolean;
 	/** The Pi's replay fires conveyor steps (conveyor.py + replay_settle.py, 2026-11-04). */
 	replay_fire?: boolean;
-}
-
-export interface ArmTask {
-	name: string;
-	version?: string;
-	module?: string;
-	class?: string;
-	description?: string;
-}
-
-// POST /tasks/{name}/run
-export interface ArmTaskStarted {
-	run_id: string;
-	status: string;
-	task_name: string;
-	lot_id: string | null;
 }
 
 export interface SyncZeroRecord {
@@ -949,7 +907,6 @@ export async function robotArmFetchBytes(
 
 export const robotArm = {
 	getActive: () => robotArmFetch<ActiveSession>('/sessions/active'),
-	getPortStatus: () => robotArmFetch<PortStatus>('/ports/status'),
 	stop: () => robotArmFetch<{ stopped_run_id: string | null }>('/sessions/stop', { method: 'POST' }),
 	startTeleop: (
 		body: { rate_hz?: number; duration_s?: number; triggered_by?: TriggeredBy } & ProvenanceFields
@@ -971,8 +928,6 @@ export const robotArm = {
 			preflight_tolerance_steps?: number;
 		} & ProvenanceFields
 	) => robotArmFetch<SessionStarted>('/replay/start', { method: 'POST', body }),
-	preflightReplay: (body: { source: string; tolerance_steps?: number }) =>
-		robotArmFetch<PreflightResult>('/replay/preflight', { method: 'POST', body }),
 	listServos: () => robotArmFetch<ServoState[]>('/servos'),
 	// sysfs + vcgencmd only; touches no bus. 404 until install_thermal_router.py has run on the Pi.
 	/**
@@ -1060,16 +1015,11 @@ export const robotArm = {
 	preflight: (opts: { timeoutMs?: number } = {}) =>
 		robotArmFetch<ArmPreflight>('/health/preflight', { timeoutMs: opts.timeoutMs ?? 8000 }),
 
-	listTasks: () => robotArmFetch<{ tasks: ArmTask[] }>('/tasks'),
-
 	// Solenoid GPIO on the arm Pi (cartridge chute). The Pi owns the pins and
-	// serializes pulses; a 409 means a pulse is already in progress. Budgets
-	// cover the longest allowed pulse (2 s) and the longest sequence
-	// (2 pins x 2 s + 5 s gap) with headroom, under the 30 s adapter limit.
+	// serializes pulses; a 409 means a pulse is already in progress. The budget
+	// covers the longest allowed pulse (2 s) with headroom.
 	pulseGpio: (body: { pin: number; ms: number }) =>
 		robotArmFetch<GpioPulseResult>('/gpio/pulse', { method: 'POST', body, timeoutMs: 6000 }),
-	sequenceGpio: (body: { pins: number[]; ms: number; gap_ms: number }) =>
-		robotArmFetch<GpioPulseResult>('/gpio/sequence', { method: 'POST', body, timeoutMs: 14000 }),
 	gpioStatus: () => robotArmFetch<GpioStatus>('/gpio/status'),
 
 	// Conveyor belt (BCM 22). The Pi schedules the pulse and returns at once, so
@@ -1088,18 +1038,6 @@ export const robotArm = {
 		robotArmFetch<{ run_id: string; duration_s: number; fires: number }>('/fires/play', { method: 'POST', body, timeoutMs: 6000 }),
 	firesStatus: () => robotArmFetch<{ active: string | null }>('/fires/status', { timeoutMs: 4000 }),
 	firesStop: () => robotArmFetch<{ stopped_run_id: string | null }>('/fires/stop', { method: 'POST', timeoutMs: 6000 }),
-
-	// Task startup does hardware preflight on the Pi before returning, so it
-	// gets the same 15s allowance as the calibration calls above.
-	startTask: (
-		name: string,
-		body: { lot_id?: string | null; triggered_by?: TriggeredBy; auto_confirm?: boolean } = {}
-	) =>
-		robotArmFetch<ArmTaskStarted>(`/tasks/${encodeURIComponent(name)}/run`, {
-			method: 'POST',
-			body,
-			timeoutMs: 15000
-		}),
 
 	// Live budget is 10s, not 15s: the calibrate load awaits getActive (5s),
 	// then this, then getJointMap sequentially — the serial bus is
