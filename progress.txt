@@ -30281,3 +30281,18 @@ still works, B07 never cut off) / signed / off. Installer scripts/install_bims_a
 Measured: Node sign 42 us; Pi-side verify 85 us (cryptography), 75 us (PyNaCl), 583 us stdlib
 fallback, all on the workstation.
 npm run check: 14 errors (baseline). Unit: 151 files, 2220 pass. Python tests_local all OK.
+
+Install (2026-12-10 ~14:23 Pi local) — ARM-SIGN-1 live in mode "either":
+- BIMS signing key created: bims_signing_keys/arm-pi, key id 3d886a726f68ec3a (audit_log row). Only the
+  public key was printed: 8SCtcGXVoWN6ALdtOIThRK46lrvNgQKNOcoS2Xt5xm0=
+- arm-pi (Robot 3 B07 Robot Arm Pi): cryptography 51.0.1 (+cffi 2.1.1, pycparser 3.12) added to
+  ~/robot-arm via `uv add --no-sync` then `uv sync`; no other package version changed (lock diffed).
+  Backups pyproject.toml/uv.lock .bak-pre-cryptography-20261210.
+- Copied src/server/bims_auth.py (md5 08e618a6) and scripts/install_bims_auth.py (md5 05811420);
+  .env gained BIMS_SIGNING_PUBLIC_KEYS + BIMS_AUTH_MODE=either (backup .env.bak-pre-bims-auth-20261210).
+- install_bims_auth.py: app.py md5 793179cd -> 3e0d0a32, backup app.py.bak-bims-auth. Restart while idle
+  (no step runs, no arm session). Startup clean.
+- Verified: shared key 200, no key 401; BIMS-signed + wrong key 200; replay 401; tampered ts 401;
+  unsigned + wrong key 401. Pi log shows only the two expected rejection lines. Pi verify 138 us/call.
+- BIMS wiring (armRequest in robot-arm-client.ts) not done yet: waits for feat/robot-arm-setup.
+Rollback: BIMS_AUTH_MODE=off in ~/robot-arm/.env + restart; or install_bims_auth.py --uninstall + restart.
