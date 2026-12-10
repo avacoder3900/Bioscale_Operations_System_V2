@@ -34,6 +34,7 @@ import {
 import { getSettings } from '$lib/server/arm-wax-fill';
 import { getRobot } from '$lib/server/opentrons/proxy';
 import { findRobotConflict } from '$lib/server/manufacturing/resource-locks';
+import { waxLotProblem } from '$lib/server/manufacturing/wax-lots';
 import { nextStudioTipWell, profileForTiprack } from '$lib/server/opentrons/tip-cursor';
 import { ArmMotionBusy, releaseArmMotion } from '$lib/server/robot-arm-motion';
 import { ACTIVE_STATUSES, audit, iso, isTerminal, opRef, runChecker, stampOf } from './common';
@@ -131,6 +132,8 @@ export interface StepRunView {
 	startedAt: string;
 	endedAt: string | null;
 	waxRunId: string | null;
+	/** Setup's Wax Lot when the run started (the wax run's waxSourceLot). */
+	waxSourceLot: string | null;
 }
 
 // ── Operator side (routes under /manufacturing/cart-mfg/robot-arm) ──────────
@@ -431,6 +434,11 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 		if (tip) throw new StepProgramError(409, tip);
 	}
 	const settings = await getSettings();
+	const carts = Number(d.carts) || Number(program.meta?.carts) || 0;
+	// The run records its wax source lot (2026-12-10), checked as the wax wizard checks it: chosen, found, enough wax.
+	const waxSourceLot = settings.waxSourceLot ?? null;
+	const lotProblem = await waxLotProblem(waxSourceLot, carts);
+	if (lotProblem) throw new StepProgramError(409, lotProblem);
 
 	const runId = generateId();
 	try {
@@ -443,7 +451,6 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 	const waxRunId = generateId();
 	const robotRef = { _id: String(robot._id), name: String(robot.name ?? robot._id) };
 	const fluid = 'wax' as const;
-	const carts = Number(d.carts) || Number(program.meta?.carts) || 0;
 	const plural = carts === 1 ? '' : 's';
 	try {
 		await WaxFillingRun.create({
@@ -451,7 +458,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 			robot: robotRef,
 			operator: opRef(user),
 			status: 'Loading',
-			waxSourceLot: settings.waxSourceLot ?? undefined,
+			waxSourceLot: waxSourceLot ?? undefined,
 			cartridgeIds: [],
 			plannedCartridgeCount: carts,
 			setupTimestamp: now,
@@ -494,6 +501,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 			current: { ot2: null, arm: null },
 			links: { arm: null, bims: null },
 			waxRunId,
+			waxSourceLot,
 			startedBy: opRef(user),
 			startedAt: now
 		});
@@ -513,7 +521,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 		throw new StepProgramError(409, 'Step Program Run Active');
 	}
 	// A hand-set next tip stays until the run picks a tip up (runner.ts applyTips, 2026-12-09).
-	await audit(user, 'step_program.wax_run_create', 'wax_filling_runs', waxRunId, { stepProgramRunId: runId, fluid, carts });
+	await audit(user, 'step_program.wax_run_create', 'wax_filling_runs', waxRunId, { stepProgramRunId: runId, fluid, carts, waxSourceLot });
 	await audit(user, 'step_program.run_start', RUNS, runId, {
 		programId: String(d._id),
 		programVersion: d.version ?? 1,
@@ -522,6 +530,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 		deviceId,
 		tiprackRefilled,
 		waxRunId,
+		waxSourceLot,
 		fluid,
 		carts,
 		scanPresenceOnly: settings.scanPresenceOnly,

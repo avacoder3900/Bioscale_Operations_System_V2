@@ -154,6 +154,8 @@ const stepProgramRunSchema = new Schema(
 		pauseReason: { type: String, default: null },
 		/** The WaxFillingRun this run records its carts and tips on. */
 		waxRunId: { type: String, default: null },
+		/** Setup's Wax Lot at the start (2026-12-10), the same key as the wax run's waxSourceLot. */
+		waxSourceLot: { type: String, default: null },
 		/** The runner first took the assignment. */
 		assignedAt: { type: Date, default: null },
 		/** The end effects (carts, wax run, arm lease) were applied. */

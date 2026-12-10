@@ -11,6 +11,8 @@ const h = vi.hoisted(() => ({
 	consumeFail: null as null | Error,
 	returned: [] as string[][],
 	advanced: [] as { cartIds: string[]; via: string }[],
+	/** The wax run handed to advanceCartsToWaxFilled (it stamps waxFilling.* from it). */
+	advancedRuns: [] as any[],
 	hardDeleted: [] as unknown[]
 }));
 
@@ -46,8 +48,9 @@ vi.mock('$lib/server/services/bucket-service', () => {
 });
 vi.mock('$lib/server/services/cartridge-hard-delete', () => ({ hardDeleteUnfinalizedCartridges: async (f: unknown) => h.hardDeleted.push(f) }));
 vi.mock('$lib/server/opentrons/run-lifecycle-records', () => ({
-	advanceCartsToWaxFilled: async (_run: unknown, cartIds: string[], _u: unknown, via: string) => {
+	advanceCartsToWaxFilled: async (run: unknown, cartIds: string[], _u: unknown, via: string) => {
 		h.advanced.push({ cartIds, via });
+		h.advancedRuns.push(run);
 		return { advanced: cartIds.length, skipped: 0 };
 	}
 }));
@@ -67,6 +70,7 @@ beforeEach(() => {
 	h.consumeFail = null;
 	h.returned = [];
 	h.advanced = [];
+	h.advancedRuns = [];
 	h.hardDeleted = [];
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
@@ -142,6 +146,12 @@ describe('finalizeWaxRun', () => {
 		expect(M.WaxFillingRun.get('w1')).toMatchObject({ status: 'completed', opentronsRunFinalStatus: 'succeeded' });
 		expect(r).toMatchObject({ status: 'completed', advanced: 1, reverted: 1 });
 		expect(M.AuditLog.all().some((a) => a.action === 'step_program.wax_run_end')).toBe(true);
+	});
+	it('filled carts are advanced from the wax run itself, so they take its waxSourceLot as the wizard\'s carts do (2026-12-10)', async () => {
+		M.WaxFillingRun.reset([{ _id: 'w1', status: 'Running', cartridgeIds: ['A'], waxSourceLot: 'WAX-LOT-7' }]);
+		await finalizeWaxRun(RUNNER, { stepRunId: 'r1', waxRunId: 'w1', status: 'completed', recordsCarts: true, filledBarcodes: ['A'], reason: null });
+		expect(h.advancedRuns).toHaveLength(1);
+		expect(h.advancedRuns[0]).toMatchObject({ _id: 'w1', waxSourceLot: 'WAX-LOT-7' });
 	});
 	it('stopped: filled carts still advance (they hold wax); the wax run is aborted with the reason', async () => {
 		M.WaxFillingRun.reset([{ _id: 'w1', status: 'Running', cartridgeIds: ['A'] }]);

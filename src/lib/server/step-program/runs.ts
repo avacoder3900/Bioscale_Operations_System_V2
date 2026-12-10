@@ -80,7 +80,8 @@ export function runView(d: RunDoc): StepRunView {
 		startedBy: String(d.startedBy?.username ?? ''),
 		startedAt: iso(d.startedAt) ?? '',
 		endedAt: iso(d.endedAt),
-		waxRunId: d.waxRunId ?? null
+		waxRunId: d.waxRunId ?? null,
+		waxSourceLot: d.waxSourceLot ?? null
 	};
 }
 
