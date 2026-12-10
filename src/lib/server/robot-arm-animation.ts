@@ -20,7 +20,6 @@
  * Pi calls:
  *   GET  /servos                 follower positions, temperatures, torque state
  *   POST /servos/{id}/move       live slider: one servo to an absolute goal
- *   POST /servos/{id}/jog        fallback for /move on an older Pi
  *   POST /teleop/start           follower tracks the control (leader) arm under torque
  *   POST /sessions/stop          stop that / a play
  *   POST /torque                 torque back ON after a session dropped it
@@ -56,7 +55,6 @@ import {
 	flattenSequence,
 	heatCheck,
 	isEasing,
-	jogChunks,
 	keyframePositions,
 	pathStats,
 	isFireTarget,
@@ -71,7 +69,6 @@ import {
 	type FireTarget,
 	type SolenoidStatus,
 	ENCODER_MAX,
-	JOG_CHUNK_STEPS,
 	MAX_OFFSET_STEPS,
 	MAX_TRANSITION_S,
 	MIN_TRANSITION_S,
@@ -104,8 +101,6 @@ async function viaArchive<T>(fn: () => Promise<T>): Promise<T> {
 
 /** Scratch recording every Play / Go to writes on the Pi (overwritten each time). */
 export const PREVIEW_RECORDING = 'animate-preview';
-/** The Pi caps one jog at 300 steps. */
-const JOG_CHUNK = JOG_CHUNK_STEPS;
 /** Go to pose holds the pose this long at the end. */
 const GOTO_HOLD_S = 1;
 
@@ -290,12 +285,7 @@ export interface LiveResult {
 	temps: (number | null)[];
 	torqueOn: boolean | null;
 	warnings: string[];
-	/** 'move' = absolute goal route; 'jog' = older Pi without it (goal = present + delta). */
-	via: 'move' | 'jog';
 }
-
-/** Set by the first 404 from /servos/{id}/move; the jog fallback is used from then on. */
-let moveRouteMissing = false;
 
 /**
  * Send servos to absolute goals (live slider). Refused while a session owns
@@ -322,30 +312,17 @@ export async function liveMove(input: { goals: unknown }): Promise<LiveResult> {
 	const now = await readArm();
 	if (now.torqueOn === false) throw new AnimateError('Torque is off — press Torque on first.', 409);
 	const warnings = requireCool(now);
-	let via: LiveResult['via'] = moveRouteMissing ? 'jog' : 'move';
 	for (const [k, pos] of Object.entries(goals)) {
 		const sid = Number(k);
 		try {
-			if (via === 'move') {
-				try {
-					await robotArm.moveJoint(sid, pos);
-					continue;
-				} catch (err) {
-					if (!/robot-arm 404/.test((err as Error).message ?? '')) throw err;
-					moveRouteMissing = true;
-					via = 'jog';
-				}
-			}
-			// Older Pi: a jog of (goal − present) from the read just taken. Exact while the
-			// arm is at rest, which a slider-paced edit almost always is.
-			for (const piece of jogChunks(pos - now.positions[sid - 1], JOG_CHUNK)) await robotArm.jogJoint(sid, piece);
+			await robotArm.moveJoint(sid, pos);
 		} catch (err) {
 			const msg = (err as Error).message ?? String(err);
 			if (/robot-arm 409/.test(msg)) throw new AnimateError(/torque/i.test(msg) ? `Torque is off on servo ${sid} — press Torque on first.` : `The arm is busy: ${msg}`, 409);
 			throw new AnimateError(`Servo ${sid} did not move: ${msg}`, 502);
 		}
 	}
-	return { goals, positions: now.positions, temps: now.temps, torqueOn: now.torqueOn, warnings, via };
+	return { goals, positions: now.positions, temps: now.temps, torqueOn: now.torqueOn, warnings };
 }
 
 // ── pose with the control (leader) arm ───────────────────────────────────

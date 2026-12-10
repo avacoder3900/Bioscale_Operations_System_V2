@@ -512,25 +512,8 @@ export interface PreflightResult {
 	issues: string[];
 }
 
-export interface JogCalibration {
-	joints: Record<string, { zero_step: number; sign: number }>;
-	axes_map: { x: string; y: string; z: string };
-	axes_sign: { x: number; y: number; z: number };
-}
-
-export interface ArmPose {
-	x_mm: number;
-	y_mm: number;
-	z_mm: number;
-	joint_angles_deg: Record<string, number>;
-	joint_steps: Record<string, number>;
-	calibration_source: string;
-	calibration: JogCalibration;
-}
-
 // GET /servos — raw follower state per servo (no IK needed). `load` is the
-// STS3215's signed present load (~±1000); `position` is the same raw encoder
-// step /pose reports as joint_steps.
+// STS3215's signed present load (~±1000); `position` is the raw encoder step.
 export interface ServoState {
 	id: number;
 	/** Joint name from the Pi's hardware.yaml (shoulder_pan, …). Absent from older Pi builds. */
@@ -541,15 +524,6 @@ export interface ServoState {
 	voltage: number;
 	temperature: number;
 	torque: boolean;
-}
-
-export interface JogCartesianResult {
-	requested: { dx_mm: number; dy_mm: number; dz_mm: number };
-	before: ArmPose;
-	after_target: ArmPose;
-	goal_steps: Record<string, number>;
-	clamped: Record<string, number>;
-	backlash_applied: Record<string, number>;
 }
 
 export interface PortInfo {
@@ -999,7 +973,6 @@ export const robotArm = {
 	) => robotArmFetch<SessionStarted>('/replay/start', { method: 'POST', body }),
 	preflightReplay: (body: { source: string; tolerance_steps?: number }) =>
 		robotArmFetch<PreflightResult>('/replay/preflight', { method: 'POST', body }),
-	getPose: () => robotArmFetch<ArmPose>('/pose'),
 	listServos: () => robotArmFetch<ServoState[]>('/servos'),
 	// sysfs + vcgencmd only; touches no bus. 404 until install_thermal_router.py has run on the Pi.
 	/**
@@ -1020,20 +993,6 @@ export const robotArm = {
 		}
 	},
 	getThermal: (opts: { timeoutMs?: number } = {}) => robotArmFetch<ArmThermal>('/health/thermal', { timeoutMs: opts.timeoutMs ?? 3000 }),
-	jogCartesian: (body: {
-		dx_mm: number;
-		dy_mm: number;
-		dz_mm: number;
-		max_step_delta?: number;
-		backlash_comp?: boolean;
-	}) => robotArmFetch<JogCartesianResult>('/jog/cartesian', { method: 'POST', body }),
-	resetBacklash: () =>
-		robotArmFetch<{ reset: boolean }>('/jog/reset-backlash', { method: 'POST' }),
-	reloadJogCalibration: () =>
-		robotArmFetch<{ calibration_source: string; calibration: JogCalibration }>(
-			'/jog/reload-calibration',
-			{ method: 'POST' }
-		),
 	/**
 	 * Torque back on WITHOUT a jump (ARM-06): the Pi writes goal = present on
 	 * every servo, then enables torque — the driver's pause(). Used after the

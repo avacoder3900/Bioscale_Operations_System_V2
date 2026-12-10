@@ -261,7 +261,7 @@
 				sentAny = true;
 				if (Array.isArray(body.positions)) armPos = body.positions;
 				if (Array.isArray(body.temps)) temps = body.temps;
-				note = body.warnings?.length ? { text: body.warnings.join(' '), kind: 'warn' } : body.via === 'jog' ? { text: 'No absolute move route; using jogs.', kind: 'warn' } : null;
+				note = body.warnings?.length ? { text: body.warnings.join(' '), kind: 'warn' } : null;
 			}
 		} catch (e) {
 			live = false;

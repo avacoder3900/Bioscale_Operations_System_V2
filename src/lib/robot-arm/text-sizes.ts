@@ -431,9 +431,9 @@ export const ARM_TEXT = {
 		},
 		'tour-fill-motion': {
 			'heading': '14px', // Tour / Fill Motion
-			'message': '11px', // Paused / Dry Fill‹dryStatus›, Paused
-			'button': '12px', // Resume, Pause, Stop, Play, ▶ Resume, ❚❚ Pause, ■ Stop, Run Through All Holes,
-			//   ▶ Fill Motion (‹selCount› Selected), Dry Fill All Holes
+			'message': '11px', // Paused
+			'button': '12px', // Pause, Stop, Play, ▶ Resume, ❚❚ Pause, ■ Stop, Run Through All Holes,
+			//   ▶ Fill Motion (‹selCount› Selected)
 			'text': '11px' // ‹tourIndex› / ‹tourWells› — ‹tourIndex›, Fill, Protocol Speed, Cap, the number box, mm/s, Dwell, ms
 		},
 		'set-position-selection': {
