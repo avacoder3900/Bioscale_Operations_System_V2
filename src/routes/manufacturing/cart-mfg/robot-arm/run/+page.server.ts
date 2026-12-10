@@ -11,7 +11,8 @@
  */
 import { fail, redirect } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
-import { ArmWaxFillError, getSettings, loadArmWaxFill, recoverArm, saveAnimations, saveSetup, setNextTip, switchRobot } from '$lib/server/arm-wax-fill';
+import { ArmWaxFillError, getSettings, loadArmWaxFill, recoverArm, saveAnimations, saveBatchNote, saveSetup, setNextTip, switchRobot } from '$lib/server/arm-wax-fill';
+import { applyBatchNoteToRun, batchNoteEntryFrom } from '$lib/server/manufacturing/fill-lot-choice';
 import { listRobotArmSets, selectedRobotArmSet, type RobotArmSetLike } from '$lib/server/robot-arm-set';
 import { pickSet, setMenu } from '$lib/server/robot-arm-set-picker';
 import type { Actions, PageServerLoad } from './$types';
@@ -149,7 +150,8 @@ export const actions: Actions = {
 				fillKind: d.has('fillKind') ? field(d, 'fillKind') : undefined,
 				assayTypeId: d.has('assayTypeId') ? field(d, 'assayTypeId') : undefined,
 				isResearch: d.has('reagentFields') ? checked(d, 'isResearch') : undefined,
-				fillLotId: d.has('fillLotId') ? field(d, 'fillLotId') : undefined,
+				// The Fill Lot step's reagent lot select (the reagent wizard's): opens or joins today's fill lot.
+				reagentLotId: d.has('reagentLotId') ? field(d, 'reagentLotId') : undefined,
 				channels: { c: checked(d, 'channelC'), b: checked(d, 'channelB'), a: checked(d, 'channelA') },
 				// Wax per gate is no longer on Setup (2026-11-24): a form without the volume boxes keeps the saved volumes.
 				gateVolumes: d.has('volGate1') ? { g1: field(d, 'volGate1'), g2: field(d, 'volGate2'), g3: field(d, 'volGate3'), g4: field(d, 'volGate4') } : undefined,
@@ -177,6 +179,24 @@ export const actions: Actions = {
 			}
 		}
 		return { success: 'Setup saved.' };
+	},
+
+	// The Fill Lot step's Batch Note (the reagent wizard's Save Note): kept with Setup and written on the carts
+	// an arm reagent run fills; a run going now gets it at once on the carts filled so far (re-saving overwrites).
+	saveBatchNote: async (ev) => {
+		const { d, user, set } = await writer(ev);
+		try {
+			const { note, settings } = await saveBatchNote(user, field(d, 'noteBody'), set);
+			let cartridgeCount = 0;
+			const active = settings.robotId ? await getActiveStepRun(settings.robotId).catch(() => null) : null;
+			if (active?.fluid === 'reagent' && active.reagentRunId) {
+				const filled = active.cartOutcomes.filter((o) => o.outcome === 'filled' && o.barcode).map((o) => String(o.barcode));
+				cartridgeCount = await applyBatchNoteToRun(active.reagentRunId, filled, batchNoteEntryFrom(note));
+			}
+			return { success: true, noteId: note.noteId, cartridgeCount };
+		} catch (err) {
+			return failFrom(err);
+		}
 	},
 
 	// The robot menu on the Run card with Robot Arm Sets: pick a Set for this browser. Nothing is saved.

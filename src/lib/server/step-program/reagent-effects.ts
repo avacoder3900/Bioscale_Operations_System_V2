@@ -14,10 +14,15 @@
  *                       on completed AND on stopped / failed, as wax does
  *   recordLateReagentFill  a fill reported after the run ended in BIMS
  *
+ * The run's Batch Note (its reagent_prep note, from Setup) is written on each
+ * cart stamped at the end, the wizard's pull-then-push (writeBatchNote).
+ *
  * There is no test mode for reagent: a cart must already exist at the wax stage.
  * Accept Any Barcode (scanPresenceOnly) runs never come here (the callers check).
  */
-import { connectDB, generateId, AssayDefinition, AuditLog, CartridgeRecord, FillLot, NON_CALIBRATED_LOT_LABEL, ReagentBatchRecord, ReagentSetLot } from '$lib/server/db';
+import { connectDB, generateId, AssayDefinition, AuditLog, CartridgeRecord, ReagentBatchRecord } from '$lib/server/db';
+// The reagent wizard's Fill Lot step and Batch Note (2026-12-10).
+import { armFillLotForStart, runBatchNote, writeBatchNote, type StoredFillLotChoice } from '$lib/server/manufacturing/fill-lot-choice';
 import { WAX_STAGE_STATUSES, isReagentEligible } from '$lib/shared/cartridge-wax-status';
 import { findBucketLabels } from '$lib/server/services/bucket-service';
 import { PRE_REAGENT_STATUSES, finalizeReagentRun } from '$lib/server/opentrons/run-lifecycle-records';
@@ -102,6 +107,9 @@ export async function finalizeReagentStepRun(user: User, f: FinalizeReagentInput
 	if (keep.length !== onRun.length) await ReagentBatchRecord.updateOne({ _id: f.reagentRunId }, { $set: { cartridgesFilled: keep } });
 	const stamp = f.status === 'completed' || keep.length > 0;
 	if (stamp && !rb.finalizedAt) await finalizeReagentRun(f.reagentRunId, user, `step-program run ${f.status}`);
+	// The Batch Note on every cart the run recorded, as the wizard's Save Note writes it.
+	const note = runBatchNote(rb);
+	if (note && keep.length > 0) await writeBatchNote(f.reagentRunId, keep.map((c) => String(c.cartridgeId)), note);
 	let status = stamp ? 'Completed' : null;
 	if (f.status !== 'completed') {
 		status = 'Aborted';
@@ -141,6 +149,7 @@ export async function recordLateReagentFill(user: User, run: RunRef, reagentRunI
 		// Ended with no cart filled (Aborted, never finalized): finalize now with this cart, keep it Aborted.
 		await finalizeReagentRun(reagentRunId, user, 'step-program late journal');
 		if (rb.status === 'Aborted') await ReagentBatchRecord.updateOne({ _id: reagentRunId }, { $set: { status: 'Aborted' } });
+		await lateNote(rb, reagentRunId, barcode);
 		return { advanced: 1 };
 	}
 	// Already finalized: the same stamp finalizeReagentRun gives each cart.
@@ -171,16 +180,27 @@ export async function recordLateReagentFill(user: User, run: RunRef, reagentRunI
 			}
 		}
 	);
-	return { advanced: (r as { modifiedCount?: number }).modifiedCount ? 1 : 0 };
+	const advanced = (r as { modifiedCount?: number }).modifiedCount ? 1 : 0;
+	if (advanced) await lateNote(rb, reagentRunId, barcode);
+	return { advanced };
+}
+
+/** A late cart gets the run's Batch Note too (pull-then-push on it and the run). */
+async function lateNote(rb: any, reagentRunId: string, barcode: string): Promise<void> {
+	const note = runBatchNote(rb);
+	if (note) await writeBatchNote(reagentRunId, [barcode], note);
 }
 
 /**
  * The ReagentBatchRecord fields a reagent Start takes from Setup, checked as the wizard checks
- * them: an assay unless Research Run (Research Run carries none), the assay found; a Fill Lot is
- * optional, and a chosen one must still be open (a saved lot can be from yesterday) with an
- * active reagent lot unless it is non-calibrated.
+ * them: an assay unless Research Run (Research Run carries none), the assay found; the Fill Lot
+ * step's choice if it is today's, else today's default (the wizard's), checked as selectFillLot
+ * checks it (open; reagent lot active unless non-calibrated), in the wizard's words.
  */
-export async function reagentStartRecord(s: { assayTypeId: string | null; isResearch: boolean; fillLotId: string | null }): Promise<{ fields: Record<string, unknown> } | { error: string }> {
+export async function reagentStartRecord(
+	s: { assayTypeId: string | null; isResearch: boolean } & StoredFillLotChoice,
+	opts: { actor: string; now?: Date }
+): Promise<{ fields: Record<string, unknown> } | { error: string }> {
 	await connectDB();
 	const isResearch = s.isResearch === true;
 	let assayType: { _id: string; name: string; skuCode?: string } | null = null;
@@ -190,22 +210,8 @@ export async function reagentStartRecord(s: { assayTypeId: string | null; isRese
 		if (!a) return { error: 'Assay Not Found' };
 		assayType = { _id: String(a._id), name: String(a.name ?? ''), skuCode: a.skuCode ?? undefined };
 	}
-	const now = new Date();
-	const fields: Record<string, unknown> = { assayType, isResearch, fillLotSelectedAt: now };
-	if (s.fillLotId) {
-		const lot = (await FillLot.findById(s.fillLotId).lean()) as any;
-		if (!lot || !lot.fillLotNumber || lot.status !== 'open') return { error: 'Fill Lot Not Open' };
-		const nonCalibrated = !lot.reagentLotId && lot.reagentLotSource === 'non-calibrated';
-		const reagentLot = lot.reagentLotId ? ((await ReagentSetLot.findById(lot.reagentLotId).lean()) as any) : null;
-		if (!nonCalibrated && (!reagentLot || reagentLot.status !== 'active')) return { error: 'Fill Lot Reagent Lot Missing Or Retired' };
-		Object.assign(fields, {
-			fillLotId: String(lot._id),
-			fillLotNumber: lot.fillLotNumber,
-			reagentLotId: reagentLot ? String(reagentLot._id) : '',
-			reagentLotNumber: reagentLot ? reagentLot.lotNumber : NON_CALIBRATED_LOT_LABEL
-		});
-	} else {
-		Object.assign(fields, { fillLotId: '', fillLotNumber: '', reagentLotId: '', reagentLotNumber: '' });
-	}
-	return { fields };
+	const now = opts.now ?? new Date();
+	const lot = await armFillLotForStart(s, { assayId: assayType?._id ?? '', actor: opts.actor, now });
+	if ('error' in lot) return { error: lot.error };
+	return { fields: { assayType, isResearch, fillLotSelectedAt: now, ...lot.fields } };
 }

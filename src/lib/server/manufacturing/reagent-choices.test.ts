@@ -1,21 +1,22 @@
 /**
  * Setup's reagent fields on the Robot Arm Run page (2026-12-10): the save rules
- * (a field left out keeps its value, a new Assay / Fill Lot must be listed, a
- * Research Run carries no assay) and the Start guard. Pure; no DB.
+ * (a field left out keeps its value, a new Assay must be listed, a Research
+ * Run carries no assay), the Start guard and the wizard's Fill Lot default.
+ * Pure; no DB. The Fill Lot step itself: fill-lot-choice.test.ts.
  */
 import { describe, it, expect, vi } from 'vitest';
 
-vi.mock('$lib/server/db', () => ({ connectDB: async () => {}, AssayDefinition: {}, FillLot: {}, fillLotDay: () => '20261210' }));
+vi.mock('$lib/server/db', () => ({ connectDB: async () => {}, AssayDefinition: {}, FillLot: {}, ReagentBatchRecord: {}, ReagentSetLot: {}, fillLotDay: () => '20261210', NON_CALIBRATED_REAGENT_LOT: 'non-calibrated' }));
 
-import { assayLabel, fillLotLabel, reagentSetupNeedsMenus, reagentStartProblem, resolveReagentSetup, todayOpenFillLotFilter, type ReagentSetup } from './reagent-choices';
+import { assayLabel, defaultReagentLotIdFor, reagentSetupNeedsMenus, reagentStartProblem, resolveReagentSetup, todayOpenFillLotFilter, type ReagentSetup } from './reagent-choices';
 
-const WAX: ReagentSetup = { fillKind: 'wax', assayTypeId: null, isResearch: false, fillLotId: null };
-const SAVED: ReagentSetup = { fillKind: 'reagent', assayTypeId: 'as-1', isResearch: false, fillLotId: 'fl-1' };
-const MENUS = { assays: [{ id: 'as-1' }, { id: 'as-2' }], fillLots: [{ id: 'fl-1' }, { id: 'fl-2' }] };
+const WAX: ReagentSetup = { fillKind: 'wax', assayTypeId: null, isResearch: false };
+const SAVED: ReagentSetup = { fillKind: 'reagent', assayTypeId: 'as-1', isResearch: false };
+const MENUS = { assays: [{ id: 'as-1' }, { id: 'as-2' }] };
 
 describe('resolveReagentSetup', () => {
 	it('a form without the fields keeps every saved value', () => {
-		expect(resolveReagentSetup({}, SAVED, { assays: [], fillLots: [] })).toEqual({ setup: SAVED });
+		expect(resolveReagentSetup({}, SAVED, { assays: [] })).toEqual({ setup: SAVED });
 	});
 
 	it('Fill is Wax or Reagent, anything else is refused', () => {
@@ -24,18 +25,17 @@ describe('resolveReagentSetup', () => {
 		expect(resolveReagentSetup({ fillKind: 'diluent' }, WAX, MENUS)).toEqual({ error: 'Unknown Fill', status: 400 });
 	});
 
-	it('a new Assay or Fill Lot must be on its menu', () => {
-		expect(resolveReagentSetup({ assayTypeId: 'as-2', fillLotId: 'fl-2' }, SAVED, MENUS)).toEqual({ setup: { ...SAVED, assayTypeId: 'as-2', fillLotId: 'fl-2' } });
+	it('a new Assay must be on its menu', () => {
+		expect(resolveReagentSetup({ assayTypeId: 'as-2' }, SAVED, MENUS)).toEqual({ setup: { ...SAVED, assayTypeId: 'as-2' } });
 		expect(resolveReagentSetup({ assayTypeId: 'nope' }, SAVED, MENUS)).toEqual({ error: 'Assay Not Found', status: 404 });
-		expect(resolveReagentSetup({ fillLotId: 'nope' }, SAVED, MENUS)).toEqual({ error: 'Fill Lot Not Found', status: 404 });
 	});
 
 	it('the saved choice stays even when no longer listed', () => {
-		expect(resolveReagentSetup({ assayTypeId: 'as-1', fillLotId: 'fl-1' }, SAVED, { assays: [], fillLots: [] })).toEqual({ setup: SAVED });
+		expect(resolveReagentSetup({ assayTypeId: 'as-1' }, SAVED, { assays: [] })).toEqual({ setup: SAVED });
 	});
 
-	it('blank clears the Assay and the Fill Lot', () => {
-		expect(resolveReagentSetup({ assayTypeId: '', fillLotId: ' ' }, SAVED, MENUS)).toEqual({ setup: { ...SAVED, assayTypeId: null, fillLotId: null } });
+	it('blank clears the Assay', () => {
+		expect(resolveReagentSetup({ assayTypeId: ' ' }, SAVED, MENUS)).toEqual({ setup: { ...SAVED, assayTypeId: null } });
 	});
 
 	it('a Research Run carries no assay; unticked keeps the saved one when the Assay is left out', () => {
@@ -46,12 +46,11 @@ describe('resolveReagentSetup', () => {
 });
 
 describe('reagentSetupNeedsMenus', () => {
-	it('only a new, non-blank Assay or Fill Lot needs the menus read', () => {
+	it('only a new, non-blank Assay needs the menu read', () => {
 		expect(reagentSetupNeedsMenus({}, SAVED)).toBe(false);
-		expect(reagentSetupNeedsMenus({ assayTypeId: 'as-1', fillLotId: 'fl-1', fillKind: 'wax' }, SAVED)).toBe(false);
+		expect(reagentSetupNeedsMenus({ assayTypeId: 'as-1', fillKind: 'wax' }, SAVED)).toBe(false);
 		expect(reagentSetupNeedsMenus({ assayTypeId: '' }, SAVED)).toBe(false);
 		expect(reagentSetupNeedsMenus({ assayTypeId: 'as-2' }, SAVED)).toBe(true);
-		expect(reagentSetupNeedsMenus({ fillLotId: 'fl-2' }, SAVED)).toBe(true);
 	});
 });
 
@@ -69,13 +68,21 @@ describe('reagentStartProblem (the Run page Start)', () => {
 });
 
 describe('labels and lists', () => {
-	it('assay and fill lot labels', () => {
+	it('assay labels', () => {
 		expect(assayLabel({ name: 'Cortisol', skuCode: 'BT-CORT' })).toBe('Cortisol (BT-CORT)');
 		expect(assayLabel({ name: 'CRP' })).toBe('CRP');
-		expect(fillLotLabel({ fillLotNumber: 'FL-20261210-001', reagentLotNumber: 'RL-9' })).toBe('FL-20261210-001 · RL-9');
-		expect(fillLotLabel({ fillLotNumber: 'FL-20261210-002', name: 'Pilot', reagentLotSource: 'non-calibrated' })).toBe('FL-20261210-002 · Pilot · Non-Calibrated');
 	});
-	it("Fill Lot menu: today's open lots", () => {
+	it("today's open fill lots", () => {
 		expect(todayOpenFillLotFilter()).toEqual({ status: 'open', fillLotNumber: { $regex: '^FL-20261210-' } });
+	});
+	it("the wizard's default: the default fill lot's reagent lot when it is open today, else none", () => {
+		const open = [
+			{ _id: 'fl1', reagentLotId: 'rl1' },
+			{ _id: 'flnc', reagentLotId: '', reagentLotSource: 'non-calibrated' }
+		];
+		expect(defaultReagentLotIdFor('fl1', open)).toBe('rl1');
+		expect(defaultReagentLotIdFor('flnc', open)).toBe('non-calibrated');
+		expect(defaultReagentLotIdFor('fl-closed', open)).toBe('');
+		expect(defaultReagentLotIdFor('', open)).toBe('');
 	});
 });

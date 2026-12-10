@@ -6,16 +6,8 @@ import {
 	OpentronsRobot, Ot2BridgeCommand
 } from '$lib/server/db';
 import { recordTransaction, resolvePartId } from '$lib/server/services/inventory-transaction';
-import { ReagentSetLot, FillLot, findOrOpenDayFillLot, NON_CALIBRATED_REAGENT_LOT, NON_CALIBRATED_LOT_LABEL } from '$lib/server/db';
-
-/** The day's fill lot for a reagent lot id (or 'non-calibrated' + the run's assay), opened on the first deck. */
-async function openDayFillLot(reagentLotId: string, assayId: string, name: string, actor: string): Promise<{ fillLot: Record<string, any>; reused: boolean } | { error: string }> {
-	if (!reagentLotId) return { error: 'Pick a reagent lot, or "Non-calibrated reagent lot chemicals"' };
-	if (reagentLotId === NON_CALIBRATED_REAGENT_LOT) return findOrOpenDayFillLot({ nonCalibrated: true, assayId }, { name, actor });
-	const reagentLot = await ReagentSetLot.findById(reagentLotId).lean() as any;
-	if (!reagentLot || reagentLot.status !== 'active') return { error: 'Reagent lot not found or retired' };
-	return findOrOpenDayFillLot({ reagentLotId: String(reagentLot._id), reagentLotNumber: reagentLot.lotNumber, assayId: reagentLot.assayId ?? '' }, { name, actor });
-}
+// The Fill Lot step's server halves, shared with the Robot Arm Run page's Setup (moved out of this file, unchanged, 2026-12-10).
+import { openDayFillLot, fillLotRunFields, writeBatchNote } from '$lib/server/manufacturing/fill-lot-choice';
 
 import { findBucketLabels } from '$lib/server/services/bucket-service';
 import { checkRobotConflict, checkDeckConflict, checkTrayConflict } from '$lib/server/manufacturing/resource-locks';
@@ -200,19 +192,13 @@ export const actions: Actions = {
 			});
 			return { success: true };
 		}
-		const fillLot = await FillLot.findById(fillLotId).lean() as any;
-		if (!fillLot || !fillLot.fillLotNumber || fillLot.status !== 'open') return fail(400, { error: 'Fill lot not found or closed' });
-		// A non-calibrated fill lot has no reagent lot on purpose (fills before the lot exists). Any other
-		// fill lot must point at an active research reagent lot.
-		const nonCalibrated = !fillLot.reagentLotId && fillLot.reagentLotSource === 'non-calibrated';
-		const reagentLot = fillLot.reagentLotId ? await ReagentSetLot.findById(fillLot.reagentLotId).lean() as any : null;
-		if (!nonCalibrated && (!reagentLot || reagentLot.status !== 'active')) return fail(400, { error: 'The fill lot\'s reagent lot is missing or retired' });
+		const checked = await fillLotRunFields(fillLotId);
+		if ('error' in checked) return fail(400, { error: checked.error });
+		const { fillLot } = checked;
 
 		await ReagentBatchRecord.findByIdAndUpdate(runId, {
 			$set: {
-				status: 'Loading', fillLotId, fillLotNumber: fillLot.fillLotNumber,
-				reagentLotId: reagentLot ? String(reagentLot._id) : '',
-				reagentLotNumber: reagentLot ? reagentLot.lotNumber : NON_CALIBRATED_LOT_LABEL,
+				status: 'Loading', ...checked.fields,
 				fillLotSelectedAt: new Date()
 			}
 		});
@@ -277,31 +263,8 @@ export const actions: Actions = {
 			createdAt: now
 		};
 
-		// Two-step override: Mongo doesn't allow $pull + $push on the same field
-		// in one update. Pull first, then push the new entry on every cartridge
-		// AND on the run document — a single reagent_prep note exists in both
-		// places, so run-history surfaces can read run.notes directly without
-		// touching cartridges.
-		await Promise.all([
-			CartridgeRecord.updateMany(
-				{ _id: { $in: cartridgeIds } },
-				{ $pull: { notes: { phase: 'reagent_prep' } } }
-			),
-			ReagentBatchRecord.updateOne(
-				{ _id: runId },
-				{ $pull: { notes: { phase: 'reagent_prep' } } }
-			)
-		]);
-		await Promise.all([
-			CartridgeRecord.updateMany(
-				{ _id: { $in: cartridgeIds } },
-				{ $push: { notes: noteEntry } }
-			),
-			ReagentBatchRecord.updateOne(
-				{ _id: runId },
-				{ $push: { notes: noteEntry } }
-			)
-		]);
+		// Two-step override (pull, then push on every cartridge AND on the run): writeBatchNote.
+		await writeBatchNote(runId, cartridgeIds, noteEntry);
 
 		return { success: true, noteId, cartridgeCount: cartridgeIds.length };
 	},

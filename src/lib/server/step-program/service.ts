@@ -45,6 +45,7 @@ import { robotSlot, runnerDeviceIdForRobot } from './devices';
 import { RUNNER_SILENT_MS, claimRunLease, endRunInBims, ensureFinalized, leaseOwner, reapStaleQueued, runView, runnerState } from './runs';
 import * as runner from './runner';
 import { reagentStartRecord } from './reagent-effects';
+import { batchNoteEntryFrom, todaysBatchNote } from '$lib/server/manufacturing/fill-lot-choice';
 
 export class StepProgramError extends Error {
 	constructor(
@@ -379,7 +380,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 	const waxSourceLot = reagent ? null : (settings.waxSourceLot ?? null);
 	let reagentFields: Record<string, unknown> = {};
 	if (reagent) {
-		const r = await reagentStartRecord(settings);
+		const r = await reagentStartRecord(settings, { actor: user.username ?? String(user._id) });
 		if ('error' in r) throw new StepProgramError(409, r.error);
 		reagentFields = r.fields;
 	} else {
@@ -387,6 +388,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 		if (lotProblem) throw new StepProgramError(409, lotProblem);
 	}
 
+	const batchNote = reagent ? todaysBatchNote(settings.batchNote) : null;
 	const runId = generateId();
 	try {
 		await claimRunLease(runId, user.username, robotId);
@@ -422,7 +424,9 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 						phase: 'reagent_run',
 						author: opRef(user),
 						createdAt: now
-					}
+					},
+					// Setup's Batch Note saved today (the wizard's reagent_prep note): each filled cart gets it at the end.
+					...(batchNote ? [batchNoteEntryFrom(batchNote)] : [])
 				]
 			});
 			// The ReagentBatchRecord schema declares no step-program fields: written with strict off, as the wax run's are.
