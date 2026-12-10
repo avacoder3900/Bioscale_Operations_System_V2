@@ -31,6 +31,7 @@ import { currentProtocolEntry, recordResyncUpload } from '$lib/server/opentrons/
 import { assembleProtocolUpload, getRobot, uploadAssembledProtocol } from '$lib/server/opentrons/proxy';
 // The arm Pi's cable link to the robot (2026-11-06): the link chip on both pages.
 import { armLinkFor } from '$lib/server/ot2-arm-link';
+import { listWaxLots, setupWaxLot, type WaxLotOption } from '$lib/server/manufacturing/wax-lots';
 import { nextStudioTipWell, setManualNextTip } from '$lib/server/opentrons/tip-cursor';
 import { missingDeclaredParams } from '$lib/server/opentrons/declared-params';
 import { TIP_PROFILE, asTipProfile, plausibleZ, resolveCalibratorPoint, type TipProfile } from '$lib/server/services/deck-calibration/tip-calibrator';
@@ -257,7 +258,8 @@ export async function saveSetup(
 	input: {
 		robotId: unknown;
 		cartPosition: unknown;
-		waxSourceLot: unknown;
+		/** The Wax Lot menu's key ($lib/server/manufacturing/wax-lots); left out = the saved lot stays. */
+		waxSourceLot?: unknown;
 		testMode: boolean;
 		channels?: Record<ChannelKey, boolean>;
 		/** Setup's four volume boxes; left out = the saved volumes stay. */
@@ -296,7 +298,14 @@ export async function saveSetup(
 	if (!robot || robot.isActive === false) throw new ArmWaxFillError('That robot is not active.', 404);
 	const cartPosition = input.cartPosition === null || input.cartPosition === undefined || String(input.cartPosition).trim() === '' ? 1 : Math.round(num(input.cartPosition, 'Cart position'));
 	if (cartPosition < 1 || cartPosition > 24) throw new ArmWaxFillError('Cart position must be 1–24.');
-	const waxSourceLot = String(input.waxSourceLot ?? '').trim().slice(0, 100) || null;
+	// Wax Lot (back 2026-12-10, Experimental runs record it): a new choice must be a wax lot with wax left,
+	// as the wax wizard's menu lists them; the Start checks the run's volume (waxLotProblem).
+	let waxSourceLot = current.waxSourceLot;
+	if (input.waxSourceLot !== undefined) {
+		const r = await setupWaxLot(input.waxSourceLot, current.waxSourceLot);
+		if ('error' in r) throw new ArmWaxFillError(r.error, r.status);
+		waxSourceLot = r.lot;
+	}
 	const before = settingsView(await ArmWaxFillSettings.findById('default').lean());
 	await ArmWaxFillSettings.updateOne(
 		{ _id: 'default' },
@@ -1785,11 +1794,12 @@ async function teachAid(robotId: string, profile: TipProfile, calibration: Calib
 export async function loadArmWaxFill() {
 	await connectDB();
 	const settings = await getSettings();
-	const [robots, moveSets, sequences, calibration] = await Promise.all([
+	const [robots, moveSets, sequences, calibration, waxLots] = await Promise.all([
 		OpentronsRobot.find({ isActive: { $ne: false } }).select('_id name').sort({ name: 1 }).lean(),
 		listMoveSets().catch(() => []),
 		listSequences().catch(() => []),
-		getCalibration(settings.robotId)
+		getCalibration(settings.robotId),
+		listWaxLots().catch((): WaxLotOption[] => [])
 	]);
 	// The teach aid: the p20 / wax tip of the stage fill.
 	const teach: TeachAid | null = settings.robotId ? await teachAid(settings.robotId, stageTipProfile(null), calibration).catch((): TeachAid | null => null) : null;
@@ -1812,7 +1822,9 @@ export async function loadArmWaxFill() {
 		moveSets: moveSets.filter((m) => !m.archived).map((m) => ({ _id: m._id, name: m.name, keyframes: m.keyframes.length })),
 		sequences: sequences.filter((s) => !s.archived).map((s) => ({ _id: s._id, name: s.name, items: s.items.length })),
 		calibration,
-		teach
+		teach,
+		/** Setup's Wax Lot menu: the wax wizard's lots with wax left. */
+		waxLots
 	};
 }
 

@@ -81,6 +81,20 @@ export async function waxRunFillVolumeUl(plannedCount: number): Promise<number> 
 }
 
 /**
+ * Setup's Wax Lot (Robot Arm Run page): the lot to save, or why not. Blank
+ * clears it; the saved lot is kept as is (an emptied lot must not block the
+ * other Setup fields); a new one must be on the Wax Lot menu (found, wax left).
+ */
+export async function setupWaxLot(raw: unknown, saved: string | null): Promise<{ lot: string | null } | { error: string; status: number }> {
+	const lot = String(raw ?? '').trim().slice(0, 100) || null;
+	if (!lot || lot === saved) return { lot };
+	const remaining = await waxLotRemainingUl(lot);
+	if (remaining === null) return { error: `Wax Lot ${lot} Not Found`, status: 404 };
+	if (remaining <= 0) return { error: `Wax Lot ${lot} Is Empty`, status: 400 };
+	return { lot };
+}
+
+/**
  * The Experimental run's lot check at Start, the wizard's recordWaxPrep check:
  * a lot is chosen, it exists, and it holds the run's wax. Null = fine.
  */

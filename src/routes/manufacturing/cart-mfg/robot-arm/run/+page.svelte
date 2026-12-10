@@ -150,6 +150,8 @@
 	// Setup saves each change the moment it is made (Alejandro, 2026-12-09; was the Save Setup button).
 	// One save at a time; a change made during a save is sent once it ends. The whole form is sent, so the last save holds every value.
 	let setupForm = $state<HTMLFormElement | null>(null);
+	// The saved Wax Lot stays on the menu when it is no longer listed (emptied), so another Setup change does not clear it.
+	const waxLotListed = $derived(data.waxLots.some((l) => l.barcode === data.settings.waxSourceLot));
 	let setupSaving = $state(false);
 	let setupSaved = $state(false);
 	let setupError = $state<string | null>(null);
@@ -568,6 +570,17 @@
 			</div>
 			<form method="POST" action="?/saveSetup" bind:this={setupForm} use:enhance={setupEnhance} onchange={saveSetupNow} onsubmit={(e) => { if (!setupForm?.checkValidity()) e.preventDefault(); }}
 				class="mt-3 space-y-3 text-[length:var(--setup-option)]">
+				<!-- Wax Lot (2026-12-10): the wax wizard's lot menu; the run's wax run and filled carts record it. -->
+				<label class="block">
+					<span style="color: var(--color-tron-text-secondary)">Wax Lot</span>
+					<select name="waxSourceLot" class="mt-1 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5" style="color: var(--color-tron-text)">
+						<option value="" disabled selected={!data.settings.waxSourceLot}>Select A Wax Lot</option>
+						{#if data.settings.waxSourceLot && !waxLotListed}<option value={data.settings.waxSourceLot} selected>{data.settings.waxSourceLot}</option>{/if}
+						{#each data.waxLots as lot (lot.barcode)}
+							<option value={lot.barcode} selected={lot.barcode === data.settings.waxSourceLot}>{lot.label} — {lot.remainingVolumeUl.toLocaleString()} µL</option>
+						{/each}
+					</select>
+				</label>
 				<fieldset class="rounded border border-[var(--color-tron-border)] p-2">
 					<legend class="px-1 text-[length:var(--setup-channels-heading)]" style="color: var(--color-tron-text-secondary)">Channels To Fill</legend>
 					<div class="flex flex-wrap gap-4">
