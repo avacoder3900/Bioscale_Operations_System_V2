@@ -15,7 +15,7 @@
  * share a key. Existing objects are never moved; every row keeps the key it
  * was written with.
  */
-import { resolveSet, type RobotArmSetLike } from './robot-arm-set';
+import { getRobotArmSet, resolveSet, type RobotArmSetLike } from './robot-arm-set';
 
 /** A Set as the functions here take it: undefined = the default Set, null = no Set row. */
 export type SetArg = RobotArmSetLike | null | undefined;
@@ -52,6 +52,17 @@ export function rowInSet(row: { setId?: string | null } | null | undefined, set:
 /** The R2 key for a NEW upload of this Set: Set 1 (and no Set row) keep `key`; Set N gets `<setId>/key`. */
 export function setR2Key(set: RobotArmSetLike | null, key: string): string {
 	return set && !ownsUnstampedRows(set) ? `${set._id}/${key}` : key;
+}
+
+/**
+ * setR2Key for a NEW upload about a row of `setId`: no setId (a row from before
+ * Sets, Set 1's) keeps `key`; a Set that cannot be looked up is not Set 1 for
+ * certain, so its upload stays under its own id.
+ */
+export async function setR2KeyForId(setId: string | null | undefined, key: string): Promise<string> {
+	if (!setId) return key;
+	const set = await getRobotArmSet({ setId });
+	return set ? setR2Key(set, key) : `${setId}/${key}`;
 }
 
 /** setDataFilter for a SetArg (undefined = the default Set). */

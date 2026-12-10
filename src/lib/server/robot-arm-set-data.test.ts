@@ -15,10 +15,11 @@ const SET1 = vi.hoisted(() => ({
 const SET2 = { _id: 's2', number: 2, name: 'Set 2', opentron: { robotId: 'b14' }, armPi: { deviceId: 'pi-2' }, legacy: null };
 
 vi.mock('./robot-arm-set', () => ({
-	resolveSet: async (set?: unknown) => (set === undefined ? SET1 : set)
+	resolveSet: async (set?: unknown) => (set === undefined ? SET1 : set),
+	getRobotArmSet: async (ref: { setId?: string }) => (ref.setId === SET1._id ? SET1 : ref.setId === 's2' ? SET2 : null)
 }));
 
-const { ownsUnstampedRows, setDataFilter, setDataStamp, rowInSet, setR2Key, setDataFilterFor, setDataStampFor } = await import('./robot-arm-set-data');
+const { ownsUnstampedRows, setDataFilter, setDataStamp, rowInSet, setR2Key, setR2KeyForId, setDataFilterFor, setDataStampFor } = await import('./robot-arm-set-data');
 
 describe('which rows a Set reads', () => {
 	it('Set 1 owns rows without setId; Set N does not; no Set row owns everything', () => {
@@ -67,5 +68,13 @@ describe('R2 keys of new uploads', () => {
 		expect(setR2Key(SET1, key)).toBe(key);
 		expect(setR2Key(null, key)).toBe(key);
 		expect(setR2Key(SET2, key)).toBe(`s2/${key}`);
+	});
+
+	it('by a row setId: none and Set 1 keep the key, Set N and an unknown Set are prefixed', async () => {
+		const key = 'robot-arm/pose-reference/external/p1/t.jpg';
+		expect(await setR2KeyForId(null, key)).toBe(key);
+		expect(await setR2KeyForId(SET1._id, key)).toBe(key);
+		expect(await setR2KeyForId('s2', key)).toBe(`s2/${key}`);
+		expect(await setR2KeyForId('gone', key)).toBe(`gone/${key}`);
 	});
 });

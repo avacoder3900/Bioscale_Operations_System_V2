@@ -37,8 +37,7 @@ import {
 	RobotArmTagCalibration
 } from '$lib/server/db/models';
 import { deleteViaWorker, downloadViaWorker, uploadViaWorker } from '$lib/server/services/r2';
-import { getRobotArmSet } from './robot-arm-set';
-import { setR2Key } from './robot-arm-set-data';
+import { setR2KeyForId } from './robot-arm-set-data';
 
 export const ARCHIVE_DAYS = 30;
 const R2_PREFIX = 'robot-arm/archive';
@@ -77,11 +76,7 @@ export async function uploadVerified(buffer: Buffer, key: string, contentType: s
  * and items from before Sets, `<setId>/` first for Set N.
  */
 export async function archiveR2Key(kind: ArchiveKind, itemId: string, entryId: string, setId?: string | null): Promise<string> {
-	const key = `${R2_PREFIX}/${kind}/${itemId}-${entryId}.json`;
-	if (!setId) return key;
-	const set = await getRobotArmSet({ setId });
-	// A Set that cannot be looked up is not Set 1 for certain: keep its copies under its own id.
-	return set ? setR2Key(set, key) : `${setId}/${key}`;
+	return setR2KeyForId(setId, `${R2_PREFIX}/${kind}/${itemId}-${entryId}.json`);
 }
 
 export class ArchiveError extends Error {
