@@ -16,13 +16,17 @@ import { chuteScanLine, type ChuteScanInput, type ChuteScanWarning } from '$lib/
 
 const WARNING_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-export async function recordChuteScans(host: string | null, scans: ChuteScanInput[]): Promise<{ written: number; duplicates: number; failed: number }> {
+export async function recordChuteScans(
+	host: string | null,
+	scans: ChuteScanInput[],
+	opts: { setId?: string | null } = {}
+): Promise<{ written: number; duplicates: number; failed: number }> {
 	await connectDB();
 	let written = 0;
 	let duplicates = 0;
 	let failed = 0;
-	// One Pi sends these; until it names itself (Step 5) they belong to the default Set.
-	const stamp = await setStamp();
+	// The calling Pi's Set ($lib/server/arm-pi-auth); a caller that names none (the agent key) gives the default Set.
+	const stamp = opts.setId ? { setId: opts.setId } : await setStamp();
 	for (const s of scans) {
 		if (s.piScanId && (await RobotArmChuteScan.exists({ piScanId: s.piScanId }))) {
 			duplicates++;

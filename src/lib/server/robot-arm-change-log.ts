@@ -70,8 +70,11 @@ export function validateArmChange(e: ArmChangeInput): string | null {
 	return null;
 }
 
-/** Write one change row. Returns its id, or null when the write failed (logged, never thrown). */
-export async function logArmChange(user: ArmUser, e: ArmChangeInput, opts: { id?: string } = {}): Promise<string | null> {
+/**
+ * Write one change row. Returns its id, or null when the write failed (logged, never thrown).
+ * `setId`: the Robot Arm Set the change is on (a Pi's call gives its own Set); left out, the default Set.
+ */
+export async function logArmChange(user: ArmUser, e: ArmChangeInput, opts: { id?: string; setId?: string | null } = {}): Promise<string | null> {
 	const bad = validateArmChange(e);
 	if (bad) {
 		console.warn(`[arm-change-log] not logged: ${bad}`);
@@ -81,7 +84,7 @@ export async function logArmChange(user: ArmUser, e: ArmChangeInput, opts: { id?
 		await connectDB();
 		const doc = await RobotArmChange.create({
 			...(opts.id ? { _id: opts.id } : {}),
-			...(await setStamp()),
+			...(opts.setId ? { setId: opts.setId } : await setStamp()),
 			at: e.at ?? new Date(),
 			page: e.page,
 			hardware: e.hardware,
@@ -148,7 +151,7 @@ export async function auditNames(rows: AuditRowLike[]): Promise<AuditNames> {
  * The Change Log rows for one audit row (ids armchg-audit-<audit id>-<n>; one
  * already there is skipped). Returns how many were written. Never throws.
  */
-export async function logChangesFromAudit(user: ArmUser, a: AuditRowLike, o: { at?: Date; names?: AuditNames } = {}): Promise<number> {
+export async function logChangesFromAudit(user: ArmUser, a: AuditRowLike, o: { at?: Date; names?: AuditNames; setId?: string | null } = {}): Promise<number> {
 	if (!AUDIT_CHANGE_ACTIONS.has(a.action)) return 0;
 	try {
 		const names = o.names ?? (await auditNames([a]));
@@ -158,7 +161,7 @@ export async function logChangesFromAudit(user: ArmUser, a: AuditRowLike, o: { a
 			const id = `armchg-audit-${a._id}-${i + 1}`;
 			if (await RobotArmChange.exists({ _id: id })) continue;
 			const { source, note, ...label } = changes[i];
-			if (await logArmChange(user, { ...label, source, note: note ?? null, details: { auditId: a._id, auditAction: a.action }, at: o.at }, { id })) written++;
+			if (await logArmChange(user, { ...label, source, note: note ?? null, details: { auditId: a._id, auditAction: a.action }, at: o.at }, { id, setId: o.setId })) written++;
 		}
 		return written;
 	} catch (err) {
