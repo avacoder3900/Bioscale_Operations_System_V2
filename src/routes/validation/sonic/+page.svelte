@@ -43,21 +43,17 @@
 
 	const mb = (n: number | null) => (n == null ? '—' : `${(n / 1048576).toFixed(1)} MB`);
 	const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
-	const limitLabel = $derived(data.directUpload ? '80 MB' : '4.5 MB');
+	const limitLabel = $derived(`${Math.round(data.maxBytes / 1048576)} MB`);
 	const shown = $derived(data.recent);
 	const selectedUdi = $derived(data.spus.find((s) => s.id === selectedSpuId)?.udi ?? null);
 	const selectedIds = $derived(Object.keys(selected).filter((k) => selected[k]));
 	const pending = $derived(data.recent.filter((r) => r.analysis.state === 'pending'));
 
-	// Proxied uploads ride through a Vercel function, which drops bodies over 4.5 MB
-	// before the form action runs — so the server's own size check never sees a big
-	// file. Gate it here. With direct upload on, the cap is the Worker's 80 MB.
+	// Files over the 4.5 MB proxy cap go up in 4 MB parts (uploadInParts); the cap is 80 MB.
 	function onFilePicked(e: Event) {
 		const f = (e.currentTarget as HTMLInputElement).files?.[0] ?? null;
 		if (f && f.size > data.maxBytes) {
-			clientError = data.directUpload
-				? `Upload failed: ${f.name} is ${mb(f.size)}, over the ${limitLabel} limit. Record a shorter clip or switch Voice Memos to Compressed quality.`
-				: `Upload failed: ${f.name} is ${mb(f.size)}, over the ${limitLabel} limit. Switch Voice Memos to Compressed quality (Settings → Voice Memos → Audio Quality) or record a shorter clip.`;
+			clientError = `Upload failed: ${f.name} is ${mb(f.size)}, over the ${limitLabel} limit. Record a shorter clip.`;
 			hasFile = false;
 			return;
 		}
@@ -204,12 +200,10 @@
 
 	function onBatchPicked(e: Event) {
 		const files = [...((e.currentTarget as HTMLInputElement).files ?? [])];
-		// Same margin as the single form: the other fields ride the 4.5 MB body too.
-		const cap = data.proxyMaxBytes - 64 * 1024;
 		batch = files.map((file, key) => {
 			const spuId = spuFromName(file.name);
-			if (file.size > cap)
-				return { key, file, spuId, state: 'skip', msg: `${mb(file.size)} — over the ${mb(cap)} batch limit; use the single upload below` };
+			if (file.size > data.maxBytes)
+				return { key, file, spuId, state: 'skip', msg: `${mb(file.size)} — over the ${limitLabel} limit` };
 			return { key, file, spuId, state: 'ready', msg: spuId ? '' : 'pick the unit' };
 		});
 	}
@@ -225,6 +219,15 @@
 		try {
 			for (const row of batchReady) {
 				setRow(row.key, { state: 'uploading', msg: 'uploading…' });
+				if (!fitsProxy(row.file)) {
+					const r = await uploadInParts(row.file, row.spuId, '', (pct) => setRow(row.key, { msg: `uploading… ${pct}%` }));
+					if ('error' in r) setRow(row.key, { state: 'error', msg: r.error });
+					else
+						setRow(row.key, r.analyzed
+							? { state: 'done', msg: 'stored and analyzed', sessionId: r.sessionId }
+							: { state: 'error', msg: `stored, but analysis failed${r.analysisError ? `: ${r.analysisError}` : ''}`, sessionId: r.sessionId });
+					continue;
+				}
 				const fd = new FormData();
 				fd.set('spuId', row.spuId);
 				fd.set('assay', 'SONIC'); // this page is the SONIC test only
@@ -261,68 +264,84 @@
 		goto(`/validation/sonic/compare?ids=${batchDone.map((r) => r.sessionId).join(',')}`);
 	}
 
-	/** PUT the file to the Worker with upload progress (fetch has none). */
-	function putWithProgress(url: string, file: File, h: { token: string; expires: number; maxBytes: number }): Promise<void> {
-		return new Promise((resolve, reject) => {
-			const xhr = new XMLHttpRequest();
-			xhr.open('PUT', url);
-			xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
-			xhr.setRequestHeader('X-Upload-Token', h.token);
-			xhr.setRequestHeader('X-Upload-Expires', String(h.expires));
-			xhr.setRequestHeader('X-Upload-Max', String(h.maxBytes));
-			xhr.upload.onprogress = (ev) => {
-				if (ev.lengthComputable) progress = Math.round((ev.loaded / ev.total) * 100);
-			};
-			xhr.onload = () =>
-				xhr.status >= 200 && xhr.status < 300
-					? resolve()
-					: reject(new Error(`storage returned HTTP ${xhr.status}${xhr.responseText ? `: ${xhr.responseText.slice(0, 200)}` : ''}`));
-			xhr.onerror = () => reject(new Error('network error while sending the file to storage'));
-			xhr.onabort = () => reject(new Error('upload was interrupted (keep the page open until it finishes)'));
-			xhr.send(file);
-		});
+	/** Files that fit the proxied form POST (Vercel's 4.5 MB body cap, less a margin for the other fields). */
+	function fitsProxy(file: File): boolean {
+		return file.size <= data.proxyMaxBytes - 64 * 1024;
 	}
 
-	/** Direct path: presign → PUT to the Worker → record. Nothing here is the 4.5 MB body. */
-	async function directUpload(formData: FormData) {
+	type PartsResult = { sessionId: string; spuUdi: string; fileName: string; size: number; analyzed: boolean; analysisError: string | null };
+
+	/**
+	 * Big files: send the file to BIMS in 4 MB parts (each under the 4.5 MB body cap), then
+	 * ask BIMS to join them, check them against the file's SHA-256, store it in R2 and
+	 * analyze it. Never throws.
+	 */
+	async function uploadInParts(file: File, spuId: string, notes: string, onProgress: (pct: number) => void): Promise<PartsResult | { error: string }> {
+		const PART = 4 * 1024 * 1024;
+		try {
+			const sha = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+			const sha256 = Array.from(new Uint8Array(sha), (x) => x.toString(16).padStart(2, '0')).join('');
+			const uploadId = crypto.randomUUID().replace(/-/g, '');
+			const count = Math.ceil(file.size / PART);
+			for (let n = 0; n < count; n++) {
+				let lastError = '';
+				for (let attempt = 0; attempt < 3; attempt++) {
+					try {
+						const res = await fetch(`/validation/sonic/parts?uploadId=${uploadId}&part=${n}`, { method: 'PUT', body: file.slice(n * PART, (n + 1) * PART) });
+						if (res.ok) {
+							lastError = '';
+							break;
+						}
+						lastError = `HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`;
+					} catch (err) {
+						lastError = err instanceof Error ? err.message : String(err);
+					}
+				}
+				if (lastError) return { error: `Upload failed on part ${n + 1} of ${count}: ${lastError}` };
+				onProgress(Math.round(((n + 1) / count) * 100));
+			}
+			const res = await fetch('/validation/sonic/parts', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ uploadId, parts: count, size: file.size, sha256, spuId, fileName: file.name, mimeType: file.type, notes })
+			});
+			const body = await res.json().catch(() => null);
+			if (!res.ok || !body?.sessionId) return { error: `Upload failed: ${body?.error ?? `HTTP ${res.status}`}` };
+			return body as PartsResult;
+		} catch (err) {
+			return { error: `Upload failed: ${err instanceof Error ? err.message : String(err)}` };
+		}
+	}
+
+	/** Single form, big file: parts upload, then show the result like the proxied path. */
+	async function partsUpload(formData: FormData) {
 		const file = formData.get('file');
 		const spuId = formData.get('spuId')?.toString() ?? '';
 		const notes = formData.get('notes')?.toString() ?? '';
-		const assayField = formData.get('assay')?.toString() ?? 'SONIC';
 		if (!(file instanceof File) || file.size === 0) {
 			clientError = 'Choose the audio file. If it lives in iCloud, open it in the Files app first so it downloads to the phone.';
 			return;
 		}
 		uploading = true;
 		clientError = null;
+		notice = null;
 		progress = 0;
-		let recorded: { sessionId?: string; spuUdi?: string } | null = null;
 		try {
-			const p = await callAction('presign', { spuId, fileName: file.name, size: String(file.size), mimeType: file.type });
-			const grant = p.type === 'success' ? (p.data as { presign?: { url: string; token: string; expires: number; maxBytes: number; key: string } })?.presign : undefined;
-			if (!grant) {
-				clientError = describeFailure(p, 'Upload failed: could not start the upload');
+			const r = await uploadInParts(file, spuId, notes, (pct) => (progress = pct));
+			if ('error' in r) {
+				clientError = `${r.error}. The recording was not stored.`;
 				return;
 			}
-			await putWithProgress(grant.url, file, grant);
-			progress = 100;
-			const r = await callAction('record', { spuId, key: grant.key, fileName: file.name, size: String(file.size), mimeType: file.type, notes, assay: assayField });
-			if (r.type !== 'success') {
-				clientError = describeFailure(r, 'Upload failed: the file was sent but could not be recorded');
-				return;
-			}
-			recorded = r.data as { sessionId?: string; spuUdi?: string };
-			await applyAction(r);
-			await invalidateAll();
+			notice = r.analyzed
+				? `Stored ${r.fileName} (${mb(r.size)}) against ${r.spuUdi} and analyzed it.`
+				: `Stored ${r.fileName} (${mb(r.size)}) against ${r.spuUdi}, but analysis failed${r.analysisError ? `: ${r.analysisError}` : ''}.`;
 			hasFile = false;
 			fileNonce += 1;
-		} catch (err) {
-			clientError = `Upload failed: ${err instanceof Error ? err.message : String(err)}. The recording was not stored.`;
+			await invalidateAll();
 		} finally {
 			uploading = false;
 			progress = null;
 		}
-		if (recorded?.sessionId) await analyze(recorded.sessionId, recorded.spuUdi ?? null);
 	}
 </script>
 
@@ -453,16 +472,14 @@
 		action="?/upload"
 		enctype="multipart/form-data"
 		use:enhance={({ cancel, formData }) => {
-			// Only files too big for this POST (Vercel's 4.5 MB body cap, less a margin
-			// for the other form fields) go straight to the Worker. Smaller ones ride
-			// the proxied form action, which works even while the deployed Worker
-			// lacks the /direct route (2026-10-05: it does — every direct upload failed).
+			// Files too big for this POST (Vercel's 4.5 MB body cap, less a margin for the
+			// other form fields) go up in 4 MB parts through BIMS. The Worker's /direct route
+			// is not deployed (2026-12-10), so nothing here depends on it.
 			const picked = formData.get('file');
-			const fitsProxy = picked instanceof File && picked.size <= data.proxyMaxBytes - 64 * 1024;
-			if (data.directUpload && !fitsProxy) {
-				// The file must not ride this POST (4.5 MB cap) — send it to the Worker instead.
+			if (picked instanceof File && !fitsProxy(picked)) {
+				// The file must not ride this POST (4.5 MB cap) — send it in 4 MB parts instead.
 				cancel();
-				void directUpload(formData);
+				void partsUpload(formData);
 				return;
 			}
 			uploading = true;
@@ -532,7 +549,6 @@
 			<p class="tron-text-muted mt-2 text-xs">
 				Phone recording, up to {limitLabel}. m4a (iPhone Voice Memos) and wav are analyzed; other formats are stored only.
 				Use the same phone at the same marked spot on every unit, start recording before the scan and stop after the stage settles.
-				{#if !data.directUpload}On iPhone, Voice Memos at Compressed quality is about 0.5 MB per minute; Lossless is roughly ten times that and will not fit.{/if}
 			</p>
 			<label for="sonic-notes" class="tron-label mt-4">Notes (optional)</label>
 			<input id="sonic-notes" name="notes" type="text" class="tron-input w-full" style="min-height: 44px;" placeholder="Anything unusual you heard (e.g. squeal around 2:30), phone and position, ambient noise…" />

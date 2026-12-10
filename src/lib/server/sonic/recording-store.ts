@@ -63,7 +63,7 @@ export interface StoredRecording {
 	size: number;
 	mimeType: string;
 	notes: string;
-	via: 'proxy' | 'direct' | 'agent';
+	via: 'proxy' | 'direct' | 'agent' | 'parts';
 	assay: SonicAssay;
 }
 

@@ -162,7 +162,8 @@ export const load: PageServerLoad = async ({ locals }) => {
 		spus: spus.map((s) => ({ id: s._id, udi: s.udi, status: s.status })),
 		recent,
 		directUpload,
-		maxBytes: directUpload ? DIRECT_MAX_BYTES : PROXY_MAX_BYTES,
+		// Anything over the proxy cap goes up in 4 MB parts (validation/sonic/parts), up to 80 MB.
+		maxBytes: DIRECT_MAX_BYTES,
 		// Files up to this size always take the proxied path, even with direct
 		// upload on — it only needs the Worker's long-standing /upload route.
 		proxyMaxBytes: PROXY_MAX_BYTES,

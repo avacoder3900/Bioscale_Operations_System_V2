@@ -30202,3 +30202,18 @@ Deployment: production — https://vercel.com/brevitest/bioscale-operations-syst
 Source: branch master @ commit 78da0dc8
 Retrieve this exact code: git checkout master at commit 78da0dc8
 What this deployment is for: Sonic recordings stored in R2 only (no MongoDB copy); audio player streams from R2 in 4 MB ranges
+
+================================================================================
+2026-12-10 — fix/sonic-page-parts-upload — Sonic page uploads big recordings in 4 MB parts (no Worker /direct needed)
+================================================================================
+Alejandro could not upload the 27 MB overnight WAVs from the Sonic page: the batch box refused anything
+over 4.4 MB ("use the single upload below"), and the single upload's big-file path PUTs to the Worker's
+/direct route, which the deployed Worker does not have (it answers 401 Unauthorized; it also lacks HEAD
+/file, which the `record` step needs). New src/routes/validation/sonic/parts/+server.ts (session auth,
+spu:write): PUT a 4 MB part, POST to join them, check size + SHA-256 (the browser hashes the file),
+store in R2 through the Worker's /upload route (deployed, same as the laptop's agent upload), record the
+session (via 'parts') and analyze from the joined bytes. Reuses agent-upload.ts (parts in
+sonic_upload_parts, deleted once stored). The page sends any file over the proxy cap this way, in the
+single form and the batch (each part retried up to 3 times); the limit is 80 MB everywhere. The old
+client direct-to-Worker code is removed (the presign/record actions stay, unused).
+Sonic unit tests pass; npm run check: no errors in changed files (14, all pre-existing files).
