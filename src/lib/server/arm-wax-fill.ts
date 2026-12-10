@@ -163,13 +163,14 @@ function num(v: unknown, what: string): number {
 }
 
 /** "move_set:<id>" | "sequence:<id>" → the ref, with the record's current name. */
-async function resolveAnimation(raw: unknown, what: string): Promise<AnimationRef> {
+async function resolveAnimation(raw: unknown, what: string, set?: RobotArmSetLike | null): Promise<AnimationRef> {
 	const s = String(raw ?? '').trim();
 	const i = s.indexOf(':');
 	const kind = s.slice(0, i);
 	const id = s.slice(i + 1);
 	if ((kind !== 'move_set' && kind !== 'sequence') || !id) throw new ArmWaxFillError(`Pick a ${what} animation.`);
-	const rec = kind === 'move_set' ? await getMoveSet(id) : await getSequence(id);
+	// Only the Set's own animations (Step 6): another arm's steps would move this one elsewhere.
+	const rec = kind === 'move_set' ? await getMoveSet(id, set) : await getSequence(id, set);
 	if (!rec) throw new ArmWaxFillError(`The ${what} animation no longer exists — reload the page.`, 404);
 	if (rec.archived) throw new ArmWaxFillError(`"${rec.name}" is archived — restore it in Animate or pick another ${what} animation.`);
 	return { kind, id, name: rec.name };
@@ -473,10 +474,10 @@ export async function switchRobot(user: User, rawRobotId: unknown): Promise<Sett
 export async function saveAnimations(user: User, input: { grab: unknown; withdraw: unknown; fail: unknown }, set?: RobotArmSetLike | null): Promise<SettingsView> {
 	await connectDB();
 	const { set: s, id: settingsId } = await setupDoc(set);
-	const grab = await resolveAnimation(input.grab, 'grab');
-	const withdraw = await resolveAnimation(input.withdraw, 'withdraw');
+	const grab = await resolveAnimation(input.grab, 'grab', s);
+	const withdraw = await resolveAnimation(input.withdraw, 'withdraw', s);
 	// The fail animation may be any animation, the withdraw one included.
-	const failAnim = await resolveAnimation(input.fail, 'fail');
+	const failAnim = await resolveAnimation(input.fail, 'fail', s);
 	const before = viewFor(await ArmWaxFillSettings.findById(settingsId).lean(), s);
 	const now = new Date();
 	await ArmWaxFillSettings.updateOne(
@@ -1370,8 +1371,9 @@ export async function loadArmWaxFill(set?: RobotArmSetLike | null) {
 	const settings = await getSettings(set);
 	const [robots, moveSets, sequences, calibration, waxLots, reagent] = await Promise.all([
 		OpentronsRobot.find({ isActive: { $ne: false } }).select('_id name').sort({ name: 1 }).lean(),
-		listMoveSets().catch(() => []),
-		listSequences().catch(() => []),
+		// The Set's own animations (Step 6); left out = every one, as before.
+		listMoveSets(set).catch(() => []),
+		listSequences(set).catch(() => []),
 		getCalibration(settings.robotId),
 		listWaxLots().catch((): WaxLotOption[] => []),
 		reagentMenus(settings).catch((): { assays: ReagentChoiceOption[] } => ({ assays: [] }))

@@ -221,7 +221,7 @@ Built 2026-12-10 (Step 7):
 - Every load and action on those pages reads the Set through `selectedRobotArmSet(cookies)`.
 - The layout's Pi calls (`preflight`, `listCameras`, `getThermal`), its connection log and the `/api/robot-arm/arm-link`, `/quiet`, `/ot2-link` and `/cameras/stream-url` routes use the picked Set.
 - Maintenance (Control, Jog, Sync Zero, Tests, Change Log, Movement Log) uses the picked Set (2026-12-10). Jog and the tests that move the arm hold that Set's lease. The Home, tag calibration and camera preset tests run on the default Set only; Cleanup and the recording trash are not per Set yet.
-- Teach and Calibrate (Home, Arm, racks) still use the default Set; they move when Step 6 makes their data per Set.
+- Teach, Calibrate (Home, Arm, racks) and Maintenance follow the picked Set too (Step 6, 2026-12-10); none has a picker of its own.
 
 The cookie holds a choice of view, not a setting, so it does not conflict with "settings stored in BIMS with Save".
 The user may still prefer path segments (`/robot-arm/set-2/run`); that moves every arm route.

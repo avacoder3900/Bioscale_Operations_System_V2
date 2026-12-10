@@ -5,6 +5,11 @@
  * in the browser first; the server refuses while a session owns the arm.
  * Pose / playback / torque actions are shared with the move-set editor
  * ($lib/server/robot-arm-animate-actions).
+ *
+ * Robot Arm Sets (Step 6, 2026-12-10): the library, the arm and the lease
+ * are the picked Set's (the `bims_arm_set` cookie, as on the Run page). With
+ * more than one Set, a move set can be imported from another Set as an
+ * independent copy (importMoveSet); it is never played on import.
  */
 import { fail, redirect } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
@@ -37,7 +42,10 @@ import {
 	type PoseBulkResult
 } from '$lib/server/robot-arm-animation';
 import type { MoveSetArchiveResult } from '$lib/server/robot-arm-animation';
-import { failFrom, field, sharedAnimateActions, who } from '$lib/server/robot-arm-animate-actions';
+import { failFrom, field, pickedSet, sharedAnimateActions, who } from '$lib/server/robot-arm-animate-actions';
+import { armClientFor } from '$lib/server/robot-arm-client';
+import { listRobotArmSets, selectedRobotArmSet } from '$lib/server/robot-arm-set';
+import { importChoices, importMoveSet } from '$lib/server/robot-arm-teach-import';
 import { conveyorActions, loadConveyor } from '$lib/server/robot-arm-conveyor';
 import { getSettings as waxFillSettings } from '$lib/server/arm-wax-fill';
 import { activeVerifiedRun, listPoseCalibrations } from '$lib/server/robot-arm-verified';
@@ -45,33 +53,36 @@ import { homeStepsByCamera } from '$lib/server/robot-arm-vision';
 import { bulkPoseMessage, friendlyName } from '$lib/robot-arm/animation';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
 
+	const [set, sets] = await Promise.all([selectedRobotArmSet(cookies), listRobotArmSets()]);
 	// The Pi's servo driver is not thread-safe and a running session owns the
 	// bus, so the follower is only read when nothing is running.
-	const active = await playbackActive().catch(() => null);
-	const [poses, moveSets, sequences, arm, holder, poseCalibrations, verifiedRun, solenoids, conveyor] = await Promise.all([
-		listPoses().catch(() => null),
-		listMoveSets().catch(() => null),
-		listSequences().catch(() => null),
+	const active = await playbackActive(null, armClientFor(set)).catch(() => null);
+	const [poses, moveSets, sequences, arm, holder, poseCalibrations, verifiedRun, solenoids, conveyor, importFrom] = await Promise.all([
+		listPoses(set).catch(() => null),
+		listMoveSets(set).catch(() => null),
+		listSequences(set).catch(() => null),
 		active
 			? Promise.resolve({ error: active.kind === 'teleop' ? 'not read while the follower is following the control arm' : `not read while a ${active.kind} session is running` })
-			: readArm().catch((e) => ({ error: (e as Error).message })),
+			: readArm(set).catch((e) => ({ error: (e as Error).message })),
 		deriveArmHolder().catch(() => null),
 		// ARM-09: every pose's active camera reference (no pictures) and a verified run still in progress (page reload resumes it).
 		listPoseCalibrations().catch(() => []),
 		activeVerifiedRun().catch(() => null),
 		// The trapdoor solenoids (GPIO, not the servo bus — fine to read mid-play).
-		solenoidStatus(),
+		solenoidStatus(set),
 		// The conveyor belt (GPIO 22), shown under the solenoids.
-		loadConveyor()
+		loadConveyor(),
+		// Import From Another Set: empty with one Set, so the button is not shown.
+		importChoices(set, sets).catch(() => [])
 	]);
 	// Home per camera (Vision tab calibration): the pose editor's default reference marker.
 	const homeSteps = await homeStepsByCamera().catch(() => ({}));
 	// The wax-fill run's chosen grab / withdraw / fail animations: the library marks what they use.
-	const wax = await waxFillSettings().catch(() => null);
+	const wax = await waxFillSettings(set).catch(() => null);
 
 	return {
 		poses: JSON.parse(JSON.stringify(poses ?? [])),
@@ -87,6 +98,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 		solenoids: JSON.parse(JSON.stringify(solenoids)),
 		conveyor: JSON.parse(JSON.stringify(conveyor)),
 		homeSteps,
+		importFrom: JSON.parse(JSON.stringify(importFrom)),
 		waxFill: wax ? JSON.parse(JSON.stringify({ grab: wax.grabAnimation, withdraw: wax.withdrawAnimation, fail: wax.failAnimation })) : null
 	};
 };
@@ -111,11 +123,11 @@ export const actions: Actions = {
 	...conveyorActions,
 
 	// The follower tracks the control (leader) arm under torque — quick rough posing.
-	poseWithLeader: async ({ locals }) => {
+	poseWithLeader: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		try {
-			await startLeaderPosing(who(locals));
+			await startLeaderPosing(who(locals), await pickedSet({ cookies }));
 			return { success: 'Following the control arm. Move it into a pose, name it and press Save; Done when finished.' };
 		} catch (err) {
 			return failFrom(err);
@@ -123,12 +135,12 @@ export const actions: Actions = {
 	},
 
 	// Stop following (torque straight back on), read the follower, save, follow again.
-	saveLeaderPose: async ({ request, locals }) => {
+	saveLeaderPose: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		try {
-			const r = await savePoseFromLeader(who(locals), { name: field(d, 'name'), notes: field(d, 'notes'), resume: field(d, 'resume') !== '0' });
+			const r = await savePoseFromLeader(who(locals), { name: field(d, 'name'), notes: field(d, 'notes'), resume: field(d, 'resume') !== '0' }, await pickedSet({ cookies }));
 			return { success: `Pose "${friendlyName(r.pose.name)}" saved.`, warning: r.warning };
 		} catch (err) {
 			return failFrom(err);
@@ -136,11 +148,11 @@ export const actions: Actions = {
 	},
 
 	// Done: the follower keeps holding its last pose (torque on); the control arm stays limp.
-	stopLeaderPosing: async ({ locals }) => {
+	stopLeaderPosing: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		try {
-			const r = await stopLeaderPosing(who(locals));
+			const r = await stopLeaderPosing(who(locals), await pickedSet({ cookies }));
 			if (!r.torqueOn) return { warning: `Stopped following, but torque could not be turned back on (${r.error}). The arm may be limp — press Torque on.` };
 			return { success: 'Done. The follower is holding its last pose.' };
 		} catch (err) {
@@ -148,28 +160,28 @@ export const actions: Actions = {
 		}
 	},
 
-	renamePose: async ({ request, locals }) => {
+	renamePose: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		const id = field(d, 'id');
 		if (!id) return fail(400, { error: 'Pose id missing.' });
 		try {
-			const p = await updatePose(who(locals), id, { name: field(d, 'name'), notes: field(d, 'notes') });
+			const p = await updatePose(who(locals), id, { name: field(d, 'name'), notes: field(d, 'notes') }, await pickedSet({ cookies }));
 			return { success: `Renamed to "${p.name}".` };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
-	archivePose: async ({ request, locals }) => {
+	archivePose: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		const id = field(d, 'id');
 		if (!id) return fail(400, { error: 'Pose id missing.' });
 		try {
-			await setPoseArchived(who(locals), id, field(d, 'restore') !== '1');
+			await setPoseArchived(who(locals), id, field(d, 'restore') !== '1', await pickedSet({ cookies }));
 			return { success: field(d, 'restore') === '1' ? 'Pose Restored.' : 'Pose Archived.' };
 		} catch (err) {
 			return failFrom(err);
@@ -177,50 +189,50 @@ export const actions: Actions = {
 	},
 
 	// The pose library's Select mode: many `id` fields at once.
-	archivePoses: async ({ request, locals }) => {
+	archivePoses: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		const restore = field(d, 'restore') === '1';
 		try {
-			return bulkFlash(restore ? 'Restored' : 'Deleted', await setPosesArchived(who(locals), d.getAll('id'), !restore));
+			return bulkFlash(restore ? 'Restored' : 'Deleted', await setPosesArchived(who(locals), d.getAll('id'), !restore, await pickedSet({ cookies })));
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
 	// For good: archived poses no move set uses. The browser confirms first.
-	deletePoses: async ({ request, locals }) => {
+	deletePoses: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		try {
-			return bulkFlash('Deleted', await deleteArchivedPoses(who(locals), d.getAll('id')));
+			return bulkFlash('Deleted', await deleteArchivedPoses(who(locals), d.getAll('id'), await pickedSet({ cookies })));
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
-	createMoveSet: async ({ request, locals }) => {
+	createMoveSet: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		let id: string;
 		try {
-			id = (await createMoveSet(who(locals), { name: field(d, 'name') }))._id;
+			id = (await createMoveSet(who(locals), { name: field(d, 'name') }, await pickedSet({ cookies })))._id;
 		} catch (err) {
 			return failFrom(err);
 		}
 		redirect(303, `/manufacturing/cart-mfg/robot-arm/teach/moveset/${id}`);
 	},
 
-	createSequence: async ({ request, locals }) => {
+	createSequence: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		let id: string;
 		try {
-			id = (await createSequence(who(locals), { name: field(d, 'name') }))._id;
+			id = (await createSequence(who(locals), { name: field(d, 'name') }, await pickedSet({ cookies })))._id;
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -229,63 +241,63 @@ export const actions: Actions = {
 
 	// Duplicate: the copy lands in the library as "<name> Copy"; the page stays on the list.
 	// Teach library parity (2026-12-04): poses get Duplicate; move sets and sequences get Rename.
-	duplicatePose: async ({ request, locals }) => {
+	duplicatePose: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const id = field(await request.formData(), 'id');
 		if (!id) return fail(400, { error: 'Pose id missing.' });
 		try {
-			return { success: `Duplicated as "${friendlyName((await duplicatePose(who(locals), id)).name)}".` };
+			return { success: `Duplicated as "${friendlyName((await duplicatePose(who(locals), id, await pickedSet({ cookies }))).name)}".` };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
-	renameMoveSet: async ({ request, locals }) => {
+	renameMoveSet: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		const id = field(d, 'id');
 		if (!id) return fail(400, { error: 'Move set id missing.' });
 		try {
-			return { success: `Renamed to "${friendlyName((await renameMoveSet(who(locals), id, field(d, 'name'))).name)}".` };
+			return { success: `Renamed to "${friendlyName((await renameMoveSet(who(locals), id, field(d, 'name'), await pickedSet({ cookies }))).name)}".` };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
-	renameSequence: async ({ request, locals }) => {
+	renameSequence: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		const id = field(d, 'id');
 		if (!id) return fail(400, { error: 'Sequence id missing.' });
 		try {
-			return { success: `Renamed to "${friendlyName((await renameSequence(who(locals), id, field(d, 'name'))).name)}".` };
+			return { success: `Renamed to "${friendlyName((await renameSequence(who(locals), id, field(d, 'name'), await pickedSet({ cookies }))).name)}".` };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
-	duplicateMoveSet: async ({ request, locals }) => {
+	duplicateMoveSet: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const id = field(await request.formData(), 'id');
 		if (!id) return fail(400, { error: 'Move set id missing.' });
 		try {
-			return { success: `Duplicated as "${friendlyName((await duplicateMoveSet(who(locals), id)).name)}".` };
+			return { success: `Duplicated as "${friendlyName((await duplicateMoveSet(who(locals), id, await pickedSet({ cookies }))).name)}".` };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
-	duplicateSequence: async ({ request, locals }) => {
+	duplicateSequence: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const id = field(await request.formData(), 'id');
 		if (!id) return fail(400, { error: 'Sequence id missing.' });
 		try {
-			return { success: `Duplicated as "${friendlyName((await duplicateSequence(who(locals), id)).name)}".` };
+			return { success: `Duplicated as "${friendlyName((await duplicateSequence(who(locals), id, await pickedSet({ cookies }))).name)}".` };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -293,7 +305,7 @@ export const actions: Actions = {
 
 	// Delete = the 30-day R2 trash. `poses=1`: its poses go too (delete: those no other move set
 	// uses; restore: those in the trash). The move set's own page posts here too (plain POST).
-	archiveMoveSet: async ({ request, locals }) => {
+	archiveMoveSet: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
@@ -301,47 +313,61 @@ export const actions: Actions = {
 		if (!id) return fail(400, { error: 'Move set id missing.' });
 		try {
 			const restore = field(d, 'restore') === '1';
-			return moveSetFlash(await setMoveSetArchivedWithPoses(who(locals), id, !restore, field(d, 'poses') === '1'), restore);
+			return moveSetFlash(await setMoveSetArchivedWithPoses(who(locals), id, !restore, field(d, 'poses') === '1', await pickedSet({ cookies })), restore);
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
 	// Delete = the 30-day R2 trash; the sequence page posts here too (plain POST).
-	archiveSequence: async ({ request, locals }) => {
+	archiveSequence: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		const id = field(d, 'id');
 		if (!id) return fail(400, { error: 'Sequence id missing.' });
 		try {
-			await setSequenceArchived(who(locals), id, field(d, 'restore') !== '1');
+			await setSequenceArchived(who(locals), id, field(d, 'restore') !== '1', await pickedSet({ cookies }));
 			return { success: field(d, 'restore') === '1' ? 'Sequence restored.' : 'Sequence deleted.' };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
-	// The arm MOVES: from wherever it is, through the whole move set / sequence.
-	playMoveSet: async ({ request, locals }) => {
+	// A copy of another Set's move set (and its poses) for this Set, to be checked and edited for this arm. Never played here.
+	importMoveSet: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
-		const id = field(await request.formData(), 'id');
-		if (!id) return fail(400, { error: 'Move set id missing.' });
+		// One menu value: "<setId>:<moveSetId>".
+		const [fromSetId, moveSetId] = (field(await request.formData(), 'source') ?? '').split(':');
 		try {
-			return { play: await playMoveSet(who(locals), id) };
+			const r = await importMoveSet(who(locals), { fromSetId, moveSetId }, await pickedSet({ cookies }));
+			return { success: `Imported "${friendlyName(r.moveSet.name)}" from ${r.from.setName}.` };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
-	playSequence: async ({ request, locals }) => {
+	// The arm MOVES: from wherever it is, through the whole move set / sequence.
+	playMoveSet: async ({ request, locals, cookies }) => {
+		if (!locals.user) return fail(401, { error: 'Unauthorized' });
+		requirePermission(locals.user, 'manufacturing:write');
+		const id = field(await request.formData(), 'id');
+		if (!id) return fail(400, { error: 'Move set id missing.' });
+		try {
+			return { play: await playMoveSet(who(locals), id, await pickedSet({ cookies })) };
+		} catch (err) {
+			return failFrom(err);
+		}
+	},
+
+	playSequence: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const id = field(await request.formData(), 'id');
 		if (!id) return fail(400, { error: 'Sequence id missing.' });
 		try {
-			return { play: await playSequence(who(locals), id) };
+			return { play: await playSequence(who(locals), id, await pickedSet({ cookies })) };
 		} catch (err) {
 			return failFrom(err);
 		}
