@@ -14,6 +14,7 @@ import {
 	armSigningKeyFrom,
 	generateArmSigningKeyPair,
 	signArmRequest,
+	signArmRequestNow,
 	signArmRequestWith,
 	verifyArmRequest,
 	type ArmRequestParts
@@ -167,5 +168,32 @@ describe('signArmRequest (loader)', () => {
 		expect(await signArmRequest(req)).toEqual({});
 		expect(warn).toHaveBeenCalledTimes(1);
 		warn.mockRestore();
+	});
+});
+
+describe('signArmRequestNow (never waits)', () => {
+	beforeEach(() => {
+		_resetArmSigningCache();
+		findById.mockReset();
+	});
+
+	it('goes unsigned while the key loads in the background, then signs', async () => {
+		let release: (doc: unknown) => void = () => {};
+		findById.mockReturnValue({ select: () => ({ lean: () => new Promise((r) => (release = r)) }) });
+		expect(signArmRequestNow(req)).toEqual({});
+		await vi.waitFor(() => expect(findById).toHaveBeenCalledTimes(1));
+		release(stored);
+		await signArmRequest(req); // let the background load settle
+		const h = signArmRequestNow(req);
+		expect(verifyArmRequest(key.publicKeyRaw, h as Record<string, string>, req).ok).toBe(true);
+		expect(findById).toHaveBeenCalledTimes(1);
+	});
+
+	it('stays unsigned without re-querying when no key is stored', async () => {
+		findById.mockReturnValue({ select: () => ({ lean: async () => null }) });
+		expect(signArmRequestNow(req)).toEqual({});
+		await signArmRequest(req);
+		expect(signArmRequestNow(req)).toEqual({});
+		expect(findById).toHaveBeenCalledTimes(1);
 	});
 });

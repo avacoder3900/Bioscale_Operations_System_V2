@@ -21,6 +21,7 @@ import { RobotArmEndpoint } from './db/models';
 import { getRobotArmSet, setKeys, type RobotArmSetLike } from './robot-arm-set';
 import { currentArmActor, recordArmMove, recordArmReading } from './robot-arm-move-log';
 import { generateId } from './db/utils';
+import { signArmRequestNow } from './arm-signing';
 import {
 	FIRE_KINDS,
 	SETTLING_KINDS,
@@ -217,13 +218,17 @@ async function armRequest(
 	let lastErr: unknown = new Error('fetch failed');
 
 	for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+		// ARM-SIGN-1: a fresh signature per attempt (the Pi refuses a reused nonce).
+		// Signs the path only, as the Pi sees it; x-api-key still goes along. Never waits
+		// on the key: until it is loaded the call goes unsigned (Pi mode "either").
+		const sig = signArmRequestNow({ method: init.method, url: path, body: init.body });
 		const remaining = deadline - Date.now();
 		if (remaining <= 0) break;
 		const base = routes[attempt % routes.length];
 		const controller = new AbortController();
 		const timer = setTimeout(() => controller.abort(), remaining);
 		try {
-			const res = await fetch(`${base}${path}`, { ...init, signal: controller.signal });
+			const res = await fetch(`${base}${path}`, { ...init, headers: { ...init.headers, ...sig }, signal: controller.signal });
 			if (routeFailed(res, idempotent)) {
 				lastErr = new Error(`fetch failed (route ${new URL(base).host} returned ${res.status})`);
 				await res.body?.cancel().catch(() => {});

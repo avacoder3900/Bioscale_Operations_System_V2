@@ -230,6 +230,28 @@ export async function signArmRequest(req: ArmRequestParts): Promise<Partial<ArmS
 	}
 }
 
+/**
+ * Like signArmRequest, but never waits: with the key already loaded it signs at
+ * once; otherwise it starts loading the key in the background and this call goes
+ * unsigned (x-api-key alone, accepted while the Pi runs BIMS_AUTH_MODE=either).
+ * An arm call is never delayed by a database read. Never throws.
+ */
+export function signArmRequestNow(req: ArmRequestParts): Partial<ArmSignatureHeaders> {
+	if (!cached) {
+		void getArmSigningKey();
+		return {};
+	}
+	try {
+		return signArmRequestWith(cached, req);
+	} catch (err) {
+		if (Date.now() - lastLoadErrorLog > MISSING_RECHECK_MS) {
+			lastLoadErrorLog = Date.now();
+			console.warn('[arm-signing] sign failed, call goes unsigned:', err instanceof Error ? err.message : String(err));
+		}
+		return {};
+	}
+}
+
 /** Tests only: forget the cached key. */
 export function _resetArmSigningCache(): void {
 	cached = null;
