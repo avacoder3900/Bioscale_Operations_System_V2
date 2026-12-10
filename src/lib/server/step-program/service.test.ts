@@ -287,6 +287,14 @@ describe('Step run options and the Run card start', () => {
 		expect(row.options).toMatchObject({ carts: 3, fluid: 'wax', liftMode: 'safeHeight', safeTravelZ: 140, rowsPerTrip: 2, finalHome: false, chainGrab: true, scanSource: 'ot2-scanner', lookahead: 3, cartCheck: 'prefetched', cartCheckMaxAgeS: 1800, touchTipSpeed: 60, touchTipRadius: 1 });
 		expect(M.StepProgramRun.all()).toHaveLength(0);
 	});
+	it('always starts Pre-fetched at 30 min, whatever an old Setup saved (2026-12-10)', async () => {
+		seedSettings();
+		await saveStepRunOptions(USER, { cartCheck: 'live', cartCheckMaxAgeS: '600' });
+		vi.mocked(compileArmWaxLine).mockReturnValue(tinyProgram());
+		vi.mocked(checkProgram).mockReturnValue({ ...OK_CHECK, ok: false, errors: [{ rule: 'bounds', stepId: null, message: 'Cart Too Low' }] });
+		await refusal(startStepRunFromSetup(USER, { robotId: 'robot-b14', carts: 3, tiprackRefilled: false }));
+		expect(M.StepProgram.all()[0].options).toMatchObject({ cartCheck: 'prefetched', cartCheckMaxAgeS: 1800 });
+	});
 	it('builds the program again when the Next Tip moved under the start, up to 3 times', async () => {
 		seedSettings();
 		freshRunner();

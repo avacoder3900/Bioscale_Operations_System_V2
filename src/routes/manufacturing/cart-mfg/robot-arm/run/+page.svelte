@@ -13,7 +13,6 @@
 	import type { RobotHealth } from '$lib/server/opentrons/health';
 	import type { CalibrationView } from '$lib/server/arm-wax-fill';
 	// STEP-PROGRAM-1: the Step Program panel and its Setup options.
-	import RunModeSection from '$lib/components/step-program/RunModeSection.svelte';
 	import StepRunPanel from '$lib/components/step-program/StepRunPanel.svelte';
 	import { FLOOR_PROBE_TIMEOUT_MS, floorUser, sendFloorControl } from '$lib/components/step-program/floor-path';
 	import { newRecoverWatch, stepRecoverWatch, bimsQuiet, recoverLabel, type QuietReading } from '$lib/robot-arm/recover-watch';
@@ -495,10 +494,6 @@
 		history: {
 			button: '16px' // Open History
 		},
-		runmode: {
-			'field-label': '14px', // Cart Check, Snapshot Max Age (min)
-			'field-value': '14px' // Live / Pre-fetched, the number box
-		},
 		step: {
 			heading: '16px', // Run
 			badge: '12px', // Queued / Preflight / Running / Paused / Stopping / Completed / Stopped / Failed
@@ -771,8 +766,6 @@
 						<label class="flex items-center gap-2" style="color: var(--color-tron-text)"><input type="checkbox" name="channelC" checked={data.settings.channels.c} /> <span class="text-[length:var(--setup-channel-letter)]">C</span></label>
 					</div>
 				</fieldset>
-				<!-- STEP-PROGRAM-1: the Step Program options; they save with the rest of Setup, on each change. -->
-				<RunModeSection panel={data.stepProgram} robotId={data.settings.robotId} />
 				<label class="flex items-start gap-2" style="color: var(--color-tron-text-secondary)"
 					title="The scan only asks whether a barcode is there: any barcode passes (unknown cart, bucket label, any status), nothing is looked up, no cart is put on the wax run or recorded as wax-filled. Only a read of nothing takes the fail route. Wax is still dispensed.">
 					<input type="checkbox" name="scanPresenceOnly" checked={data.settings.scanPresenceOnly} class="mt-0.5" />

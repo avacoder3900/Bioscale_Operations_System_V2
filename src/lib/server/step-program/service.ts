@@ -646,7 +646,9 @@ export async function startStepRunFromSetup(user: User, input: { robotId: string
 	// needs the p300 tip's measured height (REAGENT_LIFT_MODE_REFUSAL). Rows Per Trip and Touch Tip are wax
 	// settings; the reagent program uses the .py's (one trip per reagent and cart, touch_tip() defaults).
 	const reagent = (await getSettings(set)).fillKind === 'reagent';
-	const cartCheck = o.cartCheck === 'prefetched' ? { cartCheck: 'prefetched' as const, cartCheckMaxAgeS: o.cartCheckMaxAgeS } : {};
+	// Cart Check is always Pre-fetched with a 30 min Snapshot Max Age (Alejandro, 2026-12-10): both left the
+	// Setup menu, so a Setup once saved as Live or with another age no longer changes a run.
+	const cartCheck = { cartCheck: 'prefetched' as const, cartCheckMaxAgeS: CART_CHECK_MAX_AGE_DEFAULT_S };
 	const options: CompileOptions = reagent
 		? { carts, fluid: 'reagent', liftMode: 'home', finalHome: false, chainGrab: true, scanSource: 'ot2-scanner', lookahead: LOOKAHEAD_DEFAULT, ...cartCheck }
 		: {
