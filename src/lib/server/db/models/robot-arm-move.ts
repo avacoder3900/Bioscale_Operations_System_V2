@@ -99,6 +99,25 @@ robotArmMoveSchema.index({ at: -1 });
 robotArmMoveSchema.index({ servo: 1, at: -1 });
 robotArmMoveSchema.index({ setId: 1, at: -1 });
 robotArmMoveSchema.index({ setId: 1, servo: 1, at: -1 });
+// Movement Log speed (2026-12-10), created by scripts/ensure-indexes.ts --apply:
+// one device's newest rows (the page's per-device pages and Load More), so a quiet device does not
+// walk the whole window of `at`;
+robotArmMoveSchema.index({ device: 1, at: -1 });
+// one device's kinds newest first: the GPIO and video sync cursors, a run's Run Action Sent rows
+// (a full collection scan per open run without it) and the oldest Run Action Sent.
+robotArmMoveSchema.index({ device: 1, kind: 1, at: -1 });
+
+// Every write this server attempts, so a read made while the Movement Log's syncs ran can tell
+// whether it is still current (readBesideSyncs). Counted before the write, so a failed one counts too.
+let writesAttempted = 0;
+robotArmMoveSchema.pre('save', function () {
+	writesAttempted++;
+});
+robotArmMoveSchema.pre('insertMany', function () {
+	writesAttempted++;
+});
+/** How many robot_arm_moves writes this server has attempted since it started. */
+export const robotArmMoveWrites = (): number => writesAttempted;
 
 applyImmutableMiddleware(robotArmMoveSchema);
 

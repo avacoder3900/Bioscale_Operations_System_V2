@@ -134,7 +134,8 @@ async function piClockOffset(robot: any): Promise<number | null> {
 let sentSinceCache: Date | null = null;
 async function sentLoggedSince(): Promise<Date | null> {
 	if (sentSinceCache) return sentSinceCache;
-	const first = (await RobotArmMove.findOne({ kind: 'run_action_sent' }).sort({ at: 1 }).select('at').lean()) as any;
+	// Only OT-2 rows are Run Action Sent (recordOt2Action); the device lets the { device, kind, at } index answer.
+	const first = (await RobotArmMove.findOne({ device: 'ot2', kind: 'run_action_sent' }).sort({ at: 1 }).select('at').lean()) as any;
 	if (first?.at) sentSinceCache = new Date(first.at);
 	return sentSinceCache;
 }
@@ -154,10 +155,20 @@ async function logRunHistory(robotRef: { _id: string; name: string }, runId: str
 	}
 }
 
-async function syncRun(robot: any, runId: string, deadline: number): Promise<{ logged: number; pending: boolean }> {
+/**
+ * The robot's GET /runs gives each run whole, the same as GET /runs/:id
+ * (checked on B14 2026-12-10: same keys, same values), so a run read from that
+ * list is not asked for again: one bridge hop (0.6-3 s) saved per open run.
+ */
+export function runFromList(listed: unknown): Record<string, unknown> | null {
+	const r = listed && typeof listed === 'object' ? (listed as Record<string, unknown>) : null;
+	return r && typeof r.id === 'string' && typeof r.status === 'string' && Array.isArray(r.actions) ? r : null;
+}
+
+async function syncRun(robot: any, runId: string, deadline: number, listed: unknown = null): Promise<{ logged: number; pending: boolean }> {
 	const state = ((await Ot2MoveSync.findById(runId).lean()) as any) ?? null;
 	if (state?.done) return { logged: 0, pending: false };
-	const run = (await readJson(robot, `/runs/${runId}`, deadline))?.data ?? {};
+	const run: any = runFromList(listed) ?? (await readJson(robot, `/runs/${runId}`, deadline))?.data ?? {};
 	const runStatus = run.status ? String(run.status) : null;
 	const names = runNames(run);
 	const proto = state?.protocolName ?? (await protocolName(robot, run.protocolId, deadline));
@@ -221,11 +232,13 @@ export async function syncRobotRecord(robot: any, deadline: number, runId?: stri
 	try {
 		await connectDB();
 		let runIds: string[];
+		const listed = new Map<string, unknown>();
 		if (runId) runIds = [runId];
 		else {
 			const list: any[] = (await readJson(robot, '/runs', deadline))?.data ?? [];
 			const since = Date.now() - RECENT_DAYS * 86_400_000;
 			const recent = list.filter((r) => r?.id && (!r.createdAt || new Date(r.createdAt).getTime() >= since));
+			for (const r of recent) listed.set(String(r.id), r);
 			const done = new Set(
 				((await Ot2MoveSync.find({ _id: { $in: recent.map((r) => String(r.id)) }, done: true }).select('_id').lean()) as any[]).map((d) => String(d._id))
 			);
@@ -236,7 +249,7 @@ export async function syncRobotRecord(robot: any, deadline: number, runId?: stri
 				.map((r) => String(r.id));
 		}
 		for (const id of runIds) {
-			const r = await syncRun(robot, id, deadline);
+			const r = await syncRun(robot, id, deadline, listed.get(id) ?? null);
 			logged += r.logged;
 			pending ||= r.pending;
 		}
