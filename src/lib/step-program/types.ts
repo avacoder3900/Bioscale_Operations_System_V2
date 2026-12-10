@@ -151,8 +151,7 @@ export interface DropTipStep extends StepBase {
  * The runner sends the engine's own `aspirate` command — {pipetteId, labwareId,
  * wellName, wellLocation:{origin:'top', offset:{x:0,y:0,z:-below_rim}}, volume,
  * flowRate} — exactly what the protocol sends, so the engine prepares the
- * plunger itself (decided at integration 2026-12-04). draw:false sends
- * moveToWell to the same location instead.
+ * plunger itself (decided at integration 2026-12-04).
  */
 export interface AspirateStep extends StepBase {
 	type: 'aspirate';
@@ -161,8 +160,8 @@ export interface AspirateStep extends StepBase {
 	flowRate: number;
 	well: string; // tube rack well, 'A3' for wax
 	depth: 'tubeModel' | { belowTop: number };
-	/** false = Dry: move to the aspirate point but draw nothing (the .py's wax=False path). */
-	draw: boolean;
+	/** Always true: real fills only (2026-12-07). The runner refuses a step with draw false. */
+	draw: true;
 }
 
 /** Dispense in place (robot `dispenseInPlace`) where the tip is now. */
@@ -170,8 +169,8 @@ export interface DispenseStep extends StepBase {
 	type: 'dispense';
 	volume: number;
 	flowRate: number;
-	/** false = Dry: no plunger move, volume still counted for the cart's bookkeeping. */
-	draw: boolean;
+	/** Always true: real fills only (2026-12-07). */
+	draw: true;
 	/** For logs and cart bookkeeping: the hole this dispense fills, e.g. "W4". */
 	hole?: string;
 	/** 1-based cart number in the loop, when the dispense is into a cart. */
@@ -187,7 +186,8 @@ export interface DispenseToWellStep extends StepBase {
 	well: string;
 	origin: 'top';
 	offset: Point3;
-	draw: boolean;
+	/** Always true: real fills only (2026-12-07). */
+	draw: true;
 }
 
 /**
@@ -200,7 +200,8 @@ export interface BlowOutStep extends StepBase {
 	labware: 'tuberack';
 	well: string;
 	flowRate: number;
-	draw: boolean;
+	/** Always true: real fills only (2026-12-07). */
+	draw: true;
 }
 
 /** Touch tip (robot `touchTip`). Without speed / radius the runner sends 60 mm/s and 1, the protocol API 2.19 defaults the recordings show. */
@@ -397,7 +398,8 @@ export const ARM_ONLY: StepType[] = ['playArm', 'fire', 'conveyor'];
 export interface CompileOptions {
 	/** Number of carts the loop serves (1–24). */
 	carts: number;
-	fluid: 'wax' | 'dry';
+	/** Real fills only (2026-12-07): no dry rehearsal. */
+	fluid: 'wax';
 	/** 'home' = today's lift rule (Z home before every station move). 'safeHeight' = travel at safeTravelZ when the checker can prove the arm is clear (spec §6.6). */
 	liftMode: 'home' | 'safeHeight';
 	safeTravelZ?: number;
@@ -446,7 +448,7 @@ export interface LabwareSetup {
  * TUBE LEDGER (decided at integration 2026-12-04): every aspirate/park depth is
  * computed from the .py's own bookkeeping, not from the physical variables:
  *   ledgerSource  starts at setup.sourceVolume and drops ONLY by each cart
- *                 dispense step's volume (wax or dry); drip-back and blow-out
+ *                 dispense step's volume; drip-back and blow-out
  *                 never change it;
  *   ledgerHolding is set to the volume of each aspirate, and cleared by
  *                 cartOutcome 'filled', blowOut and dropTip.
@@ -475,8 +477,8 @@ export interface StepProgram {
 	meta: {
 		name: string;
 		kind: 'arm-wax-line';
-		/** 'wax' = real fill; 'dry' = the Dry Fill rehearsal: same moves, nothing drawn or dispensed. */
-		fluid: 'wax' | 'dry';
+		/** 'wax' = real fill. Real fills only (2026-12-07): no dry rehearsal. */
+		fluid: 'wax';
 		carts: number;
 		compiledAt: string; // ISO
 		compiledBy: string; // username

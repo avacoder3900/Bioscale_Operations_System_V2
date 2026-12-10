@@ -20,7 +20,6 @@
  *   §14.6  a full lift between the scan position and the fill branch's first settle
  *          (the .py moves there without one; the lift rule wins);
  *   §14.7  no fail animation → refused, "Fail Animation Required";
- *   §14.9  dry = the .py with wax off: no settle ritual, no after-aspirate delay, no blow-outs;
  *   §14.13 each animation plays at its own rateHz (a chained withdraw + grab at the
  *          default rate, as the retired protocol mode's playChain did).
  */
@@ -134,11 +133,11 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	// ── Inputs, checked the way the .py refuses them ─────────────────────────
 	const carts = Number(options.carts);
 	if (!Number.isInteger(carts) || carts < 1 || carts > 24) throw new Error('Carts Must Be 1 To 24');
-	if (options.fluid !== 'wax' && options.fluid !== 'dry') throw new Error('Fluid Must Be Wax Or Dry');
+	// Real fills only (2026-12-07): the dry rehearsal is gone.
+	if (options.fluid !== 'wax') throw new Error('Fluid Must Be Wax');
 	if (options.liftMode !== 'home' && options.liftMode !== 'safeHeight') throw new Error('Lift Mode Must Be Home Or Safe Height');
 	if (options.scanSource !== 'ot2-scanner' && options.scanSource !== 'arm-chute') throw new Error('Unknown Scan Source');
 	const safeTravelZ = options.liftMode === 'safeHeight' ? finite(options.safeTravelZ, 'Safe Travel Z') : null;
-	const wax = options.fluid === 'wax';
 	const delays = resolveDelays(options.delays);
 	// §14.22 Cart Check: only 'prefetched' changes the program; Live (or absent) compiles exactly as before.
 	if (options.cartCheck != null && options.cartCheck !== 'live' && options.cartCheck !== 'prefetched') throw new Error('Cart Check Must Be Live Or Pre-fetched');
@@ -252,52 +251,49 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	const signal = (sid: string, name: string, group: string, label: string): Step => ({ id: id(sid), type: 'signal', label, group, name });
 	const waitFor = (sid: string, name: string, group: string, label: string): Step => ({ id: id(sid), type: 'waitFor', label, group, name });
 
-	/** settle_after_aspirate(): wax only. */
-	const settle = (prefix: string, group: string): Step[] =>
-		wax
-			? [
-					{
-						id: id(`${prefix}.settle.top`),
-						type: 'moveToWell',
-						label: 'Move Below Tube Top',
-						group,
-						labware: 'tuberack',
-						well: WAX_WELL,
-						origin: 'top',
-						offset: { x: 0, y: 0, z: -SETTLE_BELOW_TOP_MM }
-					},
-					delay(`${prefix}.settle`, 'settle', group, 'Settle'),
-					{ id: id(`${prefix}.settle.touch`), type: 'touchTip', label: 'Touch Tip', group, labware: 'tuberack', well: WAX_WELL, vOffset: TOUCH_TIP_V_OFFSET_MM, speed: touchTipSpeed, radius: touchTipRadius },
-					{
-						id: id(`${prefix}.settle.drip`),
-						type: 'dispenseToWell',
-						label: 'Drip Back',
-						group,
-						volume: DRIP_BACK_UL,
-						flowRate: DRIP_BACK_FLOW_UL_S,
-						labware: 'tuberack',
-						well: WAX_WELL,
-						origin: 'top',
-						offset: { x: 0, y: 0, z: 0 },
-						draw: true
-					}
-				]
-			: [];
+	/** settle_after_aspirate(). */
+	const settle = (prefix: string, group: string): Step[] => [
+		{
+			id: id(`${prefix}.settle.top`),
+			type: 'moveToWell',
+			label: 'Move Below Tube Top',
+			group,
+			labware: 'tuberack',
+			well: WAX_WELL,
+			origin: 'top',
+			offset: { x: 0, y: 0, z: -SETTLE_BELOW_TOP_MM }
+		},
+		delay(`${prefix}.settle`, 'settle', group, 'Settle'),
+		{ id: id(`${prefix}.settle.touch`), type: 'touchTip', label: 'Touch Tip', group, labware: 'tuberack', well: WAX_WELL, vOffset: TOUCH_TIP_V_OFFSET_MM, speed: touchTipSpeed, radius: touchTipRadius },
+		{
+			id: id(`${prefix}.settle.drip`),
+			type: 'dispenseToWell',
+			label: 'Drip Back',
+			group,
+			volume: DRIP_BACK_UL,
+			flowRate: DRIP_BACK_FLOW_UL_S,
+			labware: 'tuberack',
+			well: WAX_WELL,
+			origin: 'top',
+			offset: { x: 0, y: 0, z: 0 },
+			draw: true
+		}
+	];
 
-	/** aspirate_batch(): aspirate (or, dry, only the move there), the delay, the settle ritual. */
+	/** aspirate_batch(): aspirate, the delay, the settle ritual. */
 	const aspirateBatch = (prefix: string, volume: number, group: string): Step[] => [
 		{
 			id: id(`${prefix}.aspirate`),
 			type: 'aspirate',
-			label: wax ? 'Aspirate' : 'Move To Aspirate Height',
+			label: 'Aspirate',
 			group,
 			volume,
 			flowRate: ASPIRATE_FLOW_UL_S,
 			well: WAX_WELL,
 			depth: 'tubeModel',
-			draw: wax
+			draw: true
 		},
-		...(wax ? [delay(prefix, 'afterAspirate', group, 'After Aspirate')] : []),
+		delay(prefix, 'afterAspirate', group, 'After Aspirate'),
 		...settle(prefix, group)
 	];
 
@@ -354,7 +350,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 				group,
 				volume: h.volume,
 				flowRate: CART_DISPENSE_FLOW_UL_S,
-				draw: wax,
+				draw: true,
 				hole: h.name,
 				cart: cartNo
 			});
@@ -369,9 +365,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 			const bp = `ot2.c${i}.fill.b${bi + 1}`;
 			if (bi === 0) {
 				// §14.6: the .py goes from the scan position to the tube settle point without a lift; the lift rule wins.
-				// Dry has no settle ritual: the first hole's arrival lifts anyway.
-				const ritual = settle(bp, group);
-				if (ritual.length) out.push(lift(`${bp}.settle.lift`, group, true), ...ritual);
+				out.push(lift(`${bp}.settle.lift`, group, true), ...settle(bp, group));
 			}
 			else out.push(...aspirateBatch(bp, batch.volume + batch.remainder, group));
 			out.push(...dispenseBatch(bp, batch, i, group));
@@ -380,7 +374,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 			// so the last batch's lift no longer needs a full home before 'filled'.
 			out.push(lift(`${bp}.lift`, group, true));
 			if (last) out.push(signal(`ot2.c${i}.fill.filled`, `filled:${i}`, group, `Signal Filled ${i}`));
-			if (wax) out.push({ id: id(`${bp}.blowout`), type: 'blowOut', label: 'Blow Out', group, labware: 'tuberack', well: WAX_WELL, flowRate: BLOWOUT_FLOW_UL_S, draw: true });
+			out.push({ id: id(`${bp}.blowout`), type: 'blowOut', label: 'Blow Out', group, labware: 'tuberack', well: WAX_WELL, flowRate: BLOWOUT_FLOW_UL_S, draw: true });
 		});
 		return out;
 	};
@@ -434,18 +428,16 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	const W = 'Wind-Down';
 	ot2.push(lift('ot2.end.lift', W, true));
 	ot2.push(tubeTop('ot2.end.tube', W));
-	if (wax) {
-		// `if holding and wax: blow_out` — the tip holds wax only when the last cart was skipped.
-		ot2.push({
-			id: id('ot2.end.if-held'),
-			type: 'ifDecision',
-			label: `If Cart ${carts} Skipped`,
-			group: W,
-			cart: carts,
-			fill: [],
-			skip: [{ id: id('ot2.end.blowout'), type: 'blowOut', label: 'Blow Out', group: W, labware: 'tuberack', well: WAX_WELL, flowRate: BLOWOUT_FLOW_UL_S, draw: true }]
-		});
-	}
+	// `if holding and wax: blow_out` — the tip holds wax only when the last cart was skipped.
+	ot2.push({
+		id: id('ot2.end.if-held'),
+		type: 'ifDecision',
+		label: `If Cart ${carts} Skipped`,
+		group: W,
+		cart: carts,
+		fill: [],
+		skip: [{ id: id('ot2.end.blowout'), type: 'blowOut', label: 'Blow Out', group: W, labware: 'tuberack', well: WAX_WELL, flowRate: BLOWOUT_FLOW_UL_S, draw: true }]
+	});
 	ot2.push(lift('ot2.end.lift-drop', W, true));
 	ot2.push({ id: id('ot2.end.drop'), type: 'dropTip', label: 'Drop Tip', group: W });
 	if (options.finalHome) ot2.push({ id: id('ot2.end.home'), type: 'home', label: 'Home', group: W });
@@ -525,7 +517,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	const safeStop: Step[] = [
 		{ id: id('safe.lift'), type: 'lift', label: 'Lift', group: X },
 		tubeTop('safe.tube', X),
-		...(wax ? [{ id: id('safe.blowout'), type: 'blowOut', label: 'Blow Out', group: X, labware: 'tuberack', well: WAX_WELL, flowRate: BLOWOUT_FLOW_UL_S, draw: true } as Step] : []),
+		{ id: id('safe.blowout'), type: 'blowOut', label: 'Blow Out', group: X, labware: 'tuberack', well: WAX_WELL, flowRate: BLOWOUT_FLOW_UL_S, draw: true },
 		{ id: id('safe.lift-drop'), type: 'lift', label: 'Lift', group: X },
 		{ id: id('safe.drop'), type: 'dropTip', label: 'Drop Tip', group: X },
 		{ id: id('safe.home'), type: 'home', label: 'Home', group: X }

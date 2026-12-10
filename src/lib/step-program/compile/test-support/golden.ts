@@ -104,7 +104,7 @@ export function inputsFromFixture(f: GoldenFixture): { inputs: CompileInputs; op
 	};
 	const options: CompileOptions = {
 		carts: n('cartridges', 1),
-		fluid: p.wax === false ? 'dry' : 'wax',
+		fluid: 'wax',
 		liftMode: 'home',
 		finalHome: true,
 		chainGrab: !!f.loop?.cycles?.[0]?.chainedGrab,

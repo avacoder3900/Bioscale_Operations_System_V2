@@ -66,7 +66,7 @@ import { animationRateHz, resolveCompileInputs } from './inputs';
 import { DEFAULT_RATE_HZ } from '$lib/robot-arm/animation';
 
 const ROBOT = { _id: 'robot-b14', name: 'OT-2 B14' };
-const OPTIONS = { carts: 1, fluid: 'dry' as const, liftMode: 'home' as const, finalHome: true, chainGrab: true, scanSource: 'ot2-scanner' as const, lookahead: 1 };
+const OPTIONS = { carts: 1, fluid: 'wax' as const, liftMode: 'home' as const, finalHome: true, chainGrab: true, scanSource: 'ot2-scanner' as const, lookahead: 1 };
 
 beforeEach(() => {
 	h.moveSets = new Map([

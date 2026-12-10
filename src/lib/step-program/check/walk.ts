@@ -32,11 +32,11 @@ export interface WalkState {
 	tip: boolean;
 	/** Tips picked up so far, worst case. */
 	tips: number;
-	/** Physical µL in the tip / in the tube (draw:true steps only). */
+	/** Physical µL in the tip / in the tube. */
 	holding: number;
 	source: number;
 	ledger: TubeLedger;
-	/** µL dispensed into carts (draw:true). */
+	/** µL dispensed into carts. */
 	waxOut: number;
 	/** Low over the stage after a planned arrival: the hop rules' bookkeeping. */
 	stage: {
@@ -461,18 +461,15 @@ export class Ot2Walker {
 						this.report('liquid.depth', id, 'Wax Tube Too Low');
 					}
 				}
-				const held = s.draw ? st.holding : 0;
-				if (held + s.volume > this.liquidMax + 1e-9) {
-					this.report('liquid.capacity', id, `Tip would hold ${+(held + s.volume).toFixed(3)} µL, over ${this.liquidMax} µL`);
+				if (st.holding + s.volume > this.liquidMax + 1e-9) {
+					this.report('liquid.capacity', id, `Tip would hold ${+(st.holding + s.volume).toFixed(3)} µL, over ${this.liquidMax} µL`);
 				}
 				const top = this.well(id, 'tuberack', s.well, 'top', { x: 0, y: 0, z: 0 });
 				const at = this.well(id, 'tuberack', s.well, 'top', { x: 0, y: 0, z: -below });
 				if (top && st.pos && zoneAtXY(p, st.pos) !== zoneAtXY(p, top)) this.planned(id, st, top);
 				if (at) this.planned(id, st, at);
-				if (s.draw) {
-					st.holding += s.volume;
-					st.source -= s.volume;
-				}
+				st.holding += s.volume;
+				st.source -= s.volume;
 				st.ledger = ledgerAfter(s, st.ledger);
 				break;
 			}
@@ -481,11 +478,9 @@ export class Ot2Walker {
 				if (!(s.volume > 0) || !(s.flowRate > 0)) this.report('structure.values', id, 'Volume and flow rate must be above 0');
 				const zone = st.pos ? zoneAtXY(p, st.pos) : null;
 				if (zone !== 'stage' && zone !== 'tube') this.report('liquid.where', id, `Dispense only over the cart or at the tube, not ${zone ?? 'an unknown place'}`);
-				if (s.draw) {
-					if (s.volume > st.holding + 1e-9) this.report('liquid.dispense', id, `Dispenses ${s.volume} µL with ${+st.holding.toFixed(3)} µL held`);
-					st.holding -= s.volume;
-					if (zone === 'stage') st.waxOut += s.volume;
-				}
+				if (s.volume > st.holding + 1e-9) this.report('liquid.dispense', id, `Dispenses ${s.volume} µL with ${+st.holding.toFixed(3)} µL held`);
+				st.holding -= s.volume;
+				if (zone === 'stage') st.waxOut += s.volume;
 				if (st.stage && s.hole) {
 					const row = rowOf(s.hole);
 					if (st.stage.lastRow !== null && row !== st.stage.lastRow && st.stage.hopSinceRow) {
@@ -505,18 +500,16 @@ export class Ot2Walker {
 				if (!(s.volume > 0) || !(s.flowRate > 0)) this.report('structure.values', id, 'Volume and flow rate must be above 0');
 				const to = this.well(id, 'tuberack', s.well, 'top', s.offset);
 				if (to) this.checkWellDepth(id, 'tuberack', s.well, to, s.offset);
-				if (s.draw) {
-					if (s.volume > st.holding + 1e-9) this.report('liquid.dispense', id, `Dispenses ${s.volume} µL with ${+st.holding.toFixed(3)} µL held`);
-					if (to) this.planned(id, st, to);
-					st.holding -= s.volume;
-					st.source += s.volume;
-				}
+				if (s.volume > st.holding + 1e-9) this.report('liquid.dispense', id, `Dispenses ${s.volume} µL with ${+st.holding.toFixed(3)} µL held`);
+				if (to) this.planned(id, st, to);
+				st.holding -= s.volume;
+				st.source += s.volume;
 				break;
 			}
 			case 'blowOut': {
 				this.tubeOnly(id, s.well, 'Blow-out');
 				if (!(s.flowRate > 0)) this.report('structure.values', id, 'Flow rate must be above 0');
-				if (s.draw && st.tip && st.holding > 1e-9) {
+				if (st.tip && st.holding > 1e-9) {
 					const to = this.well(id, 'tuberack', s.well, 'top', { x: 0, y: 0, z: 0 });
 					if (to) this.planned(id, st, to);
 					st.source += st.holding;

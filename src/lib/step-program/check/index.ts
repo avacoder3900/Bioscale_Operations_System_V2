@@ -347,16 +347,15 @@ function checkSafeStop(program: StepProgram, walker: Ot2Walker, I: Issues) {
 	if (!motions.length || motions[motions.length - 1].type !== 'home') I.err('safe-stop', null, 'Safe Stop must end with a home');
 	if (!steps.every((s) => SAFE_STOP_TYPES.has(s.type))) return;
 
-	const wax = program.meta?.fluid !== 'dry';
 	const starts: WalkState[] = [initialState(program), ...walker.facts.stopStates.values()];
 	for (const start of starts) {
 		const report: Report = (rule, stepId, message) => I.err('safe-stop', stepId, `${message} (${rule})`);
 		const w = new Ot2Walker(program, report, false);
 		let st: WalkState = start;
 		for (const s of steps) {
-			if (s.type === 'blowOut' && !(st.tip && st.holding > 1e-9 && s.draw)) continue;
+			if (s.type === 'blowOut' && !(st.tip && st.holding > 1e-9)) continue;
 			if (s.type === 'dropTip' && !st.tip) continue;
-			if (s.type === 'dropTip' && wax && st.holding > 1e-9) I.err('safe-stop', s.id, 'Safe Stop drops a tip that still holds wax');
+			if (s.type === 'dropTip' && st.holding > 1e-9) I.err('safe-stop', s.id, 'Safe Stop drops a tip that still holds wax');
 			st = w.step(s, st);
 		}
 		if (st.tip) I.err('safe-stop', null, 'Safe Stop can leave the tip on');

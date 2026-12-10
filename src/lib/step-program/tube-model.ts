@@ -13,15 +13,15 @@
  * what is physically in the tube, because that is what the .py feeds the model:
  *   ledger.source   the .py's `source_volume`: starts at setup.sourceVolume and
  *                   drops only by what is dispensed into a cart (every
- *                   `dispense` step, wax or dry). Drip-backs and blow-outs do
+ *                   `dispense` step). Drip-backs and blow-outs do
  *                   not change it (the .py never counts them).
- *   ledger.holding  the .py's `holding`: set to the volume of every `aspirate`
- *                   (wax or dry), reset to 0 by `cartOutcome filled` (the .py's
+ *   ledger.holding  the .py's `holding`: set to the volume of every `aspirate`,
+ *                   reset to 0 by `cartOutcome filled` (the .py's
  *                   park_for(cart, source_volume, 0)), `blowOut` and `dropTip`.
  * An aspirate goes to tubeDepthFor(ledger.source, step.volume); a park goes to
  * parkBelowRim(ledger.source, ledger.holding, step.remainder).
  * The program variables `sourceVolume` / `holding` (types.ts) are the PHYSICAL
- * contents and only move with draw:true steps; the live guards use those.
+ * contents; the live guards use those.
  */
 import type { Step, TubeModel } from './types';
 

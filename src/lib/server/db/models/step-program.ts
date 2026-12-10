@@ -16,6 +16,7 @@ const stepProgramSchema = new Schema(
 		_id: { type: String, default: () => generateId() },
 		name: { type: String, required: true },
 		robot: { type: new Schema({ _id: String, name: String, slot: String }, { _id: false }), required: true },
+		// Real fills only (2026-12-07): BIMS writes 'wax'. 'dry' stays readable for records made before then.
 		fluid: { type: String, enum: ['wax', 'dry'], required: true },
 		carts: { type: Number, required: true },
 		/** CompileOptions as compiled (recompile reuses them). */

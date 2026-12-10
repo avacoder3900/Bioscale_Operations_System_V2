@@ -554,7 +554,7 @@ Each rule has an id, and a failure is an error unless marked (warn). The checker
 |---|---|
 | `wax-1cart-fill.json` | 1 cart, wax |
 | `wax-3cart-fill-skip-fill.json` | 3 carts, wax, chainGrab |
-| `dry-2cart.json` | 2 carts, dry |
+| `wax-2cart-arm-chute.json` | 2 carts, wax, arm-chute scanner |
 | `probe-retry.json` | probe rejected once, then OK |
 | `safe-height.json` | safe-height lift mode |
 

@@ -16,12 +16,10 @@
  *    a placeholder for the path POST /recordings/restore returned at setup.
  *  - "poll until …" waits are ONE call in the vector: GET /sessions/active after
  *    a replay start, GET /conveyor/status after a conveyor pulse.
- *  - aspirate (draw) is the engine's own `aspirate` at the tube well location
+ *  - aspirate is the engine's own `aspirate` at the tube well location
  *    (top, z -below_rim), exactly what the protocol sends; the engine prepares
  *    the plunger itself (spec §14.2). Depths come from the tube ledger (§14.1).
  *  - park is a moveToWell to its ledger depth.
- *  - draw:false: aspirate is a moveToWell to the same location;
- *    dispense / dispenseToWell / blowOut send nothing.
  *  - blowOut sends nothing when the tip holds nothing (the .py's `if holding`, §14.5).
  *  - dropTip: moveToAddressableAreaForDropTip with the params the recordings
  *    show (§14.3), then dropTipInPlace with homeAfter false (no plunger home;
@@ -408,48 +406,39 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 					throw new SimFailure(e instanceof TubeModelError ? e.message : String(e), true);
 				}
 				if (below === null) throw new SimFailure('Wax Tube Too Low', true);
-				let t = 0;
-				if (step.draw) {
-					if (st.holding + step.volume > Math.min(program.setup.maxPerAspiration, program.setup.tipCapacity) + 1e-9) {
-						throw new SimFailure('Tip Would Overfill', true);
-					}
-					// The engine's own aspirate at the well location (spec §14.2): it moves there and prepares the plunger itself.
-					cmd(id, 'aspirate', {
-						pipetteId: PIPETTE_ID,
-						labwareId: LABWARE_ID.tuberack,
-						wellName: step.well,
-						wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: -below } },
-						volume: step.volume,
-						flowRate: step.flowRate
-					});
-					const to = wellOr('tuberack', step.well, 'top', { x: 0, y: 0, z: -below });
-					t += plannedTime(to) + step.volume / step.flowRate;
-					setPos(to);
-					st.holding += step.volume;
-					st.sourceVolume -= step.volume;
-				} else {
-					t += doMoveToWell(id, 'tuberack', step.well, 'top', { x: 0, y: 0, z: -below });
+				if (st.holding + step.volume > Math.min(program.setup.maxPerAspiration, program.setup.tipCapacity) + 1e-9) {
+					throw new SimFailure('Tip Would Overfill', true);
 				}
+				// The engine's own aspirate at the well location (spec §14.2): it moves there and prepares the plunger itself.
+				cmd(id, 'aspirate', {
+					pipetteId: PIPETTE_ID,
+					labwareId: LABWARE_ID.tuberack,
+					wellName: step.well,
+					wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: -below } },
+					volume: step.volume,
+					flowRate: step.flowRate
+				});
+				const to = wellOr('tuberack', step.well, 'top', { x: 0, y: 0, z: -below });
+				const t = plannedTime(to) + step.volume / step.flowRate;
+				setPos(to);
+				st.holding += step.volume;
+				st.sourceVolume -= step.volume;
 				st.ledger = ledgerAfter(step, st.ledger);
 				syncLiquidVars();
 				return t;
 			}
 			case 'dispense': {
 				needTip('Dispense');
-				let t = 0;
-				if (step.draw) {
-					if (step.volume > st.holding + 1e-9) throw new SimFailure('Dispense More Than Held', true);
-					cmd(id, 'dispenseInPlace', { pipetteId: PIPETTE_ID, volume: step.volume, flowRate: step.flowRate });
-					t = SIM_SPEED.commandOverheadS + step.volume / step.flowRate;
-					st.holding -= step.volume;
-				}
+				if (step.volume > st.holding + 1e-9) throw new SimFailure('Dispense More Than Held', true);
+				cmd(id, 'dispenseInPlace', { pipetteId: PIPETTE_ID, volume: step.volume, flowRate: step.flowRate });
+				const t = SIM_SPEED.commandOverheadS + step.volume / step.flowRate;
+				st.holding -= step.volume;
 				st.ledger = ledgerAfter(step, st.ledger);
 				syncLiquidVars();
 				return t;
 			}
 			case 'dispenseToWell': {
 				needTip('Dispense');
-				if (!step.draw) return 0;
 				if (step.volume > st.holding + 1e-9) throw new SimFailure('Dispense More Than Held', true);
 				cmd(id, 'dispense', {
 					pipetteId: PIPETTE_ID,
@@ -469,7 +458,7 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 			}
 			case 'blowOut': {
 				let t = 0;
-				if (step.draw && st.tip && st.holding > 1e-9) {
+				if (st.tip && st.holding > 1e-9) {
 					cmd(id, 'blowout', {
 						pipetteId: PIPETTE_ID,
 						labwareId: LABWARE_ID.tuberack,
@@ -666,7 +655,7 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 		let clock = failAt;
 		try {
 			for (const s of program.safeStop) {
-				if (s.type === 'blowOut' && !(st.tip && st.holding > 1e-9 && s.draw)) continue;
+				if (s.type === 'blowOut' && !(st.tip && st.holding > 1e-9)) continue;
 				if (s.type === 'dropTip' && !st.tip) continue;
 				const dur = execOt2(s, true);
 				timeline.push({ track: 'ot2', stepId: s.id, type: s.type, startS: r3(clock), endS: r3(clock + dur) });

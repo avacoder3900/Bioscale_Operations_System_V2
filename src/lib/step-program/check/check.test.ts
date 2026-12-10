@@ -56,7 +56,7 @@ describe('checkProgram: passing programs', () => {
 	const cases: [string, Partial<VectorProgramOptions>][] = [
 		['3 carts wax chainGrab, all rows', {}],
 		['2 carts wax no chainGrab, row V', { carts: 2, chainGrab: false, channels: { c: false, b: false, a: true } }],
-		['2 carts dry arm-chute', { carts: 2, fluid: 'dry', scanSource: 'arm-chute' }],
+		['2 carts wax arm-chute', { carts: 2, scanSource: 'arm-chute' }],
 		['4 carts safe height', { carts: 4, liftMode: 'safeHeight' }],
 		['1 cart no final home', { carts: 1, finalHome: false }],
 		['24 carts, row V', { carts: 24, channels: { c: false, b: false, a: true } }]
@@ -79,7 +79,6 @@ describe('checkProgram: passing programs', () => {
 		expect(r.summary.plannedSeconds.arm).toBeGreaterThan(30);
 		expect(r.summary.steps.ot2).toBeGreaterThan(50);
 		expect(r.summary.steps.arm).toBeGreaterThan(10);
-		expect(checkProgram(base({ fluid: 'dry' }), CTX).summary.waxNeededUl).toBe(0);
 	});
 });
 

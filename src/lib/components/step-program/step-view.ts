@@ -163,12 +163,12 @@ export function stepDetail(step: Step): string {
 		case 'pickUpTip':
 			return step.well === 'next' ? 'Next Tip' : step.well;
 		case 'aspirate':
-			return `${step.well} · ${step.depth === 'tubeModel' ? 'Tube Model' : `${n(step.depth.belowTop)} mm`}${step.draw ? '' : ' · Dry'}`;
+			return `${step.well} · ${step.depth === 'tubeModel' ? 'Tube Model' : `${n(step.depth.belowTop)} mm`}`;
 		case 'dispense':
-			return `${step.hole ?? ''}${step.cart != null ? ` · Cart ${step.cart}` : ''}${step.draw ? '' : ' · Dry'}`;
+			return `${step.hole ?? ''}${step.cart != null ? ` · Cart ${step.cart}` : ''}`;
 		case 'dispenseToWell':
 		case 'blowOut':
-			return `${step.well}${step.draw ? '' : ' · Dry'}`;
+			return step.well;
 		case 'touchTip':
 			return step.well;
 		case 'probeTip':

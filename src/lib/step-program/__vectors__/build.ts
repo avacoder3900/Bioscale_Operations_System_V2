@@ -80,7 +80,7 @@ export const VECTOR_ARM: CompileInputs['arm'] = {
 export interface VectorProgramOptions {
 	name: string;
 	carts: number;
-	fluid: 'wax' | 'dry';
+	fluid: 'wax';
 	liftMode: 'home' | 'safeHeight';
 	chainGrab: boolean;
 	finalHome: boolean;
@@ -173,9 +173,9 @@ export const VECTOR_SPECS: Record<string, VectorSpec> = {
 			trackerTipIndex: 20
 		}
 	},
-	'dry-2cart': {
-		about: '2 carts, dry (the rehearsal: same moves, nothing drawn), arm-chute scanner, no chainGrab (the grab waits for clear), final home on.',
-		options: { ...base, name: 'Dry 2 Carts', carts: 2, fluid: 'dry', chainGrab: false, scanSource: 'arm-chute', finalHome: true },
+	'wax-2cart-arm-chute': {
+		about: '2 carts, wax, arm-chute scanner, no chainGrab (the grab waits for clear), final home on.',
+		options: { ...base, name: 'Wax 2 Carts Arm Chute', carts: 2, chainGrab: false, scanSource: 'arm-chute', finalHome: true },
 		scenario: { decisions: { 1: 'fill', 2: 'fill' }, barcodes: { 1: UUID(1), 2: UUID(2) }, baseline: RECORDED_BASELINE, probes: [RECORDED_PROBE], trackerTipIndex: 0 }
 	},
 	'probe-retry': {
