@@ -79,7 +79,7 @@ describe('saveCartLocation pipette per line', () => {
 		expect(h.doc.pipetteMount).toBe('right');
 		expect(v.line).toBe('reagent');
 		expect(v.pipetteName).toBe('p300_single_gen2');
-		expect((await getCalibration('robot-b07')).pipetteName).toBe('p20_single_gen2');
+		expect((await getCalibration('robot-b07'))?.pipetteName).toBe('p20_single_gen2');
 		expect(h.audits.at(-1)).toMatchObject({ action: 'arm_wax_fill.reagent_cart_location', newData: { pipetteName: 'p300_single_gen2', pipetteMount: 'left' } });
 	});
 
