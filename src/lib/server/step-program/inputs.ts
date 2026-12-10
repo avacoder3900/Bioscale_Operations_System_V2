@@ -18,6 +18,7 @@
  * failure is a StepProgramError(409) with a short Title Case reason.
  */
 import { getCalibration, getSettings, type AnimationRef } from '$lib/server/arm-wax-fill';
+import { setForRobot } from '$lib/server/robot-arm-set';
 import { calibrationRtpValues } from '$lib/server/opentrons/calibration-rtps';
 import { bimsNextTipIndex, rackLineForSchema, rackLoadNamesFor } from '$lib/server/opentrons/run-lifecycle-records';
 import { findRackOffset, rackOffsetRtpValues, RACK_RTP, type RackLine, type RackSlot } from '$lib/server/services/deck-calibration/rack-offsets';
@@ -154,7 +155,8 @@ export async function resolveCompileInputs(robot: { _id: string; name?: string; 
 	const slot = robotSlot(robot);
 	if (!slot) refuse('Robot Has No Slot Name');
 
-	const settings = await getSettings();
+	// The Setup of the robot's Set ('default' for Set 1 and for a robot in no Set).
+	const settings = await getSettings(await setForRobot(robotId));
 	if (settings.robotId !== robotId) refuse('Robot Is Not The Arm Line Robot');
 	if (!settings.channels.a && !settings.channels.b && !settings.channels.c) refuse('No Channel Selected');
 
@@ -266,7 +268,8 @@ export async function resolveReagentCompileInputs(
 	const slot = robotSlot(robot);
 	if (!slot) refuse('Robot Has No Slot Name');
 
-	const settings = await getSettings();
+	// The Setup of the robot's Set ('default' for Set 1 and for a robot in no Set).
+	const settings = await getSettings(await setForRobot(robotId));
 	if (settings.robotId !== robotId) refuse('Robot Is Not The Arm Line Robot');
 	if (!settings.channels.a && !settings.channels.b && !settings.channels.c) refuse('No Channel Selected');
 

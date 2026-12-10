@@ -26,7 +26,7 @@ vi.mock('./db/models', () => ({
 		}
 	}
 }));
-vi.mock('./robot-arm-set', () => ({ getRobotArmSet: async () => defaultSet }));
+vi.mock('./robot-arm-set', async (orig) => ({ ...(await orig<typeof import('./robot-arm-set')>()), getRobotArmSet: async () => defaultSet }));
 const recordArmMove = vi.fn(async () => null);
 vi.mock('./robot-arm-move-log', () => ({
 	currentArmActor: () => null,

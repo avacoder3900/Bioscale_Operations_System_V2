@@ -15,7 +15,7 @@ import { connectDB } from './db/connection';
 import { Ot2MoveSync, RobotArmMove } from './db/models';
 import { stampMoveRows } from './robot-arm-set';
 import { getRobot, robotGet } from './opentrons/proxy';
-import { armLinkStatus, robotSlot } from './ot2-arm-link';
+import { armLinkStatus, linkSetFor, robotSlot } from './ot2-arm-link';
 import { runHistoryRows, type SentAction } from '$lib/robot-arm/run-history';
 import {
 	commandTiming,
@@ -122,7 +122,7 @@ export async function insertOt2Docs(docs: unknown[]): Promise<number> {
 /** The robot's clock offset the arm Pi measured over the cable, when the Pi's link is to THIS robot. */
 async function piClockOffset(robot: any): Promise<number | null> {
 	try {
-		const { status } = await armLinkStatus();
+		const { status } = await armLinkStatus({}, await linkSetFor(robot?._id));
 		const off = (status as any)?.clock?.offset_ms;
 		return status && robotSlot(status.robot?.name) === robotSlot(robot?.name) && Number.isFinite(off) ? Number(off) : null;
 	} catch {

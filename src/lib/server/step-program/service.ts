@@ -33,6 +33,7 @@ import {
 	WaxFillingRun
 } from '$lib/server/db';
 import { getSettings } from '$lib/server/arm-wax-fill';
+import { setForRobot, setKeysFor, type RobotArmSetLike } from '$lib/server/robot-arm-set';
 import { getRobot } from '$lib/server/opentrons/proxy';
 import { findRobotConflict } from '$lib/server/manufacturing/resource-locks';
 import { waxLotProblem } from '$lib/server/manufacturing/wax-lots';
@@ -371,7 +372,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 		const tip = await tipCursorProblem(robotId, program.setup);
 		if (tip) throw new StepProgramError(409, tip);
 	}
-	const settings = await getSettings();
+	const settings = await getSettings(await setForRobot(robotId));
 	const carts = Number(d.carts) || Number(program.meta?.carts) || 0;
 	// The run records its wax source lot (2026-12-10), checked as the wax wizard checks it: chosen, found, enough wax.
 	// A reagent run records its assay, Research Run and fill lot instead, checked as the reagent wizard checks them.
@@ -388,7 +389,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 
 	const runId = generateId();
 	try {
-		await claimRunLease(runId, user.username);
+		await claimRunLease(runId, user.username, robotId);
 	} catch (e) {
 		if (e instanceof ArmMotionBusy) throw new StepProgramError(409, `Arm Busy: ${e.holder.label}`);
 		throw e;
@@ -480,7 +481,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 			startedAt: now
 		});
 	} catch (e) {
-		await releaseArmMotion(leaseOwner(runId));
+		await releaseArmMotion(leaseOwner(runId), 0, await setForRobot(robotId));
 		if (waxRunId) await WaxFillingRun.updateOne({ _id: waxRunId }, { $set: { status: 'aborted', abortReason: 'step program run did not start', runEndTime: new Date() } }).catch(() => null);
 		if (reagentRunId) {
 			const end = new Date();
@@ -600,14 +601,17 @@ function optionsFrom(s: Doc | null): StepRunOptions {
 	}
 }
 
-export async function getStepRunOptions(): Promise<StepRunOptions> {
+/** The Step Program options of a Set's Setup (left out: the default Set; null: no Set row, 'default'). */
+export async function getStepRunOptions(set?: RobotArmSetLike | null): Promise<StepRunOptions> {
 	await connectDB();
-	return optionsFrom((await ArmWaxFillSettings.findById('default').select('stepRunOptions').lean()) as Doc | null);
+	const settingsId = (await setKeysFor(set)).settingsId;
+	return optionsFrom((await ArmWaxFillSettings.findById(settingsId).select('stepRunOptions').lean()) as Doc | null);
 }
 
 /** Saves the Run tab's Step Program settings. A Touch Tip or Lift field left out of the form keeps its saved value. */
-export async function saveStepRunOptions(user: User, raw: StepRunOptionsInput): Promise<StepRunOptions> {
-	const before = await getStepRunOptions();
+export async function saveStepRunOptions(user: User, raw: StepRunOptionsInput, set?: RobotArmSetLike | null): Promise<StepRunOptions> {
+	const settingsId = (await setKeysFor(set)).settingsId;
+	const before = await getStepRunOptions(set);
 	const next = cleanStepRunOptions({
 		...raw,
 		touchTipSpeed: raw.touchTipSpeed === undefined ? before.touchTipSpeed : raw.touchTipSpeed,
@@ -617,8 +621,8 @@ export async function saveStepRunOptions(user: User, raw: StepRunOptionsInput): 
 		rowsPerTrip: raw.rowsPerTrip === undefined ? before.rowsPerTrip : raw.rowsPerTrip
 	});
 	if ((Object.keys(next) as (keyof StepRunOptions)[]).some((k) => before[k] !== next[k])) {
-		await ArmWaxFillSettings.updateOne({ _id: 'default' }, { $set: { stepRunOptions: next, updatedBy: opRef(user) } }, { upsert: true });
-		await audit(user, 'step_program.run_options', 'arm_wax_fill_settings', 'default', { from: before, to: next });
+		await ArmWaxFillSettings.updateOne({ _id: settingsId }, { $set: { stepRunOptions: next, updatedBy: opRef(user) } }, { upsert: true });
+		await audit(user, 'step_program.run_options', 'arm_wax_fill_settings', settingsId, { from: before, to: next });
 	}
 	return next;
 }
@@ -629,13 +633,15 @@ export async function startStepRunFromSetup(user: User, input: { robotId: string
 	const robotId = String(input?.robotId ?? '');
 	if (!ROBOT_ID_RE.test(robotId)) throw new StepProgramError(400, 'No Robot Chosen');
 	if (await stepRunActiveOn(robotId)) throw new StepProgramError(409, 'Step Program Run Active');
-	const o = await getStepRunOptions();
+	// The Setup of the robot's Set ('default' for Set 1 and for a robot in no Set).
+	const set = await setForRobot(robotId);
+	const o = await getStepRunOptions(set);
 	const carts = Number(input?.carts);
 	if (!Number.isInteger(carts) || carts < 1 || carts > 24) throw new StepProgramError(400, 'Runs Must Be 1 To 24');
 	// Setup's Fill (2026-12-10). Reagent lifts to a Z home at every lift whatever Lift Mode says: Safe Height
 	// needs the p300 tip's measured height (REAGENT_LIFT_MODE_REFUSAL). Rows Per Trip and Touch Tip are wax
 	// settings; the reagent program uses the .py's (one trip per reagent and cart, touch_tip() defaults).
-	const reagent = (await getSettings()).fillKind === 'reagent';
+	const reagent = (await getSettings(set)).fillKind === 'reagent';
 	const cartCheck = o.cartCheck === 'prefetched' ? { cartCheck: 'prefetched' as const, cartCheckMaxAgeS: o.cartCheckMaxAgeS } : {};
 	const options: CompileOptions = reagent
 		? { carts, fluid: 'reagent', liftMode: 'home', finalHome: false, chainGrab: true, scanSource: 'ot2-scanner', lookahead: LOOKAHEAD_DEFAULT, ...cartCheck }

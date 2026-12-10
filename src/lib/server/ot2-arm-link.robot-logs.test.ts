@@ -5,9 +5,13 @@ import { RobotArmMove } from './db/models';
 // model, no database: the middleware runs before anything is sent.
 
 const raw = vi.fn();
-vi.mock('./robot-arm-client', () => ({ robotArmFetchRaw: (...a: unknown[]) => raw(...a), afterResponse: () => {} }));
+vi.mock('./robot-arm-client', () => ({ armClientFor: () => ({ fetchRaw: (...a: unknown[]) => raw(...a) }), afterResponse: () => {} }));
 vi.mock('./db/connection', () => ({ connectDB: async () => undefined }));
-vi.mock('./robot-arm-set', () => ({ setStamp: async (robotId?: string | null) => (robotId === 'b07' ? { setId: 's1' } : {}) }));
+vi.mock('./robot-arm-set', () => ({
+	setStamp: async (robotId?: string | null) => (robotId === 'b07' ? { setId: 's1' } : {}),
+	setForRobot: async () => null,
+	setKeys: () => ({ settingsId: 'default' })
+}));
 vi.mock('./opentrons/proxy', () => ({ robotGet: vi.fn(), robotPost: vi.fn(), robotDelete: vi.fn() }));
 
 const { attachRobotLogs } = await import('./ot2-arm-link');

@@ -53,10 +53,12 @@ export const SET_CACHE_MS = 5 * 60_000;
 /** A failed lookup is retried after this long, not on every Pi call. */
 export const SET_ERROR_CACHE_MS = 5_000;
 
+let listCache: { sets: RobotArmSetLike[]; at: number; ttl: number } | null = null;
 const setCache = new Map<string, { set: RobotArmSetLike | null; at: number; ttl: number }>();
 
 export function clearRobotArmSetCache(): void {
 	setCache.clear();
+	listCache = null;
 }
 
 function refFilter(ref: RobotArmSetRef): { key: string; filter: Record<string, unknown> } {
@@ -117,4 +119,90 @@ export async function stampMoveRows<T extends Record<string, unknown>>(rows: T[]
 		out.push({ ...r, ...(await setStamp(typeof robotId === 'string' && robotId ? robotId : null)) });
 	}
 	return out;
+}
+
+// ── Keyed singletons and the selected Set (LINES-DESIGN Steps 3 and 7) ─────
+
+/** The singleton ids one Set uses. Set 1 keeps today's ids; Set N gets ids keyed by its _id. */
+export interface SetKeys {
+	/** arm_wax_fill_settings _id: the Run page's Setup. */
+	settingsId: string;
+	/** robot_arm_home _id. */
+	homeId: string;
+	/** robot_arm_motion _id: the one-mover lease. */
+	leaseId: string;
+	/** robot_arm_endpoints _id: the Pi's tunnel URL. */
+	endpointId: string;
+	/** device_events deviceId of the arm Pi. */
+	deviceEventId: string;
+}
+
+/** Today's ids: what every caller used before Sets, and what Set 1 keeps. */
+export const LEGACY_SET_KEYS: Readonly<SetKeys> = Object.freeze({
+	settingsId: 'default',
+	homeId: 'home',
+	leaseId: 'arm',
+	endpointId: 'tunnel',
+	deviceEventId: 'robot-arm-pi'
+});
+
+export function setKeys(set: RobotArmSetLike | null | undefined): SetKeys {
+	if (!set) return { ...LEGACY_SET_KEYS };
+	const l = set.legacy ?? {};
+	return {
+		settingsId: l.settingsId || set._id,
+		homeId: l.homeId || set._id,
+		leaseId: l.leaseId || `arm:${set._id}`,
+		endpointId: l.endpointId || `tunnel:${set._id}`,
+		deviceEventId: l.deviceEventId || set.armPi.deviceId
+	};
+}
+
+/**
+ * The Set a call is for: the one given, or (left out) the default Set.
+ * Null means no Set row: callers then use LEGACY_SET_KEYS, today's behaviour.
+ */
+export async function resolveSet(set?: RobotArmSetLike | null): Promise<RobotArmSetLike | null> {
+	return set === undefined ? getRobotArmSet() : set;
+}
+
+export async function setKeysFor(set?: RobotArmSetLike | null): Promise<SetKeys> {
+	return setKeys(await resolveSet(set));
+}
+
+/**
+ * The Set whose Opentron is `robotId`. An Opentron in no Set keeps today's
+ * ids (null here, LEGACY_SET_KEYS at the caller), so nothing changes for it.
+ */
+export async function setForRobot(robotId: string | null | undefined): Promise<RobotArmSetLike | null> {
+	return robotId ? getRobotArmSet({ robotId }) : null;
+}
+
+/** Every active Set, by number. Cached like getRobotArmSet; [] when there are none or the lookup fails. */
+export async function listRobotArmSets(): Promise<RobotArmSetLike[]> {
+	if (listCache && Date.now() - listCache.at < listCache.ttl) return listCache.sets;
+	let sets: RobotArmSetLike[] = [];
+	let ttl = SET_CACHE_MS;
+	try {
+		await connectDB();
+		const rows = (await RobotArmSet.find({ active: { $ne: false } }).sort({ number: 1 }).lean()) as RobotArmSetLike[];
+		sets = JSON.parse(JSON.stringify(rows)) as RobotArmSetLike[];
+	} catch {
+		ttl = SET_ERROR_CACHE_MS;
+	}
+	listCache = { sets, at: Date.now(), ttl };
+	return sets;
+}
+
+/** The cookie that holds which Set this browser has picked on the Robot Arm pages: a view choice, not a setting. */
+export const SET_COOKIE = 'bims_arm_set';
+
+/** The Set this browser picked (SET_COOKIE), else the default Set; null when no Set row exists. */
+export async function selectedRobotArmSet(cookies: { get(name: string): string | undefined }): Promise<RobotArmSetLike | null> {
+	const picked = cookies.get(SET_COOKIE);
+	if (picked) {
+		const set = await getRobotArmSet({ setId: picked });
+		if (set) return set;
+	}
+	return getRobotArmSet();
 }

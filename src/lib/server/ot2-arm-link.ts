@@ -17,8 +17,8 @@
  */
 import { connectDB } from './db/connection';
 import { ArmWaxFillSettings, RobotArmMove } from './db/models';
-import { setStamp } from './robot-arm-set';
-import { afterResponse, robotArmFetchRaw } from './robot-arm-client';
+import { setForRobot, setKeys, setStamp, type RobotArmSetLike } from './robot-arm-set';
+import { afterResponse, armClientFor, type ArmClient } from './robot-arm-client';
 
 export type ArmLinkMethod = 'GET' | 'POST' | 'DELETE' | 'PATCH' | 'PUT';
 
@@ -57,20 +57,35 @@ export interface ArmLinkView {
 
 const CACHE_MS = 20_000;
 const DOWN_MS = 20_000;
-let cache: { at: number; status: ArmLinkStatus | null; error: string | null } | null = null;
+type LinkCache = { at: number; status: ArmLinkStatus | null; error: string | null };
+/** One cached link status per arm Pi (Robot Arm Sets, 2026-12-10): keyed by the Set's _id, 'default' for the default Set. */
+const caches = new Map<string, LinkCache>();
+const cacheKey = (set?: RobotArmSetLike | null) => (set ? set._id : 'default');
 
-/** GET /ot2/link on the Pi, cached 20 s (a failure is cached as down for 20 s too). */
-export async function armLinkStatus(opts: { fresh?: boolean } = {}): Promise<{ status: ArmLinkStatus | null; error: string | null }> {
-	if (!opts.fresh && cache && Date.now() - cache.at < CACHE_MS) return { status: cache.status, error: cache.error };
+/**
+ * The Set a robot's link goes through: the Set whose Opentron it is. A robot
+ * in no Set keeps today's path (the default Set's Pi and the 'default' Setup).
+ */
+export async function linkSetFor(robotId: unknown): Promise<RobotArmSetLike | undefined> {
+	return (await setForRobot(robotId ? String(robotId) : null)) ?? undefined;
+}
+
+/** GET /ot2/link on the Set's Pi (left out: the default Set), cached 20 s per Pi (a failure is cached as down for 20 s too). */
+export async function armLinkStatus(opts: { fresh?: boolean } = {}, set?: RobotArmSetLike | null): Promise<{ status: ArmLinkStatus | null; error: string | null }> {
+	const key = cacheKey(set);
+	const hit = caches.get(key);
+	if (!opts.fresh && hit && Date.now() - hit.at < CACHE_MS) return { status: hit.status, error: hit.error };
+	let next: LinkCache;
 	try {
-		const r = await robotArmFetchRaw('/ot2/link', { timeoutMs: 4000 });
+		const r = await armClientFor(set).fetchRaw('/ot2/link', { timeoutMs: 4000 });
 		if (!r.ok) throw new Error(r.status === 404 ? 'the Pi has no /ot2/link route (install_ot2_link_router.py)' : `robot-arm ${r.status}`);
 		const status = JSON.parse(r.text) as ArmLinkStatus;
-		cache = { at: Date.now(), status, error: null };
+		next = { at: Date.now(), status, error: null };
 	} catch (e) {
-		cache = { at: Date.now(), status: null, error: e instanceof Error ? e.message : String(e) };
+		next = { at: Date.now(), status: null, error: e instanceof Error ? e.message : String(e) };
 	}
-	return { status: cache.status, error: cache.error };
+	caches.set(key, next);
+	return { status: next.status, error: next.error };
 }
 
 /** The B07 in "Robot 3 B07" and in "OT2CEP20200217B07". */
@@ -79,8 +94,8 @@ export function robotSlot(name: unknown): string | null {
 	return m ? m[1] : null;
 }
 
-export function markLinkDown(reason: string): void {
-	cache = { at: Date.now() - CACHE_MS + DOWN_MS, status: null, error: reason };
+export function markLinkDown(reason: string, set?: RobotArmSetLike | null): void {
+	caches.set(cacheKey(set), { at: Date.now() - CACHE_MS + DOWN_MS, status: null, error: reason });
 }
 
 /** Usable or not for a robot named robotName, from one /ot2/link read. No database: the live chip calls it every few seconds. */
@@ -97,13 +112,15 @@ export function judgeLink(status: ArmLinkStatus | null, error: string | null, ro
 export async function armLinkFor(robot: { _id?: unknown; name?: string } | null | undefined, opts: { fresh?: boolean } = {}): Promise<ArmLinkView> {
 	const checkedAt = new Date().toISOString();
 	await connectDB();
-	const settings = (await ArmWaxFillSettings.findById('default').select('useArmLink robotId').lean()) as { useArmLink?: boolean; robotId?: string } | null;
+	const set = await linkSetFor(robot?._id);
+	// The Setup of the robot's Set ('default' for Set 1 and for a robot in no Set).
+	const settings = (await ArmWaxFillSettings.findById(setKeys(set ?? null).settingsId).select('useArmLink robotId').lean()) as { useArmLink?: boolean; robotId?: string } | null;
 	const enabled = settings?.useArmLink !== false;
 	const robotName = robot?.name ?? null;
 	const out = (usable: boolean, reason: string | null, status: ArmLinkStatus | null): ArmLinkView => ({ usable, reason, enabled, status, checkedAt, robotName });
 	if (!enabled) return out(false, 'Cable link off in Setup', null);
 	if (!robot) return out(false, 'No robot', null);
-	const { status, error } = await armLinkStatus(opts);
+	const { status, error } = await armLinkStatus(opts, set);
 	const v = judgeLink(status, error, robotName);
 	return out(v.usable, v.reason, status);
 }
@@ -131,9 +148,10 @@ export async function attachRobotLogs(hop: { _id: string; path: string; robot: {
 	const startedAt = Date.now();
 	const logs: Record<string, string> = {};
 	let read = 0;
+	const arm: ArmClient = armClientFor(await linkSetFor(hop.robot?._id));
 	for (const name of ROBOT_LOGS) {
 		try {
-			const r = await robotArmFetchRaw(`/ot2/api/logs/${name}?format=text&records=${ROBOT_LOG_RECORDS}&timeout_s=8`, { timeoutMs: 11_000 });
+			const r = await arm.fetchRaw(`/ot2/api/logs/${name}?format=text&records=${ROBOT_LOG_RECORDS}&timeout_s=8`, { timeoutMs: 11_000 });
 			if (r.ok) read++;
 			logs[name] = r.ok ? r.text.slice(-ROBOT_LOG_CHARS) : `not read: HTTP ${r.status} ${r.text.slice(0, 160)}`;
 		} catch (e) {
@@ -211,6 +229,7 @@ export async function ot2ViaArm(
 ): Promise<Response | null> {
 	const link = await armLinkFor(robot);
 	if (!link.usable) return null;
+	const set = await linkSetFor(robot?._id);
 	const timeoutMs = opts.timeoutMs ?? 12_000;
 	const sep = path.includes('?') ? '&' : '?';
 	// The Pi accepts timeout_s up to 60 (2026-11-06: Home Gantry asked for 80 and got a 422 from the Pi, so the home never ran).
@@ -218,10 +237,10 @@ export async function ot2ViaArm(
 	const t0 = Date.now();
 	let r;
 	try {
-		r = await robotArmFetchRaw(`/ot2/api${path}${sep}timeout_s=${timeoutS}`, { method, body, rawBody: opts.rawBody, contentType: opts.contentType, timeoutMs: timeoutS * 1000 + 3000 });
+		r = await armClientFor(set).fetchRaw(`/ot2/api${path}${sep}timeout_s=${timeoutS}`, { method, body, rawBody: opts.rawBody, contentType: opts.contentType, timeoutMs: timeoutS * 1000 + 3000 });
 	} catch (e) {
 		const why = e instanceof Error ? e.message : String(e);
-		markLinkDown(`arm Pi call failed: ${why}`);
+		markLinkDown(`arm Pi call failed: ${why}`, set);
 		await logHop({ method, path, status: null, link: null, ms: Date.now() - t0, robotMs: null, error: `Pi unreachable, queue used: ${why}`.slice(0, 300), robot });
 		return null;
 	}
@@ -237,7 +256,7 @@ export async function ot2ViaArm(
 		} catch {
 			/* keep the text */
 		}
-		if (r.status === 502 || r.status === 503) markLinkDown(`the Pi cannot reach the OT-2: ${detail}`);
+		if (r.status === 502 || r.status === 503) markLinkDown(`the Pi cannot reach the OT-2: ${detail}`, set);
 		await logHop({ method, path, status: r.status, link: null, ms, robotMs: null, error: `Pi refused (${r.status}), queue used: ${detail}`.slice(0, 300), robot });
 		return null;
 	}

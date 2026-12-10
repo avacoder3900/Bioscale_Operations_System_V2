@@ -10,15 +10,19 @@
  * calibration; it only means something while that calibration was taken at
  * this Home (calibrationMatchesHome). After Home is edited, recalibrate at
  * the new Home to bring the camera check back.
+ *
+ * One Home per Robot Arm Set (2026-12-10): Set 1 keeps `_id: 'home'`, Set N's
+ * is keyed by its _id (setKeys). The calibration stand-in is Set 1's alone:
+ * tag calibrations are not per Set yet, so another Set has no Home until Saved.
  */
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmHome, RobotArmTagCalibration } from '$lib/server/db/models';
 import { logArmChange } from './robot-arm-change-log';
 import { HOME_SERVO_IDS, type JointSteps } from '$lib/robot-arm/home-calibration';
+import { LEGACY_SET_KEYS, setKeysFor, type RobotArmSetLike } from './robot-arm-set';
 
 type User = { _id: string; username: string };
 
-const HOME_ID = 'home';
 /** Allowed steps per servo 1–5. Wrist roll (5) is capped 126–2500 on the Pi; Home stays inside it. */
 export const HOME_LIMITS: [number, number][] = [
 	[0, 4095],
@@ -52,8 +56,9 @@ function stepsToPositions(raw: unknown): number[] | null {
 	return out.every(Number.isFinite) ? out : null;
 }
 
-export async function getHome(): Promise<SharedHome> {
+export async function getHome(set?: RobotArmSetLike | null): Promise<SharedHome> {
 	await connectDB();
+	const HOME_ID = (await setKeysFor(set)).homeId;
 	const doc = (await RobotArmHome.findById(HOME_ID).lean()) as any;
 	if (doc?.positions?.length === HOME_SERVO_IDS.length) {
 		return {
@@ -64,6 +69,7 @@ export async function getHome(): Promise<SharedHome> {
 			cameraName: null
 		};
 	}
+	if (HOME_ID !== LEGACY_SET_KEYS.homeId) return { positions: null, source: 'none', updatedAt: null, updatedBy: null, cameraName: null };
 	const cal = (await RobotArmTagCalibration.findOne({ status: 'active', jointSteps: { $ne: null } })
 		.sort({ capturedAt: -1 })
 		.select('cameraName jointSteps capturedAt capturedBy')
@@ -89,9 +95,10 @@ export function cleanHomePositions(raw: unknown): number[] {
 	});
 }
 
-export async function saveHome(user: User, raw: unknown): Promise<SharedHome> {
+export async function saveHome(user: User, raw: unknown, set?: RobotArmSetLike | null): Promise<SharedHome> {
 	const positions = cleanHomePositions(raw);
-	const before = await getHome();
+	const HOME_ID = (await setKeysFor(set)).homeId;
+	const before = await getHome(set);
 	await RobotArmHome.updateOne(
 		{ _id: HOME_ID },
 		{ $set: { positions, updatedBy: { _id: user._id, username: user.username } } },
@@ -112,5 +119,5 @@ export async function saveHome(user: User, raw: unknown): Promise<SharedHome> {
 		if (oldValue === positions[i]) continue;
 		await logArmChange(user, { page: 'calibrate.home', hardware: 'servo', key: 'home.joint_steps', target: `servo:${sid}`, oldValue, newValue: positions[i], unit: 'steps', source: 'ui' });
 	}
-	return getHome();
+	return getHome(set);
 }

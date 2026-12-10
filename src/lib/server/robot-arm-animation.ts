@@ -31,7 +31,7 @@
  */
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmMoveSet, RobotArmPose, RobotArmPoseCalibration, RobotArmRun, RobotArmSequence } from '$lib/server/db/models';
-import { recordingStem, robotArm, type RecordingSidecar, type ServoState } from './robot-arm-client';
+import { recordingStem, robotArm, type ArmClient, type RecordingSidecar, type ServoState } from './robot-arm-client';
 import { PreviewWriteError, writePreviewRecording } from './robot-arm-preview';
 import { ArmMotionBusy, claimArmMotion, releaseArmMotion } from './robot-arm-motion';
 import { withPlayRecording } from './robot-arm-move-log';
@@ -1524,19 +1524,20 @@ export interface StopResult {
 }
 
 /** Stop whatever is playing and leave the arm holding where it is (torque on, one retry). */
-export async function stopPlayback(user: User): Promise<StopResult> {
+/** Stop what plays on the arm; `arm` is the Set's client (left out: the default Set). */
+export async function stopPlayback(user: User, arm: ArmClient = robotArm): Promise<StopResult> {
 	await connectDB();
 	// Fires-only runs (no arm): stop those first; with no arm session as well, there is no torque to restore.
 	let firesRunId: string | null = null;
 	try {
-		firesRunId = (await robotArm.firesStop()).stopped_run_id ?? null;
+		firesRunId = (await arm.firesStop()).stopped_run_id ?? null;
 	} catch {
 		/* an older Pi without /fires: nothing of that kind can be playing */
 	}
 	if (firesRunId) {
 		let armActive = true;
 		try {
-			armActive = !!(await robotArm.getActive()).active;
+			armActive = !!(await arm.getActive()).active;
 		} catch {
 			armActive = false;
 		}
@@ -1547,7 +1548,7 @@ export async function stopPlayback(user: User): Promise<StopResult> {
 	}
 	let stoppedRunId: string | null = null;
 	try {
-		stoppedRunId = (await robotArm.stop()).stopped_run_id ?? null;
+		stoppedRunId = (await arm.stop()).stopped_run_id ?? null;
 	} catch (err) {
 		throw new AnimateError(`Stop failed: ${(err as Error).message}`, 502);
 	}
@@ -1556,7 +1557,7 @@ export async function stopPlayback(user: User): Promise<StopResult> {
 	for (let i = 0; i < 2 && !torqueOn; i++) {
 		if (i) await new Promise((r) => setTimeout(r, 600));
 		try {
-			await robotArm.setTorque(true);
+			await arm.setTorque(true);
 			torqueOn = true;
 		} catch (e) {
 			error = (e as Error).message;
@@ -1572,9 +1573,9 @@ export async function stopPlayback(user: User): Promise<StopResult> {
  * so a Pi slow to answer cannot stall the end of a play (2026-10-30: one
  * end-of-play poll hung for a minute on the arm wax-fill line).
  */
-export async function playbackActive(runId?: string | null): Promise<{ runId: string; kind: string } | null> {
+export async function playbackActive(runId?: string | null, arm: ArmClient = robotArm): Promise<{ runId: string; kind: string } | null> {
 	if (runId?.startsWith(FIRES_RUN_PREFIX)) {
-		const active = (await robotArm.firesStatus()).active;
+		const active = (await arm.firesStatus()).active;
 		return active === runId ? { runId, kind: 'fires' } : null;
 	}
 	if (runId) {
@@ -1582,7 +1583,7 @@ export async function playbackActive(runId?: string | null): Promise<{ runId: st
 		const run = (await RobotArmRun.findOne({ runId }).select('events').lean()) as any;
 		if (Array.isArray(run?.events) && run.events.some((e: any) => e?.type === 'replay.stop')) return null;
 	}
-	const a = (await robotArm.getActive()).active;
+	const a = (await arm.getActive()).active;
 	return a ? { runId: a.run_id, kind: a.kind } : null;
 }
 

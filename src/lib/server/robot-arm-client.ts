@@ -18,7 +18,7 @@
 import { env } from '$env/dynamic/private';
 import { connectDB } from './db/connection';
 import { RobotArmEndpoint } from './db/models';
-import { getRobotArmSet, type RobotArmSetLike } from './robot-arm-set';
+import { getRobotArmSet, setKeys, type RobotArmSetLike } from './robot-arm-set';
 import { currentArmActor, recordArmMove, recordArmReading } from './robot-arm-move-log';
 import { generateId } from './db/utils';
 import {
@@ -101,7 +101,7 @@ export function armTarget(set: RobotArmSetLike | null): ArmTarget {
 	return {
 		key: set._id,
 		setId: set._id,
-		endpointId: legacyEndpoint ?? `tunnel:${set._id}`,
+		endpointId: setKeys(set).endpointId,
 		funnelUrl: legacyEndpoint ? (envFunnel ?? ownFunnel) : ownFunnel,
 		apiKey
 	};
@@ -1307,6 +1307,11 @@ export function armClient(set: RobotArmSetLike | null): ArmClient {
  * row and ROBOT_ARM_API_KEY, so production works before the seed runs.
  */
 export const robotArm: ArmClient = buildArmClient(async () => armTarget(await getRobotArmSet()), () => armTarget(null));
+
+/** The client for `set`; left out = robotArm (the default Set, with today's env fallback). */
+export function armClientFor(set?: RobotArmSetLike | null): ArmClient {
+	return set === undefined ? robotArm : armClient(set);
+}
 
 /** robotArm.fetch: a JSON call to Set 1's Pi, with the Movement Log around moves. */
 export function robotArmFetch<T>(path: string, opts: FetchOptions = {}): Promise<T> {

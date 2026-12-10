@@ -28,6 +28,8 @@ import {
 } from '$lib/server/db';
 import { getRobotsHealth, type RobotHealth } from '$lib/server/opentrons/health';
 import { currentProtocolEntry } from '$lib/server/opentrons/protocol-freshness';
+import { resolveSet, setKeys, type RobotArmSetLike } from '$lib/server/robot-arm-set';
+import { armClientFor } from '$lib/server/robot-arm-client';
 import { getRobot } from '$lib/server/opentrons/proxy';
 // The arm Pi's cable link to the robot (2026-11-06): the link chip on both pages.
 import { armLinkFor } from '$lib/server/ot2-arm-link';
@@ -236,9 +238,27 @@ function settingsView(d: any): SettingsView {
 	};
 }
 
-export async function getSettings(): Promise<SettingsView> {
+/**
+ * The Setup of one Robot Arm Set (Step 3, 2026-12-10): each Set has its own
+ * arm_wax_fill_settings document. Set 1 keeps `_id: 'default'`; Set N's is
+ * keyed by its _id. `set` left out = the default Set; null (no Set row) = 'default'.
+ */
+async function setupDoc(set?: RobotArmSetLike | null): Promise<{ set: RobotArmSetLike | null; id: string }> {
+	const s = await resolveSet(set);
+	return { set: s, id: setKeys(s).settingsId };
+}
+
+/** A Set's Setup before its first Save has no robot: the Set's own Opentron stands in. */
+function viewFor(d: unknown, set: RobotArmSetLike | null): SettingsView {
+	const v = settingsView(d);
+	if (!v.robotId && set?.opentron?.robotId) v.robotId = set.opentron.robotId;
+	return v;
+}
+
+export async function getSettings(set?: RobotArmSetLike | null): Promise<SettingsView> {
 	await connectDB();
-	return settingsView(await ArmWaxFillSettings.findById('default').lean());
+	const { set: s, id } = await setupDoc(set);
+	return viewFor(await ArmWaxFillSettings.findById(id).lean(), s);
 }
 
 export async function saveSetup(
@@ -262,11 +282,13 @@ export async function saveSetup(
 		/** Left out = the saved value stays. */
 		skipTipCalError?: boolean;
 		armPiDrives?: boolean;
-	}
+	},
+	set?: RobotArmSetLike | null
 ): Promise<SettingsView> {
 	await connectDB();
-	// The robot is chosen from the Run card's menu (switchRobot, 2026-11-05); Setup keeps the current one.
-	const current = settingsView(await ArmWaxFillSettings.findById('default').lean());
+	const { set: s, id: settingsId } = await setupDoc(set);
+	// The robot is the Set's Opentron (or, with no Set row, the Run card's menu); Setup keeps the current one.
+	const current = viewFor(await ArmWaxFillSettings.findById(settingsId).lean(), s);
 	const robotId = String(input.robotId ?? '').trim() || current.robotId || '';
 	if (!robotId) throw new ArmWaxFillError('Pick the OT-2 the arm feeds from the robot menu on the Run card.');
 	const channels: Record<ChannelKey, boolean> = { c: input.channels?.c === true, b: input.channels?.b === true, a: input.channels?.a !== false };
@@ -306,7 +328,7 @@ export async function saveSetup(
 	const reagent = resolveReagentSetup(reagentInput, current, menus);
 	if ('error' in reagent) throw new ArmWaxFillError(reagent.error, reagent.status);
 	const { fillKind, assayTypeId, isResearch, fillLotId } = reagent.setup;
-	const before = settingsView(await ArmWaxFillSettings.findById('default').lean());
+	const before = viewFor(await ArmWaxFillSettings.findById(settingsId).lean(), s);
 	// The Change Log prints names, not ids: looked up only for an Assay or Fill Lot that changed.
 	const assayName = async (id: string | null) => (id ? ((await AssayDefinition.findById(id, { _id: 1, name: 1, skuCode: 1 }).lean().catch(() => null)) as any) : null);
 	const lotName = async (id: string | null) => (id ? ((await FillLot.findById(id).select('_id fillLotNumber name reagentLotNumber reagentLotSource').lean().catch(() => null)) as any) : null);
@@ -319,11 +341,11 @@ export async function saveSetup(
 	const assayShow = (id: string | null, doc: any) => (id ? (doc ? assayLabel(doc) : id) : null);
 	const lotShow = (id: string | null, doc: any) => (id ? (doc ? fillLotLabel(doc) : id) : null);
 	await ArmWaxFillSettings.updateOne(
-		{ _id: 'default' },
+		{ _id: settingsId },
 		{ $set: { robotId, cartPosition, waxSourceLot, fillKind, assayTypeId, isResearch, fillLotId, channels, gateVolumes, chainGrab, useArmLink, scanPresenceOnly: presenceOnly, skipTipCalError, armPiDrives, updatedBy: opRef(user) } },
 		{ upsert: true }
 	);
-	await audit(user, 'arm_wax_fill.setup', 'arm_wax_fill_settings', 'default', {
+	await audit(user, 'arm_wax_fill.setup', 'arm_wax_fill_settings', settingsId, {
 		robotId,
 		robotName: robot.name,
 		cartPosition,
@@ -360,12 +382,14 @@ export async function saveSetup(
 			armPiDrives: before.armPiDrives
 		}
 	});
-	return settingsView(await ArmWaxFillSettings.findById('default').lean());
+	return viewFor(await ArmWaxFillSettings.findById(settingsId).lean(), s);
 }
 
 /**
  * Switch the OT-2 the arm feeds (the Run tab's robot menu, 2026-11-05). Only
- * `robotId` changes; every other Setup value is kept.
+ * `robotId` changes; every other Setup value is kept. Since Robot Arm Sets
+ * (2026-12-10) the menu picks a Set instead; this stays for a database with
+ * no Set row, where it writes the 'default' Setup as before.
  */
 export async function switchRobot(user: User, rawRobotId: unknown): Promise<SettingsView> {
 	await connectDB();
@@ -385,26 +409,27 @@ export async function switchRobot(user: User, rawRobotId: unknown): Promise<Sett
 }
 
 /** Only called after the operator explicitly chose to change them. */
-export async function saveAnimations(user: User, input: { grab: unknown; withdraw: unknown; fail: unknown }): Promise<SettingsView> {
+export async function saveAnimations(user: User, input: { grab: unknown; withdraw: unknown; fail: unknown }, set?: RobotArmSetLike | null): Promise<SettingsView> {
 	await connectDB();
+	const { set: s, id: settingsId } = await setupDoc(set);
 	const grab = await resolveAnimation(input.grab, 'grab');
 	const withdraw = await resolveAnimation(input.withdraw, 'withdraw');
 	// The fail animation may be any animation, the withdraw one included.
 	const failAnim = await resolveAnimation(input.fail, 'fail');
-	const before = settingsView(await ArmWaxFillSettings.findById('default').lean());
+	const before = viewFor(await ArmWaxFillSettings.findById(settingsId).lean(), s);
 	const now = new Date();
 	await ArmWaxFillSettings.updateOne(
-		{ _id: 'default' },
+		{ _id: settingsId },
 		{ $set: { grabAnimation: grab, withdrawAnimation: withdraw, failAnimation: failAnim, animationsChangedAt: now, animationsChangedBy: opRef(user), updatedBy: opRef(user) } },
 		{ upsert: true }
 	);
-	await audit(user, 'arm_wax_fill.animations', 'arm_wax_fill_settings', 'default', {
+	await audit(user, 'arm_wax_fill.animations', 'arm_wax_fill_settings', settingsId, {
 		grab,
 		withdraw,
 		fail: failAnim,
 		before: { grab: before.grabAnimation, withdraw: before.withdrawAnimation, fail: before.failAnimation }
 	});
-	return settingsView(await ArmWaxFillSettings.findById('default').lean());
+	return viewFor(await ArmWaxFillSettings.findById(settingsId).lean(), s);
 }
 
 // ── calibration ──────────────────────────────────────────────────────────
@@ -1218,9 +1243,9 @@ async function stageLineView(robotId: string | null, line: StageLine): Promise<S
  * fills come down at once: the page holds no Pipette Size until the operator
  * picks one (every visit), then shows that fill's half.
  */
-export async function loadStageCalibration() {
+export async function loadStageCalibration(set?: RobotArmSetLike | null) {
 	await connectDB();
-	const settings = await getSettings();
+	const settings = await getSettings(set);
 	const robotId = settings.robotId;
 	const [robots, wax, reagent] = await Promise.all([
 		OpentronsRobot.find({ isActive: { $ne: false } }).select('_id name').sort({ name: 1 }).lean(),
@@ -1279,9 +1304,9 @@ async function teachAid(robotId: string, profile: TipProfile, calibration: Calib
 	};
 }
 
-export async function loadArmWaxFill() {
+export async function loadArmWaxFill(set?: RobotArmSetLike | null) {
 	await connectDB();
-	const settings = await getSettings();
+	const settings = await getSettings(set);
 	const [robots, moveSets, sequences, calibration, waxLots, reagent] = await Promise.all([
 		OpentronsRobot.find({ isActive: { $ne: false } }).select('_id name').sort({ name: 1 }).lean(),
 		listMoveSets().catch(() => []),
@@ -1327,10 +1352,10 @@ export async function loadArmWaxFill() {
  * rack is the stage fill's (p20). The next run starts exactly there, then
  * tracking carries on.
  */
-export async function setNextTip(user: User, rawWell: unknown): Promise<{ well: string; robotName: string | null }> {
+export async function setNextTip(user: User, rawWell: unknown, set?: RobotArmSetLike | null): Promise<{ well: string; robotName: string | null }> {
 	await connectDB();
 	const well = String(rawWell ?? '').trim().toUpperCase();
-	const settings = await getSettings();
+	const settings = await getSettings(set);
 	if (!settings.robotId) throw new ArmWaxFillError('Setup: pick the OT-2 the arm feeds first.');
 	const profile = stageTipProfile(null);
 	let r: { well: string; index: number };
@@ -1345,10 +1370,12 @@ export async function setNextTip(user: User, rawWell: unknown): Promise<{ well: 
 }
 
 /** Recover: stops the arm if a play is running. Carts and runs are left as they are. */
-export async function recoverArm(user: User): Promise<{ stoppedArm: boolean; torqueOn: boolean | null }> {
+export async function recoverArm(user: User, set?: RobotArmSetLike | null): Promise<{ stoppedArm: boolean; torqueOn: boolean | null }> {
 	await connectDB();
-	const active = await playbackActive().catch(() => null);
+	// The Set's own arm (left out: the default Set's).
+	const arm = armClientFor(set);
+	const active = await playbackActive(null, arm).catch(() => null);
 	if (!active) return { stoppedArm: false, torqueOn: null };
-	const s = await stopPlayback(user);
+	const s = await stopPlayback(user, arm);
 	return { stoppedArm: true, torqueOn: s.torqueOn };
 }

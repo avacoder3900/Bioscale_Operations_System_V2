@@ -6,6 +6,7 @@
  */
 import { connectDB, StepProgramRun, StepProgramRunner } from '$lib/server/db';
 import { claimArmMotion, releaseArmMotion, ArmMotionBusy } from '$lib/server/robot-arm-motion';
+import { setForRobot, type RobotArmSetLike } from '$lib/server/robot-arm-set';
 import { ACTIVE_STATUSES, STEP_RUNNER_USER, auditQuiet, isActive, iso, isTerminal, opRef, type User } from './common';
 import { finalizeWaxRun } from './cart-effects';
 import { finalizeReagentStepRun } from './reagent-effects';
@@ -24,8 +25,21 @@ export const RUNNER_FRESH_MS = 60_000;
 export const RUNNER_SILENT_MS = 5 * 60_000;
 const FINALIZE_RETRY_MS = 60_000;
 
-export async function claimRunLease(runId: string, username: string | null): Promise<void> {
-	await claimArmMotion({ owner: leaseOwner(runId), label: 'Step Program Run', username, ttlMs: LEASE_TTL_MS });
+/**
+ * The Set whose arm lease a run holds (Robot Arm Sets, 2026-12-10): its robot's
+ * Set. A robot in no Set keeps today's 'arm' lease. `robotId` left out: read from the run.
+ */
+export async function runLeaseSet(runId: string, robotId?: string | null): Promise<RobotArmSetLike | null> {
+	if (robotId === undefined) {
+		const r = (await StepProgramRun.findById(runId).select('robot._id').lean()) as { robot?: { _id?: unknown } } | null;
+		robotId = r?.robot?._id ? String(r.robot._id) : null;
+	}
+	return setForRobot(robotId);
+}
+
+export async function claimRunLease(runId: string, username: string | null, robotId?: string | null, set?: RobotArmSetLike | null): Promise<void> {
+	const leaseSet = set !== undefined ? set : await runLeaseSet(runId, robotId);
+	await claimArmMotion({ owner: leaseOwner(runId), label: 'Step Program Run', username, ttlMs: LEASE_TTL_MS, set: leaseSet });
 }
 
 /**
@@ -37,9 +51,10 @@ export async function claimRunLease(runId: string, username: string | null): Pro
  */
 export async function renewRunLease(runId: string): Promise<void> {
 	try {
-		await claimRunLease(runId, 'Step Runner');
+		const set = await runLeaseSet(runId);
+		await claimRunLease(runId, 'Step Runner', undefined, set);
 		const now = (await StepProgramRun.findById(runId).select('status').lean()) as { status?: string } | null;
-		if (!now || !isActive(now.status)) await releaseArmMotion(leaseOwner(runId));
+		if (!now || !isActive(now.status)) await releaseArmMotion(leaseOwner(runId), 0, set);
 	} catch (e) {
 		if (e instanceof ArmMotionBusy) console.warn(`[step-program] run ${runId}: arm lease held by someone else (${e.message})`);
 		else console.warn(`[step-program] run ${runId}: lease renew failed`, e instanceof Error ? e.message : e);
@@ -130,7 +145,7 @@ export async function ensureFinalized(runId: string, user: User = STEP_RUNNER_US
 						filledBarcodes,
 						reason: run.error ?? null
 					});
-		await releaseArmMotion(leaseOwner(runId));
+		await releaseArmMotion(leaseOwner(runId), 0, await setForRobot(run.robot?._id ? String(run.robot._id) : null));
 		await StepProgramRun.updateOne({ _id: runId }, { $set: { finalizedAt: new Date(), finalizeError: null } });
 		await auditQuiet(user, 'step_program.run_end', 'step_program_runs', runId, { status, error: run.error ?? null, leaveCarts: !!run.leaveCarts, ...wax });
 	} catch (e) {
