@@ -1,7 +1,8 @@
 # Reagent Step Program (Experimental Mode, p300)
 
-Status: Phase 1 design, 2026-12-10. Branch `feat/reagent-step-program` (based on `feat/arm-next`, runner 0.6.7).
-Nothing here is built yet.
+Status: built 2026-12-10 on branch `feat/reagent-step-program` (rebased on `feat/arm-next` bd0228f6), runner 0.7.0.
+Not yet run on a robot.
+§1-§5 are the phase 1 design; §6 has the answers, §7 the decisions made while building, §8 where the code lives.
 
 Goal: Experimental mode fills the reagent wells of arm-line carts, matching what
 `protocols/Reagent_Filling_GEN7_ArmStage.py` does today.
@@ -437,3 +438,66 @@ The gate for every commit is `npm run check` at the baseline error count, plus t
 13. **Run card title.** It reads "Wax Fill". Change it when Reagent is chosen?
 14. **Probe exit.** Use the reagent .py's exit at (cal_x, cal_y), and drop its `+20` rise as the runner already does for wax?
 15. **Calibration check.** Leave `run_calibration_check` out, as the wax step program does?
+
+### 6.1 Answers (2026-12-10)
+
+1. Golden: no reagent arm loop has been recorded. `protocols/tests/reagent_golden.py` runs the .py's own `run()` against a fake Opentrons context and is the golden.
+2. Flow rates: 92.86 µL/s is the p300 GEN2 default at API 2.19 for aspirate, dispense and blow-out (Opentrons `shared-data/pipette/definitions/2/liquid/single_channel/p300/default/2_0.json`, `valuesByApiLevel` 2.6 = 92.86, read 2026-12-10). The .py's `rate=0.325` gives 30.1795 µL/s.
+3. Lifted height: reagent runs always lift to a Z home. The compiler refuses Safe Height; the Run card Start forces Home.
+4. Racks: no start-time guard; the operator swaps and checks the racks. The reagent racks use the arm-line rack offsets; with none taught the offsets are zero, as the .py's defaults.
+5. The arm may withdraw on `filled:i`, after the last stage lift.
+6. Four fresh probed tips per filled cart.
+7. One blow-out per trip.
+8. The four reagents and 19 µL are fixed at the .py defaults.
+9. Records: stopped and failed runs record the carts the runner reported filled, as wax does; no test mode; deckPosition is the Setup cart position; Cart Check supports Live and Pre-fetched.
+10. Safe Stop blows back into the held tube, then drops the tip.
+11. The arm track is shared (`compile/arm-track.ts`).
+12. `fluid: 'reagent'`.
+13. The Setup card title is "Wax Fill" or "Reagent Fill".
+14. Probe exit is the wax exit (cal_x + 2, cal_y + 1), with no 20 mm rise.
+15. No calibration check.
+
+## 7. Decisions Made While Building
+
+### 7.1 Physical Floor
+
+The .py's lookup clamps at `bottom + clearance` (48.2 + 1.5 = 49.7 mm), 39.3 mm below the rim.
+The tube rack definition puts the well bottom 39.28 mm below its top.
+So the .py's floor is 0.02 mm under the definition's bottom; the carriage `Reagent_Filling_GEN7.py` has the same constants.
+The checker uses the model's own floor for a clamped model, so this is not an error.
+Every last aspirate of a tube sits on the floor (the remaining volume is under the table's first row).
+
+### 7.2 Program Shape
+
+- The last cart's tip drop is in that cart's skip branch; after a fill the tip is already dropped. The .py's extra lift and tube top before its final home are left out.
+- Wax-only options are accepted and ignored for reagent: Rows Per Trip, Touch Tip speed and radius, and the wax delay keys. Reagent has two delays: arriveSettle 0.3 s and afterWell 0.25 s.
+- The reagent stage floor is 3 mm below the well rims (REAGENT_STAGE_MAX_BELOW_RIM_MM).
+- `liftedZ` stays 150: under a Z home the runner treats the lifted height as the top of travel.
+
+### 7.3 Runner 0.7.0
+
+- A program with `tubeModels` gets the default Safe Stop with the held tube.
+- The robot state keeps a probe adjust per pipette (`probeAdjusts`), so a p300 run never takes the p20's adjust.
+- The tip tracker file is `tip_tracker_reagent_<host>.json`, the one the .py uses.
+
+### 7.4 BIMS Records
+
+- A reagent Start creates a ReagentBatchRecord (Loading) in place of the WaxFillingRun and refuses a runner older than 0.7.0.
+- Setup is checked as the reagent wizard checks it: an assay unless Research Run; a chosen Fill Lot must still be open with an active reagent lot (non-calibrated needs none).
+- A fill decision puts the cart on `cartridgesFilled`; the cart record itself is untouched until the end. A later cart with the same barcode is the repeat skip.
+- The end keeps only the carts reported filled and records them with the wizard's `finalizeReagentRun`. A stopped or failed run is then Aborted with the reason. Recover records nothing.
+- Accept Any Barcode records no cart; Skip Tip Calibration Error reaches the runner; Channels To Fill picks the rows. All three as for wax.
+- A Reagent Start needs `reagentFilling:write`; a wax Start keeps `waxFilling:write`.
+- The Teach page compile form still offers wax only (`components/step-program/forms.ts`).
+
+### 7.5 Golden Allowed Differences
+
+The handshake comments and pauses; the probe exit and its rise; the .py's second blow-out; the .py's lift and tube top before its final home; delays compared in place as `waitForDuration`.
+
+## 8. Where The Code Lives
+
+- Compiler: `src/lib/step-program/compile/arm-reagent-line.ts`, shared arm track `compile/arm-track.ts`.
+- Inputs: `src/lib/server/step-program/inputs.ts` `resolveReagentCompileInputs`, `py-defaults.ts` `REAGENT_STAGE_PY_SCHEMA`.
+- Records: `src/lib/server/step-program/reagent-effects.ts`; branches in `service.ts`, `runner.ts`, `runs.ts`, `prefetch.ts`.
+- Runner: `services/ot2-step-runner` 0.7.0 (`tube_model.py`, `tips.py`, `probe.py`, `robot_state.py`, `executor.py`).
+- Tests: `compile/reagent.test.ts`, `compile/reagent-golden.test.ts`, `protocols/tests/reagent_golden.py`, the three `__vectors__/reagent-*.json`, `server/step-program/reagent-run.test.ts`, `reagent-effects.test.ts`.

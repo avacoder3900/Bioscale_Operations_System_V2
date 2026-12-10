@@ -13,10 +13,10 @@ Python 3.10, standard library plus `pyserial`. No pip installs.
 | `runner.py` | Main: heartbeat, assignment long-poll, one run at a time |
 | `executor.py` | Preflight, setup, the two tracks, pause/resume/stop, Safe Stop, live guards |
 | `program.py` | Parses and checks the program JSON (mirror of `src/lib/step-program/types.ts`) |
-| `tube_model.py` | The `.py`'s `source_height` / `tube_depth_for` / park fallback |
+| `tube_model.py` | The wax `.py`'s `source_height` / `tube_depth_for` / park fallback; the reagent `.py`'s clamped lookup (0.7.0) |
 | `probe.py`, `calibrator.py` | The `.py`'s calibrator discovery, baseline read and X/Y probe |
 | `robot.py`, `arm.py`, `scanner.py`, `bims.py` | Robot server, arm Pi, bridge scan, BIMS clients |
-| `tips.py` | The tip tracker file shared with the protocol mode |
+| `tips.py` | The tip tracker file shared with the protocol mode (`tip_tracker_<host>.json`, reagent: `tip_tracker_reagent_<host>.json`) |
 | `journal.py` | Per-run event journal and uploader |
 | `robot_state.py` | What the last run left (`$DATA_DIR/ot2-step-runner-robot.json`): decides whether setup homes |
 | `watchdog.py` | Arm link watchdog and clock offset |
@@ -67,15 +67,15 @@ robot's.
 | Step | Commands |
 |---|---|
 | `home` | `home {}` |
-| `lift` | `home {axes:[rightZ]}`; with `toZ`: `moveToCoordinates` at the current x/y, `forceDirect:true`, nothing when already that high |
+| `lift` | `home {axes:[rightZ]}` (`leftZ` for a left-mount pipette, the p300); with `toZ`: `moveToCoordinates` at the current x/y, `forceDirect:true`, nothing when already that high |
 | `move` | `moveToCoordinates {pipetteId, coordinates (+adjust), forceDirect, speed?}` |
 | `moveToWell` | `moveToWell {pipetteId, labwareId, wellName, wellLocation{origin, offset}, speed?, forceDirect:false}` |
 | `pickUpTip` | `pickUpTip {…, wellLocation{origin:top, offset 0}}` |
 | `dropTip` | `moveToAddressableAreaForDropTip {fixedTrash, offset 0, forceDirect:false, alternateDropLocation:true, ignoreTipConfiguration:true}`, `dropTipInPlace {homeAfter:false}` |
 | `aspirate` | the engine's `aspirate {pipetteId, labwareId, wellName, wellLocation{origin:top, offset z=−depth}, volume, flowRate}`; the engine prepares the plunger. Dry: `moveToWell` to the same location |
-| `dispense` | `dispenseInPlace` (wax only) |
+| `dispense` | `dispenseInPlace`; a reagent step's `source` names the tube the ledger takes it from |
 | `dispenseToWell` | `dispense` at the well location (wax only) |
-| `blowOut` | `blowout` at the well top (wax only, skipped when the tip is empty) |
+| `blowOut` | `blowout` at the well top, or at `origin`/`offset` (reagent: tube bottom + 2.4); skipped when the tip is empty |
 | `touchTip` | `touchTip {…, top offset z=vOffset, radius, speed}` (step values; default radius 1, speed 60) |
 | `park` | `moveToWell` top −`park_depth(sourceVolume, loaded, remainder)` |
 | `probeTip` | the `.py`'s `_probe_once`: lift, planned move to the calibrator, X and Y sweeps (1.0 mm steps to the trip, back off 1.0 mm, 0.1 mm steps: the `.py`'s result in fewer moves), off the switches, lift (no rise to z + 20 first) |
@@ -89,6 +89,19 @@ lookahead use `waitUntilComplete=true` and are not polled.
 Every aspirate and park depth comes from the tube ledger, the `.py`'s own bookkeeping: `sourceVolume` drops by
 every cart dispense, wax or dry; `loaded` is the last aspirate's volume, cleared by a filled cart, a blow-out and a
 drop tip. The collision guard covers the stage, the calibrator and the scan position.
+
+## Reagent Programs (0.7.0)
+
+A reagent program (`meta.fluid: 'reagent'`, `Reagent_Filling_GEN7_ArmStage.py`) adds, all optional for wax:
+
+- `setup.tubeModels` and `setup.sourceVolumes`: one model and one ledger per tube (D3-D6). A model with
+  `lookup: 'clamped'` uses the reagent `.py`'s depth: interpolated and clamped at both ends, never refused.
+- `setup.tipTracker: 'reagent'`: the tracker file `tip_tracker_reagent_<host>.json`, the one the `.py` uses.
+- `probeTip.geometry`: the p300 probe start points (x start −1.4, −7.0; y start +8.829, −7.5); the exit is the wax one.
+- The robot state keeps a probe adjust per pipette (`probeAdjusts`), so a p300 run never compares with the p20's adjust.
+- The default Safe Stop blows back into the tube the tip last drew from (`moveToWell` `held`), then drops the tip.
+
+BIMS refuses a reagent start on a runner older than 0.7.0.
 
 ## Setup Home
 
