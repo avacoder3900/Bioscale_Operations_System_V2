@@ -66,7 +66,8 @@ export async function buildCartSnapshot(run: RunDoc, now = new Date()): Promise<
 		eligible = backed.filter((b) => !refused.has(b)).slice(0, CART_SNAPSHOT_CAP);
 		eligible.sort();
 	}
-	return { schema: CART_SNAPSHOT_SCHEMA, takenAt: now.toISOString(), recordsCarts, testMode: run.fluid === 'reagent' ? false : !!run.testMode, eligible, complete };
+	// Test Mode is gone (2026-12-10); testMode stays on the wire as false, the runner's shape check needs it.
+	return { schema: CART_SNAPSHOT_SCHEMA, takenAt: now.toISOString(), recordsCarts, testMode: false, eligible, complete };
 }
 
 /**
@@ -96,7 +97,7 @@ export async function liveCartVerdict(run: RunDoc, i: number, barcodeRaw: string
 		const earlier = (run.cartOutcomes ?? []).some((c: RunDoc, j: number) => j < i && (c?.barcode ?? '') === barcode && c?.decision === 'fill');
 		return earlier ? { decision: 'skip', reason: repeatReason(barcode) } : { decision: 'fill', reason: null };
 	}
-	const problem = await cartScanProblem(barcode, !!run.testMode);
+	const problem = await cartScanProblem(barcode);
 	if (problem) return { decision: 'skip', reason: problem };
 	const refusal = rec ? await bucketRefusal(barcode) : null;
 	return refusal ? { decision: 'skip', reason: refusal } : { decision: 'fill', reason: null };

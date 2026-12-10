@@ -24,10 +24,10 @@ import mongoose, { Schema } from 'mongoose';
  *
  * 2026-12-10: the Protocol mode is retired; the line runs as one Step Program
  * run. Experimental reads robotId, channels, gateVolumes, the three
- * animations, waxSourceLot, testMode, scanPresenceOnly, skipTipCalError,
+ * animations, waxSourceLot, scanPresenceOnly, skipTipCalError,
  * cartPosition, useArmLink, stepRunOptions and conveyorPulseMs. `chainGrab`,
- * `armPiDrives` and `runModeByRobot` are kept on old documents and no longer
- * read (the Step Program takes chainGrab from its own options).
+ * `armPiDrives`, `runModeByRobot` and `testMode` (Test Mode, gone 2026-12-10)
+ * are kept on old documents and no longer read (the Step Program takes chainGrab from its own options).
  */
 const animationRefSchema = new Schema(
 	{
@@ -63,8 +63,6 @@ const armWaxFillSettingsSchema = new Schema(
 		isResearch: { type: Boolean, default: false },
 		/** Reagent only, optional: FillLot._id, one of today's open fill lots. */
 		fillLotId: { type: String, default: null },
-		/** Unknown barcodes become synthetic backed carts (same as the wax wizard's test mode). */
-		testMode: { type: Boolean, default: false },
 		/**
 		 * Which channels (rows of four wax holes) the stage fill does. On the stage the
 		 * cart has one taught orientation: C = row X (the first row from the taught

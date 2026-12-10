@@ -182,7 +182,6 @@ export interface SettingsView {
 	isResearch: boolean;
 	/** Reagent only, optional: one of today's open fill lots (FillLot._id). */
 	fillLotId: string | null;
-	testMode: boolean;
 	/** Which channels (rows of four holes) the stage fill does: C = row X, B = row W, A = row V. */
 	channels: Record<ChannelKey, boolean>;
 	/** Wax per gate, µL, sent as vol_gate1…4 (2026-11-09; defaults are the carriage line's). */
@@ -221,7 +220,6 @@ function settingsView(d: any): SettingsView {
 		assayTypeId: d?.assayTypeId ? String(d.assayTypeId) : null,
 		isResearch: d?.isResearch === true,
 		fillLotId: d?.fillLotId ? String(d.fillLotId) : null,
-		testMode: !!d?.testMode,
 		// Default channel A only (Alejandro, 2026-11-04): C and B are on only when saved so.
 		channels: { c: d?.channels?.c === true, b: d?.channels?.b === true, a: d?.channels?.a !== false },
 		gateVolumes: gateVolumesFrom(d?.gateVolumes),
@@ -255,7 +253,6 @@ export async function saveSetup(
 		assayTypeId?: unknown;
 		isResearch?: boolean;
 		fillLotId?: unknown;
-		testMode: boolean;
 		channels?: Record<ChannelKey, boolean>;
 		/** Setup's four volume boxes; left out = the saved volumes stay. */
 		gateVolumes?: Partial<Record<GateKey, unknown>>;
@@ -323,7 +320,7 @@ export async function saveSetup(
 	const lotShow = (id: string | null, doc: any) => (id ? (doc ? fillLotLabel(doc) : id) : null);
 	await ArmWaxFillSettings.updateOne(
 		{ _id: 'default' },
-		{ $set: { robotId, cartPosition, waxSourceLot, fillKind, assayTypeId, isResearch, fillLotId, testMode: !!input.testMode, channels, gateVolumes, chainGrab, useArmLink, scanPresenceOnly: presenceOnly, skipTipCalError, armPiDrives, updatedBy: opRef(user) } },
+		{ $set: { robotId, cartPosition, waxSourceLot, fillKind, assayTypeId, isResearch, fillLotId, channels, gateVolumes, chainGrab, useArmLink, scanPresenceOnly: presenceOnly, skipTipCalError, armPiDrives, updatedBy: opRef(user) } },
 		{ upsert: true }
 	);
 	await audit(user, 'arm_wax_fill.setup', 'arm_wax_fill_settings', 'default', {
@@ -337,7 +334,6 @@ export async function saveSetup(
 		isResearch,
 		fillLotId,
 		fillLot: lotShow(fillLotId, names.lot),
-		testMode: !!input.testMode,
 		channels,
 		gateVolumes,
 		chainGrab,
@@ -355,7 +351,6 @@ export async function saveSetup(
 			isResearch: before.isResearch,
 			fillLotId: before.fillLotId,
 			fillLot: fillLotId === before.fillLotId ? lotShow(fillLotId, names.lot) : lotShow(before.fillLotId, names.lotBefore),
-			testMode: before.testMode,
 			channels: before.channels,
 			gateVolumes: before.gateVolumes,
 			chainGrab: before.chainGrab,

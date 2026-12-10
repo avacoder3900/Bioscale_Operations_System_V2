@@ -30,7 +30,6 @@ const baseSettings = () => ({
 	isResearch: false,
 	fillLotId: null,
 	scanPresenceOnly: false,
-	testMode: false,
 	skipTipCalError: false,
 	cartPosition: 3,
 	waxSourceLot: 'WAX-LOT-7',
@@ -178,7 +177,6 @@ function seedReagentRun(over: Record<string, unknown> = {}) {
 			fluid: 'reagent',
 			carts: 2,
 			scanPresenceOnly: false,
-			testMode: false,
 			skipTipCalError: false,
 			cartPosition: 3,
 			control: [],
@@ -294,16 +292,15 @@ describe('startStepRun of a reagent program', () => {
 		expect(M.StepProgramRun.all()).toHaveLength(0);
 		expect(M.ReagentBatchRecord.all()).toHaveLength(0);
 	});
-	it('creates the ReagentBatchRecord (Loading, the assay and fill lot, the tip before) and the run; no wax run, no wax lot, no test mode', async () => {
+	it('creates the ReagentBatchRecord (Loading, the assay and fill lot, the tip before) and the run; no wax run, no wax lot', async () => {
 		seedReagentProgram();
 		runner();
-		h.settings.testMode = true;
 		h.settings.skipTipCalError = true;
 		const v = await start();
 		expect(v).toMatchObject({ status: 'queued', fluid: 'reagent', carts: 2, waxRunId: null, waxSourceLot: null });
 		expect(v.reagentRunId).toBeTruthy();
 		const run = M.StepProgramRun.get(v._id)!;
-		expect(run).toMatchObject({ fluid: 'reagent', reagentRunId: v.reagentRunId, waxRunId: null, testMode: false, skipTipCalError: true, cartPosition: 3 });
+		expect(run).toMatchObject({ fluid: 'reagent', reagentRunId: v.reagentRunId, waxRunId: null, skipTipCalError: true, cartPosition: 3 });
 		const rb = M.ReagentBatchRecord.get(v.reagentRunId!)!;
 		expect(rb).toMatchObject({
 			status: 'Loading',

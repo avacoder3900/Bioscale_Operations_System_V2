@@ -38,8 +38,7 @@ import { findRobotConflict } from '$lib/server/manufacturing/resource-locks';
 import { waxLotProblem } from '$lib/server/manufacturing/wax-lots';
 import { nextStudioTipWell, profileForTiprack } from '$lib/server/opentrons/tip-cursor';
 import { ArmMotionBusy, releaseArmMotion } from '$lib/server/robot-arm-motion';
-import { ACTIVE_STATUSES, audit, iso, isTerminal, opRef, runChecker, stampOf } from './common';
-import { applyStructureEdit, applyValueEdits } from './edits';
+import { ACTIVE_STATUSES, audit, iso, isTerminal, opRef, stampOf } from './common';
 import { compileWithoutSaving } from './preview';
 import { robotSlot, runnerDeviceIdForRobot } from './devices';
 import { RUNNER_SILENT_MS, claimRunLease, endRunInBims, ensureFinalized, leaseOwner, reapStaleQueued, runView, runnerState } from './runs';
@@ -83,20 +82,6 @@ export interface StepProgramDetail extends StepProgramSummary {
 	/** sha256 hex of programJson — what the runner verifies. */
 	stamp: string;
 }
-
-/** One value edit on the Teach page. path is a dot path inside the step, e.g. "to.z", "volume", "seconds". */
-export interface StepEdit {
-	track: 'ot2' | 'arm' | 'safeStop';
-	stepId: string;
-	path: string;
-	value: number | string | boolean;
-}
-
-/** Structure edits allowed in v1 (re-checked after every edit). */
-export type StepStructureEdit =
-	| { op: 'delete'; track: 'ot2' | 'arm'; stepId: string }
-	| { op: 'moveUp' | 'moveDown'; track: 'ot2' | 'arm'; stepId: string }
-	| { op: 'insertAfter'; track: 'ot2' | 'arm'; afterStepId: string; step: { type: 'pausePoint' | 'note' | 'delay'; label: string; message?: string; text?: string; seconds?: number } };
 
 export type StepRunStatus = 'queued' | 'preflight' | 'running' | 'paused' | 'stopping' | 'completed' | 'stopped' | 'failed';
 
@@ -284,31 +269,6 @@ async function loadProgram(id: string): Promise<Doc> {
 	return d;
 }
 
-/** Save a new program text on an existing program (optimistic on its version). */
-async function saveNewVersion(user: User, d: Doc, programJson: string, check: CheckResult, extra: Record<string, unknown> = {}): Promise<Doc> {
-	const r = await StepProgramModel.updateOne(
-		{ _id: d._id, version: d.version ?? 1 },
-		{ $set: { programJson, stamp: stampOf(programJson), check, updatedBy: opRef(user), ...extra }, $inc: { version: 1 } }
-	);
-	if (!(r as { modifiedCount?: number }).modifiedCount) throw new StepProgramError(409, 'Program Changed, Reload');
-	return (await StepProgramModel.findById(d._id).lean()) as Doc;
-}
-
-export async function listStepPrograms(robotId?: string, includeArchived = false): Promise<StepProgramSummary[]> {
-	await connectDB();
-	const q: Record<string, unknown> = {};
-	if (robotId) q['robot._id'] = robotId;
-	if (!includeArchived) q.archived = { $ne: true };
-	const rows = (await StepProgramModel.find(q).select('-programJson').sort({ updatedAt: -1 }).limit(500).lean()) as Doc[];
-	return rows.map(summaryOf);
-}
-
-export async function getStepProgram(id: string): Promise<StepProgramDetail | null> {
-	await connectDB();
-	const d = (await StepProgramModel.findById(id).lean()) as Doc | null;
-	return d ? detailOf(d) : null;
-}
-
 /** Resolve every input from BIMS (spec §5), compile, check, save. */
 export async function compileStepProgram(user: User, input: { robotId: string; name: string; options: CompileOptions }): Promise<StepProgramDetail> {
 	await connectDB();
@@ -344,51 +304,6 @@ export async function compileStepProgram(user: User, input: { robotId: string; n
 		inputs: c.program.meta?.inputs ?? null
 	});
 	return detailOf((await StepProgramModel.findById(_id).lean()) as Doc);
-}
-
-/** Recompile an existing program from today's calibration and settings, keeping its options (a new version, same _id). */
-export async function recompileStepProgram(user: User, id: string): Promise<StepProgramDetail> {
-	const d = await loadProgram(id);
-	if (d.archived) throw new StepProgramError(409, 'Program Archived');
-	const robot = await loadRobot(String(d.robot?._id ?? ''));
-	const options = cleanCompileOptions(d.options);
-	const c = await compileAndCheck(robot, String(d.name), options, user);
-	const saved = await saveNewVersion(user, d, c.programJson, c.check, { options, fluid: options.fluid, carts: options.carts });
-	await audit(user, 'step_program.recompile', PROGRAMS, String(d._id), {
-		fromVersion: d.version ?? 1,
-		toVersion: saved.version,
-		fromStamp: d.stamp,
-		stamp: c.stamp,
-		checkOk: c.check.ok,
-		errors: c.check.errors?.length ?? 0,
-		inputs: c.program.meta?.inputs ?? null
-	});
-	return detailOf(saved);
-}
-
-export async function editStepValues(user: User, id: string, edits: StepEdit[]): Promise<StepProgramDetail> {
-	const d = await loadProgram(id);
-	if (d.archived) throw new StepProgramError(409, 'Program Archived');
-	const r = applyValueEdits(JSON.parse(String(d.programJson)) as StepProgram, edits);
-	if ('error' in r) throw new StepProgramError(400, r.error);
-	if (!r.changes.length) return detailOf(d);
-	const programJson = JSON.stringify(r.program);
-	const check = runChecker(r.program, new Date().toISOString());
-	const saved = await saveNewVersion(user, d, programJson, check);
-	await audit(user, 'step_program.edit_values', PROGRAMS, String(d._id), { version: saved.version, changes: r.changes, stamp: saved.stamp, checkOk: check.ok });
-	return detailOf(saved);
-}
-
-export async function editStepStructure(user: User, id: string, edit: StepStructureEdit): Promise<StepProgramDetail> {
-	const d = await loadProgram(id);
-	if (d.archived) throw new StepProgramError(409, 'Program Archived');
-	const r = applyStructureEdit(JSON.parse(String(d.programJson)) as StepProgram, edit, () => generateId(6));
-	if ('error' in r) throw new StepProgramError(400, r.error);
-	const programJson = JSON.stringify(r.program);
-	const check = runChecker(r.program, new Date().toISOString());
-	const saved = await saveNewVersion(user, d, programJson, check);
-	await audit(user, 'step_program.edit_structure', PROGRAMS, String(d._id), { version: saved.version, ...r.summary, stamp: saved.stamp, checkOk: check.ok });
-	return detailOf(saved);
 }
 
 export async function setStepProgramArchived(user: User, id: string, archived: boolean): Promise<void> {
@@ -484,8 +399,6 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 	const robotRef = { _id: String(robot._id), name: String(robot.name ?? robot._id) };
 	const fluid = reagent ? ('reagent' as const) : ('wax' as const);
 	const plural = carts === 1 ? '' : 's';
-	// No test mode for reagent (2026-12-10): a reagent cart must already exist at the wax stage.
-	const testMode = reagent ? false : settings.testMode;
 	try {
 		if (reagentRunId) {
 			await ReagentBatchRecord.create({
@@ -553,7 +466,6 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 			carts,
 			tiprackRefilled,
 			scanPresenceOnly: settings.scanPresenceOnly,
-			testMode,
 			skipTipCalError: settings.skipTipCalError,
 			cartPosition: settings.cartPosition,
 			control: [],
@@ -602,7 +514,6 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 		fluid,
 		carts,
 		scanPresenceOnly: settings.scanPresenceOnly,
-		testMode,
 		skipTipCalError: settings.skipTipCalError
 	});
 	return (await getStepRun(runId))!;
@@ -842,13 +753,6 @@ export async function getStepRun(runId: string): Promise<StepRunView | null> {
 		d = (await StepProgramRun.findById(runId).select('-programJson').lean()) as Doc | null;
 	}
 	return d ? runView(d) : null;
-}
-
-export async function listStepRuns(robotId: string, limit = 20): Promise<StepRunView[]> {
-	await connectDB();
-	const n = Math.max(1, Math.min(100, Math.floor(Number(limit) || 20)));
-	const rows = (await StepProgramRun.find({ 'robot._id': robotId }).sort({ startedAt: -1 }).limit(n).select('-programJson').lean()) as Doc[];
-	return rows.map(runView);
 }
 
 /** True while a Step Program run is queued/preflight/running/paused/stopping on this robot (the Start guard). */

@@ -139,7 +139,6 @@ export const actions: Actions = {
 				assayTypeId: d.has('assayTypeId') ? field(d, 'assayTypeId') : undefined,
 				isResearch: d.has('reagentFields') ? checked(d, 'isResearch') : undefined,
 				fillLotId: d.has('fillLotId') ? field(d, 'fillLotId') : undefined,
-				testMode: checked(d, 'testMode'),
 				channels: { c: checked(d, 'channelC'), b: checked(d, 'channelB'), a: checked(d, 'channelA') },
 				// Wax per gate is no longer on Setup (2026-11-24): a form without the volume boxes keeps the saved volumes.
 				gateVolumes: d.has('volGate1') ? { g1: field(d, 'volGate1'), g2: field(d, 'volGate2'), g3: field(d, 'volGate3'), g4: field(d, 'volGate4') } : undefined,

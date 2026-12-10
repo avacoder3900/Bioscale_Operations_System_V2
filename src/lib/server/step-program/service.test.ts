@@ -13,7 +13,6 @@ const h = vi.hoisted(() => ({
 	settings: {
 		robotId: 'robot-b14',
 		scanPresenceOnly: false,
-		testMode: false,
 		cartPosition: 1,
 		waxSourceLot: null as string | null
 	},
@@ -130,7 +129,6 @@ import {
 	compileStepProgram,
 	controlRefusal,
 	controlStepRun,
-	editStepValues,
 	getStepRun,
 	recoverStepRun,
 	runnerAssignment,
@@ -192,7 +190,7 @@ async function refusal(p: Promise<unknown>): Promise<string> {
 beforeEach(() => {
 	for (const m of Object.values(M)) if (m && typeof (m as FakeModel).reset === 'function') (m as FakeModel).reset();
 	h.robots = new Map([['robot-b14', { _id: 'robot-b14', name: 'OT-2 B14' }]]);
-	h.settings = { robotId: 'robot-b14', scanPresenceOnly: false, testMode: false, cartPosition: 1, waxSourceLot: null };
+	h.settings = { robotId: 'robot-b14', scanPresenceOnly: false, cartPosition: 1, waxSourceLot: null };
 	h.conflict = null;
 	h.tip = { well: 'F1', index: 5, source: 'run', at: null };
 	h.lease = { holder: null, claims: [], releases: [] };
@@ -239,17 +237,6 @@ describe('compileStepProgram', () => {
 		expect(await refusal(compileStepProgram(USER, { robotId: 'robot-b14', name: 'X', options: { carts: 1, fluid: 'wax' } as any }))).toBe('501 Checker Not Available');
 		expect(await refusal(compileStepProgram(USER, { robotId: 'robot-b14', name: 'X', options: { carts: 30, fluid: 'wax' } as any }))).toBe('400 Carts Must Be 1 To 24');
 		expect(await refusal(compileStepProgram(USER, { robotId: 'robot-b14', name: 'X', options: { carts: 1, fluid: 'wax', lookahead: 9 } as any }))).toBe('400 Lookahead Must Be 1 To 8');
-	});
-	it('a value edit re-checks, re-stamps and bumps the version', async () => {
-		seedProgram();
-		vi.mocked(checkProgram).mockReturnValue({ ...OK_CHECK, ok: false, errors: [{ rule: 'bounds', stepId: 'ot2.c1.move', message: 'Out' }] });
-		const d = await editStepValues(USER, 'prog1', [{ track: 'ot2', stepId: 'ot2.c1.move', path: 'to.z', value: 999 }]);
-		const row = M.StepProgram.get('prog1')!;
-		expect(row.version).toBe(2);
-		expect(row.stamp).toBe(stampOf(row.programJson));
-		expect(JSON.parse(row.programJson).tracks.ot2[3].to.z).toBe(999);
-		expect(d.checkOk).toBe(false);
-		expect(d.errorCount).toBe(1);
 	});
 });
 
@@ -530,7 +517,6 @@ function seedRun(over: Record<string, unknown> = {}) {
 			fluid: 'wax',
 			carts: 2,
 			scanPresenceOnly: false,
-			testMode: false,
 			control: [],
 			controlSeq: 0,
 			cartOutcomes: [{ cart: 1 }, { cart: 2 }],
