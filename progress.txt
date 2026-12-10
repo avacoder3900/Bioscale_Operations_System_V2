@@ -30254,3 +30254,21 @@ Tested 16:53 UTC (B07 idle): nmcli dev disconnect wlan0; the watchdog rejoined A
 TO DO, every OT-2 (Alejandro: very important): replace the SD card with a high-endurance card, cloned
 image-for-image (software, /data and calibration unchanged). B07's is a 2019 SC16G at ~59 ms per write; its
 stalls froze B07 34 s on 2026-12-09 and 13 s on 2026-12-10. Not started.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Robot Arm Setup Steps 1 and 2 (model, seed, resolver, armClient)
+================================================================================
+LINES-DESIGN.md Steps 1 and 2 under the decided name Robot Arm Setup (one OT-2 + its arm Pi). No
+behaviour change for today's one Setup (B07 + arm-pi).
+Step 1: new model RobotArmSetup (src/lib/server/db/models/robot-arm-setup.ts, collection
+robot_arm_setups; unique indexes on robotId, armPi.deviceId, number; armPi.keyHash select:false, left
+empty) exported from the models index. scripts/seed-robot-arm-setup.ts reports Setup 1 from
+arm_wax_fill_settings, opentrons_robots, step_program_runners, chute-scan host, camera names and
+ROBOT_ARM_BASE_URL (never printed); --apply inserts it plus an audit row, never touches an existing
+Setup. Dry run only so far; not applied. After applying, run scripts/ensure-indexes.ts then --apply.
+Step 2: src/lib/server/robot-arm-setup.ts getRobotArmSetup() (30 s cache per reference, null on no row
+or DB error). robot-arm-client.ts runs every call against an ArmTarget; armClient(setup) factory;
+robotArm = armClient(Setup 1) with the env + 'tunnel' row fallback; tunnel cache, last good route and
+move sequence keyed by setup id. Setup 1 keeps the 'tunnel' row and env Funnel wins until Step 10.
+New tests robot-arm-setup.test.ts, robot-arm-client.setup.test.ts. Unit suite 152 files / 2214 passed.
+npm run check: 14 errors (baseline 14), none in touched files. Not pushed.
