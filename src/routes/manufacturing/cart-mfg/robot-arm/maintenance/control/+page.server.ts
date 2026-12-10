@@ -21,6 +21,8 @@ import {
 import { downloadViaWorker } from '$lib/server/services/r2';
 // Upload + read back + compare: the Pi copy is only deleted once R2 provably holds it.
 import { uploadVerified } from '$lib/server/robot-arm-archive';
+// The trash per Robot Arm Set (Step 6): rows carry the Set of the Pi this page talks to (the default Set).
+import { recordingTrashFor } from '$lib/server/robot-arm-recording-trash';
 import { deriveArmHolder } from '$lib/server/robot-arm-lock';
 import { stopArm } from '$lib/server/robot-arm-stop';
 import type { Actions, PageServerLoad } from './$types';
@@ -43,7 +45,6 @@ const ARM_LOG_LIMIT = 20;
 // Recording trash. Deleted recordings are kept in R2 for this long, then the
 // purge-deleted-recordings cron removes them. Users cannot purge early.
 const RECORDING_TRASH_DAYS = 30;
-const RECORDING_TRASH_PREFIX = 'robot-arm/deleted-recordings';
 
 // Normalized to {value, error} rather than a union, so the page doesn't need
 // hand-written type guards to tell a session from an outage.
@@ -145,6 +146,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
 	await connectDB();
+	const trashSet = await recordingTrashFor();
 
 	const [activeResult, piRecordings, dbDatasets, preflightResult, holder, logRows, trash] =
 		await Promise.all([
@@ -158,7 +160,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 				.sort({ createdAt: -1 })
 				.limit(ARM_LOG_LIMIT)
 				.lean(),
-			RobotArmDeletedRecording.find({ recoveredAt: null, expiresAt: { $gt: new Date() } })
+			RobotArmDeletedRecording.find({ recoveredAt: null, expiresAt: { $gt: new Date() }, ...trashSet.filter })
 				.select('_id name sizeBytes modified deletedBy deletedAt expiresAt')
 				.sort({ deletedAt: -1 })
 				.lean()
@@ -268,7 +270,8 @@ export const actions: Actions = {
 		}
 
 		const id = generateId();
-		const r2Key = `${RECORDING_TRASH_PREFIX}/${id}.json`;
+		const trashSet = await recordingTrashFor();
+		const r2Key = trashSet.key(id);
 		const payload = Buffer.from(JSON.stringify(exported), 'utf8');
 		try {
 			await uploadVerified(payload, r2Key, 'application/json');
@@ -282,6 +285,7 @@ export const actions: Actions = {
 		const expiresAt = new Date(now.getTime() + RECORDING_TRASH_DAYS * 24 * 60 * 60 * 1000);
 		await RobotArmDeletedRecording.create({
 			_id: id,
+			...trashSet.stamp,
 			name,
 			r2Key,
 			sizeBytes: new TextEncoder().encode(exported.jsonl).byteLength,
@@ -324,7 +328,7 @@ export const actions: Actions = {
 		if (!id) return fail(400, { error: 'trash id is required' });
 		await connectDB();
 
-		const row = (await RobotArmDeletedRecording.findById(id).lean()) as {
+		const row = (await RobotArmDeletedRecording.findOne({ _id: id, ...(await recordingTrashFor()).filter }).lean()) as {
 			_id: string;
 			name: string;
 			r2Key: string;
