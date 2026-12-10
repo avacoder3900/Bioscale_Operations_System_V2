@@ -18,6 +18,8 @@ const h = vi.hoisted(() => ({
 	reagentRtp: {} as Record<string, number | boolean>,
 	defs: {} as Record<string, unknown>,
 	slot: 'b14' as string | null,
+	/** Stored rack offset rows by `${line}:${loadName}`; absent = never taught on that line. */
+	rackRows: new Map<string, { x: number; y: number; z: number }>(),
 	calls: [] as { fn: string; args: unknown[] }[]
 }));
 
@@ -56,11 +58,19 @@ vi.mock('$lib/server/opentrons/run-lifecycle-records', () => ({
 		kind === 'reagent' ? { '10': 'custom_2ml_24_tube_rack', '11': 'cosmas_and_damian_biotix_96_200ul_tiprack' } : { '10': 'tube_rack', '11': 'tip_rack' }
 }));
 vi.mock('$lib/server/services/deck-calibration/rack-offsets', () => ({
-	RACK_RTP: { '10': { x: 'tx', y: 'ty', z: 'tz' }, '11': { x: 'px', y: 'py', z: 'pz' } },
+	RACK_RTP: { '10': { x: 'tuberack_offset_x', y: 'tuberack_offset_y', z: 'tuberack_offset_z' }, '11': { x: 'tiprack_offset_x', y: 'tiprack_offset_y', z: 'tiprack_offset_z' } },
+	findRackOffset: async (...args: unknown[]) => {
+		h.calls.push({ fn: 'findRackOffset', args });
+		const v = h.rackRows.get(`${args[2]}:${args[1]}`);
+		return v ? { vector: { ...v } } : null;
+	},
+	saveRackOffset: async (...args: unknown[]) => h.calls.push({ fn: 'saveRackOffset', args }),
 	rackOffsetRtpValues: async (...args: unknown[]) => {
 		h.calls.push({ fn: 'rackOffsetRtpValues', args });
 		const names = args[2] as Record<string, string>;
-		return names['10'] === 'custom_2ml_24_tube_rack' ? { rtp: { tx: 0.5, ty: -0.25, tz: 1, px: -1, py: 0.75, pz: 0 } } : { rtp: {} };
+		return names['10'] === 'custom_2ml_24_tube_rack'
+			? { rtp: { tuberack_offset_x: 0.5, tuberack_offset_y: -0.25, tuberack_offset_z: 1, tiprack_offset_x: -1, tiprack_offset_y: 0.75, tiprack_offset_z: 0 } }
+			: { rtp: { tuberack_offset_x: 0.1, tuberack_offset_y: 0.2, tuberack_offset_z: 0.3, tiprack_offset_x: -0.4, tiprack_offset_y: -0.5, tiprack_offset_z: 0 } };
 	}
 }));
 vi.mock('$lib/server/opentrons/maintenance-records', () => ({
@@ -130,6 +140,10 @@ beforeEach(() => {
 	h.reagentRtp = { cal_x: 11, cal_y: 12, z_cal: 40.8, max_tip_adjust: 5, use_tip_calibration: true };
 	h.defs = {};
 	h.slot = 'b14';
+	// Every rack taught on the arm line (the vectors come through rackOffsetRtpValues).
+	h.rackRows = new Map(
+		['tube_rack', 'tip_rack', 'custom_2ml_24_tube_rack', 'cosmas_and_damian_biotix_96_200ul_tiprack'].map((n) => [`arm:${n}`, { x: 9, y: 9, z: 9 }])
+	);
 	h.reagentCal = reagentCal();
 	h.moveSets = new Map([
 		['grab', { name: 'Grab', rateHz: 50 }],
@@ -294,4 +308,80 @@ describe('resolveReagentCompileInputs (§3.5)', () => {
 			await expect(resolveReagentCompileInputs(ROBOT, options)).rejects.toMatchObject({ status: 409, message });
 		});
 	}
+});
+
+/**
+ * Rack positions (2026-12-10): each rack's offset is this robot's arm-line row,
+ * else its normal-line (robot_labware_offsets) row, else Start is refused.
+ * Nothing is written either way.
+ */
+describe('rack positions: arm line, else the normal fill, else refused', () => {
+	const kinds = [
+		{ kind: 'wax', run: () => resolveCompileInputs(ROBOT, OPTIONS), tube: 'tube_rack', tip: 'tip_rack', armTube: { x: 0.1, y: 0.2, z: 0.3 }, armTip: { x: -0.4, y: -0.5, z: 0 } },
+		{
+			kind: 'reagent',
+			run: () => resolveReagentCompileInputs(ROBOT, REAGENT_OPTIONS),
+			tube: 'custom_2ml_24_tube_rack',
+			tip: 'cosmas_and_damian_biotix_96_200ul_tiprack',
+			armTube: { x: 0.5, y: -0.25, z: 1 },
+			armTip: { x: -1, y: 0.75, z: 0 }
+		}
+	] as const;
+	for (const k of kinds) {
+		describe(k.kind, () => {
+			it('uses the arm-line rows when both racks have one', async () => {
+				const i = await k.run();
+				expect(i.tuberack.offset).toEqual(k.armTube);
+				expect(i.tiprack.offset).toEqual(k.armTip);
+				expect(i.sources.tuberack).toContain('arm_line_labware_offsets slot 10');
+				expect(i.sources.tiprack).toContain('arm_line_labware_offsets slot 11');
+				// The normal line is not even read when the arm line has the row.
+				expect(h.calls.filter((c) => c.fn === 'findRackOffset').map((c) => c.args[2])).toEqual(['arm', 'arm']);
+			});
+
+			it('falls back to the normal fill’s row per rack, clamped to the .py range, and writes nothing', async () => {
+				h.rackRows.delete(`arm:${k.tube}`);
+				h.rackRows.set(`standard:${k.tube}`, { x: 1.25, y: -12, z: 0.5 });
+				const i = await k.run();
+				expect(i.tuberack.offset).toEqual({ x: 1.25, y: -10, z: 0.5 });
+				expect(i.sources.tuberack).toContain("robot_labware_offsets slot 10 (from the normal fill's offset");
+				// The tip rack still has its arm-line row.
+				expect(i.tiprack.offset).toEqual(k.armTip);
+				expect(i.sources.tiprack).toContain('arm_line_labware_offsets slot 11');
+				expect(h.calls.some((c) => c.fn === 'saveRackOffset')).toBe(false);
+
+				h.calls = [];
+				h.rackRows.delete(`arm:${k.tip}`);
+				h.rackRows.set(`standard:${k.tip}`, { x: 0.3, y: 0, z: -0.2 });
+				const j = await k.run();
+				expect(j.tiprack.offset).toEqual({ x: 0.3, y: 0, z: -0.2 });
+				expect(j.sources.tiprack).toContain("robot_labware_offsets slot 11 (from the normal fill's offset");
+			});
+
+			it('refuses a tube rack taught on neither line', async () => {
+				h.rackRows.delete(`arm:${k.tube}`);
+				await expect(k.run()).rejects.toMatchObject({ status: 409, message: 'Tube Rack Position Not Taught' });
+			});
+
+			it('refuses a tip rack taught on neither line', async () => {
+				h.rackRows.delete(`arm:${k.tip}`);
+				await expect(k.run()).rejects.toMatchObject({ status: 409, message: 'Tip Rack Position Not Taught' });
+			});
+		});
+	}
+
+	it('B07 today: reagent tube rack from the normal fill, 200 µL tip rack from the arm line', async () => {
+		h.rackRows = new Map([
+			['arm:tube_rack', { x: 0, y: 0, z: 0 }],
+			['arm:tip_rack', { x: 0, y: 0, z: 0 }],
+			['arm:cosmas_and_damian_biotix_96_200ul_tiprack', { x: 0, y: 0, z: 0 }],
+			['standard:custom_2ml_24_tube_rack', { x: -0.7, y: 1.1, z: 0 }]
+		]);
+		const r = await resolveReagentCompileInputs(ROBOT, REAGENT_OPTIONS);
+		expect(r.tuberack.offset).toEqual({ x: -0.7, y: 1.1, z: 0 });
+		expect(r.tiprack.offset).toEqual({ x: -1, y: 0.75, z: 0 });
+		const w = await resolveCompileInputs(ROBOT, OPTIONS);
+		expect(w.sources.tuberack).toContain('arm_line_labware_offsets slot 10');
+		expect(w.sources.tiprack).toContain('arm_line_labware_offsets slot 11');
+	});
 });
