@@ -31,7 +31,8 @@ import {
 import { ot2ActionOf } from '$lib/robot-arm/ot2-move-log';
 import type { ArrivalReport, PoseSaveReport, ServoRegisterState, ServoTrace } from '$lib/robot-arm/arrival';
 import { generateId } from './db/utils';
-import { setStamp } from './robot-arm-set';
+import { setStamp, type RobotArmSetLike } from './robot-arm-set';
+import { andFilter, setMoveFilter } from './robot-arm-set-logs';
 import { buildMoveQuery, legacyMoveSelection, type MoveSelection } from '$lib/robot-arm/move-types';
 
 interface ArmActor {
@@ -246,12 +247,14 @@ export interface ArmMoveFilter {
 	group?: string | null;
 	/** One exact kind ("aspirate"); wins over the group. */
 	kind?: string | null;
+	/** One Robot Arm Set's rows (robot-arm-set-logs); left out or null = every row. */
+	set?: RobotArmSetLike | null;
 }
 
 function moveQuery(o: ArmMoveFilter): Record<string, unknown> {
 	const sel = o.selection ?? legacyMoveSelection({ device: o.device, group: o.group, servo: o.servo });
 	// Conveyor Belt and Trapdoor Solenoid rows drive no servo, so a servo filter leaves them out.
-	return buildMoveQuery(sel, { sinceMinutes: o.sinceMinutes, kind: o.kind, fireKinds: FIRE_KINDS });
+	return andFilter(buildMoveQuery(sel, { sinceMinutes: o.sinceMinutes, kind: o.kind, fireKinds: FIRE_KINDS }), setMoveFilter(o.set));
 }
 
 /**
@@ -300,10 +303,12 @@ export async function countArmMoves(o: ArmMoveFilter = {}): Promise<number> {
 	return RobotArmMove.countDocuments(moveQuery(o));
 }
 
-/** Every kind in the log per device, for the type filter. */
-export async function listMoveKinds(): Promise<{ device: 'arm' | 'ot2' | 'link' | 'gpio' | 'video'; kind: string; count: number }[]> {
+/** Every kind in the log per device, for the type filter; of one Robot Arm Set when `set` is given. */
+export async function listMoveKinds(set?: RobotArmSetLike | null): Promise<{ device: 'arm' | 'ot2' | 'link' | 'gpio' | 'video'; kind: string; count: number }[]> {
 	await connectDB();
+	const match = setMoveFilter(set);
 	const rows: { _id: { device: string; kind: string }; count: number }[] = await RobotArmMove.aggregate([
+		...(Object.keys(match).length ? [{ $match: match }] : []),
 		{ $group: { _id: { device: { $cond: [{ $in: ['$device', ['ot2', 'link', 'gpio', 'video']] }, '$device', 'arm'] }, kind: '$kind' }, count: { $sum: 1 } } }
 	]);
 	return rows.map((r) => ({ device: r._id.device as 'arm' | 'ot2' | 'link' | 'gpio' | 'video', kind: r._id.kind, count: r.count }));

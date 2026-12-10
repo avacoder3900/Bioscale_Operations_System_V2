@@ -98,6 +98,8 @@ const strainedSchema = new Schema(
 const robotArmTagCalibrationSchema = new Schema(
 	{
 		_id: { type: String, required: true },
+		/** robot_arm_sets _id; missing = Set 1 (written before Sets). One active calibration per camera per Set. */
+		setId: { type: String },
 		cameraName: { type: String, required: true },
 		status: { type: String, enum: ['active', 'superseded'], default: 'active' },
 		capturedAt: { type: Date, required: true },
@@ -165,6 +167,8 @@ const robotArmTagCalibrationSchema = new Schema(
 );
 
 robotArmTagCalibrationSchema.index({ cameraName: 1, status: 1 });
+// Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6). Not built on boot: scripts/ensure-indexes.ts.
+robotArmTagCalibrationSchema.index({ setId: 1, cameraName: 1, status: 1 });
 
 export const RobotArmTagCalibration =
 	mongoose.models.RobotArmTagCalibration ||

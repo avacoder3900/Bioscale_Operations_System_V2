@@ -9,6 +9,8 @@ import { generateId } from '../utils.js';
 const robotArmDeletedRecordingSchema = new Schema(
 	{
 		_id: { type: String, default: () => generateId() },
+		// robot_arm_sets _id of the Pi the recording came from; missing = Set 1 (written before Sets).
+		setId: { type: String },
 		name: { type: String, required: true },
 		r2Key: { type: String, required: true, unique: true },
 		sizeBytes: Number,
@@ -23,6 +25,9 @@ const robotArmDeletedRecordingSchema = new Schema(
 	},
 	{ timestamps: true }
 );
+
+// Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): the Recover list. Not built on boot: scripts/ensure-indexes.ts.
+robotArmDeletedRecordingSchema.index({ setId: 1, deletedAt: -1 });
 
 export const RobotArmDeletedRecording =
 	mongoose.models.RobotArmDeletedRecording ||

@@ -10,9 +10,13 @@
  * Operator rule (2026-10-21): a cancelled run leaves the arm holding where
  * it is, never limp, so torque is turned back on right after the stop (one
  * retry: the Pi may still be releasing the session's bus).
+ *
+ * Per Robot Arm Set (2026-12-10): `set` is the Set whose arm stops (its Pi,
+ * its run holder); left out, the default Set.
  */
 import { AuditLog, generateId } from '$lib/server/db';
-import { robotArm } from '$lib/server/robot-arm-client';
+import { armClientFor } from '$lib/server/robot-arm-client';
+import type { RobotArmSetLike } from '$lib/server/robot-arm-set';
 import { deriveArmHolder } from '$lib/server/robot-arm-lock';
 
 export interface StopArmResult {
@@ -23,12 +27,13 @@ export interface StopArmResult {
 	message: string;
 }
 
-export async function stopArm(user: { _id: string; username: string }): Promise<StopArmResult> {
+export async function stopArm(user: { _id: string; username: string }, set?: RobotArmSetLike | null): Promise<StopArmResult> {
+	const robotArm = armClientFor(set);
 	// Read the holder before stopping so the audit trail names both parties.
 	let heldBy: string | null = null;
 	let heldRunId: string | null = null;
 	try {
-		const holder = await deriveArmHolder();
+		const holder = await deriveArmHolder(set);
 		heldBy = holder?.username ?? null;
 		heldRunId = holder?.runId ?? null;
 	} catch {
@@ -60,7 +65,8 @@ export async function stopArm(user: { _id: string; username: string }): Promise<
 			stopped_by: user.username,
 			override: heldBy !== null && heldBy !== user.username,
 			torque_on: torqueOn,
-			torque_error: torqueOn ? null : torqueError
+			torque_error: torqueOn ? null : torqueError,
+			...(set ? { setId: set._id } : {})
 		}
 	});
 	const stopped = `stop signal sent (${result.stopped_run_id ?? 'no active session'})`;

@@ -2,7 +2,7 @@ import mongoose, { Schema } from 'mongoose';
 import { generateId } from '../utils.js';
 
 /**
- * RobotArmSet (2026-12-10, docs/agent/LINES-DESIGN.md): one arm Pi, one robot
+ * RobotArmSet (2026-12-10, docs/agent/ROBOT-ARM-SETS-DESIGN.md): one arm Pi, one robot
  * arm and one Opentron, plus that Pi's own controls (solenoids and conveyor
  * belt on its GPIO) and its camera(s). Today there is one: Set 1 = Robot 3 B07
  * with its arm and arm Pi.
@@ -15,10 +15,10 @@ import { generateId } from '../utils.js';
  * Set 1 keeps every legacy singleton id (`legacy`), so old rows and old server
  * instances keep working while code moves over; Set N uses ids keyed by its _id.
  *
- * The Pi's key is never stored in plain text: `armPi.keyHash` holds a hash of
- * this Pi's own key once per-Pi keys exist (Decision 2). It is `select: false`,
- * so no load function returns it by accident. Until then BIMS uses the shared
- * ROBOT_ARM_API_KEY.
+ * The Pi's key (Decision 2): each Pi signs its calls to BIMS with its own
+ * Ed25519 key, and BIMS keeps only the public half (`armPi.publicKey`, not a
+ * secret). `armPi.keyHash` (select: false) is not used by that scheme. A Pi
+ * without its own key uses the shared ROBOT_ARM_API_KEY, which only Set 1 may use.
  *
  * Written only by scripts/seed-robot-arm-set.ts today; a service that audits
  * each change comes with the Set editor.
@@ -47,8 +47,16 @@ const armPiSchema = new Schema(
 		funnelUrl: { type: String, default: null },
 		/** Hash of this Pi's own key; filled when per-Pi keys are issued. Never the key itself. */
 		keyHash: { type: String, default: null, select: false },
-		/** When keyHash was last set. */
-		keySetAt: { type: Date, default: null }
+		/** When keyHash or publicKey was last set. */
+		keySetAt: { type: Date, default: null },
+		/**
+		 * The Pi's own Ed25519 PUBLIC key (base64, raw 32 bytes). The Pi signs its
+		 * calls to BIMS with the private half, which never leaves the Pi
+		 * ($lib/server/arm-pi-auth.ts). Not a secret. Written by scripts/arm-pi-device-key.ts.
+		 */
+		publicKey: { type: String, default: null },
+		/** First 16 hex of sha256(raw public key), as the Pi sends it in x-arm-key-id. */
+		keyId: { type: String, default: null }
 	},
 	{ _id: false }
 );

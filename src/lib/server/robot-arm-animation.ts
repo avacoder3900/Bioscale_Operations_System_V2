@@ -31,7 +31,8 @@
  */
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmMoveSet, RobotArmPose, RobotArmPoseCalibration, RobotArmRun, RobotArmSequence } from '$lib/server/db/models';
-import { recordingStem, robotArm, type ArmClient, type RecordingSidecar, type ServoState } from './robot-arm-client';
+import { armClientFor, recordingStem, robotArm, type ArmClient, type RecordingSidecar, type ServoState } from './robot-arm-client';
+import { ownsUnstampedRows, teachScope, type TeachScope, type TeachSetArg } from './robot-arm-teach-scope';
 import { PreviewWriteError, writePreviewRecording } from './robot-arm-preview';
 import { ArmMotionBusy, claimArmMotion, releaseArmMotion } from './robot-arm-motion';
 import { withPlayRecording } from './robot-arm-move-log';
@@ -116,9 +117,9 @@ export class AnimateError extends Error {
 /**
  * Take the arm-motion lease (one BIMS mover at a time: Return Home, the start of a Play). Busy becomes a 409 for the page.
  */
-async function holdArmMotion(user: User, owner: string, label: string, ttlMs: number): Promise<void> {
+async function holdArmMotion(user: User, owner: string, label: string, ttlMs: number, set?: TeachSetArg): Promise<void> {
 	try {
-		await claimArmMotion({ owner, label, username: user.username, ttlMs });
+		await claimArmMotion({ owner, label, username: user.username, ttlMs, set });
 	} catch (err) {
 		if (err instanceof ArmMotionBusy) throw new AnimateError(err.message.charAt(0).toUpperCase() + err.message.slice(1) + '.', 409);
 		throw err;
@@ -138,6 +139,10 @@ async function audit(user: User, action: string, tableName: string, recordId: st
 }
 
 const opRef = (u: User) => ({ _id: u._id, username: u.username });
+/** A trash entry's Set (meta.setId), so each Set's Deleted list shows its own; nothing for a row from before Step 6. */
+const setMeta = (doc: { setId?: unknown } | null | undefined): { setId?: string } => (doc?.setId ? { setId: String(doc.setId) } : {});
+/** A Duplicate stays on its source's Set; a caller without a Set keeps the source's (or gets the default's). */
+const copyStamp = (scope: TeachScope, src: { setId?: unknown }): { setId?: string } => (scope.set === undefined && src.setId ? { setId: String(src.setId) } : scope.stamp);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function cleanName(raw: unknown, what: string): string {
@@ -169,11 +174,17 @@ function servoMessage(err: unknown): string {
 	return msg;
 }
 
+/** A Set (or nothing: the default Set) → its Pi client; a Pi client passes through. */
+function armOf(on?: TeachSetArg | ArmClient): ArmClient {
+	return on && typeof (on as ArmClient).getActive === 'function' ? (on as ArmClient) : armClientFor(on as TeachSetArg);
+}
+
 /** Follower positions (servo 1..6), temperatures and torque state. Read-only, no session needed. */
-export async function readArm(): Promise<ArmNow> {
+/** `on`: the Robot Arm Set whose arm to read, or that Set's Pi client (left out: the default Set). */
+export async function readArm(on?: TeachSetArg | ArmClient): Promise<ArmNow> {
 	let servos: ServoState[];
 	try {
-		servos = await robotArm.listServosRetry();
+		servos = await armOf(on).listServosRetry();
 	} catch (err) {
 		// The Pi refuses a servo read while a session owns the bus: that is "busy", not a fault (2026-11-05,
 		// it also stands in for the separate session check a play used to make first).
@@ -209,10 +220,10 @@ export function requireCool(now: ArmNow): string[] {
 	return h.hot.length ? [`Running warm: ${h.hot.map((sid) => `servo ${sid} ${now.temps[sid - 1]} °C`).join(', ')}.`] : [];
 }
 
-export async function requireIdle() {
+export async function requireIdle(on?: TeachSetArg | ArmClient) {
 	let active;
 	try {
-		active = (await robotArm.getActive()).active;
+		active = (await armOf(on).getActive()).active;
 	} catch (err) {
 		throw new AnimateError(`Cannot reach the arm: ${(err as Error).message}`, 502);
 	}
@@ -225,12 +236,12 @@ export async function requireIdle() {
  * was. Turning it on drives each servo back to its last goal — the pose the
  * session left it at — so this is a small lift back, not a jump. One retry.
  */
-export async function torqueBackOn(): Promise<{ ok: boolean; error: string | null }> {
+export async function torqueBackOn(set?: TeachSetArg): Promise<{ ok: boolean; error: string | null }> {
 	let error: string | null = null;
 	for (let i = 0; i < 2; i++) {
 		if (i) await sleep(300);
 		try {
-			await robotArm.setTorque(true);
+			await armClientFor(set).setTorque(true);
 			return { ok: true, error: null };
 		} catch (e) {
 			error = (e as Error).message;
@@ -246,11 +257,11 @@ export interface HoldResult {
 }
 
 /** Torque on through the Pi's hold route (goal := present first, so nothing moves). */
-export async function holdArm(user: User): Promise<HoldResult> {
+export async function holdArm(user: User, set?: TeachSetArg): Promise<HoldResult> {
 	await connectDB();
-	await requireIdle();
+	await requireIdle(set);
 	try {
-		const r = await robotArm.holdServos();
+		const r = await armClientFor(set).holdServos();
 		await audit(user, 'robot_arm.animate.hold', 'robot_arm_poses', 'arm', { positions: r.positions, via: 'hold' });
 		return { held: !!r.held, error: r.held ? null : 'The Pi did not confirm the hold.' };
 	} catch (err) {
@@ -286,7 +297,7 @@ export interface LiveResult {
  * EEPROM angle limits on the Pi). The arm MOVES. Not audited per move —
  * the pose save that ends an edit is.
  */
-export async function liveMove(input: { goals: unknown }): Promise<LiveResult> {
+export async function liveMove(input: { goals: unknown }, set?: TeachSetArg): Promise<LiveResult> {
 	const raw = input.goals && typeof input.goals === 'object' ? (input.goals as Record<string, unknown>) : null;
 	if (!raw) throw new AnimateError('goals must be { servoId: position }.');
 	const goals: Record<number, number> = {};
@@ -298,14 +309,14 @@ export async function liveMove(input: { goals: unknown }): Promise<LiveResult> {
 		goals[sid] = Math.max(0, Math.min(ENCODER_MAX, pos));
 	}
 	if (!Object.keys(goals).length) throw new AnimateError('Nothing to move.');
-	await requireIdle();
-	const now = await readArm();
+	await requireIdle(set);
+	const now = await readArm(set);
 	if (now.torqueOn === false) throw new AnimateError('Torque is off — press Torque on first.', 409);
 	const warnings = requireCool(now);
 	for (const [k, pos] of Object.entries(goals)) {
 		const sid = Number(k);
 		try {
-			await robotArm.moveJoint(sid, pos);
+			await armClientFor(set).moveJoint(sid, pos);
 		} catch (err) {
 			const msg = (err as Error).message ?? String(err);
 			if (/robot-arm 409/.test(msg)) throw new AnimateError(/torque/i.test(msg) ? `Torque is off on servo ${sid} — press Torque on first.` : `The arm is busy: ${msg}`, 409);
@@ -342,10 +353,10 @@ function leaderMessage(err: unknown): string {
 	return msg;
 }
 
-async function startTeleopForPosing(user: User, why: string): Promise<LeaderPosing> {
+async function startTeleopForPosing(user: User, why: string, set?: TeachSetArg): Promise<LeaderPosing> {
 	let started;
 	try {
-		started = await robotArm.startTeleop({ rate_hz: LEADER_POSING_RATE_HZ, triggered_by: opRef(user), manufacturing_step: LEADER_POSING_STEP });
+		started = await armClientFor(set).startTeleop({ rate_hz: LEADER_POSING_RATE_HZ, triggered_by: opRef(user), manufacturing_step: LEADER_POSING_STEP });
 	} catch (err) {
 		throw new AnimateError(leaderMessage(err), 502);
 	}
@@ -354,8 +365,8 @@ async function startTeleopForPosing(user: User, why: string): Promise<LeaderPosi
 }
 
 /** Is the follower tracking the control arm right now (any teleop session, whoever started it)? */
-export async function leaderPosingActive(): Promise<LeaderPosing | null> {
-	const a = (await robotArm.getActive()).active;
+export async function leaderPosingActive(set?: TeachSetArg): Promise<LeaderPosing | null> {
+	const a = (await armClientFor(set).getActive()).active;
 	return a?.kind === 'teleop' ? { runId: a.run_id } : null;
 }
 
@@ -365,11 +376,11 @@ export async function leaderPosingActive(): Promise<LeaderPosing | null> {
  * at 30 Hz. Poses are then taken with savePoseFromLeader; stopLeaderPosing
  * ends it with the follower holding.
  */
-export async function startLeaderPosing(user: User): Promise<LeaderPosing> {
+export async function startLeaderPosing(user: User, set?: TeachSetArg): Promise<LeaderPosing> {
 	await connectDB();
-	await requireIdle();
-	requireCool(await readArm());
-	return startTeleopForPosing(user, 'start');
+	await requireIdle(set);
+	requireCool(await readArm(set));
+	return startTeleopForPosing(user, 'start', set);
 }
 
 /**
@@ -379,14 +390,14 @@ export async function startLeaderPosing(user: User): Promise<LeaderPosing> {
  * for 400 ms). The last goal is still the leader's position, so torque-on
  * brings the follower back up onto it.
  */
-async function stopTeleopHolding(): Promise<{ stoppedRunId: string | null; torque: { ok: boolean; error: string | null } }> {
+async function stopTeleopHolding(set?: TeachSetArg): Promise<{ stoppedRunId: string | null; torque: { ok: boolean; error: string | null } }> {
 	let stoppedRunId: string | null;
 	try {
-		stoppedRunId = (await robotArm.stop()).stopped_run_id ?? null;
+		stoppedRunId = (await armClientFor(set).stop()).stopped_run_id ?? null;
 	} catch (err) {
 		throw new AnimateError(`Could not stop following the control arm: ${(err as Error).message}`, 502);
 	}
-	return { stoppedRunId, torque: await torqueBackOn() };
+	return { stoppedRunId, torque: await torqueBackOn(set) };
 }
 
 export interface LeaderPoseResult {
@@ -405,17 +416,18 @@ export interface LeaderPoseResult {
  * the leader's last position, read it, save, then start a fresh teleop so the
  * operator carries on. The pose is a READING, played exactly as read.
  */
-export async function savePoseFromLeader(user: User, input: { name: unknown; notes?: unknown; resume: boolean }): Promise<LeaderPoseResult> {
+export async function savePoseFromLeader(user: User, input: { name: unknown; notes?: unknown; resume: boolean }, set?: TeachSetArg): Promise<LeaderPoseResult> {
 	await connectDB();
+	const scope = await teachScope(set);
 	const name = cleanName(input.name, 'pose');
-	await assertPoseNameFree(name);
-	const posing = await leaderPosingActive();
+	await assertPoseNameFree(name, scope);
+	const posing = await leaderPosingActive(set);
 	if (!posing) throw new AnimateError('The follower is not following the control arm — press "Follow the control arm" first.', 409);
-	const stop = await stopTeleopHolding();
+	const stop = await stopTeleopHolding(set);
 	await sleep(SETTLE_MS);
-	const now = await readArm();
+	const now = await readArm(set);
 	const _id = generateId();
-	await RobotArmPose.create({ _id, name, positions: now.positions, basis: 'reading', notes: cleanNotes(input.notes), createdBy: opRef(user) });
+	await RobotArmPose.create({ _id, ...scope.stamp, name, positions: now.positions, basis: 'reading', notes: cleanNotes(input.notes), createdBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.pose_save', 'robot_arm_poses', _id, {
 		name,
 		positions: now.positions,
@@ -432,7 +444,7 @@ export async function savePoseFromLeader(user: User, input: { name: unknown; not
 	let runId: string | null = null;
 	if (input.resume) {
 		try {
-			runId = (await startTeleopForPosing(user, 'after pose_save')).runId;
+			runId = (await startTeleopForPosing(user, 'after pose_save', set)).runId;
 			resumed = true;
 		} catch (err) {
 			warning = [warning, `Saved, but the follower is no longer following the control arm: ${(err as Error).message} It is holding where it is.`].filter(Boolean).join(' ');
@@ -442,11 +454,11 @@ export async function savePoseFromLeader(user: User, input: { name: unknown; not
 }
 
 /** Done posing: stop the teleop session and keep the follower holding (torque back on). */
-export async function stopLeaderPosing(user: User): Promise<{ stoppedRunId: string | null; torqueOn: boolean; error: string | null }> {
+export async function stopLeaderPosing(user: User, set?: TeachSetArg): Promise<{ stoppedRunId: string | null; torqueOn: boolean; error: string | null }> {
 	await connectDB();
-	const posing = await leaderPosingActive();
+	const posing = await leaderPosingActive(set);
 	if (!posing) return { stoppedRunId: null, torqueOn: true, error: null };
-	const r = await stopTeleopHolding();
+	const r = await stopTeleopHolding(set);
 	await audit(user, 'robot_arm.animate.leader_posing_stop', 'robot_arm_poses', 'arm', { runId: r.stoppedRunId, torqueOn: r.torque.ok, error: r.torque.error });
 	return { stoppedRunId: r.stoppedRunId, torqueOn: r.torque.ok, error: r.torque.error };
 }
@@ -490,15 +502,19 @@ export function poseSummary(d: any): PoseSummary {
 	};
 }
 
-export async function listPoses(): Promise<PoseSummary[]> {
+/** The pose library of `set` (left out: every pose, as before Sets). */
+export async function listPoses(set?: TeachSetArg): Promise<PoseSummary[]> {
 	await connectDB();
 	await purgeDroopTrims();
-	const [rows, archived] = await Promise.all([RobotArmPose.find({}).select('-lastPlay').sort({ archivedAt: 1, createdAt: -1 }).lean(), listArchived('pose')]);
+	const scope = await teachScope(set);
+	const [rows, archived] = await Promise.all([RobotArmPose.find({ ...scope.filter }).select('-lastPlay').sort({ archivedAt: 1, createdAt: -1 }).lean(), listArchived('pose', { ...scope.archiveFilter })]);
 	return [...(rows as any[]), ...archivedRows(archived, { positions: [] }, rows as any[])].map(poseSummary);
 }
 
-async function assertPoseNameFree(name: string, exceptId?: string) {
+/** Pose names are unique within a Set. */
+async function assertPoseNameFree(name: string, scope: TeachScope, exceptId?: string) {
 	const clash = await RobotArmPose.findOne({
+		...scope.filter,
 		archivedAt: null,
 		name: { $regex: `^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
 		...(exceptId ? { _id: { $ne: exceptId } } : {})
@@ -521,10 +537,11 @@ function positionsOrThrow(raw: unknown): number[] {
  * (basis goal). Without positions, the arm's encoders are read instead
  * (basis reading) — "save where the arm is".
  */
-export async function createPose(user: User, input: { name: unknown; notes?: unknown; positions?: unknown }): Promise<PoseSummary> {
+export async function createPose(user: User, input: { name: unknown; notes?: unknown; positions?: unknown }, set?: TeachSetArg): Promise<PoseSummary> {
 	await connectDB();
+	const scope = await teachScope(set);
 	const name = cleanName(input.name, 'pose');
-	await assertPoseNameFree(name);
+	await assertPoseNameFree(name, scope);
 	let positions: number[];
 	let basis: PoseBasis;
 	let temps: (number | null)[] | null = null;
@@ -532,14 +549,14 @@ export async function createPose(user: User, input: { name: unknown; notes?: unk
 		positions = positionsOrThrow(input.positions);
 		basis = 'goal';
 	} else {
-		await requireIdle();
-		const now = await readArm();
+		await requireIdle(set);
+		const now = await readArm(set);
 		positions = now.positions;
 		temps = now.temps;
 		basis = 'reading';
 	}
 	const _id = generateId();
-	await RobotArmPose.create({ _id, name, positions, basis, notes: cleanNotes(input.notes), createdBy: opRef(user) });
+	await RobotArmPose.create({ _id, ...scope.stamp, name, positions, basis, notes: cleanNotes(input.notes), createdBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.pose_save', 'robot_arm_poses', _id, { name, positions, basis, source: basis === 'goal' ? 'sliders' : 'arm', ...(temps ? { temps } : {}) });
 	logPoseSave({ user, action: 'save', poseId: _id, name, before: null, after: positions, basis, source: basis === 'goal' ? 'sliders' : 'arm' });
 	return poseSummary(await RobotArmPose.findById(_id).lean());
@@ -549,9 +566,10 @@ export async function createPose(user: User, input: { name: unknown; notes?: unk
  * Save the sliders into an existing pose (it becomes a goal pose). Every move
  * set using the pose follows.
  */
-export async function setPosePositions(user: User, id: string, raw: unknown): Promise<{ pose: PoseSummary; moved: number[] }> {
+export async function setPosePositions(user: User, id: string, raw: unknown, set?: TeachSetArg): Promise<{ pose: PoseSummary; moved: number[] }> {
 	await connectDB();
-	const before = (await RobotArmPose.findById(id).lean()) as any;
+	const scope = await teachScope(set);
+	const before = (await RobotArmPose.findOne({ _id: id, ...scope.filter }).lean()) as any;
 	if (!before) throw new AnimateError('Pose not found.', 404);
 	if (before.archivedAt) throw new AnimateError('That pose is archived — restore it first.');
 	const positions = positionsOrThrow(raw);
@@ -567,15 +585,16 @@ export async function setPosePositions(user: User, id: string, raw: unknown): Pr
 	return { pose: poseSummary(await RobotArmPose.findById(id).lean()), moved: positions.map((p, i) => p - (old[i] ?? p)) };
 }
 
-export async function updatePose(user: User, id: string, input: { name: unknown; notes?: unknown }): Promise<PoseSummary> {
+export async function updatePose(user: User, id: string, input: { name: unknown; notes?: unknown }, set?: TeachSetArg): Promise<PoseSummary> {
 	await connectDB();
-	const before = (await RobotArmPose.findById(id).lean()) as any;
+	const scope = await teachScope(set);
+	const before = (await RobotArmPose.findOne({ _id: id, ...scope.filter }).lean()) as any;
 	if (!before) throw new AnimateError('Pose not found.', 404);
 	const name = cleanName(input.name, 'pose');
-	await assertPoseNameFree(name, id);
-	const set = { name, notes: cleanNotes(input.notes) };
-	await RobotArmPose.updateOne({ _id: id }, { $set: set });
-	await audit(user, 'robot_arm.animate.pose_update', 'robot_arm_poses', id, { before: { name: before.name, notes: before.notes }, after: set });
+	await assertPoseNameFree(name, scope, id);
+	const patch = { name, notes: cleanNotes(input.notes) };
+	await RobotArmPose.updateOne({ _id: id }, { $set: patch });
+	await audit(user, 'robot_arm.animate.pose_update', 'robot_arm_poses', id, { before: { name: before.name, notes: before.notes }, after: patch });
 	return poseSummary(await RobotArmPose.findById(id).lean());
 }
 
@@ -586,15 +605,17 @@ export async function updatePose(user: User, id: string, input: { name: unknown;
  * original and every move set using it alone. Camera references are not
  * copied: they belong to the original pose.
  */
-export async function duplicatePose(user: User, id: string): Promise<PoseSummary> {
+export async function duplicatePose(user: User, id: string, set?: TeachSetArg): Promise<PoseSummary> {
 	await connectDB();
-	const src = (await RobotArmPose.findById(id).lean()) as any;
+	const scope = await teachScope(set);
+	const src = (await RobotArmPose.findOne({ _id: id, ...scope.filter }).lean()) as any;
 	if (!src) throw new AnimateError('Pose not found.', 404);
 	if (src.archivedAt) throw new AnimateError('That pose is archived — restore it first.');
-	const name = await freeCopyName(RobotArmPose, String(src.name));
+	const name = await freeCopyName(RobotArmPose, String(src.name), scope);
 	const _id = generateId();
 	await RobotArmPose.create({
 		_id,
+		...copyStamp(scope, src),
 		name,
 		positions: (src.positions ?? []).map(Number),
 		basis: src.basis ?? 'reading',
@@ -606,9 +627,9 @@ export async function duplicatePose(user: User, id: string): Promise<PoseSummary
 	return poseSummary(await RobotArmPose.findById(_id).lean());
 }
 
-/** The first free "<name> Copy", "<name> Copy 2", … among the live rows of `model`. */
-async function freeCopyName(model: typeof RobotArmPose, name: string): Promise<string> {
-	const taken = new Set(((await model.find({ archivedAt: null }).select('name').lean()) as any[]).map((p) => String(p.name).toLowerCase()));
+/** The first free "<name> Copy", "<name> Copy 2", … among the live rows of `model` in the scope's Set. */
+async function freeCopyName(model: typeof RobotArmPose, name: string, scope: TeachScope): Promise<string> {
+	const taken = new Set(((await model.find({ ...scope.filter, archivedAt: null }).select('name').lean()) as any[]).map((p) => String(p.name).toLowerCase()));
 	for (let n = 1; n < 1000; n++) {
 		const suffix = n === 1 ? ' Copy' : ` Copy ${n}`;
 		const candidate = name.slice(0, 80 - suffix.length).trimEnd() + suffix;
@@ -621,25 +642,26 @@ async function freeCopyName(model: typeof RobotArmPose, name: string): Promise<s
  * Archive = to the R2 trash with its camera references, refused while a move
  * set uses it; restore = back from R2 (refused if its name is taken now).
  */
-export async function setPoseArchived(user: User, id: string, archived: boolean): Promise<void> {
+export async function setPoseArchived(user: User, id: string, archived: boolean, set?: TeachSetArg): Promise<void> {
 	await connectDB();
+	const scope = await teachScope(set);
 	if (archived) {
-		const doc = (await RobotArmPose.findById(id).select('name positions basis').lean()) as any;
+		const doc = (await RobotArmPose.findOne({ _id: id, ...scope.filter }).select('name positions basis setId').lean()) as any;
 		if (!doc) throw new AnimateError('Pose not found.', 404);
-		await viaArchive(() => archiveToR2(user, 'pose', id, { name: doc.name, meta: { positions: doc.positions, basis: doc.basis }, related: { poseCalibrations: { poseId: id } } }));
+		await viaArchive(() => archiveToR2(user, 'pose', id, { name: doc.name, meta: { positions: doc.positions, basis: doc.basis, ...setMeta(doc) }, related: { poseCalibrations: { poseId: id } } }));
 		await audit(user, 'robot_arm.animate.pose_archive', 'robot_arm_poses', id, { name: doc.name });
 		return;
 	}
-	const entry = (await listArchived('pose', { itemId: id }, 1))[0];
+	const entry = (await listArchived('pose', { itemId: id, ...scope.archiveFilter }, 1))[0];
 	if (!entry) {
-		const legacy = (await RobotArmPose.findOne({ _id: id, archivedAt: { $ne: null } }).select('name').lean()) as any;
+		const legacy = (await RobotArmPose.findOne({ _id: id, ...scope.filter, archivedAt: { $ne: null } }).select('name').lean()) as any;
 		if (!legacy) throw new AnimateError('Pose not found in the archive.', 404);
-		await assertPoseNameFree(legacy.name, id);
+		await assertPoseNameFree(legacy.name, scope, id);
 		await RobotArmPose.updateOne({ _id: id }, { $set: { archivedAt: null } });
 		await audit(user, 'robot_arm.animate.pose_restore', 'robot_arm_poses', id, { name: legacy.name, legacy: true });
 		return;
 	}
-	await assertPoseNameFree(entry.name, id);
+	await assertPoseNameFree(entry.name, scope, id);
 	await viaArchive(() => restoreFromR2(user, 'pose', id));
 	await audit(user, 'robot_arm.animate.pose_restore', 'robot_arm_poses', id, { name: entry.name });
 }
@@ -663,10 +685,14 @@ function poseIdsOrThrow(raw: unknown[]): string[] {
  * restore one) and every pose gets its own audit entry. Poses already in
  * the asked state are left alone.
  */
-export async function setPosesArchived(user: User, rawIds: unknown[], archived: boolean): Promise<PoseBulkResult> {
+export async function setPosesArchived(user: User, rawIds: unknown[], archived: boolean, set?: TeachSetArg): Promise<PoseBulkResult> {
 	await connectDB();
 	const ids = poseIdsOrThrow(rawIds);
-	const [live, inTrash] = await Promise.all([RobotArmPose.find({ _id: { $in: ids } }).select('_id name').lean(), listArchived('pose', { itemId: { $in: ids } })]);
+	const scope = await teachScope(set);
+	const [live, inTrash] = await Promise.all([
+		RobotArmPose.find({ _id: { $in: ids }, ...scope.filter }).select('_id name').lean(),
+		listArchived('pose', { itemId: { $in: ids }, ...scope.archiveFilter })
+	]);
 	const docs = [...(live as any[]).map((d) => ({ _id: String(d._id), name: d.name, archivedAt: null })), ...inTrash.map((e) => ({ _id: e.itemId, name: e.name, archivedAt: e.archivedAt }))];
 	const byId = new Map(docs.map((d) => [String(d._id), d]));
 	const out: PoseBulkResult = { done: [], skipped: [] };
@@ -678,7 +704,7 @@ export async function setPosesArchived(user: User, rawIds: unknown[], archived: 
 		}
 		if (!!d.archivedAt === archived) continue;
 		try {
-			await setPoseArchived(user, id, archived);
+			await setPoseArchived(user, id, archived, set);
 			out.done.push(id);
 		} catch (err) {
 			if (!(err instanceof AnimateError)) throw err;
@@ -693,14 +719,17 @@ export async function setPosesArchived(user: User, rawIds: unknown[], archived: 
  * refuses a pose a move set uses), so this deletes the R2 copy now instead of
  * at day 30. A pose that is not archived is skipped.
  */
-export async function deleteArchivedPoses(user: User, rawIds: unknown[]): Promise<PoseBulkResult> {
+export async function deleteArchivedPoses(user: User, rawIds: unknown[], set?: TeachSetArg): Promise<PoseBulkResult> {
 	await connectDB();
 	const ids = poseIdsOrThrow(rawIds);
+	const scope = await teachScope(set);
+	// Only this Set's trash: another Set's pose is "not found" here.
+	const mine = new Set((await listArchived('pose', { itemId: { $in: ids }, ...scope.archiveFilter })).map((e) => String(e.itemId)));
 	const out: PoseBulkResult = { done: [], skipped: [] };
 	for (const id of ids) {
-		const gone = await purgeNow(user, 'pose', id);
+		const gone = mine.has(id) ? await purgeNow(user, 'pose', id) : null;
 		if (!gone) {
-			const live = (await RobotArmPose.findById(id).select('name').lean()) as any;
+			const live = (await RobotArmPose.findOne({ _id: id, ...scope.filter }).select('name').lean()) as any;
 			out.skipped.push({ id, name: live?.name ?? id, reason: live ? 'not archived' : 'not found' });
 			continue;
 		}
@@ -716,13 +745,14 @@ export async function deleteArchivedPoses(user: User, rawIds: unknown[]): Promis
  * same place whatever the arm did before. Returns the play for the page's
  * playback poll; the page's afterPlay puts torque back on (older Pi). The arm MOVES.
  */
-export async function goToPose(user: User, poseId: string): Promise<PlayResult> {
+export async function goToPose(user: User, poseId: string, set?: TeachSetArg): Promise<PlayResult> {
 	await connectDB();
-	const pose = (await RobotArmPose.findById(poseId).select('-lastPlay').lean()) as any;
+	const scope = await teachScope(set);
+	const pose = (await RobotArmPose.findOne({ _id: poseId, ...scope.filter }).select('-lastPlay').lean()) as any;
 	if (!pose) throw new AnimateError('Pose not found.', 404);
 	const summary = poseSummary(pose);
 	const keyframes = resolveKeyframes([{ poseId, holdS: GOTO_HOLD_S, durationS: 1, easing: 'ease' }], new Map([[poseId, summary]]));
-	return writeAndPlay(user, { title: summary.name, keyframes, rateHz: DEFAULT_RATE_HZ, kind: 'pose', id: poseId });
+	return writeAndPlay(user, { title: summary.name, keyframes, rateHz: DEFAULT_RATE_HZ, kind: 'pose', id: poseId, set });
 }
 
 // ── after a play ─────────────────────────────────────────────────────────
@@ -748,7 +778,7 @@ export interface AfterPlayResult {
  * nothing is learned. The `droop` form field older pages send is ignored.
  * Runs once per play (lastPlay.settledAt is the claim).
  */
-export async function afterPlay(user: User, runId: string, _opts: { droop?: boolean } = {}): Promise<AfterPlayResult> {
+export async function afterPlay(user: User, runId: string, _opts: { droop?: boolean } = {}, set?: TeachSetArg): Promise<AfterPlayResult> {
 	await connectDB();
 	const base = { torqueRestored: false, torqueError: null as string | null, arm: null as ArmNow | null };
 	// A fires-only run never moved the arm (and may have played with it unpowered).
@@ -757,16 +787,16 @@ export async function afterPlay(user: User, runId: string, _opts: { droop?: bool
 	logPlayArrivalLater(runId, 'after_play');
 	// Torque first, whatever else happens: a limp arm is the worst end state.
 	try {
-		await requireIdle();
-		const now = await readArm();
+		await requireIdle(set);
+		const now = await readArm(set);
 		if (now.torqueOn === false) {
-			const t = await torqueBackOn();
+			const t = await torqueBackOn(set);
 			base.torqueRestored = t.ok;
 			base.torqueError = t.ok ? null : t.error;
 			await audit(user, 'robot_arm.animate.torque_after_play', 'robot_arm_runs', runId, { ok: t.ok, error: t.error, positions: now.positions });
 			if (t.ok) await sleep(400);
 		}
-		base.arm = await readArm();
+		base.arm = await readArm(set);
 	} catch (err) {
 		base.torqueError = (err as Error).message;
 	}
@@ -904,23 +934,28 @@ function moveSetSummary(d: any): MoveSetSummary {
 	};
 }
 
-export async function listMoveSets(): Promise<MoveSetSummary[]> {
+/** The move sets of `set` (left out: every move set, as before Sets). */
+export async function listMoveSets(set?: TeachSetArg): Promise<MoveSetSummary[]> {
 	await connectDB();
-	const [rows, archived] = await Promise.all([RobotArmMoveSet.find({}).sort({ archivedAt: 1, updatedAt: -1 }).lean(), listArchived('move_set')]);
+	const scope = await teachScope(set);
+	const [rows, archived] = await Promise.all([RobotArmMoveSet.find({ ...scope.filter }).sort({ archivedAt: 1, updatedAt: -1 }).lean(), listArchived('move_set', { ...scope.archiveFilter })]);
 	return [...(rows as any[]), ...archivedRows(archived, { keyframes: [] }, rows as any[])].map(moveSetSummary);
 }
 
-export async function getMoveSet(id: string): Promise<MoveSetSummary | null> {
+/** With a Set, null for another Set's move set. */
+export async function getMoveSet(id: string, set?: TeachSetArg): Promise<MoveSetSummary | null> {
 	await connectDB();
-	const d = await RobotArmMoveSet.findById(id).lean();
+	const scope = await teachScope(set);
+	const d = await RobotArmMoveSet.findOne({ _id: id, ...scope.filter }).lean();
 	return d ? moveSetSummary(d) : null;
 }
 
-export async function createMoveSet(user: User, input: { name: unknown; notes?: unknown }): Promise<MoveSetSummary> {
+export async function createMoveSet(user: User, input: { name: unknown; notes?: unknown }, set?: TeachSetArg): Promise<MoveSetSummary> {
 	await connectDB();
+	const scope = await teachScope(set);
 	const name = cleanName(input.name, 'move set');
 	const _id = generateId();
-	await RobotArmMoveSet.create({ _id, name, notes: cleanNotes(input.notes), keyframes: [], rateHz: DEFAULT_RATE_HZ, createdBy: opRef(user), updatedBy: opRef(user) });
+	await RobotArmMoveSet.create({ _id, ...scope.stamp, name, notes: cleanNotes(input.notes), keyframes: [], rateHz: DEFAULT_RATE_HZ, createdBy: opRef(user), updatedBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.move_set_create', 'robot_arm_move_sets', _id, { name });
 	return moveSetSummary(await RobotArmMoveSet.findById(_id).lean());
 }
@@ -930,22 +965,24 @@ export async function createMoveSet(user: User, input: { name: unknown; notes?: 
  * notes and rate under the first free "<name> Copy". The steps point at the
  * same poses (no pose is copied); the play history is not copied.
  */
-export async function duplicateMoveSet(user: User, id: string): Promise<MoveSetSummary> {
+export async function duplicateMoveSet(user: User, id: string, set?: TeachSetArg): Promise<MoveSetSummary> {
 	await connectDB();
-	const src = (await RobotArmMoveSet.findById(id).lean()) as any;
+	const scope = await teachScope(set);
+	const src = (await RobotArmMoveSet.findOne({ _id: id, ...scope.filter }).lean()) as any;
 	if (!src) throw new AnimateError('Move set not found.', 404);
 	if (src.archivedAt) throw new AnimateError('That move set is deleted — restore it first.');
 	const { keyframes, rateHz } = moveSetSummary(src);
-	const name = await freeCopyName(RobotArmMoveSet, String(src.name));
+	const name = await freeCopyName(RobotArmMoveSet, String(src.name), scope);
 	const _id = generateId();
-	await RobotArmMoveSet.create({ _id, name, notes: src.notes ?? null, keyframes, rateHz, createdBy: opRef(user), updatedBy: opRef(user) });
+	await RobotArmMoveSet.create({ _id, ...copyStamp(scope, src), name, notes: src.notes ?? null, keyframes, rateHz, createdBy: opRef(user), updatedBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.move_set_duplicate', 'robot_arm_move_sets', _id, { name, from: { _id: id, name: src.name }, keyframes: keyframes.length });
 	return moveSetSummary(await RobotArmMoveSet.findById(_id).lean());
 }
 
-export async function updateMoveSet(user: User, id: string, input: { name: unknown; notes?: unknown; keyframes: unknown }): Promise<MoveSetSummary> {
+export async function updateMoveSet(user: User, id: string, input: { name: unknown; notes?: unknown; keyframes: unknown }, set?: TeachSetArg): Promise<MoveSetSummary> {
 	await connectDB();
-	const before = (await RobotArmMoveSet.findById(id).lean()) as any;
+	const scope = await teachScope(set);
+	const before = (await RobotArmMoveSet.findOne({ _id: id, ...scope.filter }).lean()) as any;
 	if (!before) throw new AnimateError('Move set not found.', 404);
 	const name = cleanName(input.name, 'move set');
 	let keyframes: Keyframe[];
@@ -955,7 +992,8 @@ export async function updateMoveSet(user: User, id: string, input: { name: unkno
 		throw new AnimateError((e as Error).message);
 	}
 	const poseIds = [...new Set(keyframes.filter((k) => !k.fire).map((k) => k.poseId))];
-	const found = await RobotArmPose.find({ _id: { $in: poseIds } }).select('_id').lean();
+	// Only this Set's poses: another arm's encoder steps would put this arm somewhere else.
+	const found = await RobotArmPose.find({ _id: { $in: poseIds }, ...scope.filter }).select('_id').lean();
 	if (found.length !== poseIds.length) throw new AnimateError('A keyframe refers to a pose that no longer exists — reload the page.');
 	await RobotArmMoveSet.updateOne({ _id: id }, { $set: { name, notes: cleanNotes(input.notes), keyframes, updatedBy: opRef(user) } });
 	const fires = keyframes.filter((k) => k.fire).map((k) => ({ solenoid: k.fire!.solenoid, pulseMs: k.fire!.pulseMs, waitS: k.holdS }));
@@ -974,19 +1012,21 @@ export async function updateMoveSet(user: User, id: string, input: { name: unkno
 }
 
 /** Archive = to the R2 trash, refused while a sequence or a Run animation uses it; restore = back from R2. */
-export async function setMoveSetArchived(user: User, id: string, archived: boolean): Promise<void> {
+export async function setMoveSetArchived(user: User, id: string, archived: boolean, set?: TeachSetArg): Promise<void> {
 	await connectDB();
-	if (!archived && !(await listArchived('move_set', { itemId: id }, 1)).length) {
+	const scope = await teachScope(set);
+	if (!archived && !(await listArchived('move_set', { itemId: id, ...scope.archiveFilter }, 1)).length) {
 		// Archived before the R2 trash (archivedAt in Mongo): restore in place.
-		const legacy = (await RobotArmMoveSet.findOne({ _id: id, archivedAt: { $ne: null } }).select('name').lean()) as any;
+		const legacy = (await RobotArmMoveSet.findOne({ _id: id, ...scope.filter, archivedAt: { $ne: null } }).select('name').lean()) as any;
 		if (!legacy) throw new AnimateError('Move set not found.', 404);
 		await RobotArmMoveSet.updateOne({ _id: id }, { $set: { archivedAt: null } });
 		await audit(user, 'robot_arm.animate.move_set_restore', 'robot_arm_move_sets', id, { name: legacy.name, legacy: true });
 		return;
 	}
-	const name = archived ? ((await RobotArmMoveSet.findById(id).select('name').lean()) as any)?.name : (await listArchived('move_set', { itemId: id }, 1))[0]?.name;
+	const live = archived ? ((await RobotArmMoveSet.findOne({ _id: id, ...scope.filter }).select('name setId').lean()) as any) : null;
+	const name = archived ? live?.name : (await listArchived('move_set', { itemId: id, ...scope.archiveFilter }, 1))[0]?.name;
 	if (name == null) throw new AnimateError('Move set not found.', 404);
-	await viaArchive<unknown>(() => (archived ? archiveToR2(user, 'move_set', id, { name }) : restoreFromR2(user, 'move_set', id)));
+	await viaArchive<unknown>(() => (archived ? archiveToR2(user, 'move_set', id, { name, meta: setMeta(live) }) : restoreFromR2(user, 'move_set', id)));
 	await audit(user, archived ? 'robot_arm.animate.move_set_archive' : 'robot_arm.animate.move_set_restore', 'robot_arm_move_sets', id, { name });
 }
 
@@ -1003,19 +1043,20 @@ export interface MoveSetArchiveResult {
  * set uses; a pose still in use is kept and named in `kept`. Restore brings
  * the move set back and, with `withPoses`, its poses still in the trash.
  */
-export async function setMoveSetArchivedWithPoses(user: User, id: string, archived: boolean, withPoses: boolean): Promise<MoveSetArchiveResult> {
+export async function setMoveSetArchivedWithPoses(user: User, id: string, archived: boolean, withPoses: boolean, set?: TeachSetArg): Promise<MoveSetArchiveResult> {
 	await connectDB();
-	const before = archived ? ((await RobotArmMoveSet.findById(id).select('name keyframes').lean()) as any) : null;
-	await setMoveSetArchived(user, id, archived);
-	const ms = archived ? before : ((await RobotArmMoveSet.findById(id).select('name keyframes').lean()) as any);
+	const scope = await teachScope(set);
+	const before = archived ? ((await RobotArmMoveSet.findOne({ _id: id, ...scope.filter }).select('name keyframes').lean()) as any) : null;
+	await setMoveSetArchived(user, id, archived, set);
+	const ms = archived ? before : ((await RobotArmMoveSet.findOne({ _id: id, ...scope.filter }).select('name keyframes').lean()) as any);
 	const out: MoveSetArchiveResult = { name: ms?.name ?? id, poses: 0, kept: [] };
 	if (!withPoses || !ms) return out;
 	const poseIds = [...new Set(((ms.keyframes ?? []) as any[]).filter((k) => !k.fire && k.poseId).map((k) => String(k.poseId)))];
 	if (!archived) {
-		out.poses = (await setPosesArchived(user, poseIds, false)).done.length;
+		out.poses = (await setPosesArchived(user, poseIds, false, set)).done.length;
 		return out;
 	}
-	const live = (await RobotArmPose.find({ _id: { $in: poseIds }, archivedAt: null }).select('name').lean()) as any[];
+	const live = (await RobotArmPose.find({ _id: { $in: poseIds }, ...scope.filter, archivedAt: null }).select('name').lean()) as any[];
 	for (const p of live) {
 		const usedBy = await whoUses('pose', String(p._id));
 		if (usedBy.length) {
@@ -1023,7 +1064,7 @@ export async function setMoveSetArchivedWithPoses(user: User, id: string, archiv
 			continue;
 		}
 		try {
-			await setPoseArchived(user, String(p._id), true);
+			await setPoseArchived(user, String(p._id), true, set);
 			out.poses++;
 		} catch (err) {
 			if (!(err instanceof AnimateError)) throw err;
@@ -1057,15 +1098,15 @@ function resolvePoseKeyframe(k: Keyframe, i: number, poses: Map<string, PoseSumm
 	return { ...k, name: p.name, positions: keyframePositions(p.positions, k.offsets) };
 }
 
-async function posesById(ids: string[]): Promise<Map<string, PoseSummary>> {
-	const rows = await RobotArmPose.find({ _id: { $in: [...new Set(ids)] } }).select('-lastPlay').lean();
+async function posesById(ids: string[], scope: TeachScope): Promise<Map<string, PoseSummary>> {
+	const rows = await RobotArmPose.find({ _id: { $in: [...new Set(ids)] }, ...scope.filter }).select('-lastPlay').lean();
 	return new Map((rows as any[]).map((d) => [String(d._id), poseSummary(d)]));
 }
 
-export async function resolveMoveSet(id: string): Promise<{ summary: MoveSetSummary; keyframes: ResolvedKeyframe[] }> {
-	const summary = await getMoveSet(id);
+export async function resolveMoveSet(id: string, set?: TeachSetArg): Promise<{ summary: MoveSetSummary; keyframes: ResolvedKeyframe[] }> {
+	const summary = await getMoveSet(id, set);
 	if (!summary) throw new AnimateError('Move set not found.', 404);
-	const poses = await posesById(summary.keyframes.filter((k) => !k.fire).map((k) => k.poseId));
+	const poses = await posesById(summary.keyframes.filter((k) => !k.fire).map((k) => k.poseId), await teachScope(set));
 	return { summary, keyframes: resolveKeyframes(summary.keyframes, poses) };
 }
 
@@ -1108,23 +1149,28 @@ function sequenceSummary(d: any): SequenceSummary {
 	};
 }
 
-export async function listSequences(): Promise<SequenceSummary[]> {
+/** The sequences of `set` (left out: every sequence, as before Sets). */
+export async function listSequences(set?: TeachSetArg): Promise<SequenceSummary[]> {
 	await connectDB();
-	const [rows, archived] = await Promise.all([RobotArmSequence.find({}).sort({ archivedAt: 1, updatedAt: -1 }).lean(), listArchived('sequence')]);
+	const scope = await teachScope(set);
+	const [rows, archived] = await Promise.all([RobotArmSequence.find({ ...scope.filter }).sort({ archivedAt: 1, updatedAt: -1 }).lean(), listArchived('sequence', { ...scope.archiveFilter })]);
 	return [...(rows as any[]), ...archivedRows(archived, { items: [] }, rows as any[])].map(sequenceSummary);
 }
 
-export async function getSequence(id: string): Promise<SequenceSummary | null> {
+/** With a Set, null for another Set's sequence. */
+export async function getSequence(id: string, set?: TeachSetArg): Promise<SequenceSummary | null> {
 	await connectDB();
-	const d = await RobotArmSequence.findById(id).lean();
+	const scope = await teachScope(set);
+	const d = await RobotArmSequence.findOne({ _id: id, ...scope.filter }).lean();
 	return d ? sequenceSummary(d) : null;
 }
 
-export async function createSequence(user: User, input: { name: unknown; notes?: unknown }): Promise<SequenceSummary> {
+export async function createSequence(user: User, input: { name: unknown; notes?: unknown }, set?: TeachSetArg): Promise<SequenceSummary> {
 	await connectDB();
+	const scope = await teachScope(set);
 	const name = cleanName(input.name, 'sequence');
 	const _id = generateId();
-	await RobotArmSequence.create({ _id, name, notes: cleanNotes(input.notes), items: [], createdBy: opRef(user), updatedBy: opRef(user) });
+	await RobotArmSequence.create({ _id, ...scope.stamp, name, notes: cleanNotes(input.notes), items: [], createdBy: opRef(user), updatedBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.sequence_create', 'robot_arm_sequences', _id, { name });
 	return sequenceSummary(await RobotArmSequence.findById(_id).lean());
 }
@@ -1134,15 +1180,16 @@ export async function createSequence(user: User, input: { name: unknown; notes?:
  * and joins under the first free "<name> Copy". The move sets are shared, not
  * copied; the play history and Save To Pi records are not copied.
  */
-export async function duplicateSequence(user: User, id: string): Promise<SequenceSummary> {
+export async function duplicateSequence(user: User, id: string, set?: TeachSetArg): Promise<SequenceSummary> {
 	await connectDB();
-	const src = (await RobotArmSequence.findById(id).lean()) as any;
+	const scope = await teachScope(set);
+	const src = (await RobotArmSequence.findOne({ _id: id, ...scope.filter }).lean()) as any;
 	if (!src) throw new AnimateError('Sequence not found.', 404);
 	if (src.archivedAt) throw new AnimateError('That sequence is deleted — restore it first.');
 	const { items } = sequenceSummary(src);
-	const name = await freeCopyName(RobotArmSequence, String(src.name));
+	const name = await freeCopyName(RobotArmSequence, String(src.name), scope);
 	const _id = generateId();
-	await RobotArmSequence.create({ _id, name, notes: src.notes ?? null, items, createdBy: opRef(user), updatedBy: opRef(user) });
+	await RobotArmSequence.create({ _id, ...copyStamp(scope, src), name, notes: src.notes ?? null, items, createdBy: opRef(user), updatedBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.sequence_duplicate', 'robot_arm_sequences', _id, { name, from: { _id: id, name: src.name }, items: items.length });
 	return sequenceSummary(await RobotArmSequence.findById(_id).lean());
 }
@@ -1164,14 +1211,15 @@ function cleanItems(input: unknown): SequenceItemRecord[] {
 	});
 }
 
-export async function updateSequence(user: User, id: string, input: { name: unknown; notes?: unknown; items: unknown }): Promise<SequenceSummary> {
+export async function updateSequence(user: User, id: string, input: { name: unknown; notes?: unknown; items: unknown }, set?: TeachSetArg): Promise<SequenceSummary> {
 	await connectDB();
-	const before = (await RobotArmSequence.findById(id).lean()) as any;
+	const scope = await teachScope(set);
+	const before = (await RobotArmSequence.findOne({ _id: id, ...scope.filter }).lean()) as any;
 	if (!before) throw new AnimateError('Sequence not found.', 404);
 	const name = cleanName(input.name, 'sequence');
 	const items = cleanItems(input.items);
 	const ids = [...new Set(items.map((i) => i.moveSetId))];
-	const found = await RobotArmMoveSet.find({ _id: { $in: ids } }).select('_id').lean();
+	const found = await RobotArmMoveSet.find({ _id: { $in: ids }, ...scope.filter }).select('_id').lean();
 	if (found.length !== ids.length) throw new AnimateError('An item refers to a move set that no longer exists — reload the page.');
 	await RobotArmSequence.updateOne({ _id: id }, { $set: { name, notes: cleanNotes(input.notes), items, updatedBy: opRef(user) } });
 	await audit(user, 'robot_arm.animate.sequence_update', 'robot_arm_sequences', id, { name, items: items.length, before: { name: before.name, items: before.items?.length ?? 0 } });
@@ -1179,9 +1227,10 @@ export async function updateSequence(user: User, id: string, input: { name: unkn
 }
 
 /** Rename from the Teach library (2026-12-04): the name only; steps, items and notes stay. */
-export async function renameMoveSet(user: User, id: string, rawName: unknown): Promise<MoveSetSummary> {
+export async function renameMoveSet(user: User, id: string, rawName: unknown, set?: TeachSetArg): Promise<MoveSetSummary> {
 	await connectDB();
-	const before = (await RobotArmMoveSet.findById(id).select('name').lean()) as any;
+	const scope = await teachScope(set);
+	const before = (await RobotArmMoveSet.findOne({ _id: id, ...scope.filter }).select('name').lean()) as any;
 	if (!before) throw new AnimateError('Move set not found.', 404);
 	const name = cleanName(rawName, 'move set');
 	await RobotArmMoveSet.updateOne({ _id: id }, { $set: { name, updatedBy: opRef(user) } });
@@ -1189,9 +1238,10 @@ export async function renameMoveSet(user: User, id: string, rawName: unknown): P
 	return moveSetSummary(await RobotArmMoveSet.findById(id).lean());
 }
 
-export async function renameSequence(user: User, id: string, rawName: unknown): Promise<SequenceSummary> {
+export async function renameSequence(user: User, id: string, rawName: unknown, set?: TeachSetArg): Promise<SequenceSummary> {
 	await connectDB();
-	const before = (await RobotArmSequence.findById(id).select('name').lean()) as any;
+	const scope = await teachScope(set);
+	const before = (await RobotArmSequence.findOne({ _id: id, ...scope.filter }).select('name').lean()) as any;
 	if (!before) throw new AnimateError('Sequence not found.', 404);
 	const name = cleanName(rawName, 'sequence');
 	await RobotArmSequence.updateOne({ _id: id }, { $set: { name, updatedBy: opRef(user) } });
@@ -1200,29 +1250,32 @@ export async function renameSequence(user: User, id: string, rawName: unknown): 
 }
 
 /** Archive = to the R2 trash, refused while a Run animation uses it; restore = back from R2. */
-export async function setSequenceArchived(user: User, id: string, archived: boolean): Promise<void> {
+export async function setSequenceArchived(user: User, id: string, archived: boolean, set?: TeachSetArg): Promise<void> {
 	await connectDB();
-	if (!archived && !(await listArchived('sequence', { itemId: id }, 1)).length) {
+	const scope = await teachScope(set);
+	if (!archived && !(await listArchived('sequence', { itemId: id, ...scope.archiveFilter }, 1)).length) {
 		// Archived before the R2 trash (archivedAt in Mongo): restore in place.
-		const legacy = (await RobotArmSequence.findOne({ _id: id, archivedAt: { $ne: null } }).select('name').lean()) as any;
+		const legacy = (await RobotArmSequence.findOne({ _id: id, ...scope.filter, archivedAt: { $ne: null } }).select('name').lean()) as any;
 		if (!legacy) throw new AnimateError('Sequence not found.', 404);
 		await RobotArmSequence.updateOne({ _id: id }, { $set: { archivedAt: null } });
 		await audit(user, 'robot_arm.animate.sequence_restore', 'robot_arm_sequences', id, { name: legacy.name, legacy: true });
 		return;
 	}
-	const name = archived ? ((await RobotArmSequence.findById(id).select('name').lean()) as any)?.name : (await listArchived('sequence', { itemId: id }, 1))[0]?.name;
+	const live = archived ? ((await RobotArmSequence.findOne({ _id: id, ...scope.filter }).select('name setId').lean()) as any) : null;
+	const name = archived ? live?.name : (await listArchived('sequence', { itemId: id, ...scope.archiveFilter }, 1))[0]?.name;
 	if (name == null) throw new AnimateError('Sequence not found.', 404);
-	await viaArchive<unknown>(() => (archived ? archiveToR2(user, 'sequence', id, { name }) : restoreFromR2(user, 'sequence', id)));
+	await viaArchive<unknown>(() => (archived ? archiveToR2(user, 'sequence', id, { name, meta: setMeta(live) }) : restoreFromR2(user, 'sequence', id)));
 	await audit(user, archived ? 'robot_arm.animate.sequence_archive' : 'robot_arm.animate.sequence_restore', 'robot_arm_sequences', id, { name });
 }
 
 /** The sequence as one keyframe list (joins included). */
-export async function resolveSequence(id: string): Promise<{ summary: SequenceSummary; keyframes: ResolvedKeyframe[]; items: SequenceItem[] }> {
-	const summary = await getSequence(id);
+export async function resolveSequence(id: string, set?: TeachSetArg): Promise<{ summary: SequenceSummary; keyframes: ResolvedKeyframe[]; items: SequenceItem[] }> {
+	const summary = await getSequence(id, set);
 	if (!summary) throw new AnimateError('Sequence not found.', 404);
-	const sets = (await RobotArmMoveSet.find({ _id: { $in: summary.items.map((i) => i.moveSetId) } }).lean()) as any[];
+	const scope = await teachScope(set);
+	const sets = (await RobotArmMoveSet.find({ _id: { $in: summary.items.map((i) => i.moveSetId) }, ...scope.filter }).lean()) as any[];
 	const byId = new Map(sets.map((d) => [String(d._id), moveSetSummary(d)]));
-	const poses = await posesById(sets.flatMap((d) => (d.keyframes ?? []).map((k: any) => String(k.poseId ?? '')).filter(Boolean)));
+	const poses = await posesById(sets.flatMap((d) => (d.keyframes ?? []).map((k: any) => String(k.poseId ?? '')).filter(Boolean)), scope);
 	const items: SequenceItem[] = summary.items.map((it, i) => {
 		const ms = byId.get(it.moveSetId);
 		if (!ms) throw new AnimateError(`Item ${i + 1} refers to a move set that no longer exists.`);
@@ -1265,28 +1318,40 @@ const PLAY_START_LEASE_MS = 30_000;
  */
 export async function writeAndPlay(
 	user: User,
-	o: { title: string; keyframes: ResolvedKeyframe[]; rateHz: number; kind: PlayKind; id: string; lastPlay?: boolean; auditAction?: string; auditExtra?: Record<string, unknown> }
+	o: {
+		title: string;
+		keyframes: ResolvedKeyframe[];
+		rateHz: number;
+		kind: PlayKind;
+		id: string;
+		lastPlay?: boolean;
+		auditAction?: string;
+		auditExtra?: Record<string, unknown>;
+		/** The Robot Arm Set whose arm plays it and whose lease it takes (left out: the default Set). */
+		set?: TeachSetArg;
+	}
 ): Promise<PlayResult> {
 	if (!o.keyframes.length) throw new AnimateError('Nothing to play — add poses first.');
+	const arm = armClientFor(o.set);
 	const firesOnly = fireOnlySchedule(o.keyframes);
 	// A fires-only play never reads the servos, so it checks for a session itself. Every other play
 	// skips that call (2026-11-05): readArm below is refused (409) while a session owns the arm.
 	if (firesOnly) {
-		await requireIdle();
-		return playFiresOnly(user, o, firesOnly);
+		await requireIdle(o.set);
+		return playFiresOnly(user, o, firesOnly, arm);
 	}
 	// Held from the first read until the Pi's run has started (from then the Pi's own busy check keeps
 	// Return Home off), so a Play cannot start under Return Home, nor Return Home under it.
 	const owner = `play:${generateId()}`;
-	await holdArmMotion(user, owner, `Playing "${o.title}"`, PLAY_START_LEASE_MS);
+	await holdArmMotion(user, owner, `Playing "${o.title}"`, PLAY_START_LEASE_MS, o.set);
 	try {
 		const fireSteps = o.keyframes.filter((k) => k.fire);
 		const coilSteps = fireSteps.filter((k) => k.fire!.solenoid !== 'conveyor');
-		const gpio = coilSteps.length ? await requireReplayFire() : null;
-		if (fireSteps.length > coilSteps.length) await requireConveyorFire();
+		const gpio = coilSteps.length ? await requireReplayFire(arm) : null;
+		if (fireSteps.length > coilSteps.length) await requireConveyorFire(arm);
 		const gainSteps = o.keyframes.filter((k) => !k.fire && k.gains?.length);
-		if (gainSteps.length) await requireReplayGains();
-		const now = await readArm();
+		if (gainSteps.length) await requireReplayGains(arm);
+		const now = await readArm(o.set);
 		if (now.torqueOn === false) throw new AnimateError('Torque is off — press Torque on first.', 409);
 		const warnings: string[] = requireCool(now);
 		if (gpio?.simulated) warnings.push('The Pi has no GPIO right now (simulated): the fire steps are timed but nothing is driven.');
@@ -1308,7 +1373,7 @@ export async function writeAndPlay(
 		// find a restored recording by bare name (seen 2026-10-21: "400: recording not found: animate-preview").
 		let source: string;
 		try {
-			source = await writePreviewRecording(robotArm, PREVIEW_RECORDING, out.jsonl, meta);
+			source = await writePreviewRecording(arm, PREVIEW_RECORDING, out.jsonl, meta);
 		} catch (err) {
 			if (err instanceof PreviewWriteError) throw new AnimateError(err.message, /session is active/i.test(err.message) ? 409 : 502);
 			throw err;
@@ -1317,7 +1382,7 @@ export async function writeAndPlay(
 			// The path starts where the arm is, so preflight (±50 steps of frame 0) passes by construction.
 			// The JSONL rides along so the Movement Log row keeps every frame.
 			withPlayRecording({ title: o.title, jsonl: out.jsonl }, () =>
-				robotArm.startReplay({ source: src, loops: 1, triggered_by: opRef(user), enforce_preflight: true, preflight_tolerance_steps: 50 })
+				arm.startReplay({ source: src, loops: 1, triggered_by: opRef(user), enforce_preflight: true, preflight_tolerance_steps: 50 })
 			);
 		let runId: string;
 		try {
@@ -1346,7 +1411,7 @@ export async function writeAndPlay(
 		});
 		return { runId, durationS: path.durationS, leadInS, frames: out.frames, warnings };
 	} finally {
-		await releaseArmMotion(owner);
+		await releaseArmMotion(owner, 0, o.set);
 	}
 }
 
@@ -1363,11 +1428,12 @@ export const FIRES_RUN_PREFIX = 'fires-';
 async function playFiresOnly(
 	user: User,
 	o: { title: string; kind: PlayKind; id: string; auditAction?: string; auditExtra?: Record<string, unknown> },
-	s: NonNullable<ReturnType<typeof fireOnlySchedule>>
+	s: NonNullable<ReturnType<typeof fireOnlySchedule>>,
+	arm: ArmClient
 ): Promise<PlayResult> {
 	let started;
 	try {
-		started = await robotArm.firesPlay({ fires: s.fires, title: o.title });
+		started = await arm.firesPlay({ fires: s.fires, title: o.title });
 	} catch (err) {
 		const msg = (err as Error).message ?? String(err);
 		if (/robot-arm 404/.test(msg)) throw new AnimateError('The arm Pi cannot play fire steps without the arm yet. Install fires.py on the Pi and restart robot-arm.', 409);
@@ -1390,10 +1456,10 @@ async function playFiresOnly(
  * trapdoor opening, which is worse than refusing. replay_fire comes from
  * GET /gpio/status (services/robot-arm gpio.py, set by replay_settle.install).
  */
-async function requireReplayFire(): Promise<{ simulated: boolean }> {
+async function requireReplayFire(arm: ArmClient): Promise<{ simulated: boolean }> {
 	let s: { replay_fire?: boolean; simulated?: boolean };
 	try {
-		s = await robotArm.gpioStatus();
+		s = await arm.gpioStatus();
 	} catch (err) {
 		const msg = (err as Error).message ?? String(err);
 		if (/robot-arm 404/.test(msg)) throw new AnimateError('This move set fires solenoids, but the arm Pi has no GPIO routes. Install the solenoid module on the Pi first.', 409);
@@ -1407,10 +1473,10 @@ async function requireReplayFire(): Promise<{ simulated: boolean }> {
  * A path with conveyor steps plays only on a Pi whose replay drives the belt
  * (conveyor.py's replay_fire); otherwise the belt would silently stay still.
  */
-async function requireConveyorFire(): Promise<void> {
+async function requireConveyorFire(arm: ArmClient): Promise<void> {
 	let s: { replay_fire?: boolean };
 	try {
-		s = await robotArm.conveyorStatus();
+		s = await arm.conveyorStatus();
 	} catch (err) {
 		const msg = (err as Error).message ?? String(err);
 		if (/robot-arm 404/.test(msg)) throw new AnimateError('This move set runs the conveyor belt, but the arm Pi has no conveyor routes. Install conveyor.py on the Pi first.', 409);
@@ -1424,10 +1490,10 @@ async function requireConveyorFire(): Promise<void> {
  * replay_gains, set by replay_settle.install, 2026-11-19): an older replay
  * ignores the `gains` frames and the step would play on the normal gains.
  */
-async function requireReplayGains(): Promise<void> {
+async function requireReplayGains(arm: ArmClient): Promise<void> {
 	let s: { replay_gains?: boolean };
 	try {
-		s = await robotArm.gpioStatus();
+		s = await arm.gpioStatus();
 	} catch (err) {
 		const msg = (err as Error).message ?? String(err);
 		if (/robot-arm 404/.test(msg)) throw new AnimateError('This move set has step PID, but the arm Pi has no GPIO routes to report it. Update gpio.py and replay_settle.py on the Pi.', 409);
@@ -1437,13 +1503,14 @@ async function requireReplayGains(): Promise<void> {
 }
 
 /** Solenoid status for the Animate pages (null when the Pi or its GPIO routes are not there). */
-export async function solenoidStatus(): Promise<SolenoidStatus | null> {
+export async function solenoidStatus(set?: TeachSetArg): Promise<SolenoidStatus | null> {
 	try {
-		const s = await robotArm.gpioStatus();
+		const s = await armClientFor(set).gpioStatus();
 		const pins: SolenoidStatus['pins'] = {};
 		for (const [k, v] of Object.entries(s.pins ?? {})) pins[k] = { state: v.state, last: v.last ?? null, lastOn: v.last_on ?? null };
 		// The Pi's pin changes into the Movement Log while the card is open (2026-11-24); a Pi without them costs nothing.
-		const sync = s.events ? await syncGpioEvents({ timeoutMs: 3000 }) : null;
+		// syncGpioEvents reads the default Set's Pi, so another Set's card does not sync it.
+		const sync = s.events && (!set || ownsUnstampedRows(set)) ? await syncGpioEvents({ timeoutMs: 3000 }) : null;
 		return { pins, simulated: !!s.simulated, busy: !!s.busy, replayFire: !!s.replay_fire, readAt: new Date().toISOString(), warnings: sync?.warnings ?? [] };
 	} catch {
 		return null;
@@ -1456,7 +1523,7 @@ export async function solenoidStatus(): Promise<SolenoidStatus | null> {
  * Allowed while the arm plays, like the Control tab: the Pi's lock still
  * refuses a pulse while another is on, so both trapdoors never open at once.
  */
-export async function testFire(user: User, solenoid: FireTarget, pulseMs: number): Promise<{ simulated: boolean; elapsedMs: number }> {
+export async function testFire(user: User, solenoid: FireTarget, pulseMs: number, set?: TeachSetArg): Promise<{ simulated: boolean; elapsedMs: number }> {
 	const max = maxPulseMs(solenoid);
 	if (!Number.isFinite(pulseMs) || pulseMs < MIN_PULSE_MS || pulseMs > max) throw new AnimateError(`The pulse must be ${MIN_PULSE_MS}–${max} ms.`);
 	const pin = solenoidPin(solenoid);
@@ -1464,7 +1531,7 @@ export async function testFire(user: User, solenoid: FireTarget, pulseMs: number
 		// The belt's pulse runs in the background on the Pi (conveyor.py), so this answers at once.
 		let st;
 		try {
-			st = await robotArm.conveyorPulse({ ms: Math.round(pulseMs), delay_ms: 0 });
+			st = await armClientFor(set).conveyorPulse({ ms: Math.round(pulseMs), delay_ms: 0 });
 		} catch (err) {
 			const msg = (err as Error).message ?? String(err);
 			if (/robot-arm 409/.test(msg)) throw new AnimateError('The conveyor belt is already running — wait for it to finish.', 409);
@@ -1484,7 +1551,7 @@ export async function testFire(user: User, solenoid: FireTarget, pulseMs: number
 	}
 	let r;
 	try {
-		r = await robotArm.pulseGpio({ pin, ms: Math.round(pulseMs) });
+		r = await armClientFor(set).pulseGpio({ pin, ms: Math.round(pulseMs) });
 	} catch (err) {
 		const msg = (err as Error).message ?? String(err);
 		if (/robot-arm 409/.test(msg)) throw new AnimateError('A solenoid is already firing on the Pi — wait for it to finish.', 409);
@@ -1504,15 +1571,15 @@ export async function testFire(user: User, solenoid: FireTarget, pulseMs: number
 }
 
 /** Play a move set from wherever the arm is now. The arm MOVES. */
-export async function playMoveSet(user: User, id: string): Promise<PlayResult> {
-	const { summary, keyframes } = await resolveMoveSet(id);
-	return writeAndPlay(user, { title: summary.name, keyframes, rateHz: summary.rateHz, kind: 'move_set', id });
+export async function playMoveSet(user: User, id: string, set?: TeachSetArg): Promise<PlayResult> {
+	const { summary, keyframes } = await resolveMoveSet(id, set);
+	return writeAndPlay(user, { title: summary.name, keyframes, rateHz: summary.rateHz, kind: 'move_set', id, set });
 }
 
 /** Play a whole sequence from wherever the arm is now. The arm MOVES. */
-export async function playSequence(user: User, id: string): Promise<PlayResult> {
-	const { summary, keyframes } = await resolveSequence(id);
-	return writeAndPlay(user, { title: summary.name, keyframes, rateHz: DEFAULT_RATE_HZ, kind: 'sequence', id });
+export async function playSequence(user: User, id: string, set?: TeachSetArg): Promise<PlayResult> {
+	const { summary, keyframes } = await resolveSequence(id, set);
+	return writeAndPlay(user, { title: summary.name, keyframes, rateHz: DEFAULT_RATE_HZ, kind: 'sequence', id, set });
 }
 
 export interface StopResult {
@@ -1594,10 +1661,10 @@ export async function playbackActive(runId?: string | null, arm: ArmClient = rob
  * it starts at the first pose, so Control's replay preflight asks the arm
  * to be there first). Usable from the Control tab and in tasks.
  */
-export async function saveToPi(user: User, kind: 'move_set' | 'sequence', id: string, rawName: unknown): Promise<{ name: string; frames: number; durationS: number }> {
+export async function saveToPi(user: User, kind: 'move_set' | 'sequence', id: string, rawName: unknown, set?: TeachSetArg): Promise<{ name: string; frames: number; durationS: number }> {
 	const name = cleanAnimationName(String(rawName ?? ''));
 	if (!name) throw new AnimateError('Name: letters, numbers, spaces, - _ . only (max 100).');
-	const r = kind === 'move_set' ? await resolveMoveSet(id) : await resolveSequence(id);
+	const r = kind === 'move_set' ? await resolveMoveSet(id, set) : await resolveSequence(id, set);
 	if (!r.keyframes.length) throw new AnimateError('Nothing to save — add poses first.');
 	const rateHz = kind === 'move_set' ? (r.summary as MoveSetSummary).rateHz : DEFAULT_RATE_HZ;
 	const path = render(r.keyframes, null, rateHz);
@@ -1605,7 +1672,7 @@ export async function saveToPi(user: User, kind: 'move_set' | 'sequence', id: st
 	const now = new Date();
 	const meta: RecordingSidecar & Record<string, unknown> = { schema_version: 1, frame_count: out.frames, operator: user.username, started_at_iso: now.toISOString(), rate_hz: rateHz, animated: r.summary.name };
 	try {
-		await robotArm.restoreRecording({ name, jsonl: out.jsonl, meta });
+		await armClientFor(set).restoreRecording({ name, jsonl: out.jsonl, meta });
 	} catch (err) {
 		const msg = (err as Error).message ?? '';
 		if (msg.includes('robot-arm 409')) throw new AnimateError(`"${name}" already exists on the Pi. Pick another name.`, 409);

@@ -15,10 +15,11 @@
  */
 import { error } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
-import { robotArm } from '$lib/server/robot-arm-client';
+import { armClientFor } from '$lib/server/robot-arm-client';
+import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
 import type { RequestHandler } from './$types';
 
-export const GET: RequestHandler = async ({ locals, params }) => {
+export const GET: RequestHandler = async ({ locals, params, cookies }) => {
 	if (!locals.user) error(401, 'Not authenticated');
 	requirePermission(locals.user, 'manufacturing:read');
 
@@ -26,6 +27,8 @@ export const GET: RequestHandler = async ({ locals, params }) => {
 	if (!name) error(400, 'Camera name required');
 
 	try {
+		// The camera of the Robot Arm Set picked on the Robot Arm pages.
+		const robotArm = armClientFor((await selectedRobotArmSet(cookies)) ?? undefined);
 		const { bytes, contentType } = await robotArm.getCameraSnapshot(name);
 		return new Response(bytes, {
 			headers: {

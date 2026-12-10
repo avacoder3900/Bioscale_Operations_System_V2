@@ -19,10 +19,17 @@
  *      eases between the poses and the operator can keep adjusting. The
  *      poses are goal poses (the recording's commanded goals), the same as
  *      poses set with Teach's sliders. The draft is not changed either.
+ *
+ * Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): a draft carries the Set of the Pi
+ * its source recording is on, and the list shows the Set's drafts (Set 1 also
+ * those from before Sets). createCleanup, insertCleanup, readSourceRecording
+ * and listCleanups take the Set (left out = the default Set); the editing
+ * calls still go to the default Set's Pi until Maintenance moves onto the picker.
  */
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmMoveSet, RobotArmPose, RobotArmRecordingCleanup } from '$lib/server/db/models';
-import { robotArm, type RecordingSidecar, type ServoState } from '$lib/server/robot-arm-client';
+import { robotArm, armClientFor, type RecordingSidecar, type ServoState } from '$lib/server/robot-arm-client';
+import { setDataFilterFor, setDataStampFor, type SetArg } from '$lib/server/robot-arm-set-data';
 import { parseRecording, recordingToSteps, DEFAULT_PAUSE_S } from '$lib/robot-arm/recording-steps';
 import {
 	ANIMATE_NAME_MAX,
@@ -118,11 +125,11 @@ export interface SourceRecording {
 }
 
 /** Read a recording off the Pi. Throws a CleanupError the operator can read. */
-export async function readSourceRecording(name: string): Promise<SourceRecording> {
+export async function readSourceRecording(name: string, set?: SetArg): Promise<SourceRecording> {
 	if (!name) throw new CleanupError('Pick a recording.');
 	let exported;
 	try {
-		exported = await robotArm.exportRecording(name);
+		exported = await armClientFor(set).exportRecording(name);
 	} catch (err) {
 		throw new CleanupError(`Could not read "${name}" from the Pi: ${(err as Error).message}`, 502);
 	}
@@ -155,11 +162,11 @@ export interface CleanupOverlayInfo extends OverlayOptions {
 /** Split a Pi recording into a new draft. Returns the draft id. */
 export async function createCleanup(
 	user: User,
-	o: { sourceName: string; thresholdSteps: unknown; pauseS?: unknown; smooth?: boolean }
+	o: { sourceName: string; thresholdSteps: unknown; pauseS?: unknown; smooth?: boolean; set?: SetArg }
 ): Promise<string> {
 	const split = cleanSplit(o.thresholdSteps, o.pauseS ?? DEFAULT_PAUSE_S);
-	const source = await readSourceRecording(o.sourceName);
-	return insertCleanup(user, { source, split, smoothing: o.smooth ? validateSmoothOptions({}) : SMOOTHING_OFF });
+	const source = await readSourceRecording(o.sourceName, o.set);
+	return insertCleanup(user, { source, split, smoothing: o.smooth ? validateSmoothOptions({}) : SMOOTHING_OFF, set: o.set });
 }
 
 /**
@@ -176,19 +183,22 @@ export async function insertCleanup(
 		title?: string;
 		/** Smoothing to start with; without it Save to Pi writes the steps as straight lines. */
 		smoothing?: SmoothOptions;
+		/** The Set whose Pi holds the source; left out = the default Set. */
+		set?: SetArg;
 	}
 ): Promise<string> {
 	const { source, split } = o;
 	const result = recordingToSteps(framesFromRaw(source.rawT, source.rawGoal), split);
 	const draft = draftFromSteps(result);
 
-	const pi = await robotArm.listRecordings().catch(() => null);
+	const pi = await armClientFor(o.set).listRecordings().catch(() => null);
 	const meta = pi?.recordings.find((r) => r.name === source.name) ?? null;
 
 	await connectDB();
 	const id = generateId();
 	await RobotArmRecordingCleanup.create({
 		_id: id,
+		...(await setDataStampFor(o.set)),
 		title: (o.title ?? source.name).replace(/\.jsonl$/i, ''),
 		sourceName: source.name,
 		sourceModified: meta?.modified ?? null,
@@ -227,10 +237,11 @@ export interface CleanupListRow {
 	updatedBy: User | null;
 }
 
-export async function listCleanups(): Promise<CleanupListRow[]> {
+export async function listCleanups(set?: SetArg): Promise<CleanupListRow[]> {
 	await connectDB();
+	const inSet = await setDataFilterFor(set);
 	const rows = (await RobotArmRecordingCleanup.aggregate([
-		{ $match: { status: 'draft' } },
+		{ $match: { status: 'draft', ...inSet } },
 		{ $sort: { updatedAt: -1 } },
 		{ $limit: 100 },
 		{

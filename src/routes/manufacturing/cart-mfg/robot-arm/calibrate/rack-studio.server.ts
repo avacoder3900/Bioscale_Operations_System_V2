@@ -5,6 +5,10 @@
  * line: rack offsets go to arm_line_labware_offsets and reach only the arm
  * stage protocol's runs. The deck, calibrator, well-issue and Sync actions of
  * the original are not here. The rack page is chosen by the URL (tube / tip).
+ *
+ * Rack offsets are already per robot (robotId). The page opens on the Opentron
+ * of the Robot Arm Set picked on the Robot Arm pages (`setRobotId`); the robot
+ * menu still lists every robot.
  */
 import { storedProtocolForRobot } from '$lib/server/opentrons/protocol-freshness';
 import type { ProcessType } from '$lib/opentrons/ot2-protocol';
@@ -62,6 +66,7 @@ import {
 import { isHardenedRobot } from '$lib/server/services/deck-calibration/rollout';
 import { nextStudioTipWell } from '$lib/server/opentrons/tip-cursor';
 import { DeckVersion } from '$lib/server/db';
+import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
 import type { PageServerLoad, Actions } from './tube-rack/$types';
 
 const DECK_RE = /(gen4deck|cartridge_deck)/i;
@@ -222,10 +227,12 @@ function toCalEntry(c: any, opts?: { robotId?: string; inheritedFromGlobal?: boo
 	};
 }
 
-export const load: PageServerLoad = async ({ locals, url }) => {
+export const load: PageServerLoad = async ({ locals, url, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
 	await connectDB();
+	// The picked Robot Arm Set's Opentron: the robot the page opens on (null with no Set row).
+	const setRobotId = (await selectedRobotArmSet(cookies))?.opentron?.robotId ?? null;
 
 	const defs = (await LabwareDefinition.find({}, { loadName: 1, namespace: 1, version: 1 }).lean()) as any[];
 	const toOpt = (d: any) => ({ loadName: d.loadName, namespace: d.namespace ?? '', version: d.version ?? 1 });
@@ -425,6 +432,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		hasUnpublishedEdits: !!selectedDef?.hasUnpublishedEdits,
 		decks, tubeRacks, tipRacks,
 		robots,
+		setRobotId,
 		selected,
 		slot,
 		wells: JSON.parse(JSON.stringify(wells)),

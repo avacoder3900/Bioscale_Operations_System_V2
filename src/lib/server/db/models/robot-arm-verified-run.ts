@@ -82,7 +82,7 @@ const resultSchema = new Schema(
 const robotArmVerifiedRunSchema = new Schema(
 	{
 		_id: { type: String, required: true },
-		/** RobotArmSet._id (LINES-DESIGN Step 4). Missing on older rows, which are never rewritten: they belong to Set 1. */
+		/** RobotArmSet._id (ROBOT-ARM-SETS-DESIGN Step 4). Missing on older rows, which are never rewritten: they belong to Set 1. */
 		setId: { type: String, default: undefined },
 		kind: { type: String, enum: ['move_set', 'sequence', 'pose'], required: true },
 		sourceId: { type: String, required: true },

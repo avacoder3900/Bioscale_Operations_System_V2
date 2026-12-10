@@ -16,6 +16,11 @@
  * Covered kinds: pose (with its camera references), move set, sequence,
  * pose camera reference, Arm Home calibration, camera preset, recording
  * clean-up. AprilTags are not archived this way (reassigned, never deleted).
+ *
+ * Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): a trash row carries the `setId` of
+ * the item it holds (none for an item from before Sets, which is Set 1's), so
+ * each Set's trash lists filter by it (setDataFilter). A Set N item's R2 copy
+ * goes under `<setId>/`; Set 1 keeps today's keys. Existing copies never move.
  */
 import { createHash } from 'node:crypto';
 import { connectDB } from '$lib/server/db/connection';
@@ -32,6 +37,7 @@ import {
 	RobotArmTagCalibration
 } from '$lib/server/db/models';
 import { deleteViaWorker, downloadViaWorker, uploadViaWorker } from '$lib/server/services/r2';
+import { setR2KeyForId } from './robot-arm-set-data';
 
 export const ARCHIVE_DAYS = 30;
 const R2_PREFIX = 'robot-arm/archive';
@@ -63,6 +69,14 @@ export async function uploadVerified(buffer: Buffer, key: string, contentType: s
 	if (back.length !== buffer.length || sha256(back) !== sha256(buffer)) {
 		throw new Error(`R2 copy of ${key} does not match what was uploaded (${back.length} of ${buffer.length} bytes)`);
 	}
+}
+
+/**
+ * The R2 key of a NEW trash copy of an item of `setId`: today's key for Set 1
+ * and items from before Sets, `<setId>/` first for Set N.
+ */
+export async function archiveR2Key(kind: ArchiveKind, itemId: string, entryId: string, setId?: string | null): Promise<string> {
+	return setR2KeyForId(setId, `${R2_PREFIX}/${kind}/${itemId}-${entryId}.json`);
 }
 
 export class ArchiveError extends Error {
@@ -135,7 +149,8 @@ export async function archiveToR2(
 	const entryId = generateId();
 	const archivedAt = o.archivedAt ?? new Date();
 	const expiresAt = new Date(archivedAt.getTime() + ARCHIVE_DAYS * DAY_MS);
-	const r2Key = `${R2_PREFIX}/${kind}/${id}-${entryId}.json`;
+	const setId = typeof doc.setId === 'string' && doc.setId ? doc.setId : null;
+	const r2Key = await archiveR2Key(kind, id, entryId, setId);
 	const body = Buffer.from(JSON.stringify({ kind, itemId: id, archivedAt: archivedAt.toISOString(), doc, related }), 'utf8');
 	try {
 		await uploadVerified(body, r2Key, 'application/json');
@@ -143,7 +158,7 @@ export async function archiveToR2(
 		throw new ArchiveError(`Could not save "${name}" to R2, so it was not archived: ${(err as Error).message}`, 502);
 	}
 	const meta = typeof o.meta === 'function' ? o.meta(doc) : (o.meta ?? {});
-	await RobotArmArchiveEntry.create({ _id: entryId, kind, itemId: id, name, r2Key, sizeBytes: body.length, meta, archivedAt, archivedBy: opRef(user), expiresAt });
+	await RobotArmArchiveEntry.create({ _id: entryId, kind, itemId: id, ...(setId ? { setId } : {}), name, r2Key, sizeBytes: body.length, meta, archivedAt, archivedBy: opRef(user), expiresAt });
 	let removed = 0;
 	try {
 		for (const [key, filter] of Object.entries(o.related ?? {})) await RELATED[key].deleteMany(filter);
@@ -166,7 +181,7 @@ export async function archiveToR2(
 		tableName: 'robot_arm_archive_entries',
 		recordId: entryId,
 		action: 'robot_arm.archive.to_r2',
-		newData: { kind, itemId: id, name, r2Key, expiresAt: expiresAt.toISOString(), related: Object.fromEntries(Object.entries(related).map(([k, v]) => [k, v.length])), userId: user._id },
+		newData: { kind, itemId: id, setId, name, r2Key, expiresAt: expiresAt.toISOString(), related: Object.fromEntries(Object.entries(related).map(([k, v]) => [k, v.length])), userId: user._id },
 		changedBy: user.username
 	});
 	return { entryId, expiresAt };

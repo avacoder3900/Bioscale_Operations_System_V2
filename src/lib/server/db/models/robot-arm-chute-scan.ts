@@ -16,7 +16,7 @@ const operatorRef = new Schema({ _id: { type: String }, username: { type: String
 const robotArmChuteScanSchema = new Schema(
 	{
 		_id: { type: String, default: () => generateId() },
-		/** RobotArmSet._id (LINES-DESIGN Step 4). Missing on older rows, which are never rewritten: they belong to Set 1. */
+		/** RobotArmSet._id (ROBOT-ARM-SETS-DESIGN Step 4). Missing on older rows, which are never rewritten: they belong to Set 1. */
 		setId: { type: String, default: undefined },
 		/** When the Pi finished the scan. */
 		at: { type: Date, required: true },

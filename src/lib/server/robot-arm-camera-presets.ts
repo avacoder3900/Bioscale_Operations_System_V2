@@ -6,10 +6,17 @@
  * can be found and re-applied later. The camera itself validates values when
  * a preset is applied (robot-arm-client setCameraControls → camera_controls.py
  * on the Pi); here we only keep and audit them.
+ *
+ * Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): a preset belongs to the Set whose
+ * camera it was taken on, so a camera name only needs to be unique within a
+ * Set. Every function takes the Set (left out = the default Set); Set 1 also
+ * sees the presets saved before Sets.
  */
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmCameraPreset } from '$lib/server/db/models';
-import { robotArm, type CameraControl, type CameraControlsResponse } from './robot-arm-client';
+import { armClientFor, type CameraControl, type CameraControlsResponse } from './robot-arm-client';
+import { resolveSet } from './robot-arm-set';
+import { setDataFilter, setDataStamp, type SetArg } from './robot-arm-set-data';
 import { logArmChange } from './robot-arm-change-log';
 
 interface User {
@@ -76,9 +83,9 @@ async function audit(action: string, recordId: string, user: User, newData: Reco
 	});
 }
 
-export async function listPresets(cameraName: string, o: { includeArchived?: boolean } = {}): Promise<PresetSummary[]> {
+export async function listPresets(cameraName: string, o: { includeArchived?: boolean } = {}, set?: SetArg): Promise<PresetSummary[]> {
 	await connectDB();
-	const q: Record<string, unknown> = { cameraName };
+	const q: Record<string, unknown> = { cameraName, ...setDataFilter(await resolveSet(set)) };
 	if (!o.includeArchived) q.archivedAt = null;
 	const rows = await RobotArmCameraPreset.find(q).sort({ archivedAt: 1, createdAt: -1 }).lean();
 	return rows.map(summary);
@@ -120,14 +127,15 @@ export function cleanPresetInput(input: PresetInput): Required<Pick<PresetInput,
  * Save a preset. Without `values`, the camera's current values are read from
  * the Pi and stored, together with its control report (ranges and defaults).
  */
-export async function savePreset(user: User, cameraName: string, input: PresetInput): Promise<PresetSummary> {
+export async function savePreset(user: User, cameraName: string, input: PresetInput, set?: SetArg): Promise<PresetSummary> {
 	const clean = cleanPresetInput(input);
+	const s = await resolveSet(set);
 	let values = clean.values;
 	let controls: CameraControlsResponse['controls'] = [];
 	let device: string | null = null;
 	let report: CameraControlsResponse | null = null;
 	try {
-		report = await robotArm.getCameraControls(cameraName);
+		report = await armClientFor(set).getCameraControls(cameraName);
 	} catch (err) {
 		if (!values) throw new Error(`Could not read the camera to capture its values: ${(err as Error).message}`);
 	}
@@ -144,6 +152,7 @@ export async function savePreset(user: User, cameraName: string, input: PresetIn
 	await connectDB();
 	const doc = await RobotArmCameraPreset.create({
 		_id: generateId(),
+		...setDataStamp(s),
 		cameraName,
 		name: clean.name,
 		conditions: clean.conditions,
@@ -159,13 +168,14 @@ export async function savePreset(user: User, cameraName: string, input: PresetIn
 }
 
 /** Write a preset's values to the camera (persisted on the Pi) and record the use. */
-export async function applyPreset(user: User, cameraName: string, id: string): Promise<{ preset: PresetSummary; result: CameraControlsResponse }> {
+export async function applyPreset(user: User, cameraName: string, id: string, set?: SetArg): Promise<{ preset: PresetSummary; result: CameraControlsResponse }> {
 	await connectDB();
-	const doc = await RobotArmCameraPreset.findOne({ _id: id, cameraName, archivedAt: null }).lean();
+	const s = await resolveSet(set);
+	const doc = await RobotArmCameraPreset.findOne({ _id: id, cameraName, archivedAt: null, ...setDataFilter(s) }).lean();
 	if (!doc) throw new Error('Preset not found.');
 	const values = valuesOf((doc as any).values);
 	if (!Object.keys(values).length) throw new Error('Preset holds no values.');
-	const result = await robotArm.setCameraControls(cameraName, values, true);
+	const result = await armClientFor(set).setCameraControls(cameraName, values, true);
 	await RobotArmCameraPreset.updateOne({ _id: id }, { $set: { lastAppliedAt: new Date(), lastAppliedBy: { _id: user._id, username: user.username } } });
 	await audit('robot_arm.camera_preset.apply', id, user, { cameraName, name: (doc as any).name, applied: result.applied ?? [], rejected: result.rejected ?? {} });
 	await logArmChange(user, { page: 'calibrate.arm', hardware: 'camera', key: 'camera.preset', target: `camera:${cameraName}`, newValue: (doc as any).name, source: 'ui' });
@@ -173,9 +183,9 @@ export async function applyPreset(user: User, cameraName: string, id: string): P
 	return { preset: summary(fresh), result };
 }
 
-export async function archivePreset(user: User, cameraName: string, id: string, archived: boolean): Promise<PresetSummary> {
+export async function archivePreset(user: User, cameraName: string, id: string, archived: boolean, set?: SetArg): Promise<PresetSummary> {
 	await connectDB();
-	const doc = await RobotArmCameraPreset.findOne({ _id: id, cameraName });
+	const doc = await RobotArmCameraPreset.findOne({ _id: id, cameraName, ...setDataFilter(await resolveSet(set)) });
 	if (!doc) throw new Error('Preset not found.');
 	doc.archivedAt = archived ? new Date() : null;
 	doc.archivedBy = archived ? { _id: user._id, username: user.username } : null;

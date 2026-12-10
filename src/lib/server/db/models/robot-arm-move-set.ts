@@ -55,6 +55,8 @@ const keyframeSchema = new Schema(
 const robotArmMoveSetSchema = new Schema(
 	{
 		_id: { type: String, required: true },
+		/** Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6). Missing = written before Step 6, belongs to Set 1. */
+		setId: { type: String, default: undefined },
 		name: { type: String, required: true, trim: true },
 		notes: { type: String, default: null },
 		keyframes: { type: [keyframeSchema], default: [] },
@@ -76,5 +78,6 @@ const robotArmMoveSetSchema = new Schema(
 );
 
 robotArmMoveSetSchema.index({ archivedAt: 1, name: 1 });
+robotArmMoveSetSchema.index({ setId: 1, archivedAt: 1, name: 1 });
 
 export const RobotArmMoveSet = mongoose.models.RobotArmMoveSet || mongoose.model('RobotArmMoveSet', robotArmMoveSetSchema, 'robot_arm_move_sets');

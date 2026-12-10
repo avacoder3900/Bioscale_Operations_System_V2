@@ -10,10 +10,14 @@
 // robot_arm_endpoints via POST /api/robot-arm/tunnel. Requests go to whichever
 // route last worked, tunnel first by default, and fall over to the other.
 //
-// Robot Arm Sets (2026-12-10, docs/agent/LINES-DESIGN.md Step 2): every
+// Robot Arm Sets (2026-12-10, docs/agent/ROBOT-ARM-SETS-DESIGN.md Step 2): every
 // call goes to one Set's Pi. armClient(set) builds that Set's client;
 // robotArm is armClient(Set 1), falling back to the env above when no
 // robot_arm_sets row exists. Caches are kept per Set.
+//
+// Floor-first (Step 9, robot-arm-floor-routes.ts): a BIMS with BIMS_ROLE=floor
+// tries the Set's armPi.lanUrl before the tunnel and the Funnel. Without the
+// flag, on Vercel, or with no lanUrl, the routes are exactly as before.
 
 import { env } from '$env/dynamic/private';
 import { connectDB } from './db/connection';
@@ -22,6 +26,7 @@ import { getRobotArmSet, setKeys, type RobotArmSetLike } from './robot-arm-set';
 import { currentArmActor, recordArmMove, recordArmReading } from './robot-arm-move-log';
 import { generateId } from './db/utils';
 import { signArmRequestNow } from './arm-signing';
+import { floorLanUrl, lanReachable, markLanDown } from './robot-arm-floor-routes';
 import {
 	FIRE_KINDS,
 	SETTLING_KINDS,
@@ -66,7 +71,7 @@ interface TunnelRoute {
 
 /**
  * Where one Robot Arm Set's Pi is and how BIMS authenticates to it
- * (LINES-DESIGN Step 2, 2026-12-10). Built by armTarget() from a Set row,
+ * (ROBOT-ARM-SETS-DESIGN Step 2, 2026-12-10). Built by armTarget() from a Set row,
  * or from today's env when there is none.
  */
 export interface ArmTarget {
@@ -78,6 +83,8 @@ export interface ArmTarget {
 	/** The Pi's Funnel origin, as configured (trailing slash allowed). */
 	funnelUrl: string | null;
 	apiKey: string | null;
+	/** The Pi on the floor network, tried first. Present only on the floor server (BIMS_ROLE=floor) for a Set with armPi.lanUrl. */
+	lanUrl?: string;
 }
 
 /** Cache key used when no Robot Arm Set row exists yet (before the seed runs). */
@@ -99,12 +106,14 @@ export function armTarget(set: RobotArmSetLike | null): ArmTarget {
 	if (!set) return { key: LEGACY_ARM_KEY, setId: null, endpointId: LEGACY_ENDPOINT_ID, funnelUrl: envFunnel, apiKey };
 	const legacyEndpoint = set.legacy?.endpointId || null;
 	const ownFunnel = set.armPi?.funnelUrl || null;
+	const lanUrl = floorLanUrl(set.armPi?.lanUrl);
 	return {
 		key: set._id,
 		setId: set._id,
 		endpointId: setKeys(set).endpointId,
 		funnelUrl: legacyEndpoint ? (envFunnel ?? ownFunnel) : ownFunnel,
-		apiKey
+		apiKey,
+		...(lanUrl ? { lanUrl } : {})
 	};
 }
 
@@ -164,12 +173,14 @@ async function armRoutes(t: ArmTarget): Promise<string[]> {
 	const funnel = t.funnelUrl?.replace(/\/$/, '');
 	if (funnel) routes.push(funnel);
 	if (tunnel && !tunnel.fresh) routes.push(tunnel.url);
-	if (!routes.length) {
-		throw new Error(t.setId ? `Robot Arm Set ${t.setId} has no route to its Pi` : 'ROBOT_ARM_BASE_URL not set in env');
-	}
 	const lastGoodRoute = armState(t.key).lastGoodRoute;
 	if (lastGoodRoute && routes.includes(lastGoodRoute)) {
 		routes.sort((a, b) => (a === lastGoodRoute ? -1 : b === lastGoodRoute ? 1 : 0));
+	}
+	// Floor server only: the LAN goes first while a TCP probe says the Pi answers there.
+	if (t.lanUrl && (await lanReachable(t.lanUrl))) routes.unshift(t.lanUrl);
+	if (!routes.length) {
+		throw new Error(t.setId ? `Robot Arm Set ${t.setId} has no route to its Pi` : 'ROBOT_ARM_BASE_URL not set in env');
 	}
 	return routes;
 }
@@ -216,6 +227,7 @@ async function armRequest(
 	const st = armState(t.key);
 	const deadline = Date.now() + timeoutMs;
 	let lastErr: unknown = new Error('fetch failed');
+	let next = 0;
 
 	for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
 		// ARM-SIGN-1: a fresh signature per attempt (the Pi refuses a reused nonce).
@@ -224,7 +236,7 @@ async function armRequest(
 		const sig = signArmRequestNow({ method: init.method, url: path, body: init.body });
 		const remaining = deadline - Date.now();
 		if (remaining <= 0) break;
-		const base = routes[attempt % routes.length];
+		const base = routes[next++ % routes.length];
 		const controller = new AbortController();
 		const timer = setTimeout(() => controller.abort(), remaining);
 		try {
@@ -238,6 +250,14 @@ async function armRequest(
 			return res;
 		} catch (err) {
 			lastErr = err;
+			// A failed LAN route is out for this call and the next LAN_DOWN_MS; the next attempt takes the next route.
+			if (base === t.lanUrl) {
+				markLanDown(base);
+				if (routes.length > 1) {
+					routes.splice(routes.indexOf(base), 1);
+					next--;
+				}
+			}
 			// A timeout spent the whole budget; a mid-request failure on a
 			// mutation may already have reached the Pi. Neither retries.
 			if (isAbort(err) || (!idempotent && !failedBeforeSend(err))) break;
@@ -979,7 +999,7 @@ export interface DepthConfig {
 }
 
 /**
- * The Pi client of one Robot Arm Set (LINES-DESIGN Step 2, 2026-12-10).
+ * The Pi client of one Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 2, 2026-12-10).
  * `resolve` gives the target on every call; `initial` is the target
  * currentRoute() reports before the first call.
  */

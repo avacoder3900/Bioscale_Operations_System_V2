@@ -1,6 +1,6 @@
 /**
  * The robot menu on the Run and Stage Calibration cards as a Robot Arm Set
- * picker (LINES-DESIGN Step 7, 2026-12-10).
+ * picker (ROBOT-ARM-SETS-DESIGN Step 7, 2026-12-10).
  *
  * The pick is this browser's view choice, kept in SET_COOKIE: it is not a
  * setting, so nothing is written to the database and nothing is audited.

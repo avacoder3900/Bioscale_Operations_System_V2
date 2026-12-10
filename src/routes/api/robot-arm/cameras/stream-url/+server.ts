@@ -42,6 +42,12 @@
  * legacy 'tunnel' row) and are never published for another Set; another
  * Set's origins are its own tunnel row and its armPi.funnelUrl.
  *
+ * Floor server (Step 9, docs/agent/ROBOT-ARM-SETS-DESIGN.md): a BIMS with
+ * BIMS_ROLE=floor also lists the Set's armPi.lanUrl, first. Only the floor
+ * server lists it, and only floor browsers load pages from the floor server, so
+ * a LAN address never goes to an office browser or out of Vercel. The panel's
+ * race then picks the LAN when it answers fastest.
+ *
  * Failures here are soft, not 5xx: a caller that cannot get a stream token has
  * a working fallback, so degrading quietly to snapshot polling is the correct
  * outcome and an error page is not.
@@ -51,6 +57,7 @@ import { env } from '$env/dynamic/private';
 import { requirePermission } from '$lib/server/permissions';
 import { armClientFor } from '$lib/server/robot-arm-client';
 import { selectedRobotArmSet, setKeys } from '$lib/server/robot-arm-set';
+import { floorLanUrl } from '$lib/server/robot-arm-floor-routes';
 import { connectDB } from '$lib/server/db/connection';
 import { RobotArmEndpoint } from '$lib/server/db/models';
 import type { RequestHandler } from './$types';
@@ -93,7 +100,9 @@ export const GET: RequestHandler = async ({ locals, cookies }) => {
 	const tunnelUrl = await registeredTunnelOrigin(setKeys(set).endpointId);
 	const publicUrl = (envPi ? env.ROBOT_ARM_PUBLIC_URL?.trim() : '') || tunnelUrl;
 	const tailnetUrl = tailnetOrigin(envPi ? env.ROBOT_ARM_BASE_URL : set?.armPi?.funnelUrl);
-	if (!publicUrl && !tailnetUrl) {
+	// Floor server only (BIMS_ROLE=floor, never Vercel): the Pi on the floor network.
+	const lanUrl = floorLanUrl(set?.armPi?.lanUrl);
+	if (!publicUrl && !tailnetUrl && !lanUrl) {
 		return json({
 			available: false,
 			reason: 'ROBOT_ARM_PUBLIC_URL is not configured and no tunnel is registered'
@@ -109,7 +118,7 @@ export const GET: RequestHandler = async ({ locals, cookies }) => {
 			return json({ available: false, reason: 'Pi returned no stream token' });
 		}
 
-		const origins = [publicUrl, tailnetUrl, tunnelUrl]
+		const origins = [lanUrl, publicUrl, tailnetUrl, tunnelUrl]
 			.filter((o): o is string => !!o)
 			.map((o) => o.replace(/\/+$/, ''))
 			.filter((o, i, all) => all.indexOf(o) === i);
