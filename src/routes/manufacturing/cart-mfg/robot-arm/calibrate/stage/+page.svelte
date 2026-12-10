@@ -1088,7 +1088,7 @@
 		try {
 			try {
 				const fd = new FormData();
-				const res = await fetch('?/resetLoop', { method: 'POST', body: fd, headers: { 'x-sveltekit-action': 'true' } });
+				const res = await fetch('?/recoverArm', { method: 'POST', body: fd, headers: { 'x-sveltekit-action': 'true' } });
 				const result = deserialize(await res.text());
 				if (result.type === 'failure') throw new Error((result.data as any)?.error ?? 'Action failed');
 			} catch (e) {

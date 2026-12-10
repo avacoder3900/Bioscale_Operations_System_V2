@@ -38,7 +38,7 @@ import {
 	getSettings,
 	loadStageCalibration,
 	recordDryFill,
-	resetLoop,
+	recoverArm,
 	saveCartLocation,
 	saveDispenseDepth,
 	saveScanPosition,
@@ -85,11 +85,11 @@ export const actions: Actions = {
 		}
 	},
 
-	// The robot bar's Recover: end any running loop now; the page then forces the OT-2 back to idle.
-	resetLoop: async (ev) => {
+	// The robot bar's Recover: stop the arm if it is moving; the page then forces the OT-2 back to idle.
+	recoverArm: async (ev) => {
 		const { user } = await writer(ev);
 		try {
-			return json(await resetLoop(user));
+			return json(await recoverArm(user));
 		} catch (err) {
 			return failFrom(err);
 		}
