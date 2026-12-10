@@ -144,8 +144,6 @@ export { CvInspection } from './cv-inspection.js';
 export { CaptureStation } from './capture-station.js';
 
 // SO-ARM101 Robot Arm
-export { RobotArm } from './robot-arm.js';
-export { RobotArmServo } from './robot-arm-servo.js';
 export { RobotArmRun } from './robot-arm-run.js';
 export { RobotArmDataset } from './robot-arm-dataset.js';
 export { RobotArmDeletedRecording } from './robot-arm-deleted-recording.js';
