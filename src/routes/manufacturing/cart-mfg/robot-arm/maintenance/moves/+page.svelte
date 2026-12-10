@@ -144,7 +144,23 @@
 		count: number | 'all';
 	}
 
-	const sel = $derived(data.selection);
+	// A chip click shows its new colour at once (`clicked`), before the log's rows
+	// finish loading; the server's selection takes over when they arrive.
+	let clicked = $state<MoveSelection | null>(null);
+	let loading = $state(false);
+	$effect(() => {
+		data.selection;
+		clicked = null;
+		loading = false;
+	});
+	const sel = $derived(clicked ?? data.selection);
+	function chipClick(e: MouseEvent, next: MoveSelection) {
+		if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+		e.preventDefault();
+		clicked = next;
+		loading = true;
+		goto(href({ selection: next }), { noScroll: true, keepFocus: true });
+	}
 	const armOn = $derived(deviceOn(sel, 'arm'));
 
 	/** Is the exact type still among the chips turned on? */
@@ -163,7 +179,8 @@
 		return q.length ? `${BASE}?${q.join('&')}` : BASE;
 	}
 
-	const pick = (change: Partial<MoveSelection>) => href({ selection: { ...sel, ...change } });
+	const nextSel = (change: Partial<MoveSelection>): MoveSelection => ({ ...sel, ...change });
+	const pick = (change: Partial<MoveSelection>) => href({ selection: nextSel(change) });
 	const deviceHref = (d: MoveDevice) => pick({ devices: toggleChip(sel.devices, MOVE_DEVICES, d) });
 	const groupHref = (id: string) => pick({ groups: toggleChip(sel.groups, GROUP_IDS, id) });
 	const servoHref = (s: number) => pick({ servos: toggleChip(sel.servos, MOVE_SERVOS, s) });
@@ -236,19 +253,20 @@
 	</div>
 
 	{#snippet typeChip(g: (typeof MOVE_GROUPS)[number])}
-		<a href={groupHref(g.id)} class={groupOn(sel, g.id) ? on : off}>{g.title}</a>
+		<a href={groupHref(g.id)} onclick={(e) => chipClick(e, nextSel({ groups: toggleChip(sel.groups, GROUP_IDS, g.id) }))} class={groupOn(sel, g.id) ? on : off}>{g.title}</a>
 	{/snippet}
 	<section class="space-y-2 rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3 text-xs">
 		<div class="flex flex-wrap items-center gap-2">
 			<span class={label}>Device</span>
-			<a href={pick({ devices: null })} class={allBtn}>All</a>
+			<a href={pick({ devices: null })} onclick={(e) => chipClick(e, nextSel({ devices: null }))} class={allBtn}>All</a>
 			{#each MOVE_DEVICES as d (d)}
-				<a href={deviceHref(d)} class={deviceOn(sel, d) ? on : off}>{DEVICE_TITLES[d]}</a>
+				<a href={deviceHref(d)} onclick={(e) => chipClick(e, nextSel({ devices: toggleChip(sel.devices, MOVE_DEVICES, d) }))} class={deviceOn(sel, d) ? on : off}>{DEVICE_TITLES[d]}</a>
 			{/each}
+			{#if loading}<span class="animate-pulse text-[var(--color-tron-text-secondary)]">Loading…</span>{/if}
 		</div>
 		<div class="flex flex-wrap items-center gap-2">
 			<span class={label}>Type</span>
-			<a href={pick({ groups: null })} class={allBtn}>All Types</a>
+			<a href={pick({ groups: null })} onclick={(e) => chipClick(e, nextSel({ groups: null }))} class={allBtn}>All Types</a>
 			{#if typeDevices.length === 1}
 				{#each groupsShown as g (g.id)}{@render typeChip(g)}{/each}
 			{/if}
@@ -288,9 +306,9 @@
 		{#if armOn}
 			<div class="flex flex-wrap items-center gap-2">
 				<span class={label}>Servo</span>
-				<a href={pick({ servos: null })} class={allBtn}>All Servos</a>
+				<a href={pick({ servos: null })} onclick={(e) => chipClick(e, nextSel({ servos: null }))} class={allBtn}>All Servos</a>
 				{#each MOVE_SERVOS as s (s)}
-					<a href={servoHref(s)} class={!sel.servos || sel.servos.includes(s) ? on : off}>Servo {s}</a>
+					<a href={servoHref(s)} onclick={(e) => chipClick(e, nextSel({ servos: toggleChip(sel.servos, MOVE_SERVOS, s) }))} class={!sel.servos || sel.servos.includes(s) ? on : off}>Servo {s}</a>
 				{/each}
 			</div>
 		{/if}
