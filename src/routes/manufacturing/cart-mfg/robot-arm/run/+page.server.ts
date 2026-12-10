@@ -216,12 +216,14 @@ export const actions: Actions = {
 	// ── Step Program (STEP-PROGRAM-1 §10) ──────────────────────────────────
 	// The Run card's Start: a program is compiled from Setup and started (Runs = carts).
 	startStepRun: async (ev) => {
-		const { d, user } = await writer(ev, true);
+		const { d, user } = await writer(ev);
 		try {
 			const settings = await getSettings();
+			// Fill = Reagent (2026-12-10) creates a reagent run: reagentFilling:write; a wax Start keeps waxFilling:write.
+			requirePermission(ev.locals.user!, settings.fillKind === 'reagent' ? 'reagentFilling:write' : 'waxFilling:write');
 			const robotId = settings.robotId;
 			if (!robotId) return fail(400, { error: 'No Robot Chosen' });
-			// Fill = Reagent (2026-12-10): refused before anything is claimed until the reagent run path lands.
+			// Fill = Reagent: no assay chosen is refused before anything is claimed.
 			const reagentProblem = reagentStartProblem(settings);
 			if (reagentProblem) return fail(400, { error: reagentProblem });
 			return { stepRun: json(await startStepRunFromSetup(user, { robotId, carts: Number(field(d, 'runs')), tiprackRefilled: checked(d, 'tiprackRefilled') })) };

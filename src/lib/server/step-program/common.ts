@@ -6,7 +6,7 @@
  */
 import crypto from 'node:crypto';
 import { AuditLog, generateId } from '$lib/server/db';
-import { compileArmWaxLine, type CompileContext, type CompileInputs } from '$lib/step-program/compile';
+import { compileArmReagentLine, compileArmWaxLine, type CompileContext, type CompileInputs, type ReagentCompileInputs } from '$lib/step-program/compile';
 import { checkProgram } from '$lib/step-program/check';
 import type { CheckResult, CompileOptions, StepProgram } from '$lib/step-program/types';
 import { StepProgramError } from './service';
@@ -58,10 +58,14 @@ export async function auditQuiet(user: User, action: string, tableName: string, 
 
 const notImplemented = (e: unknown) => e instanceof Error && /not implemented/i.test(e.message);
 
-/** compileArmWaxLine through its contract; a stub's "not implemented" is a 501, any other compiler error a 422. */
-export function runCompiler(inputs: CompileInputs, options: CompileOptions, ctx: CompileContext): StepProgram {
+/**
+ * The compiler for the options' fluid (compileArmWaxLine, or compileArmReagentLine for
+ * 'reagent', 2026-12-10) through its contract; a stub's "not implemented" is a 501, any
+ * other compiler error a 422.
+ */
+export function runCompiler(inputs: CompileInputs | ReagentCompileInputs, options: CompileOptions, ctx: CompileContext): StepProgram {
 	try {
-		return compileArmWaxLine(inputs, options, ctx);
+		return options.fluid === 'reagent' ? compileArmReagentLine(inputs as ReagentCompileInputs, options, ctx) : compileArmWaxLine(inputs as CompileInputs, options, ctx);
 	} catch (e) {
 		if (e instanceof StepProgramError) throw e;
 		if (notImplemented(e)) throw new StepProgramError(501, 'Compiler Not Available');

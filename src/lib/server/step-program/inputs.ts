@@ -25,9 +25,10 @@ import { resolveLabwareForRobot } from '$lib/server/opentrons/maintenance-record
 import { resolveMoveSet, resolveSequence } from '$lib/server/robot-arm-animation';
 import { DEFAULT_RATE_HZ } from '$lib/robot-arm/animation';
 import { GATES, MAX_PER_ASPIRATION_UL } from '$lib/robot-arm/gate-volumes';
-import type { ArmAnimationInput, CompileInputs } from '$lib/step-program/compile';
-import type { CompileOptions } from '$lib/step-program/types';
-import { STAGE_PY_DECLARED, STAGE_PY_SCHEMA, pyDefault } from './py-defaults';
+import { REAGENT_WELL_NAMES } from '$lib/robot-arm/stage-geometry';
+import type { ArmAnimationInput, CompileInputs, ReagentCompileInputs } from '$lib/step-program/compile';
+import type { CompileOptions, Point3 } from '$lib/step-program/types';
+import { REAGENT_STAGE_PY_DECLARED, REAGENT_STAGE_PY_SCHEMA, STAGE_PY_DECLARED, STAGE_PY_SCHEMA, pyDefault, type PyParamDef } from './py-defaults';
 import { robotSlot } from './devices';
 import { StepProgramError } from './service';
 
@@ -60,6 +61,48 @@ export async function resolveAnimation(ref: AnimationRef | null, what: string): 
 	if (r.summary.archived) refuse(`${what} Animation Archived`);
 	if (!r.keyframes.some((k) => !k.fire)) refuse(`${what} Animation Has No Poses`);
 	return { kind: ref.kind, id: ref.id, name: r.summary.name, keyframes: r.keyframes, rateHz: animationRateHz(ref.kind, r.summary) };
+}
+
+type ArmAnimations = { grab: ArmAnimationInput & { rateHz: number }; withdraw: ArmAnimationInput & { rateHz: number }; fail: (ArmAnimationInput & { rateHz: number }) | null };
+
+/** The grab / withdraw / fail animations of ArmWaxFillSettings, shared by both fills. */
+async function resolveArmAnimations(settings: Awaited<ReturnType<typeof getSettings>>): Promise<ArmAnimations & { rateSource: string }> {
+	const [grab, withdraw] = [await resolveAnimation(settings.grabAnimation, 'Grab'), await resolveAnimation(settings.withdrawAnimation, 'Withdraw')];
+	const fail = settings.failAnimation ? await resolveAnimation(settings.failAnimation, 'Fail') : null;
+	const rateOf = (a: ArmAnimationInput & { rateHz: number }) => `${a.name} ${a.rateHz} Hz (${a.kind === 'move_set' ? 'move set rateHz' : 'sequence, default rate'})`;
+	const rateSource = `per animation: grab ${rateOf(grab)}; withdraw ${rateOf(withdraw)}${fail ? `; fail ${rateOf(fail)}` : ''}; arm.rateHz = the grab's`;
+	return { grab, withdraw, fail, rateSource };
+}
+
+type RackInput = { loadName: string; definition: unknown; offset: Point3 };
+
+/**
+ * The tube rack (slot 10) and tip rack (slot 11) a stage .py loads: its load
+ * names, the definitions (this robot's arm-line pin, else the shared row) and
+ * this robot's offsets on the rack line the .py reads (the ARM line for both stage .py files).
+ */
+async function resolveRacks(robotId: string, kind: 'wax' | 'reagent', schema: PyParamDef[], declared: ReadonlySet<string>): Promise<{ tuberack: RackInput; tiprack: RackInput }> {
+	const loadNames = rackLoadNamesFor(kind, {}, declared);
+	const tubeName = loadNames['10'];
+	const tipName = loadNames['11'];
+	if (!tubeName || !tipName) return refuse('Rack Load Names Unknown');
+	const rack = await rackOffsetRtpValues(robotId, schema, loadNames, rackLineForSchema(declared));
+	const offsetOf = (slotName: '10' | '11') => {
+		const n = RACK_RTP[slotName];
+		return { x: numOr(rack.rtp[n.x], 0), y: numOr(rack.rtp[n.y], 0), z: numOr(rack.rtp[n.z], 0) };
+	};
+	const definitionOf = async (loadName: string): Promise<unknown> => {
+		try {
+			return (await resolveLabwareForRobot(loadName, { robotId, rackLine: 'arm' })).definition; // ARM-LINE-PIN: this robot's frozen copy when it has one
+		} catch (e) {
+			return refuse(`Labware Definition Missing: ${loadName}`);
+		}
+	};
+	const [tubeDef, tipDef] = await Promise.all([definitionOf(tubeName), definitionOf(tipName)]);
+	return {
+		tuberack: { loadName: tubeName, definition: tubeDef, offset: offsetOf('10') },
+		tiprack: { loadName: tipName, definition: tipDef, offset: offsetOf('11') }
+	};
 }
 
 /**
@@ -108,30 +151,14 @@ export async function resolveCompileInputs(robot: { _id: string; name?: string; 
 	const useTipCalibration = cal['use_tip_calibration'] !== false;
 
 	// Racks: the stage .py's load names, the definitions (this robot's arm-line pin, else the shared row), this robot's ARM-line offsets.
-	const loadNames = rackLoadNamesFor('wax', {}, STAGE_PY_DECLARED);
-	const tubeName = loadNames['10'];
-	const tipName = loadNames['11'];
-	if (!tubeName || !tipName) return refuse('Rack Load Names Unknown');
-	const rack = await rackOffsetRtpValues(robotId, STAGE_PY_SCHEMA, loadNames, rackLineForSchema(STAGE_PY_DECLARED));
-	const offsetOf = (slotName: '10' | '11') => {
-		const n = RACK_RTP[slotName];
-		return { x: numOr(rack.rtp[n.x], 0), y: numOr(rack.rtp[n.y], 0), z: numOr(rack.rtp[n.z], 0) };
-	};
-	const definitionOf = async (loadName: string): Promise<unknown> => {
-		try {
-			return (await resolveLabwareForRobot(loadName, { robotId, rackLine: 'arm' })).definition; // ARM-LINE-PIN: this robot's frozen copy when it has one
-		} catch (e) {
-			return refuse(`Labware Definition Missing: ${loadName}`);
-		}
-	};
-	const [tubeDef, tipDef] = await Promise.all([definitionOf(tubeName), definitionOf(tipName)]);
+	const { tuberack, tiprack } = await resolveRacks(robotId, 'wax', STAGE_PY_SCHEMA, STAGE_PY_DECLARED);
+	const tubeName = tuberack.loadName;
+	const tipName = tiprack.loadName;
 
 	// First tip: the BIMS tip cursor, exactly as a protocol-mode start sends bims_next_tip_index.
 	const tip = await bimsNextTipIndex(robotId, tipName, false);
 
-	const [grab, withdraw] = [await resolveAnimation(settings.grabAnimation, 'Grab'), await resolveAnimation(settings.withdrawAnimation, 'Withdraw')];
-	const fail = settings.failAnimation ? await resolveAnimation(settings.failAnimation, 'Fail') : null;
-	const rateOf = (a: ArmAnimationInput & { rateHz: number }) => `${a.name} ${a.rateHz} Hz (${a.kind === 'move_set' ? 'move set rateHz' : 'sequence, default rate'})`;
+	const { grab, withdraw, fail, rateSource } = await resolveArmAnimations(settings);
 
 	const holes = [...calibration.holes].sort((a, b) => a.index - b.index);
 	const sources: Record<string, string> = {
@@ -149,7 +176,7 @@ export async function resolveCompileInputs(robot: { _id: string; name?: string; 
 		tuberack: `arm_line_labware_pins (else labware_definitions) ${tubeName} + arm_line_labware_offsets slot 10`,
 		tip: 'bimsNextTipIndex (BIMS tip cursor)',
 		arm: 'arm_wax_fill_settings grab / withdraw / fail animations',
-		rateHz: `per animation: grab ${rateOf(grab)}; withdraw ${rateOf(withdraw)}${fail ? `; fail ${rateOf(fail)}` : ''}; arm.rateHz = the grab's`
+		rateHz: rateSource
 	};
 
 	return {
@@ -168,8 +195,104 @@ export async function resolveCompileInputs(robot: { _id: string; name?: string; 
 		calibrator,
 		useTipCalibration,
 		aspirateRemainder,
-		tiprack: { loadName: tipName, definition: tipDef, offset: offsetOf('11') },
-		tuberack: { loadName: tubeName, definition: tubeDef, offset: offsetOf('10') },
+		tiprack,
+		tuberack,
+		tip: { firstTipIndex: tip.index >= 0 ? tip.index : 0, exact: tip.exact, refilled: false },
+		arm: { grab, withdraw, fail, rateHz: grab.rateHz },
+		sources
+	};
+}
+
+/**
+ * The reagent fill's inputs (docs/agent/REAGENT-STEP-PROGRAM.md §3.5): exactly
+ * what Protocol mode would send Reagent_Filling_GEN7_ArmStage.py, resolved
+ * through the same helpers against REAGENT_STAGE_PY_SCHEMA.
+ *
+ *   first reagent well / dispense depth / well corrections     getCalibration(robot, 'reagent'), the p300 teach
+ *   scan / cart rotation                                        getCalibration, shared with the wax fill
+ *   channels, grab / withdraw / fail animations                 getSettings (arm-wax-fill), shared with wax
+ *   calibrator x/y, zCalReagent, maxTipAdjust                    calibrationRtpValues(…, 'reagent-filling', …), robot-keyed
+ *   minTipClearance                                             the reagent .py default (the fixture's wax floor is wax only)
+ *   24-tube rack + 200 µL tip rack, definitions and offsets     rackLoadNamesFor('reagent') + resolveLabwareForRobot + ARM-line offsets
+ *   first tip index, exact                                      bimsNextTipIndex on the 200 µL rack (the reagent tip cursor)
+ *
+ * The reagents, the volume per well, the tube models and the source volumes are
+ * fixed in the compiler (the .py's defaults); the cart count is options.carts.
+ */
+export async function resolveReagentCompileInputs(
+	robot: { _id: string; name?: string; bridgeDeviceId?: string },
+	options: CompileOptions
+): Promise<ReagentCompileInputs> {
+	if (options.fluid !== 'reagent') refuse('Fluid Must Be Reagent');
+	const robotId = String(robot._id);
+	const slot = robotSlot(robot);
+	if (!slot) refuse('Robot Has No Slot Name');
+
+	const settings = await getSettings();
+	if (settings.robotId !== robotId) refuse('Robot Is Not The Arm Line Robot');
+	if (!settings.channels.a && !settings.channels.b && !settings.channels.c) refuse('No Channel Selected');
+
+	const calibration = await getCalibration(robotId, 'reagent');
+	const cl = calibration?.cartLocation ?? null;
+	if (!calibration || !cl) return refuse('First Reagent Well Not Taught');
+	if (calibration.cartLocationDerived) refuse('First Reagent Well Placed From The Wax Hole');
+	if (!cl.tipAdjust) refuse('First Reagent Well Taught Without A Probed Tip');
+	if (!calibration.dispenseDepth) return refuse('Reagent Dispense Depth Not Taught');
+	if (!calibration.scanPosition) return refuse('Scan Position Not Taught');
+
+	const def = (name: string) => pyDefault(name, REAGENT_STAGE_PY_SCHEMA);
+	const cal = await calibrationRtpValues(robotId, 'reagent-filling', REAGENT_STAGE_PY_SCHEMA, {});
+	const fixture = await loadCalibratorFixture(robotId, {});
+	const calibrator = {
+		x: numOr(cal['cal_x'], def('cal_x')),
+		y: numOr(cal['cal_y'], def('cal_y')),
+		zCal: numOr(cal['z_cal'], def('z_cal')),
+		maxTipAdjust: numOr(cal['max_tip_adjust'], def('max_tip_adjust')),
+		minTipClearance: numOr(cal['min_tip_clearance'], def('min_tip_clearance'))
+	};
+	const useTipCalibration = cal['use_tip_calibration'] !== false;
+
+	const { tuberack, tiprack } = await resolveRacks(robotId, 'reagent', REAGENT_STAGE_PY_SCHEMA, REAGENT_STAGE_PY_DECLARED);
+	const tip = await bimsNextTipIndex(robotId, tiprack.loadName, false);
+	const { grab, withdraw, fail, rateSource } = await resolveArmAnimations(settings);
+
+	const sources: Record<string, string> = {
+		cart: `arm_wax_fill_calibrations.reagent.cartLocation (${robotId})`,
+		rotationDeg: 'arm_wax_fill_calibrations.stageRotationDeg',
+		holeOffsets: 'arm_wax_fill_calibrations.reagent.holeOffsets',
+		dispenseDepth: 'arm_wax_fill_calibrations.reagent.dispenseDepth.mm',
+		scan: 'arm_wax_fill_calibrations.scanPosition',
+		channels: 'arm_wax_fill_settings.channels',
+		calibrator: `tip_calibrator_fixtures (${fixture.source}) zCalReagent via calibrationRtpValues`,
+		useTipCalibration: 'calibrationRtpValues (always true)',
+		minTipClearance: 'Reagent_Filling_GEN7_ArmStage.py min_tip_clearance default',
+		tiprack: `arm_line_labware_pins (else labware_definitions) ${tiprack.loadName} + arm_line_labware_offsets slot 11`,
+		tuberack: `arm_line_labware_pins (else labware_definitions) ${tuberack.loadName} + arm_line_labware_offsets slot 10`,
+		tip: 'bimsNextTipIndex (BIMS reagent tip cursor)',
+		arm: 'arm_wax_fill_settings grab / withdraw / fail animations',
+		rateHz: rateSource
+	};
+
+	return {
+		robot: { id: robotId, name: String(robot.name ?? robotId), slot: slot! },
+		cart: {
+			x: cl.x,
+			y: cl.y,
+			z: cl.z,
+			rotationDeg: calibration.stageRotationDeg,
+			// Lattice order X1 … V7, the order the compiler reads them in.
+			holeOffsets: REAGENT_WELL_NAMES.map((n) => {
+				const o = calibration.holeOffsets?.[n];
+				return { dx: numOr(o?.dx, 0), dy: numOr(o?.dy, 0), dz: numOr(o?.dz, 0) };
+			})
+		},
+		scan: { x: calibration.scanPosition.x, y: calibration.scanPosition.y, z: calibration.scanPosition.z },
+		dispenseDepth: calibration.dispenseDepth.mm,
+		channels: { c: settings.channels.c, b: settings.channels.b, a: settings.channels.a },
+		calibrator,
+		useTipCalibration,
+		tiprack,
+		tuberack,
 		tip: { firstTipIndex: tip.index >= 0 ? tip.index : 0, exact: tip.exact, refilled: false },
 		arm: { grab, withdraw, fail, rateHz: grab.rateHz },
 		sources

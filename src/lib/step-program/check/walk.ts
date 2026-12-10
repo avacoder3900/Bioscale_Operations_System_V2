@@ -7,8 +7,8 @@
  *
  * The probe is walked at its worst: it may take a second tip.
  */
-import type { Point3, ProbeTipStep, Step, StepProgram } from '../types';
-import { aspirateBelowRim, ledgerAfter, parkBelowRim, startLedger, TubeModelError, type TubeLedger } from '../tube-model';
+import { HELD_WELL, WAX_PROBE_GEOMETRY, type Point3, type ProbeTipStep, type Step, type StepProgram, type TubeModel } from '../types';
+import { aspirateBelowRim, ledgerAfter, ledgerSource, parkBelowRim, startLedger, tubeModelFor, tubeModelsOf, TubeModelError, type TubeLedger } from '../tube-model';
 import {
 	distXY,
 	guardedZoneAt,
@@ -36,6 +36,8 @@ export interface WalkState {
 	holding: number;
 	source: number;
 	ledger: TubeLedger;
+	/** The tube the tip last aspirated from (the Safe Stop's 'held'); null before the first aspirate. */
+	held: string | null;
 	/** µL dispensed into carts. */
 	waxOut: number;
 	/** Low over the stage after a planned arrival: the hop rules' bookkeeping. */
@@ -62,6 +64,13 @@ export interface WalkFacts {
 const HOP_TOL = 0.001;
 /** The .py's dispense_depth maximum: the deepest a tip goes below a cart hole's rim. */
 export const STAGE_MAX_BELOW_RIM_MM = 2.5;
+/** The reagent .py's dispense_depth maximum (its RTP range -5..3): the deepest below a reagent well's rim. */
+export const REAGENT_STAGE_MAX_BELOW_RIM_MM = 3;
+
+/** How far below the lowest rim the stage floor sits for this program's kind. */
+export function stageMaxBelowRimOf(program: StepProgram): number {
+	return program.meta?.kind === 'arm-reagent-line' ? REAGENT_STAGE_MAX_BELOW_RIM_MM : STAGE_MAX_BELOW_RIM_MM;
+}
 /** Below a tube's rim the tip stays on the tube's axis within this (x/y offset), mm. */
 export const TUBE_MAX_OFF_AXIS_MM = 1.0;
 /** Within one row the holes are 6 mm apart; without hole names a longer hop is taken as a row change. */
@@ -80,8 +89,9 @@ function key(s: WalkState): string {
 		s.tips,
 		r6(s.holding),
 		r6(s.source),
-		r6(s.ledger.source),
+		Object.keys(s.ledger.sources).sort().map((w) => [w, r6(s.ledger.sources[w])]),
 		r6(s.ledger.holding),
+		s.held,
 		r6(s.waxOut),
 		s.stage && [r6(s.stage.arrivalZ), s.stage.clearance === null ? null : r6(s.stage.clearance), s.stage.lastRow, s.stage.hop?.stepId ?? null, s.stage.hop ? r6(s.stage.hop.z) : null, s.stage.hopSinceRow]
 	]);
@@ -101,7 +111,8 @@ export function initialState(program: StepProgram): WalkState {
 		tips: 0,
 		holding: 0,
 		source: program.setup.sourceVolume,
-		ledger: startLedger(program.setup.sourceVolume),
+		ledger: startLedger(program.setup),
+		held: null,
 		waxOut: 0,
 		stage: null
 	};
@@ -121,7 +132,7 @@ export function stageFloorOf(program: StepProgram): number | null {
 	if (z === null) return null;
 	const dzs = (Array.isArray(cart?.holeOffsets) ? cart!.holeOffsets : []).map((o) => num(o?.dz) ?? 0);
 	const rims = [z, ...dzs.map((dz) => Math.round((z + dz) * 1000) / 1000)];
-	return Math.min(...rims) - STAGE_MAX_BELOW_RIM_MM;
+	return Math.min(...rims) - stageMaxBelowRimOf(program);
 }
 
 /** The scan height (meta.inputs.scanTipEnd.z): nothing goes lower over the scan zone. Null when absent. */
@@ -196,7 +207,7 @@ export class Ot2Walker {
 		if (!(p.z < this.program.liftedZ)) return;
 		const zone = zoneAtXY(this.program, p);
 		if (zone === 'stage' && this.stageFloor !== null && p.z < this.stageFloor - 1e-9) {
-			this.report('depth', stepId, `Z ${p.z.toFixed(2)} is below ${this.stageFloor.toFixed(2)}, more than ${STAGE_MAX_BELOW_RIM_MM} mm under the lowest hole rim`);
+			this.report('depth', stepId, `Z ${p.z.toFixed(2)} is below ${this.stageFloor.toFixed(2)}, more than ${stageMaxBelowRimOf(this.program)} mm under the lowest hole rim`);
 		}
 		if (zone === 'scan' && this.scanFloor !== null && p.z < this.scanFloor - 1e-9) {
 			this.report('depth', stepId, `Z ${p.z.toFixed(2)} is below the scan height ${this.scanFloor.toFixed(2)}`);
@@ -217,10 +228,19 @@ export class Ot2Walker {
 			if (p.z < top.z - 1e-9) this.report('depth', stepId, `Z ${p.z.toFixed(2)} is below the tip rack top ${top.z.toFixed(2)}`);
 			return;
 		}
-		const tm = this.program.setup.tubeModel;
-		const floor = bottom.z + tm.minTipClearance;
-		if (p.z < floor - 1e-9) this.report('depth', stepId, `Z ${p.z.toFixed(2)} is below the tube floor + ${tm.minTipClearance} mm (${floor.toFixed(2)})`);
-		if (top.z - p.z > tm.maxDepthBelowRim + 1e-9) this.report('depth', stepId, `Z ${p.z.toFixed(2)} is more than ${tm.maxDepthBelowRim} mm below the rim`);
+		const tm = tubeModelFor(this.program.setup, well) ?? this.program.setup.tubeModel;
+		if (tm.lookup === 'clamped') {
+			// The reagent .py's own tube (rim 89.0, bottom 48.2) placed under the loaded rack's top: its floor is
+			// what aspirate_depth_below_rim never passes. It sits 0.02 mm below the 2 mL rack definition's bottom.
+			const floorBelow = tm.rimZ - (tm.bottomZ + tm.minTipClearance);
+			if (top.z - p.z > floorBelow + 1e-9) {
+				this.report('depth', stepId, `Z ${p.z.toFixed(2)} is below the tube floor + ${tm.minTipClearance} mm (${(top.z - floorBelow).toFixed(2)})`);
+			}
+		} else {
+			const floor = bottom.z + tm.minTipClearance;
+			if (p.z < floor - 1e-9) this.report('depth', stepId, `Z ${p.z.toFixed(2)} is below the tube floor + ${tm.minTipClearance} mm (${floor.toFixed(2)})`);
+			if (top.z - p.z > tm.maxDepthBelowRim + 1e-9) this.report('depth', stepId, `Z ${p.z.toFixed(2)} is more than ${tm.maxDepthBelowRim} mm below the rim`);
+		}
 		if (p.z < top.z - 1e-9 && Math.hypot(offset.x, offset.y) > TUBE_MAX_OFF_AXIS_MM + 1e-9) {
 			this.report('depth', stepId, `Below the rim the tip stays within ${TUBE_MAX_OFF_AXIS_MM} mm of the tube axis`);
 		}
@@ -343,17 +363,28 @@ export class Ot2Walker {
 		return p;
 	}
 
-	private tubeOnly(stepId: string, well: string, what: string) {
-		if (well !== this.program.setup.tubeModel.well) this.report('liquid.where', stepId, `${what} only at the wax tube ${this.program.setup.tubeModel.well}`);
+	/** The step's tube model; reports (and returns the first tube's) when the well is not a tube. */
+	private tubeOnly(stepId: string, well: string, what: string): TubeModel {
+		const su = this.program.setup;
+		const m = tubeModelFor(su, well);
+		if (m) return m;
+		if (tubeModelsOf(su).length > 1) this.report('liquid.where', stepId, `${what} only at a tube (${tubeModelsOf(su).map((t) => t.well).join(', ')})`);
+		else this.report('liquid.where', stepId, `${what} only at the wax tube ${su.tubeModel.well}`);
+		return su.tubeModel;
+	}
+
+	/** 'held' (the Safe Stop's stand-in) = the tube the tip last drew from, else the first tube. */
+	private tubeWell(st: WalkState, well: string): string {
+		return well === HELD_WELL ? (st.held ?? this.program.setup.tubeModel.well) : well;
 	}
 
 	// ── one step ─────────────────────────────────────────────────────────────
 
 	step(s: Step, input: WalkState): WalkState {
-		const st: WalkState = { ...input, pos: input.pos && { ...input.pos }, ledger: { ...input.ledger }, stage: input.stage && { ...input.stage, hop: input.stage.hop && { ...input.stage.hop } } };
+		const st: WalkState = { ...input, pos: input.pos && { ...input.pos }, ledger: { sources: { ...input.ledger.sources }, holding: input.ledger.holding }, stage: input.stage && { ...input.stage, hop: input.stage.hop && { ...input.stage.hop } } };
 		const p = this.program;
 		const id = s.id;
-		const tm = p.setup.tubeModel;
+		const firstTube = p.setup.tubeModel?.well ?? '';
 		// Any step that starts or ends low over the stage / calibrator counts, motion or not.
 		this.markZone(id, input.pos);
 		switch (s.type) {
@@ -389,14 +420,15 @@ export class Ot2Walker {
 			case 'park': {
 				this.needTip(id, st, 'Park');
 				let below: number | null = null;
+				const tm = tubeModelFor(p.setup, s.well) ?? p.setup.tubeModel;
 				try {
-					const r = parkBelowRim(tm, st.ledger.source, st.ledger.holding, s.remainder);
+					const r = parkBelowRim(tm, ledgerSource(st.ledger, tm.well), st.ledger.holding, s.remainder);
 					if (r.fallback) this.report('liquid.depth', id, 'Wax Tube Too Low');
 					below = r.belowRim;
 				} catch (e) {
 					this.report('liquid.depth', id, e instanceof TubeModelError ? e.message : 'Wax Tube Too Low');
 				}
-				if (s.well !== tm.well) this.report('liquid.where', id, `Park only in the wax tube ${tm.well}`);
+				if (!tubeModelFor(p.setup, s.well)) this.report('liquid.where', id, `Park only in the wax tube ${p.setup.tubeModel.well}`);
 				const to = this.well(id, 'tuberack', s.well, 'top', { x: 0, y: 0, z: -(below ?? 0) });
 				if (to) this.planned(id, st, to);
 				break;
@@ -417,10 +449,11 @@ export class Ot2Walker {
 			}
 			case 'moveToWell': {
 				this.checkSpeed(id, s.speed);
-				const to = this.well(id, s.labware, s.well, s.origin, s.offset);
+				const well = s.labware === 'tuberack' ? this.tubeWell(st, s.well) : s.well;
+				const to = this.well(id, s.labware, well, s.origin, s.offset);
 				if (to) {
-					const top = this.well(id, s.labware, s.well, 'top', { x: 0, y: 0, z: 0 });
-					this.checkWellDepth(id, s.labware, s.well, to, top ? { x: to.x - top.x, y: to.y - top.y, z: to.z - top.z } : s.offset);
+					const top = this.well(id, s.labware, well, 'top', { x: 0, y: 0, z: 0 });
+					this.checkWellDepth(id, s.labware, well, to, top ? { x: to.x - top.x, y: to.y - top.y, z: to.z - top.z } : s.offset);
 					this.planned(id, st, to);
 				}
 				break;
@@ -440,11 +473,11 @@ export class Ot2Walker {
 				this.planned(id, st, { ...OT2_TRASH_POINT }, 'trash');
 				st.tip = false;
 				st.holding = 0;
-				st.ledger = ledgerAfter(s, st.ledger);
+				st.ledger = ledgerAfter(s, st.ledger, firstTube);
 				break;
 			case 'aspirate': {
 				this.needTip(id, st, 'Aspirate');
-				this.tubeOnly(id, s.well, 'Aspirate');
+				const tm = this.tubeOnly(id, s.well, 'Aspirate');
 				if (!(s.volume > 0) || !(s.flowRate > 0)) this.report('structure.values', id, 'Volume and flow rate must be above 0');
 				let below: number | null = null;
 				try {
@@ -470,7 +503,8 @@ export class Ot2Walker {
 				if (at) this.planned(id, st, at);
 				st.holding += s.volume;
 				st.source -= s.volume;
-				st.ledger = ledgerAfter(s, st.ledger);
+				st.ledger = ledgerAfter(s, st.ledger, firstTube);
+				st.held = s.well;
 				break;
 			}
 			case 'dispense': {
@@ -489,8 +523,16 @@ export class Ot2Walker {
 					st.stage.lastRow = row;
 					st.stage.hopSinceRow = null;
 				}
-				st.ledger = ledgerAfter(s, st.ledger);
-				if (st.ledger.source < tm.deadVolume - 1e-6) this.report('liquid.source', id, `Wax tube would drop below its ${tm.deadVolume} µL dead volume`);
+				const from = s.source ?? firstTube;
+				const tm = tubeModelFor(p.setup, from);
+				if (!tm) this.report('liquid.where', id, `Dispense source ${from} is not a tube`);
+				else if (s.source !== undefined && st.held !== null && st.held !== s.source) {
+					this.report('liquid.where', id, `Dispenses ${s.source} with ${st.held} in the tip`);
+				}
+				st.ledger = ledgerAfter(s, st.ledger, firstTube);
+				if (tm && ledgerSource(st.ledger, from) < tm.deadVolume - 1e-6) {
+					this.report('liquid.source', id, tubeModelsOf(p.setup).length > 1 ? `Tube ${from} would drop below its ${tm.deadVolume} µL dead volume` : `Wax tube would drop below its ${tm.deadVolume} µL dead volume`);
+				}
 				this.markZone(id, st.pos);
 				break;
 			}
@@ -507,15 +549,21 @@ export class Ot2Walker {
 				break;
 			}
 			case 'blowOut': {
-				this.tubeOnly(id, s.well, 'Blow-out');
+				const well = this.tubeWell(st, s.well);
+				this.tubeOnly(id, well, 'Blow-out');
 				if (!(s.flowRate > 0)) this.report('structure.values', id, 'Flow rate must be above 0');
 				if (st.tip && st.holding > 1e-9) {
-					const to = this.well(id, 'tuberack', s.well, 'top', { x: 0, y: 0, z: 0 });
-					if (to) this.planned(id, st, to);
+					const off = s.offset ?? { x: 0, y: 0, z: 0 };
+					const to = this.well(id, 'tuberack', well, s.origin ?? 'top', off);
+					if (to) {
+						const top = this.well(id, 'tuberack', well, 'top', { x: 0, y: 0, z: 0 });
+						this.checkWellDepth(id, 'tuberack', well, to, top ? { x: to.x - top.x, y: to.y - top.y, z: to.z - top.z } : off);
+						this.planned(id, st, to);
+					}
 					st.source += st.holding;
 					st.holding = 0;
 				}
-				st.ledger = ledgerAfter(s, st.ledger);
+				st.ledger = ledgerAfter(s, st.ledger, firstTube);
 				break;
 			}
 			case 'touchTip': {
@@ -547,7 +595,7 @@ export class Ot2Walker {
 				this.markZone(id, st.pos);
 				break;
 			case 'cartOutcome':
-				st.ledger = ledgerAfter(s, st.ledger);
+				st.ledger = ledgerAfter(s, st.ledger, firstTube);
 				break;
 			case 'delay':
 				if (!(Number.isFinite(s.seconds) && s.seconds >= 0)) this.report('structure.values', id, 'Delay must be 0 s or more');
@@ -588,7 +636,8 @@ export class Ot2Walker {
 		}
 		this.settleHop(st);
 		if (s.retryWithFreshTip) st.tips += 1; // worst case: rejected once, a fresh tip
-		st.pos = { x: s.calibrator.x + 2.0, y: s.calibrator.y + 1.0, z: this.TOP };
+		const g = s.geometry ?? WAX_PROBE_GEOMETRY;
+		st.pos = { x: s.calibrator.x + g.exit.dx, y: s.calibrator.y + g.exit.dy, z: this.TOP };
 		st.lifted = 'top';
 		st.stage = null;
 	}
