@@ -149,7 +149,7 @@ class TestConfig(unittest.TestCase):
         self.assertNotIn('OTHER', cfg)
 
     def test_version(self):
-        self.assertEqual(RUNNER_VERSION, 'ot2-step-runner/0.6.5')
+        self.assertEqual(RUNNER_VERSION, 'ot2-step-runner/0.6.6')
 
 
 class TestStatePosts(_FloorCase):
