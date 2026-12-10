@@ -34,11 +34,11 @@
 			</p>
 		</div>
 		<a
-			href="/manufacturing/cart-mfg/robot-arm/history"
+			href="/manufacturing/cart-mfg/robot-arm/teach"
 			class="text-xs transition-colors hover:text-[var(--color-tron-cyan)]"
 			style="color: var(--color-tron-text-secondary)"
 		>
-			← Back To Runs
+			← Back To Teach
 		</a>
 	</div>
 

@@ -3,7 +3,7 @@
  *
  * Form actions hit the Pi via robotArmClient. The Pi enforces
  * single-active-session and emits events through the existing webhook
- * pipeline; the run shows up in /manufacturing/cart-mfg/robot-arm/history.
+ * pipeline; the run shows up in Teach › Teleop Sessions.
  */
 import { fail, redirect } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';

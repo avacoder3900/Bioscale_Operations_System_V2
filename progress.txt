@@ -30414,3 +30414,18 @@ Movement Log speed, part 3, combined with the chips branch (bfe14c9b) and the sp
   with scripts/ensure-indexes.ts --apply (report first: only those two missing, 191/192 models ok).
 - Tests: moves/sync/server.test.ts (3). npm run check 13 errors (baseline); unit tests 162 files, 2309 passed.
 - Not merged into feat/robot-arm-setup yet: Alejandro said wait.
+2026-12-10 — feat/teleop-sessions — Arm Sessions moved off History to Teach › Teleop Sessions
+================================================================================
+Alejandro's call: the raw arm session log (RobotArmRun, robot_arm_runs: 54 rows, 52 teleop, last
+2026-08-05; plays no longer land there) leaves the History page and lives on Teach as "Teleop
+Sessions", under the Teleop card. It shows only while the Teleop card is shown (the card's Hide/Show,
+hidden by default), and its rows are fetched client-side then, so a Teach page load runs no query.
+Same type/status filter chips, 50 per page, newest first, same columns; type links still open
+history/[id] (its back link now says Back To Teach). Filters and pages refetch, no page navigation.
+- New GET teach/sessions/+server.ts (manufacturing:read; ?type=&status=&page=; unknown values
+  ignored) + server.test.ts (permission, filters, pagination: 5 tests).
+- New $lib/components/robot-arm/TeleopSessions.svelte, mounted by TeleopRecordPanel when shown.
+- History: Arm Sessions tab, ?view=sessions branch, filters and the RobotArmRun query removed; an old
+  ?view=sessions link just shows the wax-fill runs. Header comment updated.
+npm run check: 14 errors (same 14 on the base commit f4a9f719; none in touched files).
+Unit: 158 files, 2283 pass, 1 skipped.
