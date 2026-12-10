@@ -77,6 +77,19 @@ try:  # outbox.py next to this file (2026-12-09): scans are held during a Step P
 except ImportError:  # not installed, or loaded on its own: scans are sent at once as before
     _outbox = None
 
+try:  # arm_identity.py next to this file (Step 5): x-arm-device + this Pi's signature. Missing = sent as before.
+    from . import arm_identity as _arm_identity
+except ImportError:
+    try:
+        import arm_identity as _arm_identity  # type: ignore[no-redef]
+    except ImportError:
+        _arm_identity = None
+
+
+def _identity_headers(method: str, url: str, body: bytes) -> dict:
+    """x-arm-device and this Pi's signature for one call to BIMS; {} without arm_identity or ARM_DEVICE_ID."""
+    return _arm_identity.bims_headers(method, url, body) if _arm_identity is not None else {}
+
 router = APIRouter(prefix="/barcode", tags=["barcode"])
 
 # ---------------------------------------------------------------- config
@@ -330,7 +343,8 @@ def _post(rows: list[dict]) -> bool:
         print("[barcode] BIMS not configured (BIMS_CHANGES_URL / ROBOT_ARM_API_KEY); scan kept pending", flush=True)
         return False
     body = json.dumps({"host": socket.gethostname(), "scans": rows}).encode()
-    req = urllib.request.Request(url, data=body, method="POST", headers={"content-type": "application/json", "x-api-key": key})
+    headers = {"content-type": "application/json", "x-api-key": key, **_identity_headers("POST", url, body)}
+    req = urllib.request.Request(url, data=body, method="POST", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             ans = json.loads(resp.read() or b"{}")

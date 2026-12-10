@@ -429,6 +429,19 @@ try:  # stdlib only; copy step_run.py next to this file. Missing = no flag, the 
 except ImportError:  # pragma: no cover
     _step_run = None
 
+try:  # arm_identity.py next to this file (Step 5): x-arm-device + this Pi's signature. Missing = sent as before.
+    from . import arm_identity as _arm_identity
+except ImportError:
+    try:
+        import arm_identity as _arm_identity  # type: ignore[no-redef]
+    except ImportError:
+        _arm_identity = None
+
+
+def _identity_headers(method: str, url: str, body: bytes) -> dict:
+    """x-arm-device and this Pi's signature for one call to BIMS; {} without arm_identity or ARM_DEVICE_ID."""
+    return _arm_identity.bims_headers(method, url, body) if _arm_identity is not None else {}
+
 
 def _bims_base() -> Optional[str]:
     u = os.environ.get("BIMS_BASE_URL") or os.environ.get("BIMS_CHANGES_URL") or ""
@@ -465,7 +478,11 @@ class Streamer:
         body = {"robotName": LINK.snapshot()["robot"]["name"], "run": run, "startSeq": start_seq, "commands": commands,
                 "clockOffsetMs": (LINK.clock or {}).get("offset_ms")}
         try:
-            res = self.http.post(base + "/api/robot-arm/ot2-commands", json=body, headers={"x-api-key": os.environ.get("ROBOT_ARM_API_KEY", "")})
+            url = base + "/api/robot-arm/ot2-commands"
+            # The exact bytes are sent (content=, not json=) so the signature covers them.
+            payload = json.dumps(body).encode("utf-8")
+            headers = {"content-type": "application/json", "x-api-key": os.environ.get("ROBOT_ARM_API_KEY", ""), **_identity_headers("POST", url, payload)}
+            res = self.http.post(url, content=payload, headers=headers)
             if res.status_code >= 400:
                 self.state["error"] = f"BIMS {res.status_code}: {res.text[:160]}"
                 return False

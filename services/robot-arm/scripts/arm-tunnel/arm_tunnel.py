@@ -13,7 +13,9 @@ changes every time cloudflared starts, so this wrapper:
   1. runs `cloudflared tunnel --url http://127.0.0.1:8000`,
   2. picks the URL out of cloudflared's log,
   3. waits (up to 90 s) for it to answer /health,
-  4. POSTs it to BIMS at /api/robot-arm/tunnel (auth: ROBOT_ARM_API_KEY),
+  4. POSTs it to BIMS at /api/robot-arm/tunnel (auth: ROBOT_ARM_API_KEY, plus
+     this Pi's identity and signature when arm_identity.py sits next to this
+     file and ARM_DEVICE_ID is set: BIMS then files the URL under this Pi's Set),
   5. re-POSTs every 5 min as a heartbeat (BIMS ignores a URL older than 15 min).
 If cloudflared exits, this exits non-zero and systemd restarts both.
 
@@ -22,6 +24,7 @@ Config (environment, see /etc/arm-tunnel.env written by install.sh):
   BIMS_URL           default https://bioscale-operations-system-mongodb.vercel.app
   ARM_LOCAL_URL      default http://127.0.0.1:8000
   CLOUDFLARED        default "cloudflared" (on PATH)
+  ARM_DEVICE_ID, ARM_DEVICE_KEY_FILE   see arm_identity.py; unset = registered as today
 """
 
 from __future__ import annotations
@@ -35,6 +38,11 @@ import threading
 import time
 import urllib.error
 import urllib.request
+
+try:  # arm_identity.py installed next to this file (install.sh copies it). Missing = registered as before.
+    import arm_identity as _arm_identity
+except ImportError:
+    _arm_identity = None
 
 BIMS_URL = os.environ.get("BIMS_URL", "https://bioscale-operations-system-mongodb.vercel.app").rstrip("/")
 LOCAL_URL = os.environ.get("ARM_LOCAL_URL", "http://127.0.0.1:8000")
@@ -78,12 +86,12 @@ def tunnel_answers(url: str) -> bool:
 
 
 def register(url: str) -> bool:
-    req = urllib.request.Request(
-        f"{BIMS_URL}/api/robot-arm/tunnel",
-        data=json.dumps({"url": url}).encode(),
-        headers={"Content-Type": "application/json", "x-api-key": API_KEY},
-        method="POST",
-    )
+    target = f"{BIMS_URL}/api/robot-arm/tunnel"
+    body = json.dumps({"url": url}).encode()
+    headers = {"Content-Type": "application/json", "x-api-key": API_KEY}
+    if _arm_identity is not None:  # signed per POST: every heartbeat gets a fresh timestamp and nonce
+        headers.update(_arm_identity.bims_headers("POST", target, body))
+    req = urllib.request.Request(target, data=body, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
             body = json.loads(r.read() or b"{}")
