@@ -280,11 +280,11 @@ Step 8 is the first step that needs new hardware.
 
 1. **Name:** "Arm Line" in code to avoid the three existing meanings of "Line"?
 2. **Pi keys:** one shared `ROBOT_ARM_API_KEY` plus the `x-arm-device` header, or one key per Pi? Per Pi is safer; shared is simpler. Proposal: shared now, per Pi before Line 2 is on the internet.
-3. **Move set library:** a copy per Line with "Copy To Line", or one shared library with per-arm offsets? Proposal: copy per Line.
+3. **Move set library:** decided 2026-12-10: a copy per arm. An arm can import another arm's move set as a starting point, then it is edited for that arm.
 4. **Line picker:** `?line=` plus a cookie, or a path segment per Line?
 5. **Settings split:** is every Setup field per Line, or should any stay shared (gate volumes, channels, step-run options)?
 6. **Floor addresses:** confirm the subnet and the `.1N` reservation scheme with whoever sets up the router.
-7. **Floor server box:** the LOCAL-FIRST docs recommend an x86 mini PC; this brief says a Mac. Which?
+7. **Floor server box:** decided 2026-12-10: the Mac, for now.
 8. **The unused `robot_arms` registry:** drop it (audit B6) rather than reuse it? Its unique `role` allows only one follower.
 
 ## Risks
