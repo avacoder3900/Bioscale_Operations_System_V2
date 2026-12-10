@@ -10,15 +10,15 @@
 // robot_arm_endpoints via POST /api/robot-arm/tunnel. Requests go to whichever
 // route last worked, tunnel first by default, and fall over to the other.
 //
-// Robot Arm Setups (2026-12-10, docs/agent/LINES-DESIGN.md Step 2): every
-// call goes to one Setup's Pi. armClient(setup) builds that Setup's client;
-// robotArm is armClient(Setup 1), falling back to the env above when no
-// robot_arm_setups row exists. Caches are kept per Setup.
+// Robot Arm Sets (2026-12-10, docs/agent/LINES-DESIGN.md Step 2): every
+// call goes to one Set's Pi. armClient(set) builds that Set's client;
+// robotArm is armClient(Set 1), falling back to the env above when no
+// robot_arm_sets row exists. Caches are kept per Set.
 
 import { env } from '$env/dynamic/private';
 import { connectDB } from './db/connection';
 import { RobotArmEndpoint } from './db/models';
-import { getRobotArmSetup, type RobotArmSetupLike } from './robot-arm-setup';
+import { getRobotArmSet, type RobotArmSetLike } from './robot-arm-set';
 import { currentArmActor, recordArmMove, recordArmReading } from './robot-arm-move-log';
 import { generateId } from './db/utils';
 import {
@@ -64,44 +64,44 @@ interface TunnelRoute {
 }
 
 /**
- * Where one Robot Arm Setup's Pi is and how BIMS authenticates to it
- * (LINES-DESIGN Step 2, 2026-12-10). Built by armTarget() from a Setup row,
+ * Where one Robot Arm Set's Pi is and how BIMS authenticates to it
+ * (LINES-DESIGN Step 2, 2026-12-10). Built by armTarget() from a Set row,
  * or from today's env when there is none.
  */
 export interface ArmTarget {
-	/** Key of this target's caches: the setup _id, or LEGACY_ARM_KEY with no setup row. */
+	/** Key of this target's caches: the set _id, or LEGACY_ARM_KEY with no set row. */
 	key: string;
-	setupId: string | null;
-	/** robot_arm_endpoints row holding the Pi's tunnel URL. Setup 1 keeps 'tunnel'. */
+	setId: string | null;
+	/** robot_arm_endpoints row holding the Pi's tunnel URL. Set 1 keeps 'tunnel'. */
 	endpointId: string;
 	/** The Pi's Funnel origin, as configured (trailing slash allowed). */
 	funnelUrl: string | null;
 	apiKey: string | null;
 }
 
-/** Cache key used when no Robot Arm Setup row exists yet (before the seed runs). */
+/** Cache key used when no Robot Arm Set row exists yet (before the seed runs). */
 export const LEGACY_ARM_KEY = 'legacy';
 const LEGACY_ENDPOINT_ID = 'tunnel';
 
 /**
- * The target for a Setup, or today's behaviour when `setup` is null:
+ * The target for a Set, or today's behaviour when `set` is null:
  * ROBOT_ARM_BASE_URL, the 'tunnel' endpoint row and ROBOT_ARM_API_KEY.
  *
- * Setup 1 (the one carrying `legacy` ids) keeps its 'tunnel' row, and
+ * Set 1 (the one carrying `legacy` ids) keeps its 'tunnel' row, and
  * ROBOT_ARM_BASE_URL still wins over its stored funnelUrl until Step 10
- * retires the env var, so seeding it changes no route. Every Setup sends the
+ * retires the env var, so seeding it changes no route. Every Set sends the
  * shared ROBOT_ARM_API_KEY until per-Pi keys are issued (Decision 2).
  */
-export function armTarget(setup: RobotArmSetupLike | null): ArmTarget {
+export function armTarget(set: RobotArmSetLike | null): ArmTarget {
 	const apiKey = env.ROBOT_ARM_API_KEY || null;
 	const envFunnel = env.ROBOT_ARM_BASE_URL || null;
-	if (!setup) return { key: LEGACY_ARM_KEY, setupId: null, endpointId: LEGACY_ENDPOINT_ID, funnelUrl: envFunnel, apiKey };
-	const legacyEndpoint = setup.legacy?.endpointId || null;
-	const ownFunnel = setup.armPi?.funnelUrl || null;
+	if (!set) return { key: LEGACY_ARM_KEY, setId: null, endpointId: LEGACY_ENDPOINT_ID, funnelUrl: envFunnel, apiKey };
+	const legacyEndpoint = set.legacy?.endpointId || null;
+	const ownFunnel = set.armPi?.funnelUrl || null;
 	return {
-		key: setup._id,
-		setupId: setup._id,
-		endpointId: legacyEndpoint ?? `tunnel:${setup._id}`,
+		key: set._id,
+		setId: set._id,
+		endpointId: legacyEndpoint ?? `tunnel:${set._id}`,
 		funnelUrl: legacyEndpoint ? (envFunnel ?? ownFunnel) : ownFunnel,
 		apiKey
 	};
@@ -129,7 +129,7 @@ function armState(key: string): ArmState {
 	return s;
 }
 
-/** Forget the cached tunnel URL of one Setup's Pi, or of every Pi when no key is given. */
+/** Forget the cached tunnel URL of one Set's Pi, or of every Pi when no key is given. */
 export function invalidateTunnelCache(key?: string): void {
 	for (const [k, s] of armStates) if (key === undefined || k === key) s.tunnelCache = null;
 }
@@ -164,7 +164,7 @@ async function armRoutes(t: ArmTarget): Promise<string[]> {
 	if (funnel) routes.push(funnel);
 	if (tunnel && !tunnel.fresh) routes.push(tunnel.url);
 	if (!routes.length) {
-		throw new Error(t.setupId ? `Robot Arm Setup ${t.setupId} has no route to its Pi` : 'ROBOT_ARM_BASE_URL not set in env');
+		throw new Error(t.setId ? `Robot Arm Set ${t.setId} has no route to its Pi` : 'ROBOT_ARM_BASE_URL not set in env');
 	}
 	const lastGoodRoute = armState(t.key).lastGoodRoute;
 	if (lastGoodRoute && routes.includes(lastGoodRoute)) {
@@ -284,11 +284,11 @@ async function armFetch<T>(t: ArmTarget, path: string, opts: FetchOptions = {}):
 		if (planned.kind === 'play' && !currentArmActor()?.play) {
 			entry = describeArmMove(method, path, opts.body, data);
 			afterResponse(recordPiRecordingPlay(t, method, path, opts.body, data, startedAt, moveId));
-		} else entry = await recordArmMove(method, path, opts.body, data, null, startedAt, moveId, null, t.setupId);
+		} else entry = await recordArmMove(method, path, opts.body, data, null, startedAt, moveId, null, t.setId);
 		return data;
 	} catch (err) {
 		failure = err;
-		entry = await recordArmMove(method, path, opts.body, null, err, startedAt, moveId, null, t.setupId);
+		entry = await recordArmMove(method, path, opts.body, null, err, startedAt, moveId, null, t.setId);
 		throw err;
 	} finally {
 		const e = entry ?? planned;
@@ -309,17 +309,17 @@ async function recordPiRecordingPlay(t: ArmTarget, method: string, path: string,
 			console.warn('[arm-move-log] recording read-back failed:', err instanceof Error ? err.message : err);
 		}
 	}
-	await recordArmMove(method, path, body, data, null, startedAt, moveId, frames, t.setupId);
+	await recordArmMove(method, path, body, data, null, startedAt, moveId, frames, t.setId);
 }
 
 async function sendArmCommand<T>(t: ArmTarget, path: string, method: string, opts: FetchOptions): Promise<T> {
 	const startedAt = Date.now();
 	try {
 		const data = await armFetchJson<T>(t, path, opts);
-		await recordArmMove(method, path, opts.body, data, null, startedAt, undefined, null, t.setupId);
+		await recordArmMove(method, path, opts.body, data, null, startedAt, undefined, null, t.setId);
 		return data;
 	} catch (err) {
-		await recordArmMove(method, path, opts.body, null, err, startedAt, undefined, null, t.setupId);
+		await recordArmMove(method, path, opts.body, null, err, startedAt, undefined, null, t.setId);
 		throw err;
 	}
 }
@@ -394,7 +394,7 @@ async function readingsAround(
 	const watch = servo != null ? [servo] : e.goals ? Object.keys(e.goals).map(Number) : null;
 	if (before) {
 		const b = await before;
-		await recordArmReading({ phase: 'before', moveId, at: b.at, durationMs: b.ms, readings: b.readings, error: b.error, servo, setupId: t.setupId });
+		await recordArmReading({ phase: 'before', moveId, at: b.at, durationMs: b.ms, readings: b.readings, error: b.error, servo, setId: t.setId });
 	}
 	if (!SETTLING_KINDS.has(e.kind)) return;
 	let prev: ServoReading[] | null = null;
@@ -437,7 +437,7 @@ async function readingsAround(
 		goal: e.goal,
 		settledMs,
 		note,
-		setupId: t.setupId
+		setId: t.setId
 	});
 }
 
@@ -974,7 +974,7 @@ export interface DepthConfig {
 }
 
 /**
- * The Pi client of one Robot Arm Setup (LINES-DESIGN Step 2, 2026-12-10).
+ * The Pi client of one Robot Arm Set (LINES-DESIGN Step 2, 2026-12-10).
  * `resolve` gives the target on every call; `initial` is the target
  * currentRoute() reports before the first call.
  */
@@ -1292,23 +1292,23 @@ function buildArmClient(resolve: () => Promise<ArmTarget>, initial: () => ArmTar
 export type ArmClient = ReturnType<typeof buildArmClient>;
 
 /**
- * The client for one Robot Arm Setup; null gives today's env behaviour. Every
- * client of the same setup shares that setup's caches (tunnel URL, last good
+ * The client for one Robot Arm Set; null gives today's env behaviour. Every
+ * client of the same set shares that set's caches (tunnel URL, last good
  * route, move sequence), so building one per request is cheap.
  */
-export function armClient(setup: RobotArmSetupLike | null): ArmClient {
-	return buildArmClient(async () => armTarget(setup), () => armTarget(setup));
+export function armClient(set: RobotArmSetLike | null): ArmClient {
+	return buildArmClient(async () => armTarget(set), () => armTarget(set));
 }
 
 /**
- * The client every caller uses today: armClient(Setup 1). Setup 1 is looked up
- * on each call (getRobotArmSetup caches it for 5 min). With no setup row, or when
+ * The client every caller uses today: armClient(Set 1). Set 1 is looked up
+ * on each call (getRobotArmSet caches it for 5 min). With no set row, or when
  * the lookup fails, it is today's behaviour: ROBOT_ARM_BASE_URL, the 'tunnel'
  * row and ROBOT_ARM_API_KEY, so production works before the seed runs.
  */
-export const robotArm: ArmClient = buildArmClient(async () => armTarget(await getRobotArmSetup()), () => armTarget(null));
+export const robotArm: ArmClient = buildArmClient(async () => armTarget(await getRobotArmSet()), () => armTarget(null));
 
-/** robotArm.fetch: a JSON call to Setup 1's Pi, with the Movement Log around moves. */
+/** robotArm.fetch: a JSON call to Set 1's Pi, with the Movement Log around moves. */
 export function robotArmFetch<T>(path: string, opts: FetchOptions = {}): Promise<T> {
 	return robotArm.fetch<T>(path, opts);
 }
@@ -1348,7 +1348,7 @@ export function readReplayMeasured(runId: string): Promise<{ raw: unknown; error
 	return robotArm.readReplayMeasured(runId);
 }
 
-/** The route the last successful request to Setup 1's Pi used, for display/logs. */
+/** The route the last successful request to Set 1's Pi used, for display/logs. */
 export function currentArmRoute(): string | null {
 	return robotArm.currentRoute();
 }

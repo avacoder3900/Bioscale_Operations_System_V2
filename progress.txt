@@ -30256,46 +30256,46 @@ image-for-image (software, /data and calibration unchanged). B07's is a 2019 SC1
 stalls froze B07 34 s on 2026-12-09 and 13 s on 2026-12-10. Not started.
 
 ================================================================================
-2026-12-10 — feat/robot-arm-setup — Robot Arm Setup Steps 1 and 2 (model, seed, resolver, armClient)
+2026-12-10 — feat/robot-arm-setup — Robot Arm Set Steps 1 and 2 (model, seed, resolver, armClient)
 ================================================================================
-LINES-DESIGN.md Steps 1 and 2 under the decided name Robot Arm Setup (one OT-2 + its arm Pi). No
-behaviour change for today's one Setup (B07 + arm-pi).
-Step 1: new model RobotArmSetup (src/lib/server/db/models/robot-arm-setup.ts, collection
-robot_arm_setups; unique indexes on robotId, armPi.deviceId, number; armPi.keyHash select:false, left
-empty) exported from the models index. scripts/seed-robot-arm-setup.ts reports Setup 1 from
+LINES-DESIGN.md Steps 1 and 2 under the decided name Robot Arm Set (one OT-2 + its arm Pi). No
+behaviour change for today's one Set (B07 + arm-pi).
+Step 1: new model RobotArmSet (src/lib/server/db/models/robot-arm-set.ts, collection
+robot_arm_sets; unique indexes on robotId, armPi.deviceId, number; armPi.keyHash select:false, left
+empty) exported from the models index. scripts/seed-robot-arm-set.ts reports Set 1 from
 arm_wax_fill_settings, opentrons_robots, step_program_runners, chute-scan host, camera names and
 ROBOT_ARM_BASE_URL (never printed); --apply inserts it plus an audit row, never touches an existing
-Setup. Dry run only so far; not applied. After applying, run scripts/ensure-indexes.ts then --apply.
-Step 2: src/lib/server/robot-arm-setup.ts getRobotArmSetup() (30 s cache per reference, null on no row
-or DB error). robot-arm-client.ts runs every call against an ArmTarget; armClient(setup) factory;
-robotArm = armClient(Setup 1) with the env + 'tunnel' row fallback; tunnel cache, last good route and
-move sequence keyed by setup id. Setup 1 keeps the 'tunnel' row and env Funnel wins until Step 10.
-New tests robot-arm-setup.test.ts, robot-arm-client.setup.test.ts. Unit suite 152 files / 2214 passed.
+Set. Dry run only so far; not applied. After applying, run scripts/ensure-indexes.ts then --apply.
+Step 2: src/lib/server/robot-arm-set.ts getRobotArmSet() (30 s cache per reference, null on no row
+or DB error). robot-arm-client.ts runs every call against an ArmTarget; armClient(set) factory;
+robotArm = armClient(Set 1) with the env + 'tunnel' row fallback; tunnel cache, last good route and
+move sequence keyed by set id. Set 1 keeps the 'tunnel' row and env Funnel wins until Step 10.
+New tests robot-arm-set.test.ts, robot-arm-client.set.test.ts. Unit suite 152 files / 2214 passed.
 npm run check: 14 errors (baseline 14), none in touched files. Not pushed.
 
 ================================================================================
-2026-12-10 — feat/robot-arm-setup — Robot Arm Setup Step 4 (setupId on arm logs) + 5-minute Setup cache
+2026-12-10 — feat/robot-arm-setup — Robot Arm Set Step 4 (setId on arm logs) + 5-minute Set cache
 ================================================================================
-getRobotArmSetup now caches a found Setup and a "no row" for 5 minutes (fewest Atlas trips,
+getRobotArmSet now caches a found Set and a "no row" for 5 minutes (fewest Atlas trips,
 LOCAL-FIRST-1); a failed lookup still retries after 5 s.
-Step 4: setupId (+ indexes) on robot_arm_moves, robot_arm_changes, robot_arm_chute_scans,
-robot_arm_test_runs, robot_arm_verified_runs. Every write stamps it (robot-arm-setup.ts setupStamp /
-stampMoveRows): Pi calls with the called Setup, OT-2 rows with their OT-2's Setup, the rest with the
-default Setup; nothing before the seed. Write sites: robot-arm-move-log, robot-arm-client, arrival,
+Step 4: setId (+ indexes) on robot_arm_moves, robot_arm_changes, robot_arm_chute_scans,
+robot_arm_test_runs, robot_arm_verified_runs. Every write stamps it (robot-arm-set.ts setStamp /
+stampMoveRows): Pi calls with the called Set, OT-2 rows with their OT-2's Set, the rest with the
+default Set; nothing before the seed. Write sites: robot-arm-move-log, robot-arm-client, arrival,
 chute-scan, change-log, tests, verified, ot2-arm-link, ot2-move-log (GPIO/video/OT-2 rows), step-program
 runner, video-log route. Reads unchanged. New scripts/backfill-robot-arm-setup-ids.ts (report only;
---apply writes through the driver, setupId only, batches of 1,000). Dry run: moves 40,049 to stamp,
+--apply writes through the driver, setId only, batches of 1,000). Dry run: moves 40,049 to stamp,
 1,340 of other OT-2s left; changes 964; chute scans 45; test runs 34; verified runs 0. Not applied.
 Indexes: run scripts/ensure-indexes.ts then --apply (moves in a quiet hour). Unit suite 152 files /
 2219 passed. npm run check: 14 errors (baseline 14). Not pushed.
 
 ================================================================================
-2026-12-10 — feat/robot-arm-setup — No setupId backfill; OT-2 robot logs as their own row
+2026-12-10 — feat/robot-arm-setup — No setId backfill; OT-2 robot logs as their own row
 ================================================================================
 Decided: immutable logs are never rewritten. Removed scripts/backfill-robot-arm-setup-ids.ts (never
-applied). LINES-DESIGN.md "Rows Written Before Step 4": a row without setupId is Setup 1's when it is an
-arm row or a row of B07; another OT-2's row belongs to no Setup; changes, chute scans, test runs and
-verified runs without setupId are Setup 1's. No reader filters by setupId yet (Step 7 applies the rule).
+applied). LINES-DESIGN.md "Rows Written Before Step 4": a row without setId is Set 1's when it is an
+arm row or a row of B07; another OT-2's row belongs to no Set; changes, chute scans, test runs and
+verified runs without setId are Set 1's. No reader filters by setId yet (Step 7 applies the rule).
 ot2-arm-link attachRobotLogs: the update of the hop row in robot_arm_moves was refused by the immutable
 middleware and swallowed (confirmed by a unit test against the real model), so OT-2 5xx rows never got
 the robot server's logs. Now a new row (device link, kind ot2_robot_logs, moveId = hop) carries

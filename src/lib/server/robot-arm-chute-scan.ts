@@ -11,7 +11,7 @@
 import { connectDB } from './db/connection';
 import { AuditLog, RobotArmChuteScan, RobotArmMove } from './db/models';
 import { generateId } from './db/utils';
-import { setupStamp } from './robot-arm-setup';
+import { setStamp } from './robot-arm-set';
 import { chuteScanLine, type ChuteScanInput, type ChuteScanWarning } from '$lib/robot-arm/chute-scan';
 
 const WARNING_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -21,8 +21,8 @@ export async function recordChuteScans(host: string | null, scans: ChuteScanInpu
 	let written = 0;
 	let duplicates = 0;
 	let failed = 0;
-	// One Pi sends these; until it names itself (Step 5) they belong to the default Setup.
-	const stamp = await setupStamp();
+	// One Pi sends these; until it names itself (Step 5) they belong to the default Set.
+	const stamp = await setStamp();
 	for (const s of scans) {
 		if (s.piScanId && (await RobotArmChuteScan.exists({ piScanId: s.piScanId }))) {
 			duplicates++;

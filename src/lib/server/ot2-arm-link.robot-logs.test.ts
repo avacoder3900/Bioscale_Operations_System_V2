@@ -7,7 +7,7 @@ import { RobotArmMove } from './db/models';
 const raw = vi.fn();
 vi.mock('./robot-arm-client', () => ({ robotArmFetchRaw: (...a: unknown[]) => raw(...a), afterResponse: () => {} }));
 vi.mock('./db/connection', () => ({ connectDB: async () => undefined }));
-vi.mock('./robot-arm-setup', () => ({ setupStamp: async (robotId?: string | null) => (robotId === 'b07' ? { setupId: 's1' } : {}) }));
+vi.mock('./robot-arm-set', () => ({ setStamp: async (robotId?: string | null) => (robotId === 'b07' ? { setId: 's1' } : {}) }));
 vi.mock('./opentrons/proxy', () => ({ robotGet: vi.fn(), robotPost: vi.fn(), robotDelete: vi.fn() }));
 
 const { attachRobotLogs } = await import('./ot2-arm-link');
@@ -42,7 +42,7 @@ describe('attachRobotLogs', () => {
 		expect(create).toHaveBeenCalledTimes(1);
 		const row = create.mock.calls[0][0] as unknown as Record<string, any>;
 		expect(row).toMatchObject({
-			setupId: 's1',
+			setId: 's1',
 			device: 'link',
 			kind: 'ot2_robot_logs',
 			moveId: 'hop-1',

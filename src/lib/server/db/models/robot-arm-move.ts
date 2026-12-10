@@ -31,8 +31,8 @@ const robotRef = new Schema({ _id: { type: String }, name: { type: String } }, {
 const robotArmMoveSchema = new Schema(
 	{
 		_id: { type: String, default: () => generateId() },
-		/** RobotArmSetup._id (LINES-DESIGN Step 4). Missing on older rows, which are never rewritten (immutable log): an arm row (no robot) or a row of Setup 1's OT-2 belongs to Setup 1; a row of another OT-2 belongs to no Setup. */
-		setupId: { type: String, default: undefined },
+		/** RobotArmSet._id (LINES-DESIGN Step 4). Missing on older rows, which are never rewritten (immutable log): an arm row (no robot) or a row of Set 1's OT-2 belongs to Set 1; a row of another OT-2 belongs to no Set. */
+		setId: { type: String, default: undefined },
 		/** 'arm' | 'ot2'; missing on rows from before 2026-11-06 (all arm). */
 		device: { type: String, default: 'arm' },
 		at: { type: Date, required: true, default: () => new Date() },
@@ -97,8 +97,8 @@ const robotArmMoveSchema = new Schema(
 
 robotArmMoveSchema.index({ at: -1 });
 robotArmMoveSchema.index({ servo: 1, at: -1 });
-robotArmMoveSchema.index({ setupId: 1, at: -1 });
-robotArmMoveSchema.index({ setupId: 1, servo: 1, at: -1 });
+robotArmMoveSchema.index({ setId: 1, at: -1 });
+robotArmMoveSchema.index({ setId: 1, servo: 1, at: -1 });
 
 applyImmutableMiddleware(robotArmMoveSchema);
 

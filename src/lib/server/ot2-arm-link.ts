@@ -17,7 +17,7 @@
  */
 import { connectDB } from './db/connection';
 import { ArmWaxFillSettings, RobotArmMove } from './db/models';
-import { setupStamp } from './robot-arm-setup';
+import { setStamp } from './robot-arm-set';
 import { afterResponse, robotArmFetchRaw } from './robot-arm-client';
 
 export type ArmLinkMethod = 'GET' | 'POST' | 'DELETE' | 'PATCH' | 'PUT';
@@ -143,7 +143,7 @@ export async function attachRobotLogs(hop: { _id: string; path: string; robot: {
 	try {
 		const robotId = hop.robot?._id ? String(hop.robot._id) : null;
 		await RobotArmMove.create({
-			...(await setupStamp(robotId)),
+			...(await setStamp(robotId)),
 			device: 'link',
 			at: new Date(),
 			kind: 'ot2_robot_logs',
@@ -170,7 +170,7 @@ async function logHop(o: { method: string; path: string; status: number | null; 
 		const via = o.link ? `via ${o.link}` : 'via queue';
 		const robotPart = o.robotMs != null ? ` (robot ${o.robotMs.toFixed(0)} ms)` : '';
 		const row = await RobotArmMove.create({
-			...(await setupStamp(o.robot?._id ? String(o.robot._id) : null)),
+			...(await setStamp(o.robot?._id ? String(o.robot._id) : null)),
 			device: 'link',
 			at: new Date(Date.now() - o.ms),
 			endAt: new Date(),

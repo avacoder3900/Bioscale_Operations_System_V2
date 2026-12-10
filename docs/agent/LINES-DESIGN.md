@@ -1,8 +1,8 @@
-# Running Several Robot Arm Setups
+# Running Several Robot Arm Sets
 
 Written 2026-12-10 against `origin/master` at `5ffdf059`.
 
-A Robot Arm Setup (called a Line below, written before the name was decided) is one OT-2 plus one arm Pi.
+A Robot Arm Set (called a Line below, written before the name was decided) is one OT-2 plus one arm Pi.
 The arm Pi brings its arm, camera, chute scanner, conveyor, solenoids and calibrations.
 Today there is one Line: B07 with `alejandrospi3`.
 The code assumes that one Line everywhere.
@@ -102,17 +102,17 @@ These need no change and anchor the design.
 
 Because each arm Pi is cabled to exactly one OT-2, the OT-2 robot id is a natural Line key.
 
-## The Robot Arm Setup Data Model
+## The Robot Arm Set Data Model
 
-Built in Step 1 (2026-12-10): collection `robot_arm_setups`, model `RobotArmSetup` in `src/lib/server/db/models/robot-arm-setup.ts`.
+Built in Step 1 (2026-12-10): collection `robot_arm_sets`, model `RobotArmSet` in `src/lib/server/db/models/robot-arm-set.ts`.
 
 ```ts
 const armPiSchema = new Schema(
   {
-    deviceId: { type: String, required: true },   // 'robot-arm-pi' for Setup 1
+    deviceId: { type: String, required: true },   // 'robot-arm-pi' for Set 1
     hostname: String,                             // 'alejandrospi3'
     lanUrl: String,                               // http://10.42.0.11:8000 on the floor network
-    funnelUrl: String,                            // today's ROBOT_ARM_BASE_URL for Setup 1
+    funnelUrl: String,                            // today's ROBOT_ARM_BASE_URL for Set 1
     keyHash: { type: String, select: false },     // hash of this Pi's own key, filled later
     keySetAt: Date
   },
@@ -124,16 +124,16 @@ const legacyIdsSchema = new Schema(
   { _id: false }
 );
 
-const robotArmSetupSchema = new Schema(
+const robotArmSetSchema = new Schema(
   {
     _id: { type: String, default: () => generateId() },
-    number: { type: Number, required: true },      // 1, 2, 3: shown as "Setup 1"
+    number: { type: Number, required: true },      // 1, 2, 3: shown as "Set 1"
     name: { type: String, required: true },
     robotId: { type: String, required: true },     // OpentronsRobot._id this arm feeds
     runnerDeviceId: String,                        // ot2-<slot>-steprunner
     armPi: { type: armPiSchema, required: true },
     cameras: [{ type: String }],                   // camera names on this Pi
-    legacy: legacyIdsSchema,                       // Setup 1 only
+    legacy: legacyIdsSchema,                       // Set 1 only
     active: { type: Boolean, default: true },
     createdBy: { _id: String, username: String },
     updatedBy: { _id: String, username: String }
@@ -152,12 +152,12 @@ Rules it follows:
 
 | Collection | Index |
 | --- | --- |
-| `robot_arm_setups` | `{ robotId: 1 }` unique |
-| `robot_arm_setups` | `{ 'armPi.deviceId': 1 }` unique |
-| `robot_arm_setups` | `{ number: 1 }` unique |
-| `robot_arm_moves` | `{ setupId: 1, at: -1 }`, `{ setupId: 1, servo: 1, at: -1 }` |
-| `robot_arm_chute_scans`, `robot_arm_changes`, `robot_arm_test_runs` | `{ setupId: 1, at: -1 }` |
-| `robot_arm_verified_runs` | `{ setupId: 1, startedAt: -1 }` |
+| `robot_arm_sets` | `{ robotId: 1 }` unique |
+| `robot_arm_sets` | `{ 'armPi.deviceId': 1 }` unique |
+| `robot_arm_sets` | `{ number: 1 }` unique |
+| `robot_arm_moves` | `{ setId: 1, at: -1 }`, `{ setId: 1, servo: 1, at: -1 }` |
+| `robot_arm_chute_scans`, `robot_arm_changes`, `robot_arm_test_runs` | `{ setId: 1, at: -1 }` |
+| `robot_arm_verified_runs` | `{ setId: 1, startedAt: -1 }` |
 | `robot_arm_runs` | `{ lineId: 1, status: 1, createdAt: -1 }` |
 | `robot_arm_poses`, `robot_arm_move_sets`, `robot_arm_sequences` | `{ lineId: 1, archivedAt: 1, name: 1 }` |
 | `robot_arm_camera_presets` | `{ lineId: 1, cameraName: 1, archivedAt: 1, createdAt: -1 }` |
@@ -190,7 +190,7 @@ An old server instance and a new one both use `'arm'` for Line 1, so no two move
 
 | Piece | Per-Line Form |
 | --- | --- |
-| Pi client | `armClient(setup)` returns the same method set with the Setup's routes, key and caches. `robotArm` stays as `armClient(Setup 1)` until every caller is moved; it resolves Setup 1 per call (cached 5 min, 5 s after a failed lookup) and falls back to env with no row. |
+| Pi client | `armClient(set)` returns the same method set with the Set's routes, key and caches. `robotArm` stays as `armClient(Set 1)` until every caller is moved; it resolves Set 1 per call (cached 5 min, 5 s after a failed lookup) and falls back to env with no row. |
 | Settings | One `arm_wax_fill_settings` document per Line. `robotId` moves to the Line and becomes read-only on settings. |
 | Motion lease | `claimArmMotion({ lineId, ... })`. Step Program runs claim their own Line's lease. |
 | Run holder | `deriveArmHolder(lineId)` filters `robot_arm_runs` by `lineId`. |
@@ -198,7 +198,7 @@ An old server instance and a new one both use `'arm'` for Line 1, so no two move
 | Poses, move sets, sequences | Stamped with `lineId`. A "Copy To Line" action makes a Line's own copy, since encoder steps differ per arm. |
 | Camera presets and calibrations | Stamped with `lineId`; camera names only need to be unique within a Line. |
 | Recordings and the R2 trash | Rows stamped with `lineId`; R2 keys get a `<lineId>/` prefix for new uploads. |
-| Logs (moves, changes, chute scans, GPIO events, video log, tests, verified runs) | Every write stamps `setupId` (Step 4): Pi calls with the called Setup, OT-2 rows with their OT-2's Setup, the rest with the default Setup. Reads filter by it from Step 7. A row without `setupId` follows Rows Written Before Step 4. |
+| Logs (moves, changes, chute scans, GPIO events, video log, tests, verified runs) | Every write stamps `setId` (Step 4): Pi calls with the called Set, OT-2 rows with their OT-2's Set, the rest with the default Set. Reads filter by it from Step 7. A row without `setId` follows Rows Written Before Step 4. |
 | Inbound Pi calls | The Pi sends `x-arm-device: <deviceId>`. BIMS maps it to the Line. A missing header means Line 1. |
 | Runner link | `getRunnerArmLink(line)` filters runners by `line.robotId`. |
 | Quiet and Recover | Take `lineId`; check that Line's runner and that Line's Pi. Quiet looks the robot up in `OpentronsRobot`. |
@@ -243,9 +243,9 @@ Route order per Line:
 Each Pi runs its own `arm_tunnel.py` and Funnel, and registers with its `deviceId`.
 The floor server reaches each Pi directly, so LOCAL-FIRST Phase 5 (arm Pi to the floor) needs no extra design.
 
-## Migration Of Today's Setup Into Setup 1
+## Migration Of Today's Set Into Set 1
 
-1. `scripts/seed-robot-arm-setup.ts` creates Setup 1 from what exists today (report by default, `--apply` to write):
+1. `scripts/seed-robot-arm-set.ts` creates Set 1 from what exists today (report by default, `--apply` to write):
    - `robotId` from `arm_wax_fill_settings.default.robotId`.
    - `armPi.funnelUrl` from `ROBOT_ARM_BASE_URL`.
    - `armPi.deviceId = 'robot-arm-pi'`, `hostname = 'alejandrospi3'`.
@@ -253,23 +253,23 @@ The floor server reaches each Pi directly, so LOCAL-FIRST Phase 5 (arm Pi to the
    - `legacy` ids as in the table above.
    - `cameras` from the camera names on presets and tag calibrations.
    - No key material: `armPi.keyHash` stays empty.
-2. The client reads Setup 1 with a fallback to today's env and `'tunnel'` row, and Setup 1 keeps both, so the script is safe to run at any time.
+2. The client reads Set 1 with a fallback to today's env and `'tunnel'` row, and Set 1 keeps both, so the script is safe to run at any time.
 3. Every later step reads "missing Line" as Line 1, so old rows and old Pi builds keep working.
-4. Old log rows are never rewritten: the log collections are immutable. Rows written before Step 4 keep no `setupId` for good, and every reader applies the rule below.
+4. Old log rows are never rewritten: the log collections are immutable. Rows written before Step 4 keep no `setId` for good, and every reader applies the rule below.
 
 ### Rows Written Before Step 4
 
 Decided 2026-12-10: no backfill, because the logs are immutable.
 
-| Collection | A Row Without `setupId` Belongs To |
+| Collection | A Row Without `setId` Belongs To |
 | --- | --- |
-| `robot_arm_moves`, no `robot` (arm, GPIO, video, link rows) | Setup 1 |
-| `robot_arm_moves`, `robot._id` = Setup 1's OT-2 (B07) | Setup 1 |
-| `robot_arm_moves`, `robot._id` = any other OT-2 | No Setup |
-| `robot_arm_changes`, `robot_arm_chute_scans`, `robot_arm_test_runs`, `robot_arm_verified_runs` | Setup 1 |
+| `robot_arm_moves`, no `robot` (arm, GPIO, video, link rows) | Set 1 |
+| `robot_arm_moves`, `robot._id` = Set 1's OT-2 (B07) | Set 1 |
+| `robot_arm_moves`, `robot._id` = any other OT-2 | No Set |
+| `robot_arm_changes`, `robot_arm_chute_scans`, `robot_arm_test_runs`, `robot_arm_verified_runs` | Set 1 |
 
-A reader filtering by Setup (Step 7) asks for `setupId = <id>` or, for Setup 1 only, `setupId` missing plus the row rule above.
-No reader filters by `setupId` yet.
+A reader filtering by Set (Step 7) asks for `setId = <id>` or, for Set 1 only, `setId` missing plus the row rule above.
+No reader filters by `setId` yet.
 
 ## Ordered Step Plan
 
@@ -279,10 +279,10 @@ Line 1 keeps working after every step.
 | Step | Change | Line 1 Effect |
 | --- | --- | --- |
 | 0 | Land the Protocol-mode removal and the audit's Low PRs | Less single-arm code to convert |
-| 1 | `RobotArmSetup` model, indexes, seed script for Setup 1 (done 2026-12-10) | None |
-| 2 | `getRobotArmSetup()` resolver and `armClient(setup)` factory; `robotArm` resolves Setup 1, falling back to env with no row; module caches keyed by setup id (done 2026-12-10) | None |
+| 1 | `RobotArmSet` model, indexes, seed script for Set 1 (done 2026-12-10) | None |
+| 2 | `getRobotArmSet()` resolver and `armClient(set)` factory; `robotArm` resolves Set 1, falling back to env with no row; module caches keyed by set id (done 2026-12-10) | None |
 | 3 | Keyed singletons with legacy ids: settings, Home, lease, endpoint, `DeviceEvent` id | None |
-| 4 | `setupId` on log collections (moves, changes, chute scans, test runs, verified runs); writes stamp it; indexes; no backfill, old rows follow the rule in Rows Written Before Step 4 (done 2026-12-10) | None |
+| 4 | `setId` on log collections (moves, changes, chute scans, test runs, verified runs); writes stamp it; indexes; no backfill, old rows follow the rule in Rows Written Before Step 4 (done 2026-12-10) | None |
 | 5 | Pi identity: `ARM_DEVICE_ID` env and the `x-arm-device` header via an install script; BIMS maps it, missing means Line 1 | None |
 | 6 | `lineId` on poses, move sets, sequences, camera presets, calibrations, recordings; "Copy To Line" | None |
 | 7 | Robot Arm Line picker, hidden with one Line; Quiet, Recover, arm-link and stream-url take the Line | None |
@@ -295,8 +295,8 @@ Step 8 is the first step that needs new hardware.
 
 ## Decisions For The User
 
-1. **Name:** decided 2026-12-10: **Robot Arm Setup** (code `RobotArmSetup`, `setupId`, collection `robot_arm_setups`). Not Line, Bay or Cell. Where this doc says "Line" or "Arm Line", read Robot Arm Setup.
-2. **Pi keys:** decided 2026-12-10: each Pi gets its own key, stored in BIMS per Robot Arm Setup. The key works both ways: each Pi knows it is talking to BIMS, and BIMS knows which Pi is calling.
+1. **Name:** decided 2026-12-10: **Robot Arm Set** (code `RobotArmSet`, `setId`, collection `robot_arm_sets`), renamed the same day from Robot Arm Set. Not Line, Bay or Cell. Where this doc says "Line" or "Arm Line", read Robot Arm Set.
+2. **Pi keys:** decided 2026-12-10: each Pi gets its own key, stored in BIMS per Robot Arm Set. The key works both ways: each Pi knows it is talking to BIMS, and BIMS knows which Pi is calling.
 3. **Move set library:** decided 2026-12-10: a copy per arm. An arm can import another arm's move set as a starting point, then it is edited for that arm.
 4. **Line picker:** `?line=` plus a cookie, or a path segment per Line?
 5. **Settings split:** is every Setup field per Line, or should any stay shared (gate volumes, channels, step-run options)?

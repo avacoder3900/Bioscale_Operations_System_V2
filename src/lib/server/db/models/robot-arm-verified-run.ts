@@ -82,8 +82,8 @@ const resultSchema = new Schema(
 const robotArmVerifiedRunSchema = new Schema(
 	{
 		_id: { type: String, required: true },
-		/** RobotArmSetup._id (LINES-DESIGN Step 4). Missing on older rows, which are never rewritten: they belong to Setup 1. */
-		setupId: { type: String, default: undefined },
+		/** RobotArmSet._id (LINES-DESIGN Step 4). Missing on older rows, which are never rewritten: they belong to Set 1. */
+		setId: { type: String, default: undefined },
 		kind: { type: String, enum: ['move_set', 'sequence', 'pose'], required: true },
 		sourceId: { type: String, required: true },
 		name: { type: String, required: true },
@@ -113,7 +113,7 @@ const robotArmVerifiedRunSchema = new Schema(
 
 robotArmVerifiedRunSchema.index({ status: 1, startedAt: -1 });
 robotArmVerifiedRunSchema.index({ sourceId: 1, startedAt: -1 });
-robotArmVerifiedRunSchema.index({ setupId: 1, startedAt: -1 });
+robotArmVerifiedRunSchema.index({ setId: 1, startedAt: -1 });
 
 export const RobotArmVerifiedRun =
 	mongoose.models.RobotArmVerifiedRun || mongoose.model('RobotArmVerifiedRun', robotArmVerifiedRunSchema, 'robot_arm_verified_runs');

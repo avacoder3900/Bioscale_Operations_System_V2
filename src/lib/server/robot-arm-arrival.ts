@@ -19,7 +19,7 @@
  */
 import { connectDB } from './db/connection';
 import { RobotArmMove, RobotArmMoveSet, RobotArmPose, RobotArmSequence } from './db/models';
-import { setupStamp } from './robot-arm-setup';
+import { setStamp } from './robot-arm-set';
 import { afterResponse, readReplayMeasured, readServoRegisters, readServoTrace, readServosTimed, type TimedReading } from './robot-arm-client';
 import { currentArmActor } from './robot-arm-move-log';
 import { isSettled, type ServoReading } from '$lib/robot-arm/move-log';
@@ -196,7 +196,7 @@ export async function logPlayArrival(runId: string, source: ArrivalSource): Prom
 		if (await RobotArmMove.exists({ _id: id })) return;
 		await RobotArmMove.create({
 			_id: id,
-			...(await setupStamp()),
+			...(await setStamp()),
 			device: 'arm',
 			at: new Date(last?.at ?? Date.now()),
 			kind: 'arrival',
@@ -267,7 +267,7 @@ export function logPoseSave(o: {
 				o.after.forEach((v, i) => (goals[String(i + 1)] = v));
 				await connectDB();
 				await RobotArmMove.create({
-					...(await setupStamp()),
+					...(await setStamp()),
 					device: 'arm',
 					at: new Date(r.at),
 					kind: 'pose_save',

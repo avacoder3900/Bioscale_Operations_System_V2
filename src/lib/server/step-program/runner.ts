@@ -21,7 +21,7 @@ import { isRunnerDeviceId, robotIdForRunnerDevice } from './devices';
 import { recordRobotSoftwareVersion, versionFromHealth } from './software-version';
 import { StepProgramError, type RunnerAssignment } from './service';
 import { prefetchMaxAgeOf } from '$lib/step-program/cart-check';
-import { stampMoveRows } from '$lib/server/robot-arm-setup';
+import { stampMoveRows } from '$lib/server/robot-arm-set';
 import { buildCartSnapshot, cleanBasis, flagDisagreement, liveCartVerdict, recheckOf, type CartRecheck } from './prefetch';
 
 const RUN_STATES = new Set(['preflight', 'running', 'paused', 'stopping', 'completed', 'stopped', 'failed']);
