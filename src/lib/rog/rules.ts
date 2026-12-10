@@ -15,6 +15,27 @@ export interface PoLineLike {
 	unitsPerPack?: number | null;
 	lotId?: string | null;
 	status?: PoLineStatus | null;
+	signoff?: {
+		operator?: { decision?: string | null } | null;
+		manager?: { decision?: string | null } | null;
+	} | null;
+}
+
+/** A part is critical when its BIMS category says so, however it is capitalised. */
+export function isCriticalCategory(category: unknown): boolean {
+	return String(category ?? '').trim().toLowerCase() === 'critical';
+}
+
+export type SignoffState = 'none' | 'awaiting_manager' | 'approved' | 'rejected';
+
+/** Where a critical line stands: operator signs first, then a manager. */
+export function signoffState(line: PoLineLike): SignoffState {
+	const op = line.signoff?.operator?.decision;
+	const mgr = line.signoff?.manager?.decision;
+	if (op === 'rejected' || mgr === 'rejected') return 'rejected';
+	if (op === 'approved' && mgr === 'approved') return 'approved';
+	if (op === 'approved') return 'awaiting_manager';
+	return 'none';
 }
 
 /** ROG-2026-0001, or TEST-ROG-2026-0001 in test mode */
@@ -103,6 +124,7 @@ export function lotIssueBlocker(line: PoLineLike): string | null {
 	if ((line.reviewFlags ?? []).some((f) => f.startsWith(FLAG_GUESS))) {
 		return `Line ${line.lineNo} part is a best guess. Check it against the part, then press Mark Checked or change it in Edit Line.`;
 	}
+	if (signoffState(line) === 'awaiting_manager') return `Line ${line.lineNo} is a critical part waiting for the manager sign-off.`;
 	if (line.status !== 'confirmed') return `Line ${line.lineNo} quantity is not confirmed. Press Confirm Quantity first.`;
 	if (!(lotQuantity(line) > 0)) return `Line ${line.lineNo} received quantity is zero`;
 	return null;
@@ -126,6 +148,9 @@ export function closeBlockers(pos: { poNumber: string; poBarcode?: string | null
 	for (const po of pos) {
 		if (!po.poBarcode) out.push(`PO ${po.poNumber} has no PO barcode`);
 		for (const line of po.lines) {
+			if (signoffState(line) === 'awaiting_manager' && !line.lotId) {
+				out.push(`PO ${po.poNumber} line ${line.lineNo} is waiting for the manager sign-off`);
+			}
 			if (line.status === 'confirmed' && !line.lotId) {
 				out.push(`PO ${po.poNumber} line ${line.lineNo} is confirmed but has no lot`);
 			}

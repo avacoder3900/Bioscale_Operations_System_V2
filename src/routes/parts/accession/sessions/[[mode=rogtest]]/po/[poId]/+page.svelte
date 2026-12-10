@@ -64,6 +64,7 @@
 						<th class="py-2 pr-3">Variance</th>
 						<th class="py-2 pr-3">Lot</th>
 						<th class="py-2 pr-3">Status</th>
+						<th class="py-2 pr-3">Critical Sign-Off</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -95,9 +96,16 @@
 								{/if}
 							</td>
 							<td class="py-2 pr-3 text-[var(--color-tron-text-secondary)]">{statusLabel[line.lot?.status || line.status] ?? line.status}</td>
+							<td class="py-2 pr-3 text-xs">
+								{#each line.signoffs as sig (sig.role)}
+									<div class={sig.decision === 'approved' ? 'text-green-300' : 'font-semibold text-red-300'}>
+										{sig.role} {sig.decision === 'approved' ? 'Approved' : 'Rejected'} · {sig.by}{#if sig.via === 'badge'} · Badge{/if} · {sig.at ? new Date(sig.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : ''}{#if sig.reason} · {sig.reason}{/if}
+									</div>
+								{/each}
+							</td>
 						</tr>
 					{:else}
-						<tr><td colspan="8" class="py-2 text-[var(--color-tron-text-secondary)]">No lines</td></tr>
+						<tr><td colspan="9" class="py-2 text-[var(--color-tron-text-secondary)]">No lines</td></tr>
 					{/each}
 				</tbody>
 			</table>

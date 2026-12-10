@@ -1,14 +1,16 @@
 import { error, fail } from '@sveltejs/kit';
-import { requirePermission } from '$lib/server/permissions';
+import { requirePermission, isAdmin } from '$lib/server/permissions';
+import { resolveBadge, BadgeError } from '$lib/server/services/badge-service';
 import { PartDefinition } from '$lib/server/db';
 import { uploadToR2 } from '$lib/server/services/r2';
 import {
 	loadSession, addPurchaseOrder, updatePurchaseOrder, setPoBarcode, addLine, updateLine, setLinePart, confirmLine,
 	clearLineFlags, removeLine, addDocument, createPoFromExtraction, addSamplePo, scanLine,
-	closeSession, voidSession, partHints, rogCtx, RogError, type RogCtx, type PoDocumentInput
+	closeSession, voidSession, partHints, rogCtx, RogError, criticalPartIds, partSpecs, addPartSpec, signLine, readBadgeHolder,
+	type RogCtx, type PoDocumentInput, type RogSigner
 } from '$lib/server/services/rog';
 import { extractPurchaseOrder, PO_READ_MODEL, type PoFile } from '$lib/server/services/rog-extract';
-import { lineVariance, lineFlags, closeBlockers } from '$lib/rog/rules';
+import { lineVariance, lineFlags, closeBlockers, signoffState } from '$lib/rog/rules';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, params }) => {
@@ -28,6 +30,14 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 		: [[], []];
 
 	const lotById = new Map(lots.map((l) => [String(l._id), l]));
+	// Critical is read from the parts list on every load, so a part given the
+	// label tomorrow is treated as critical from then on with no other setup.
+	const partIds = pos.flatMap((po) => (po.lines ?? []).map((l: any) => String(l.partId ?? ''))).filter(Boolean);
+	const critical = await criticalPartIds(partIds);
+	const specs = await partSpecs(ctx, [...critical]);
+	const signature = (s: any) => s?.decision
+		? { by: s.by?.username ?? '', at: s.at ?? null, decision: s.decision as string, reason: s.reason ?? '', via: s.via ?? '' }
+		: null;
 	const view = pos.map((po) => ({
 		id: String(po._id),
 		poNumber: po.poNumber,
@@ -62,6 +72,11 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 				uom: line.uom ?? 'ea',
 				unitsPerPack: line.unitsPerPack ?? 1,
 				status: line.status ?? 'expected',
+				critical: critical.has(String(line.partId ?? '')),
+				signoffState: signoffState(line),
+				operatorSignoff: signature(line.signoff?.operator),
+				managerSignoff: signature(line.signoff?.manager),
+				specs: critical.has(String(line.partId ?? '')) ? specs.get(String(line.partId)) ?? [] : [],
 				// A PO rejoining a later session still shows its earlier lots, read-only.
 				lot: lot
 					? {
@@ -78,6 +93,8 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 	return {
 		test: ctx.test,
 		base: ctx.base,
+		username: locals.user?.username ?? '',
+		isAdmin: isAdmin(locals.user),
 		session: JSON.parse(JSON.stringify({
 			id: String(session._id), sessionNumber: session.sessionNumber, status: session.status,
 			openedAt: session.openedAt ?? null, openedBy: session.openedBy?.username ?? '',
@@ -245,6 +262,64 @@ export const actions: Actions = {
 		if (qty === '') return fail(400, { error: 'Quantity received is required' });
 		const r = await run(() => confirmLine(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'), Number(text(form, 'lineNo')), Number(qty), locals.user as any));
 		return r.ok ? { message: 'Quantity Confirmed' } : r.failure;
+	},
+
+	/** Keep a spec or drawing with a critical part. */
+	specUpload: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const ctx = rogCtx(params.mode === 'test');
+		const form = await request.formData();
+		const poId = text(form, 'poId');
+		const lineNo = Number(text(form, 'lineNo'));
+		const uploads = files(form, 'file');
+		if (uploads.length === 0) return fail(400, { error: 'Choose a spec or drawing file' });
+		for (const file of uploads) {
+			let doc: PoDocumentInput;
+			try {
+				doc = await store(ctx, 'part-specs', 'other', file, Buffer.from(await file.arrayBuffer()));
+			} catch (err) {
+				console.error('[rog] spec upload failed:', err);
+				return fail(500, { error: `Upload failed: ${err instanceof Error ? err.message : 'unknown error'}` });
+			}
+			const r = await run(() => addPartSpec(ctx, params.sessionId, poId, lineNo,
+				{ r2Key: doc.r2Key, fileUrl: doc.fileUrl, fileName: doc.fileName }, locals.user as any));
+			if (!r.ok) return r.failure;
+		}
+		return { message: uploads.length === 1 ? 'Spec Saved With The Part' : `${uploads.length} Spec Files Saved With The Part` };
+	},
+
+	/** One of the two signatures on a critical line. A scanned badge signs as its holder. */
+	signLine: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const ctx = rogCtx(params.mode === 'test');
+		const form = await request.formData();
+		const stage = text(form, 'stage') === 'manager' ? 'manager' : 'operator';
+		const decision = text(form, 'decision') === 'reject' ? 'reject' : 'approve';
+		const badge = text(form, 'badge');
+		const me = locals.user as any;
+		let signer: RogSigner = { _id: String(me._id), username: me.username, admin: isAdmin(locals.user), via: 'login' };
+		if (badge) {
+			if (ctx.test) {
+				const holder = await readBadgeHolder(badge);
+				if (!holder) return fail(400, { error: 'That badge is not an active badge' });
+				signer = { _id: holder._id, username: holder.username, admin: isAdmin({ roles: holder.roles } as any), via: 'badge' };
+			} else {
+				try {
+					const holder = await resolveBadge(badge);
+					signer = { _id: String(holder.user._id), username: holder.user.username, admin: isAdmin({ roles: holder.roles } as any), via: 'badge' };
+				} catch (err) {
+					if (err instanceof BadgeError) return fail(400, { error: err.message });
+					throw err;
+				}
+			}
+		}
+		const qty = text(form, 'qtyReceived');
+		const r = await run(() => signLine(ctx, params.sessionId, text(form, 'poId'), Number(text(form, 'lineNo')),
+			{ stage, decision, reason: text(form, 'reason'), qtyReceived: qty === '' ? undefined : Number(qty) }, signer, me));
+		if (!r.ok) return r.failure;
+		const by = signer.via === 'badge' ? ` By ${signer.username}` : '';
+		if (r.value.decision === 'rejected') return { message: `⚠ Line Rejected${by}` };
+		return { message: stage === 'operator' ? 'Operator Sign-Off Saved, Awaiting Manager Sign-Off' : `Manager Sign-Off Saved${by}, Quantity Confirmed` };
 	},
 
 	removeLine: async ({ request, locals, params }) => {

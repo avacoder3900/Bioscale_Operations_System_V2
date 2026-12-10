@@ -30025,3 +30025,13 @@ box has a heading that counts them (Reading N Photos At The Same Time). npm run 
 Added (same day): Take Photo shows the photo after Capture with Rescan (discard, back to the camera), Scan Another
 (send it to be read, back to the camera) and Read And Close (send it and close the camera). The camera stays open
 between photos and counts the photos sent. npm run check 14 errors (baseline 14).
+Decided by Alejandro 2026-12-10 (not in ROG spec v0.1, which leaves critical parts to Phase 2):
+- Critical parts (part category Critical, read live, so newly labelled parts are covered) need two sign-offs before the
+  quantity is confirmed: the operator, then a manager. Manager = Admin role, from their own login or by scanning their
+  badge on the receiver's tablet, and not the same person as the operator (test mode lets one admin give both).
+- Confirm Quantity on a critical line opens a popup with the part's spec or drawing; if BIMS has none it is uploaded
+  there and kept with the part (part_specs; test mode rog_test_part_specs). Approve or Reject; a reject needs a reason.
+Built: part-spec model, signoff on PO lines, signLine / addPartSpec / criticalPartIds in services/rog.ts, signLine and
+specUpload actions, CriticalSignoff.svelte, sign-offs on the PO page, Heater Block (PT-SPU-013) on sample PO 1002.
+No lot and no close while a line waits for the manager. A rejected line gets no lot. Changing the part resets the sign-off.
+npm run check 14 errors (baseline 14); vitest src/lib/rog 28 pass.

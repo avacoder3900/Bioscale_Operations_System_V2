@@ -10,6 +10,23 @@ import { generateId } from '../utils.js';
  */
 const userRef = { type: { _id: String, username: String }, _id: false };
 
+// One signature on a critical line: who, when, what they decided.
+const signatureSchema = new Schema({
+	by: userRef, at: Date,
+	decision: { type: String, enum: ['approved', 'rejected'] },
+	reason: String, // required on a rejection
+	via: { type: String, enum: ['login', 'badge'] }
+}, { _id: false });
+
+// A critical part is signed twice before its quantity counts as confirmed:
+// first the operator, then a manager (an admin). Either may reject.
+const signoffSchema = new Schema({
+	qtyReceived: Number,
+	specFileIds: { type: [String], default: undefined }, // the spec files on screen at the operator's sign-off
+	operator: signatureSchema,
+	manager: signatureSchema
+}, { _id: false });
+
 const poLineSchema = new Schema({
 	lineNo: { type: Number, required: true },
 	supplierPartNumber: String, // as printed on the paperwork
@@ -31,7 +48,8 @@ const poLineSchema = new Schema({
 	lotId: String, // ReceivingLot._id, set when the lot is issued
 	status: { type: String, enum: ['expected', 'confirmed', 'lot_issued', 'rejected'], default: 'expected' },
 	confirmedAt: Date,
-	confirmedBy: userRef
+	confirmedBy: userRef,
+	signoff: signoffSchema // critical parts only
 }, { _id: false });
 
 const poDocumentSchema = new Schema({

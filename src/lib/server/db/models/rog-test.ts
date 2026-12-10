@@ -3,6 +3,7 @@ import { rogSessionSchema } from './rog-session.js';
 import { purchaseOrderSchema } from './purchase-order.js';
 import { supplierSchema } from './supplier.js';
 import { receivingLotSchema } from './receiving-lot.js';
+import { partSpecSchema } from './part-spec.js';
 
 /**
  * ROG test mode. The same four record shapes as live receiving, kept in their
@@ -21,3 +22,7 @@ export const RogTestSupplier = mongoose.models.RogTestSupplier
 
 export const RogTestLot = mongoose.models.RogTestLot
 	|| mongoose.model('RogTestLot', receivingLotSchema, 'rog_test_lots');
+
+/** Specs uploaded during a test never reach the real part specs. */
+export const RogTestPartSpec = mongoose.models.RogTestPartSpec
+	|| mongoose.model('RogTestPartSpec', partSpecSchema, 'rog_test_part_specs');

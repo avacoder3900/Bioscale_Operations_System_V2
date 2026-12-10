@@ -48,6 +48,9 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 					variance: lineVariance(line),
 					uom: line.uom ?? 'ea',
 					status: line.status ?? 'expected',
+					signoffs: [['Operator', line.signoff?.operator], ['Manager', line.signoff?.manager]]
+						.filter(([, s]: any) => s?.decision)
+						.map(([role, s]: any) => ({ role, by: s.by?.username ?? '', at: s.at ?? null, decision: s.decision, reason: s.reason ?? '', via: s.via ?? '' })),
 					lot: lot
 						? {
 							id: String(lot._id), lotNumber: lot.lotNumber ?? '', lotBarcode: lot.lotId ?? '', quantity: lot.quantity ?? 0,

@@ -3,6 +3,7 @@ import {
 	nextSessionNumber, normalizeCode, supplierKey, supplierPartKey, lineVariance,
 	lotQuantity, lotIssueBlocker, poReceiptStatus, closeBlockers, unclearFlag, lineFlags
 } from './rules';
+import { isCriticalCategory, signoffState } from './rules';
 
 describe('session numbers', () => {
 	it('starts each year at 0001', () => {
@@ -120,5 +121,27 @@ describe('closing a session', () => {
 	it('needs a PO, a PO barcode, and a lot for each confirmed line', () => {
 		expect(closeBlockers([])).toHaveLength(1);
 		expect(closeBlockers([{ poNumber: '4471', poBarcode: '', lines: [{ lineNo: 1, status: 'confirmed' }] }])).toHaveLength(2);
+	});
+});
+
+describe('critical parts', () => {
+	const approved = { decision: 'approved' };
+	it('reads the Critical label however it is capitalised, and nothing else', () => {
+		expect(isCriticalCategory('Critical')).toBe(true);
+		expect(isCriticalCategory(' critical ')).toBe(true);
+		expect(isCriticalCategory('Non-Critical')).toBe(false);
+		expect(isCriticalCategory(null)).toBe(false);
+	});
+	it('goes operator first, then manager', () => {
+		expect(signoffState({ lineNo: 1 })).toBe('none');
+		expect(signoffState({ lineNo: 1, signoff: { operator: approved } })).toBe('awaiting_manager');
+		expect(signoffState({ lineNo: 1, signoff: { operator: approved, manager: approved } })).toBe('approved');
+		expect(signoffState({ lineNo: 1, signoff: { operator: { decision: 'rejected' } } })).toBe('rejected');
+		expect(signoffState({ lineNo: 1, signoff: { operator: approved, manager: { decision: 'rejected' } } })).toBe('rejected');
+	});
+	it('gives no lot and no close while the manager has not signed', () => {
+		const line = { lineNo: 2, partId: 'p1', qtyReceived: 20, status: 'expected' as const, signoff: { operator: approved } };
+		expect(lotIssueBlocker(line)).toMatch(/manager sign-off/);
+		expect(closeBlockers([{ poNumber: '4471', poBarcode: 'aa01', lines: [line] }])).toEqual(['PO 4471 line 2 is waiting for the manager sign-off']);
 	});
 });

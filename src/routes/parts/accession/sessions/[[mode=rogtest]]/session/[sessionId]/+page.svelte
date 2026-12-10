@@ -5,6 +5,7 @@
 	import ScanBox from '$lib/components/receiving/ScanBox.svelte';
 	import RogAddLineForm from '$lib/components/receiving/RogAddLineForm.svelte';
 	import CameraCapture from '$lib/components/receiving/CameraCapture.svelte';
+	import CriticalSignoff from '$lib/components/receiving/CriticalSignoff.svelte';
 	import { TronCard, TronButton } from '$lib/components/ui';
 
 	let { data } = $props();
@@ -183,6 +184,37 @@
 		return 'TEST-' + [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
 	}
 
+	// Critical parts: the quantity is confirmed by two sign-offs, not by one button.
+	let signing = $state<{ poId: string; lineNo: number; stage: 'operator' | 'manager'; qty: string } | null>(null);
+	const signingPo = $derived(signing ? data.pos.find((p: any) => p.id === signing!.poId) : null);
+	const signingLine = $derived(signingPo && signing ? signingPo.lines.find((l: any) => l.lineNo === signing!.lineNo) : null);
+	// A manager signs from their own login when they are an admin and not the
+	// operator who signed first; otherwise a manager's badge is scanned. A test
+	// is one person, so there the same admin may give both.
+	const signingNeedsBadge = $derived(
+		!!signing && signing.stage === 'manager'
+		&& !(data.isAdmin && (data.test || signingLine?.operatorSignoff?.by !== data.username)));
+	function openSignoff(poId: string, lineNo: number, stage: 'operator' | 'manager', qty: string) {
+		message = '';
+		errorText = '';
+		signing = { poId, lineNo, stage, qty };
+	}
+	async function sign(fields: { decision: 'approve' | 'reject'; reason: string; badge: string }): Promise<boolean> {
+		if (!signing) return false;
+		const ok = await post('signLine', { poId: signing.poId, lineNo: signing.lineNo, stage: signing.stage, qtyReceived: signing.qty, ...fields });
+		if (ok) signing = null;
+		return ok;
+	}
+	async function uploadSpec(input: HTMLInputElement) {
+		if (!signing) return;
+		const files = await picked(input);
+		if (!files.length) return;
+		await post('specUpload', { poId: signing.poId, lineNo: signing.lineNo, file: files });
+	}
+	function signedAt(d: string | null): string {
+		return d ? new Date(d).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+	}
+
 	let voidReason = $state('');
 
 	const kindLabel: Record<string, string> = { po: 'PO', packing_slip: 'Packing Slip', coc: 'COC', other: 'Other' };
@@ -198,6 +230,20 @@
 <svelte:head>
 	<title>{data.session.sessionNumber}</title>
 </svelte:head>
+
+{#if signing && signingPo && signingLine && isOpen}
+	<CriticalSignoff
+		stage={signing.stage}
+		poNumber={signingPo.poNumber}
+		line={signingLine}
+		qty={signing.qty}
+		needBadge={signingNeedsBadge}
+		{errorText}
+		onSign={sign}
+		onUploadSpec={uploadSpec}
+		onClose={() => { signing = null; errorText = ''; }}
+	/>
+{/if}
 
 <datalist id="rog-parts">
 	{#each data.parts as p (p.partNumber)}
@@ -463,6 +509,9 @@
 									<div class="text-sm">
 										<span class="font-mono text-[var(--color-tron-cyan)]">{line.partNumber}</span>
 										<span class="ml-2 text-[var(--color-tron-text)]">{line.partName}</span>
+										{#if line.critical}
+											<span class="ml-2 rounded border border-fuchsia-400 px-1.5 py-0.5 text-xs font-bold text-fuchsia-300">Critical Part</span>
+										{/if}
 									</div>
 								{:else}
 									<div class="text-sm font-semibold text-yellow-300">No BIMS Part Yet</div>
@@ -484,7 +533,24 @@
 							</div>
 						</div>
 
-						{#if isOpen && !line.lot}
+						{#if line.operatorSignoff}
+							<div class="mt-3 space-y-1 text-sm">
+								{#each [{ role: 'Operator', sig: line.operatorSignoff }, { role: 'Manager', sig: line.managerSignoff }] as { role, sig } (role)}
+									{#if sig}
+										<div class={sig.decision === 'approved' ? 'text-green-300' : 'font-semibold text-red-300'}>
+											{role} {sig.decision === 'approved' ? 'Approved' : 'Rejected'} · {sig.by}{#if sig.via === 'badge'} · Badge{/if} · {signedAt(sig.at)}{#if sig.reason} · {sig.reason}{/if}
+										</div>
+									{/if}
+								{/each}
+							</div>
+						{/if}
+						{#if isOpen && !line.lot && line.critical && line.signoffState === 'awaiting_manager'}
+							<div class="mt-3 flex flex-wrap items-center gap-3">
+								<span class="rounded bg-yellow-400 px-2 py-1 text-xs font-bold text-black">⚠ Awaiting Manager Sign-Off</span>
+								<TronButton variant="primary" class="min-h-[44px]" onclick={() => openSignoff(po.id, line.lineNo, 'manager', String(line.qtyReceived ?? ''))}>Manager Sign-Off</TronButton>
+							</div>
+						{/if}
+						{#if isOpen && !line.lot && !(line.critical && line.signoffState !== 'none') && line.status !== 'rejected'}
 							<div class="mt-3 grid gap-3 sm:grid-cols-2">
 								<div class="flex items-end gap-2">
 									<label class="block flex-1">
@@ -495,11 +561,15 @@
 											bind:value={() => received[k] ?? String(line.qtyReceived ?? line.qtyOrdered), (v) => (received[k] = String(v ?? ''))}
 										/>
 									</label>
-									<TronButton variant="primary" class="min-h-[44px]" onclick={() =>
-										post('confirmLine', { poId: po.id, lineNo: line.lineNo, qtyReceived: received[k] ?? String(line.qtyReceived ?? line.qtyOrdered) })
-									}>Confirm Quantity</TronButton>
+									<TronButton variant="primary" class="min-h-[44px]" onclick={() => {
+										const qty = received[k] ?? String(line.qtyReceived ?? line.qtyOrdered);
+										if (line.critical) openSignoff(po.id, line.lineNo, 'operator', qty);
+										else void post('confirmLine', { poId: po.id, lineNo: line.lineNo, qtyReceived: qty });
+									}}>Confirm Quantity</TronButton>
 								</div>
 							</div>
+						{/if}
+						{#if isOpen && !line.lot}
 							<div class="mt-3 flex flex-wrap items-end justify-between gap-3">
 								<!-- Always shown. Scanning before the line is matched and confirmed is refused with the reason. -->
 								<ScanBox class="w-full sm:w-80" label="Scan Lot Barcode" onScan={async (code) => { await post('scanLine', { poId: po.id, lineNo: line.lineNo, code }); }} testCode={data.test ? randomTestBarcode : undefined} />

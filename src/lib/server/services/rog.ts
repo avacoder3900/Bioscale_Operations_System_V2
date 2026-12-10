@@ -15,7 +15,7 @@
 import type { Model } from 'mongoose';
 import {
 	connectDB, RogSession, PurchaseOrder, Supplier, ReceivingLot, PartDefinition, AuditLog,
-	RogTestSession, RogTestPurchaseOrder, RogTestSupplier, RogTestLot,
+	RogTestSession, RogTestPurchaseOrder, RogTestSupplier, RogTestLot, RogTestPartSpec, PartSpec, OperatorBadge, User,
 	ManufacturingMaterial, ManufacturingMaterialTransaction, generateId, generateLotNumber
 } from '$lib/server/db';
 import { recordTransaction } from '$lib/server/services/inventory-transaction';
@@ -23,7 +23,8 @@ import { RogError } from '$lib/server/services/rog-error';
 import type { ExtractedPo, PartHint } from '$lib/server/services/rog-extract';
 import {
 	nextSessionNumber, normalizeCode, supplierKey, supplierPartKey, lotQuantity,
-	lotIssueBlocker, poReceiptStatus, closeBlockers, rogBase, unclearFlag, FLAG_UNCLEAR, FLAG_PART, FLAG_GUESS
+	lotIssueBlocker, poReceiptStatus, closeBlockers, rogBase, unclearFlag, FLAG_UNCLEAR, FLAG_PART, FLAG_GUESS,
+	isCriticalCategory, signoffState
 } from '$lib/rog/rules';
 
 export { RogError };
@@ -37,15 +38,16 @@ export interface RogCtx {
 	Po: Model<any>;
 	Supplier: Model<any>;
 	Lot: Model<any>;
+	Spec: Model<any>;
 }
 
 const LIVE: RogCtx = {
 	test: false, base: rogBase(false), sessionPrefix: 'ROG',
-	Session: RogSession, Po: PurchaseOrder, Supplier, Lot: ReceivingLot
+	Session: RogSession, Po: PurchaseOrder, Supplier, Lot: ReceivingLot, Spec: PartSpec
 };
 const TEST: RogCtx = {
 	test: true, base: rogBase(true), sessionPrefix: 'TEST-ROG',
-	Session: RogTestSession, Po: RogTestPurchaseOrder, Supplier: RogTestSupplier, Lot: RogTestLot
+	Session: RogTestSession, Po: RogTestPurchaseOrder, Supplier: RogTestSupplier, Lot: RogTestLot, Spec: RogTestPartSpec
 };
 export function rogCtx(test: boolean): RogCtx {
 	return test ? TEST : LIVE;
@@ -419,13 +421,17 @@ export async function setLinePart(ctx: RogCtx, sessionId: string, poId: string, 
 	if (opts.onlyIfChanged && line.partNumber && line.partNumber === partNumber.trim()) return;
 	const part = await partByNumber(partNumber);
 	if (!part) throw new RogError(`No BIMS part ${partNumber.trim()}`);
+	const partChanged = !!line.partId && String(line.partId) !== String(part._id);
 	await ctx.Po.updateOne({ _id: poId, 'lines.lineNo': lineNo }, {
 		$set: {
 			'lines.$.partId': String(part._id), 'lines.$.partNumber': part.partNumber,
 			'lines.$.partName': part.name,
 			'lines.$.reviewFlags': (line.reviewFlags ?? []).filter((f: string) => !f.startsWith(FLAG_PART)),
+			// A different part is a different thing to confirm and, if critical, to sign for.
+			...(partChanged ? { 'lines.$.status': 'expected' } : {}),
 			updatedBy: who(user)
-		}
+		},
+		...(partChanged ? { $unset: { 'lines.$.signoff': 1 } } : {})
 	});
 	await learnMapping(ctx, po.supplierId, line.supplierPartNumber, part, user);
 	await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { lineNo, partNumber: part.partNumber }, 'Line matched to part',
@@ -438,6 +444,8 @@ export async function confirmLine(ctx: RogCtx, sessionId: string, poId: string, 
 	const line = findLine(po, lineNo);
 	if (line.lotId) throw new RogError(`Line ${lineNo} already has a lot`);
 	if (!Number.isFinite(qtyReceived) || qtyReceived < 0) throw new RogError('Quantity received must be zero or more');
+	if (line.status === 'rejected') throw new RogError(`Line ${lineNo} was rejected`);
+	if (await isCriticalPart(line.partId)) throw new RogError(`Line ${lineNo} is a critical part. It is confirmed by the operator and manager sign-off.`);
 	await ctx.Po.updateOne({ _id: poId, 'lines.lineNo': lineNo }, {
 		$set: {
 			'lines.$.qtyReceived': qtyReceived, 'lines.$.status': 'confirmed',
@@ -446,6 +454,141 @@ export async function confirmLine(ctx: RogCtx, sessionId: string, poId: string, 
 	});
 	await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { lineNo, qtyReceived, qtyOrdered: line.qtyOrdered },
 		'Line quantity confirmed', { lineNo, qtyReceived: line.qtyReceived ?? null });
+}
+
+// ---------------------------------------------------------------- critical parts
+
+/** Read-only: is this part classified Critical in the parts list right now. */
+async function isCriticalPart(partId: string | null | undefined): Promise<boolean> {
+	if (!partId) return false;
+	const part = await PartDefinition.findById(partId).select('category').lean() as any;
+	return isCriticalCategory(part?.category);
+}
+
+/** Read-only: which of these parts are Critical. New parts given the label are picked up with no other setup. */
+export async function criticalPartIds(partIds: string[]): Promise<Set<string>> {
+	const ids = [...new Set(partIds.filter(Boolean))];
+	if (ids.length === 0) return new Set();
+	await connectDB();
+	const parts = await PartDefinition.find({ _id: { $in: ids } }).select('category').lean() as any[];
+	return new Set(parts.filter((p) => isCriticalCategory(p.category)).map((p) => String(p._id)));
+}
+
+export interface PartSpecFile { id: string; fileUrl: string; fileName: string; uploadedAt: Date | null; uploadedBy: string }
+
+/** The spec and drawing files held for each of these parts. */
+export async function partSpecs(ctx: RogCtx, partIds: string[]): Promise<Map<string, PartSpecFile[]>> {
+	const ids = [...new Set(partIds.filter(Boolean))];
+	const out = new Map<string, PartSpecFile[]>();
+	if (ids.length === 0) return out;
+	const specs = await ctx.Spec.find({ _id: { $in: ids } }).lean() as any[];
+	for (const s of specs) {
+		out.set(String(s._id), (s.files ?? []).map((f: any) => ({
+			id: String(f._id), fileUrl: f.fileUrl, fileName: f.fileName,
+			uploadedAt: f.uploadedAt ?? null, uploadedBy: f.uploadedBy?.username ?? ''
+		})));
+	}
+	return out;
+}
+
+/** The part a line is for, when it is critical. Refuses anything else. */
+async function requireCriticalLine(ctx: RogCtx, sessionId: string, poId: string, lineNo: number) {
+	await requireOpenSession(ctx, sessionId);
+	const po = await requirePoInSession(ctx, sessionId, poId);
+	const line = findLine(po, lineNo);
+	if (line.lotId) throw new RogError(`Line ${lineNo} already has a lot`);
+	if (!line.partId) throw new RogError(`Line ${lineNo} is not matched to a BIMS part. Choose one in Edit Line first.`);
+	if (!(await isCriticalPart(line.partId))) throw new RogError(`Line ${lineNo} is not a critical part`);
+	return { po, line };
+}
+
+/** Keep a spec or drawing with the part, so every later receipt shows it. */
+export async function addPartSpec(ctx: RogCtx, sessionId: string, poId: string, lineNo: number,
+	file: { r2Key: string; fileUrl: string; fileName: string }, user: RogUser) {
+	const { line } = await requireCriticalLine(ctx, sessionId, poId, lineNo);
+	const entry = { _id: generateId(), ...file, uploadedAt: new Date(), uploadedBy: who(user) };
+	await ctx.Spec.updateOne({ _id: String(line.partId) },
+		{ $push: { files: entry }, $set: { partNumber: line.partNumber } },
+		{ upsert: true });
+	await audit(ctx, 'part_specs', String(line.partId), 'UPDATE', user, { specAdded: { fileName: file.fileName, partNumber: line.partNumber } });
+}
+
+/** Who is signing, and whether they hold the admin role. `via` says how they identified themselves. */
+export interface RogSigner extends RogUser { admin: boolean; via: 'login' | 'badge' }
+
+/**
+ * Test mode only: read who holds a badge without touching the badge record.
+ * (The live path uses the badge service, which also stamps the badge's last use.)
+ */
+export async function readBadgeHolder(code: string): Promise<{ _id: string; username: string; roles: any[] } | null> {
+	await connectDB();
+	const badge = await OperatorBadge.findOne({ code: code.trim().toUpperCase(), status: 'active' }).select('userId').lean() as any;
+	if (!badge) return null;
+	const user = await User.findById(badge.userId).select('_id username isActive roles').lean() as any;
+	if (!user || user.isActive === false) return null;
+	return { _id: String(user._id), username: user.username, roles: user.roles ?? [] };
+}
+
+/**
+ * Sign a critical line. The operator signs first, with the quantity received
+ * and the spec on screen. A manager (an admin, and not the same person) signs
+ * second, and only then is the line confirmed and able to take a lot. Either
+ * may reject, with a reason, and a rejected line gets no lot.
+ */
+export async function signLine(ctx: RogCtx, sessionId: string, poId: string, lineNo: number,
+	input: { stage: 'operator' | 'manager'; decision: 'approve' | 'reject'; reason?: string; qtyReceived?: number },
+	signer: RogSigner, actor: RogUser) {
+	const { po, line } = await requireCriticalLine(ctx, sessionId, poId, lineNo);
+	const state = signoffState(line);
+	if (line.status === 'rejected' || state === 'rejected') throw new RogError(`Line ${lineNo} was rejected`);
+	const reason = input.reason?.trim() || undefined;
+	if (input.decision === 'reject' && !reason) throw new RogError('A reason is required to reject');
+	const decision = input.decision === 'approve' ? 'approved' : 'rejected';
+	const signature = { by: who(signer), at: new Date(), decision, reason, via: signer.via };
+	const where = { _id: poId, lines: { $elemMatch: { lineNo, lotId: null } } };
+
+	if (input.stage === 'operator') {
+		if (state !== 'none') throw new RogError(`Line ${lineNo} already has the operator sign-off`);
+		const qty = Number(input.qtyReceived);
+		if (!Number.isFinite(qty) || qty < 0) throw new RogError('Quantity received must be zero or more');
+		const specs = (await partSpecs(ctx, [String(line.partId)])).get(String(line.partId)) ?? [];
+		if (decision === 'approved' && specs.length === 0) {
+			throw new RogError(`${line.partNumber} has no spec or drawing in BIMS. Upload one before signing.`);
+		}
+		await ctx.Po.updateOne(where, {
+			$set: {
+				'lines.$.qtyReceived': qty,
+				'lines.$.status': decision === 'approved' ? 'expected' : 'rejected',
+				'lines.$.signoff': { qtyReceived: qty, specFileIds: specs.map((f) => f.id), operator: signature },
+				updatedBy: who(actor)
+			}
+		});
+		await audit(ctx, 'purchase_orders', poId, 'UPDATE', actor,
+			{ lineNo, partNumber: line.partNumber, qtyReceived: qty, operatorSignoff: signature },
+			decision === 'approved' ? 'Critical part: operator sign-off' : `Critical part rejected by operator: ${reason}`);
+		return { poNumber: po.poNumber, stage: 'operator' as const, decision };
+	}
+
+	if (state !== 'awaiting_manager') throw new RogError(`Line ${lineNo} needs the operator sign-off first`);
+	if (!signer.admin) throw new RogError(`${signer.username} is not an admin. The manager sign-off needs an admin.`);
+	const operatorId = String(line.signoff?.operator?.by?._id ?? '');
+	// A test is usually one person walking the whole flow, so only live receiving insists on two people.
+	if (!ctx.test && operatorId && operatorId === String(signer._id)) {
+		throw new RogError('The manager sign-off must come from a different person than the operator sign-off');
+	}
+	await ctx.Po.updateOne(where, {
+		$set: {
+			'lines.$.signoff.manager': signature,
+			...(decision === 'approved'
+				? { 'lines.$.status': 'confirmed', 'lines.$.confirmedAt': new Date(), 'lines.$.confirmedBy': line.signoff?.operator?.by ?? who(actor) }
+				: { 'lines.$.status': 'rejected' }),
+			updatedBy: who(actor)
+		}
+	});
+	await audit(ctx, 'purchase_orders', poId, 'UPDATE', actor,
+		{ lineNo, partNumber: line.partNumber, qtyReceived: line.qtyReceived, managerSignoff: signature },
+		decision === 'approved' ? 'Critical part: manager sign-off' : `Critical part rejected by manager: ${reason}`);
+	return { poNumber: po.poNumber, stage: 'manager' as const, decision };
 }
 
 /** The receiver has checked a flagged line against the paper and it is right. */
@@ -775,7 +918,9 @@ const SAMPLE_POS: Record<string, { poNumber: string; supplierName: string; lines
 		lines: [
 			{ supplierPartNumber: 'TMC-STEP-08', partNumber: 'PT-SPU-016', description: 'Stepper Motor', qtyOrdered: 40, uom: 'ea', unitsPerPack: 1 },
 			{ supplierPartNumber: 'TMC-MAG-CYL', partNumber: 'PT-SPU-009', description: 'Support Magnet - Cylindrical', qtyOrdered: 250, uom: 'ea', unitsPerPack: 1 },
-			{ supplierPartNumber: 'TMC-MAG-BAR', partNumber: 'PT-SPU-010', description: 'Holding Magnet - Bar', qtyOrdered: 40, uom: 'ea', unitsPerPack: 1 }
+			{ supplierPartNumber: 'TMC-MAG-BAR', partNumber: 'PT-SPU-010', description: 'Holding Magnet - Bar', qtyOrdered: 40, uom: 'ea', unitsPerPack: 1 },
+			// A critical part, so a test can walk the two sign-offs.
+			{ supplierPartNumber: 'TMC-HTR-BLK', partNumber: 'PT-SPU-013', description: 'Heater Block', qtyOrdered: 20, uom: 'ea', unitsPerPack: 1 }
 		]
 	}
 };
@@ -801,5 +946,6 @@ export async function wipeTestData(ctx: RogCtx) {
 	const [sessions, pos, suppliers, lots] = await Promise.all([
 		ctx.Session.deleteMany({}), ctx.Po.deleteMany({}), ctx.Supplier.deleteMany({}), ctx.Lot.deleteMany({})
 	]);
+	await ctx.Spec.deleteMany({});
 	return { sessions: sessions.deletedCount, pos: pos.deletedCount, suppliers: suppliers.deletedCount, lots: lots.deletedCount };
 }
