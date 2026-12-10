@@ -815,7 +815,7 @@
 	// The same bar as on Wax Fill → Run: robot menu, bridge health (polled every
 	// 10 s), Lights, Recover. No Stage Calibration link:
 	// this is that page. Home and the robot menu wait while this page's Jog run
-	// or a loop holds the robot; Recover ends all of them.
+	// holds the robot; Recover ends it.
 	let robotMenuOpen = $state(false);
 	let switchingRobot = $state(false);
 	let health = $state<RobotHealth | null>(data.health);
@@ -903,7 +903,7 @@
 	}
 
 	/**
-	 * Recover, as on the Run page: any running loop ends now, the
+	 * Recover, as on the Run page: the arm stops if it is playing, the
 	 * OT-2 force-reset aborts its run and clears any maintenance run (this page's
 	 * Jog run included), then the robot server is restarted only when it needs it
 	 * (hung, or force-reset could not reach it). Shift-click forces the restart.
@@ -914,7 +914,7 @@
 		const lines = [
 			`Recover ${robotName}?`,
 			'',
-			"This ENDS any loop on this robot, ABORTS its active run, closes this page's Jog run and clears its run state. Carts are left as-is.",
+			"This ABORTS its active run, closes this page's Jog run and clears its run state. Carts are left as-is.",
 			willRestart
 				? 'The robot server will also be restarted (it boots for 2–3 min).'
 				: 'If the robot server turns out to be hung or unreachable, it will also be restarted (2–3 min boot).'
@@ -1384,7 +1384,7 @@
 					{lightsOn === null ? 'Lights' : lightsOn ? 'Lights On' : 'Lights Off'}
 				</button>
 				<button type="button" onclick={(e) => void recover(e.shiftKey)} disabled={!robotId || robotBusy !== null}
-					title="Ends any loop, aborts any stale run and forces this robot back to idle; restarts the robot server only if it is hung or unreachable (shift-click: always restart)"
+					title="Aborts any stale run and forces this robot back to idle; restarts the robot server only if it is hung or unreachable (shift-click: always restart)"
 					class="{ctl} {health?.status === 'hung' ? 'border-red-500/60 bg-red-900/30 text-red-200 hover:bg-red-900/50' : 'border-red-500/40 bg-red-900/15 text-red-300 hover:bg-red-900/30'}">
 					{robotBusy === 'restart' ? 'Restarting…' : robotBusy === 'reset' ? 'Recovering…' : 'Recover'}
 				</button>
