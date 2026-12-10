@@ -119,19 +119,48 @@ const ROBOT_LOG_CHARS = 6000;
  * An OT-2 answered 5xx (2026-11-18/19: a 500 ExceptionGroup on POST /maintenance_runs,
  * "robot server is restarting"): BIMS saw only the status. The last lines of the
  * robot server's own logs (GET /logs/<name> on :31950, through the same Pi link)
- * go onto the row, after the response so the caller never waits. Never throws.
+ * are written after the response, so the caller never waits. Never throws.
+ *
+ * robot_arm_moves is immutable, so the logs are their own row (kind
+ * ot2_robot_logs, 2026-12-10) linked to the hop by moveId, the way reading rows
+ * link to their move; detail.robotLogs keeps the shape the hop row was meant to
+ * carry. (Until 2026-12-10 this was an update of the hop row, which the
+ * immutable middleware refused and the catch hid.)
  */
-async function attachRobotLogs(rowId: string): Promise<void> {
+export async function attachRobotLogs(hop: { _id: string; path: string; robot: { _id?: unknown; name?: unknown } | null }): Promise<void> {
+	const startedAt = Date.now();
 	const logs: Record<string, string> = {};
+	let read = 0;
 	for (const name of ROBOT_LOGS) {
 		try {
 			const r = await robotArmFetchRaw(`/ot2/api/logs/${name}?format=text&records=${ROBOT_LOG_RECORDS}&timeout_s=8`, { timeoutMs: 11_000 });
+			if (r.ok) read++;
 			logs[name] = r.ok ? r.text.slice(-ROBOT_LOG_CHARS) : `not read: HTTP ${r.status} ${r.text.slice(0, 160)}`;
 		} catch (e) {
 			logs[name] = `not read: ${e instanceof Error ? e.message : String(e)}`.slice(0, 200);
 		}
 	}
-	await RobotArmMove.updateOne({ _id: rowId }, { $set: { 'detail.robotLogs': logs, 'detail.robotLogsAt': new Date() } }).catch(() => null);
+	try {
+		const robotId = hop.robot?._id ? String(hop.robot._id) : null;
+		await RobotArmMove.create({
+			...(await setupStamp(robotId)),
+			device: 'link',
+			at: new Date(),
+			kind: 'ot2_robot_logs',
+			what: hop.path,
+			line: `OT-2 Server Logs  ${read} Of ${ROBOT_LOGS.length} Read`,
+			ok: read === ROBOT_LOGS.length,
+			error: read === ROBOT_LOGS.length ? null : 'Some robot logs not read',
+			durationMs: Date.now() - startedAt,
+			from: 'Run',
+			movedBy: null,
+			robot: hop.robot ? { _id: String(hop.robot._id ?? ''), name: String(hop.robot.name ?? '') } : undefined,
+			moveId: hop._id,
+			detail: { robotLogs: logs, robotLogsAt: new Date() }
+		});
+	} catch (err) {
+		console.warn('[ot2-arm-link] robot logs row failed:', err instanceof Error ? err.message : err);
+	}
 }
 
 async function logHop(o: { method: string; path: string; status: number | null; link: string | null; ms: number; robotMs: number | null; error: string | null; robot: any }): Promise<void> {
@@ -156,7 +185,7 @@ async function logHop(o: { method: string; path: string; status: number | null; 
 			robot: o.robot ? { _id: String(o.robot._id ?? ''), name: String(o.robot.name ?? '') } : undefined
 		});
 		// The robot's own 5xx (it answered through the link): what its server logged.
-		if (o.link && o.status != null && o.status >= 500 && !o.path.startsWith('/logs/')) afterResponse(attachRobotLogs(String(row._id)));
+		if (o.link && o.status != null && o.status >= 500 && !o.path.startsWith('/logs/')) afterResponse(attachRobotLogs({ _id: String(row._id), path: o.path, robot: o.robot ?? null }));
 	} catch (err) {
 		console.warn('[ot2-arm-link] log row failed:', err instanceof Error ? err.message : err);
 	}
