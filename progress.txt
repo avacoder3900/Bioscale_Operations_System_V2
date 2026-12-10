@@ -30264,3 +30264,20 @@ Cartesian/Test Mode removed), reagent Step Program + Run page fields, wax source
 Experimental runs, Stage Fill Motion like a real run, untaught rack refusal with normal-fill
 fallback, reagent teach pipette, B07 Wi-Fi watchdog, leftover audit + Robot Arm Setup docs.
 Gates: npm run check 14 errors (baseline); unit 150 files / 2198 pass; runner tests OK.
+
+================================================================================
+2026-12-10 — feat/arm-signing — BIMS signs arm Pi calls with one Ed25519 key (ARM-SIGN-1)
+================================================================================
+BIMS proves itself to each arm Pi: BIMS holds one Ed25519 private key, each Pi holds only the public
+key, so BIMS stores no per-Pi secret and a stolen Pi cannot sign as BIMS. Not live anywhere yet.
+BIMS: src/lib/server/arm-signing.ts (signArmRequest -> x-bims-ts/nonce/key-id/sig over method,
+path+query, ts, nonce, key id, body sha256), model bims-signing-key.ts (bims_signing_keys/arm-pi,
+private key select:false, loaded once per instance), scripts/arm-signing-key.ts (report; --apply
+creates once). NOT wired into robot-arm-client.ts yet (goes in armRequest, signed per attempt).
+Pi: services/robot-arm/src/server/bims_auth.py, pure ASGI middleware; a valid signature gets the Pi's
+own ROBOT_ARM_API_KEY as x-api-key so require_api_key is unchanged. Modes either (default; shared key
+still works, B07 never cut off) / signed / off. Installer scripts/install_bims_auth.py (two
+# ARM-SIGN-1 lines; --check, --uninstall). Not installed on arm-pi.
+Measured: Node sign 42 us; Pi-side verify 85 us (cryptography), 75 us (PyNaCl), 583 us stdlib
+fallback, all on the workstation.
+npm run check: 14 errors (baseline). Unit: 151 files, 2220 pass. Python tests_local all OK.
