@@ -13,13 +13,16 @@
 #
 # The rules live in their own nftables table (ip bims_floor_forward). The one exception is a single tagged
 # accept at the top of NetworkManager's nm-shared-<OUT_IF> forward chain (see nm_shared_allow).
-# Overrides: FLOOR_IN_IF (eth1), FLOOR_OUT_IF (eth0), FLOOR_MAC_IP (10.77.0.81), FLOOR_PORT (8790).
+# Overrides: FLOOR_IN_IF (eth1), FLOOR_OUT_IF (eth0), FLOOR_MAC_IP (10.77.0.81),
+# FLOOR_PORTS ("8790 5190": the floor helper and floor BIMS, 2026-12-10; FLOOR_PORT still works for one port).
 set -eu
 
 IN_IF="${FLOOR_IN_IF:-eth1}"
 OUT_IF="${FLOOR_OUT_IF:-eth0}"
 MAC_IP="${FLOOR_MAC_IP:-10.77.0.81}"
-PORT="${FLOOR_PORT:-8790}"
+PORTS="${FLOOR_PORTS:-${FLOOR_PORT:-8790}}"
+# nft set syntax: { 8790, 5190 }. Each port keeps its number on the Mac.
+PORTSET="{ $(echo $PORTS | sed 's/ /, /g') }"
 TABLE="bims_floor_forward"
 
 SBIN=/usr/local/sbin/bims-floor-forward
@@ -46,23 +49,23 @@ delete table ip $TABLE
 table ip $TABLE {
 	chain prerouting {
 		type nat hook prerouting priority dstnat; policy accept;
-		iifname "$IN_IF" tcp dport $PORT dnat to $MAC_IP:$PORT
+		iifname "$IN_IF" tcp dport $PORTSET dnat to $MAC_IP
 	}
 	chain postrouting {
 		type nat hook postrouting priority srcnat; policy accept;
-		oifname "$OUT_IF" ip daddr $MAC_IP tcp dport $PORT ct status dnat masquerade
+		oifname "$OUT_IF" ip daddr $MAC_IP tcp dport $PORTSET ct status dnat masquerade
 	}
 	chain forward {
 		type filter hook forward priority filter; policy accept;
-		iifname "$IN_IF" oifname "$OUT_IF" ip daddr $MAC_IP tcp dport $PORT ct status dnat accept
+		iifname "$IN_IF" oifname "$OUT_IF" ip daddr $MAC_IP tcp dport $PORTSET ct status dnat accept
 		iifname "$OUT_IF" oifname "$IN_IF" ct state established,related accept
-		# Only the floor helper flow crosses from the robot cable to the LAN.
+		# Only the floor flows (helper, floor BIMS) cross from the robot cable to the LAN.
 		iifname "$IN_IF" oifname "$OUT_IF" drop
 	}
 }
 EOF
 	nm_shared_allow
-	echo "floor forward: $IN_IF:$PORT -> $MAC_IP:$PORT via $OUT_IF"
+	echo "floor forward: $IN_IF:$PORTSET -> $MAC_IP (same ports) via $OUT_IF"
 }
 
 # NetworkManager "shared" mode on $OUT_IF owns table ip nm-shared-$OUT_IF, whose forward chain ends in
@@ -79,7 +82,7 @@ nm_shared_allow() {
 	"$NFT" list chain ip "$NM_TABLE" filter_forward >/dev/null 2>&1 || return 0
 	nm_shared_drop_ours
 	"$NFT" insert rule ip "$NM_TABLE" filter_forward iifname "$IN_IF" oifname "$OUT_IF" ip daddr "$MAC_IP" \
-		tcp dport "$PORT" ct status dnat accept comment "\"$NM_TAG\""
+		tcp dport "$PORTSET" ct status dnat accept comment "\"$NM_TAG\""
 	echo "floor forward: allowed through $NM_TABLE"
 }
 
@@ -99,7 +102,7 @@ do_install() {
 # NetworkManager dispatcher: re-apply the floor helper forward when $IN_IF or $OUT_IF comes up.
 case "\$2" in
 	up) case "\$1" in
-		$IN_IF|$OUT_IF) FLOOR_IN_IF=$IN_IF FLOOR_OUT_IF=$OUT_IF FLOOR_MAC_IP=$MAC_IP FLOOR_PORT=$PORT $SBIN apply 2>&1 | logger -t bims-floor-forward ;;
+		$IN_IF|$OUT_IF) FLOOR_IN_IF=$IN_IF FLOOR_OUT_IF=$OUT_IF FLOOR_MAC_IP=$MAC_IP FLOOR_PORTS='$PORTS' $SBIN apply 2>&1 | logger -t bims-floor-forward ;;
 	esac ;;
 esac
 exit 0
