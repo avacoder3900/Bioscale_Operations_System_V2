@@ -3,14 +3,28 @@
  *
  * Per-joint single-step jog (/servos/{id}/jog) and torque on/off (/torque).
  * load() reports whether a session is running so the buttons can be disabled.
+ *
+ * Per Robot Arm Set (2026-12-10): the picked Set's arm, and a jog holds that
+ * Set's motion lease while it moves, so it never runs under another BIMS
+ * mover (Return Home, Play, a Step Program run).
  */
 import { fail, redirect } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';
 import { requirePermission } from '$lib/server/permissions';
-import { robotArm } from '$lib/server/robot-arm-client';
+import { armClientFor, type ArmClient } from '$lib/server/robot-arm-client';
+import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
+import { ArmMotionBusy, claimArmMotion, releaseArmMotion } from '$lib/server/robot-arm-motion';
 import type { Actions, PageServerLoad } from './$types';
 
-async function safeActive() {
+/** The jog lease: one jog request, released as soon as the Pi answers. */
+const JOG_LEASE_MS = 15_000;
+
+async function pickedArm(cookies: { get(name: string): string | undefined }) {
+	const set = await selectedRobotArmSet(cookies);
+	return { set, robotArm: armClientFor(set ?? undefined) };
+}
+
+async function safeActive(robotArm: ArmClient) {
 	try {
 		return (await robotArm.getActive()).active;
 	} catch {
@@ -34,20 +48,21 @@ async function safeActive() {
 // side has to repeat the literal regardless.
 const ARM_ACTIVE_DEP = 'arm:active';
 
-export const load: PageServerLoad = async ({ locals, depends }) => {
+export const load: PageServerLoad = async ({ locals, depends, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
 	await connectDB();
 
 	depends(ARM_ACTIVE_DEP);
 
-	return { active: await safeActive() };
+	return { active: await safeActive((await pickedArm(cookies)).robotArm) };
 };
 
 export const actions: Actions = {
-	torqueOn: async ({ locals }) => {
+	torqueOn: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
+		const { robotArm } = await pickedArm(cookies);
 		try {
 			await robotArm.setTorque(true);
 			return { success: 'torque enabled' };
@@ -56,9 +71,10 @@ export const actions: Actions = {
 		}
 	},
 
-	torqueOff: async ({ locals }) => {
+	torqueOff: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
+		const { robotArm } = await pickedArm(cookies);
 		try {
 			await robotArm.setTorque(false);
 			return { success: 'torque disabled (arm will sag under gravity)' };
@@ -67,7 +83,7 @@ export const actions: Actions = {
 		}
 	},
 
-	jogJoint: async ({ request, locals }) => {
+	jogJoint: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const data = await request.formData();
@@ -79,6 +95,15 @@ export const actions: Actions = {
 		if (!Number.isFinite(delta) || delta === 0) {
 			return fail(400, { error: 'delta_steps must be a non-zero integer' });
 		}
+		const { set, robotArm } = await pickedArm(cookies);
+		const owner = `jog:${crypto.randomUUID()}`;
+		const lease = set ? { set } : {};
+		try {
+			await claimArmMotion({ owner, label: 'Jog', username: locals.user.username, ttlMs: JOG_LEASE_MS, ...lease });
+		} catch (err) {
+			if (err instanceof ArmMotionBusy) return fail(409, { error: err.message });
+			return fail(502, { error: (err as Error).message });
+		}
 		try {
 			const r = await robotArm.jogJoint(sid, delta);
 			return { success: `J${sid} ${delta > 0 ? '+' : ''}${delta} → ${r.goal}` };
@@ -86,6 +111,8 @@ export const actions: Actions = {
 			const msg = (err as Error).message;
 			const status = msg.includes('robot-arm 409') ? 409 : 502;
 			return fail(status, { error: msg });
+		} finally {
+			await releaseArmMotion(owner, 0, set ?? undefined);
 		}
 	}
 };

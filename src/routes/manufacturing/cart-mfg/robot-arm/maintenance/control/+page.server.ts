@@ -4,6 +4,11 @@
  * Form actions hit the Pi via robotArmClient. The Pi enforces
  * single-active-session and emits events through the existing webhook
  * pipeline; the run shows up in Teach › Teleop Sessions.
+ *
+ * Per Robot Arm Set (2026-12-10): every Pi call, the run holder and the
+ * connection log are of the Set picked on the arm pages (SET_COOKIE), the
+ * default Set when none is picked. The recording trash and datasets are not
+ * kept per Set yet.
  */
 import { fail, redirect } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';
@@ -11,11 +16,12 @@ import { AuditLog, DeviceEvent, generateId } from '$lib/server/db';
 import { RobotArmDataset, RobotArmDeletedRecording } from '$lib/server/db/models';
 import { requirePermission } from '$lib/server/permissions';
 import {
-	robotArm,
+	armClientFor,
 	recordingStem,
-	currentArmRoute,
+	type ArmClient,
 	type RecordingExport
 } from '$lib/server/robot-arm-client';
+import { selectedRobotArmSet, setKeys, type RobotArmSetLike } from '$lib/server/robot-arm-set';
 // Via the Worker, not the S3 client: production's direct R2 credentials are
 // not valid, and the Worker is the path the rest of the app uploads through.
 import { downloadViaWorker } from '$lib/server/services/r2';
@@ -27,8 +33,8 @@ import type { Actions, PageServerLoad } from './$types';
 
 // Connection log. Recorded here rather than pushed by the Pi, because the event
 // that matters most — "BIMS cannot reach the arm" — is only observable from this
-// side. Rows go in the shared immutable `device_events` collection (30-day TTL).
-const ARM_DEVICE_ID = 'robot-arm-pi';
+// side. Rows go in the shared immutable `device_events` collection (30-day TTL),
+// under the Set's arm Pi device id ('robot-arm-pi' for Set 1, setKeys).
 const ARM_CONNECTION_EVENT = 'robot_arm.connection';
 // Same-state heartbeat floor. Deliberately coarse: /devices renders
 // DeviceEvent.find() UNFILTERED with limit(100), so a chatty arm heartbeat would
@@ -47,7 +53,13 @@ const RECORDING_TRASH_PREFIX = 'robot-arm/deleted-recordings';
 
 // Normalized to {value, error} rather than a union, so the page doesn't need
 // hand-written type guards to tell a session from an outage.
-async function safeActive() {
+/** The picked Set and its Pi client; null Set (no Set row) = the default client, as before. */
+async function pickedArm(cookies: { get(name: string): string | undefined }): Promise<{ set: RobotArmSetLike | null; robotArm: ArmClient }> {
+	const set = await selectedRobotArmSet(cookies);
+	return { set, robotArm: armClientFor(set ?? undefined) };
+}
+
+async function safeActive(robotArm: ArmClient) {
 	try {
 		const res = await robotArm.getActive();
 		return { active: res.active ?? null, activeError: null };
@@ -56,7 +68,7 @@ async function safeActive() {
 	}
 }
 
-async function safeRecordings() {
+async function safeRecordings(robotArm: ArmClient) {
 	try {
 		const res = await robotArm.listRecordings();
 		return res.recordings;
@@ -69,7 +81,7 @@ async function safeRecordings() {
 // so the error is data, not a throw. The panel shows the configured base URL
 // alongside it, because "cannot reach" without the URL you're failing to reach
 // is not a diagnosis.
-async function safePreflight() {
+async function safePreflight(robotArm: ArmClient) {
 	try {
 		return { preflight: await robotArm.preflight(), preflightError: null };
 	} catch (err) {
@@ -98,6 +110,8 @@ interface ConnectionRow {
  * Returns the row it wrote, or null if it decided not to write.
  */
 async function recordConnection(
+	deviceId: string,
+	baseUrl: string | null,
 	up: boolean,
 	preflight: { ok?: boolean; checks?: Record<string, { ok?: boolean; value?: boolean } | undefined> } | null,
 	errorMessage: string | null,
@@ -113,7 +127,7 @@ async function recordConnection(
 
 		const row = {
 			_id: generateId(),
-			deviceId: ARM_DEVICE_ID,
+			deviceId,
 			eventType: ARM_CONNECTION_EVENT,
 			success: up,
 			errorMessage: up ? undefined : (errorMessage ?? '').slice(0, 500),
@@ -124,7 +138,7 @@ async function recordConnection(
 				dryRun: preflight?.checks?.dry_run?.value ?? null,
 				leaderOk: preflight?.checks?.leader_port?.ok ?? null,
 				followerOk: preflight?.checks?.follower_port?.ok ?? null,
-				baseUrl: currentArmRoute(),
+				baseUrl,
 				// The mechanism that observed this, deliberately NOT the user who was
 				// looking — a connection log should not become a surveillance log.
 				observedBy: 'control-page-load'
@@ -141,19 +155,21 @@ async function recordConnection(
 	}
 }
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
 	await connectDB();
+	const { set, robotArm } = await pickedArm(cookies);
+	const deviceId = setKeys(set).deviceEventId;
 
 	const [activeResult, piRecordings, dbDatasets, preflightResult, holder, logRows, trash] =
 		await Promise.all([
-			safeActive(),
-			safeRecordings(),
+			safeActive(robotArm),
+			safeRecordings(robotArm),
 			RobotArmDataset.find({}).select('_id name path').sort({ recordedAt: -1 }).limit(50).lean(),
-			safePreflight(),
-			deriveArmHolder(),
-			DeviceEvent.find({ deviceId: ARM_DEVICE_ID, eventType: ARM_CONNECTION_EVENT })
+			safePreflight(robotArm),
+			deriveArmHolder(set),
+			DeviceEvent.find({ deviceId, eventType: ARM_CONNECTION_EVENT })
 				.select('_id success errorMessage eventData createdAt')
 				.sort({ createdAt: -1 })
 				.limit(ARM_LOG_LIMIT)
@@ -171,6 +187,8 @@ export const load: PageServerLoad = async ({ locals }) => {
 	const up = preflightResult.preflightError === null;
 	const previous = (logRows[0] as ConnectionRow | undefined) ?? null;
 	const written = await recordConnection(
+		deviceId,
+		robotArm.currentRoute(),
 		up,
 		preflightResult.preflight,
 		preflightResult.preflightError,
@@ -239,9 +257,10 @@ export const actions: Actions = {
 	// Move a recording from the Pi to the 30-day trash. Order matters: export
 	// from the Pi, upload to R2, write the trash row, and only then delete on the
 	// Pi. A failure at any earlier step leaves the recording where it was.
-	deleteRecording: async ({ request, locals }) => {
+	deleteRecording: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
+		const { robotArm } = await pickedArm(cookies);
 		const data = await request.formData();
 		const name = data.get('name')?.toString();
 		if (!name) return fail(400, { error: 'recording name is required' });
@@ -316,9 +335,10 @@ export const actions: Actions = {
 
 	// Restore a trashed recording to the Pi. If the original name is taken, it
 	// comes back as <name>-recovered (then -recovered-2, ...).
-	recoverRecording: async ({ request, locals }) => {
+	recoverRecording: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
+		const { robotArm } = await pickedArm(cookies);
 		const data = await request.formData();
 		const id = data.get('id')?.toString();
 		if (!id) return fail(400, { error: 'trash id is required' });
@@ -388,9 +408,10 @@ export const actions: Actions = {
 		};
 	},
 
-	startTeleop: async ({ request, locals }) => {
+	startTeleop: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
+		const { robotArm } = await pickedArm(cookies);
 		const data = await request.formData();
 		const rate = parseInt(data.get('rate_hz')?.toString() || '30', 10);
 		const dur = data.get('duration_s')?.toString();
@@ -407,9 +428,10 @@ export const actions: Actions = {
 		}
 	},
 
-	startRecord: async ({ request, locals }) => {
+	startRecord: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
+		const { robotArm } = await pickedArm(cookies);
 		const data = await request.formData();
 		const name = data.get('name')?.toString().trim();
 		if (!name) return fail(400, { error: 'name is required' });
@@ -429,9 +451,10 @@ export const actions: Actions = {
 		}
 	},
 
-	startReplay: async ({ request, locals }) => {
+	startReplay: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
+		const { robotArm } = await pickedArm(cookies);
 		const data = await request.formData();
 		const source = data.get('source')?.toString().trim();
 		if (!source) return fail(400, { error: 'source recording is required' });
@@ -452,11 +475,12 @@ export const actions: Actions = {
 	// ARM-01 §7.7: stop is available to ANY manufacturing:write user, including
 	// one who does not hold the arm. Shared with the status card's Stop arm
 	// (POST /api/robot-arm/stop) through stopArm().
-	stop: async ({ locals }) => {
+	stop: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		try {
-			const r = await stopArm({ _id: locals.user._id, username: locals.user.username });
+			const { set } = await pickedArm(cookies);
+			const r = await stopArm({ _id: locals.user._id, username: locals.user.username }, set ?? undefined);
 			return r.torqueOn ? { success: r.message } : { warning: r.message };
 		} catch (err) {
 			return fail(500, { error: (err as Error).message });
