@@ -1,0 +1,298 @@
+# Running Several Arm Lines
+
+Written 2026-12-10 against `origin/master` at `5ffdf059`.
+
+A Line is one OT-2 plus one arm Pi.
+The arm Pi brings its arm, camera, chute scanner, conveyor, solenoids and calibrations.
+Today there is one Line: B07 with `alejandrospi3`.
+The code assumes that one Line everywhere.
+
+## Name Clash To Settle First
+
+"Line" already means three other things in this repo.
+
+| Existing Use | Where |
+| --- | --- |
+| Connection path, `tailnet` vs `queue` | `docs/agent/CONNECTION-ARCHITECTURE.md` |
+| Rack offset family, `RackLine = 'standard' \| 'arm'` | `rack-offsets.ts:31`, `arm_line_labware_offsets` |
+| Stage fluid, `StageLine = 'wax' \| 'reagent'` | `arm-wax-fill.ts:118, 571` |
+
+Proposal: call the new thing **Arm Line** in code (`ArmLine`, `lineId`, collection `arm_lines`).
+The UI can still say "Line 1", "Line 2".
+
+## Single-Line Assumptions Today
+
+### How BIMS Reaches The Arm Pi
+
+| File:Line | Assumption | Becomes |
+| --- | --- | --- |
+| `robot-arm-client.ts:92, 104` | `ROBOT_ARM_BASE_URL`, one Funnel URL | Per-Line route list |
+| `robot-arm-client.ts:381, 429, 957` | `ROBOT_ARM_API_KEY`, one key | Per-Line key, or shared key plus a Line header |
+| `robot-arm-client.ts:60-61` | Module caches `tunnelCache`, `lastGoodRoute` | Maps keyed by Line |
+| `robot-arm-client.ts:72` | `RobotArmEndpoint.findById('tunnel')` | One row per Line |
+| `robot-arm-client.ts:266-267` | Module `moveSeq`, `latestBefore` | Per Line |
+| `robot-arm-client.ts:976` | The `robotArm` singleton every caller imports | `armClient(line)` factory |
+| `api/robot-arm/tunnel/+server.ts:25, 45-48, 70` | The Pi registers its URL with no identity | The Pi sends its Line identity |
+| `api/robot-arm/cameras/stream-url/+server.ts:63, 76, 85` | Reads the `'tunnel'` row and the env URLs | Per Line |
+| `api/robot-arm/chute-scans/+server.ts:23`, `changes/+server.ts:28, 40`, `ot2-commands` | Inbound Pi calls checked against the one key | Resolve the Line from the caller |
+| `api/robot-arm/webhook/+server.ts:4` | Pi run events carry `{run_id, event}` only | Run carries its Line |
+| `ot2-arm-link.ts:63, 103` | One 20 s cache; reads the singleton settings | Per Line |
+| `robot-arm-gpio-events.ts:43`, `robot-arm-video-events.ts:29` | One `lastRun` sync throttle; rows have no arm field | Per Line, rows stamped |
+| `robot-arm-animation.ts:298, 864` | Module flags `moveRouteMissing`, `droopPurged` | Per Line (or removed, see audit B3) |
+
+### Fixed Ids And Singleton Documents
+
+| File:Line | Singleton |
+| --- | --- |
+| `db/models/arm-wax-fill-settings.ts:37` | `ArmWaxFillSettings` `_id: 'default'`, read in `arm-wax-fill.ts`, `ot2-arm-link.ts:103`, `robot-arm-archive.ts:106`, `robot-arm-conveyor.ts:81, 151-154`, `robot-arm-tests.ts:288`, `step-program/service.ts:421, 475, 494, 504, 734, 749`, `api/robot-arm/ot2-link/+server.ts:48` |
+| `arm-wax-fill-settings.ts:39` | `robotId`, "the OT-2 the arm feeds": today's de facto Line definition |
+| `robot-arm-home.ts:21` | `HOME_ID = 'home'`, one Home encoder pose |
+| `robot-arm-motion.ts:20` | `LEASE_ID = 'arm'`, one motion lease |
+| `robot-arm-conveyor.ts:19`, `api/robot-arm/thermal/+server.ts:38`, `maintenance/control/+page.server.ts:31`, `robot-arm/+layout.server.ts:101` | `DeviceEvent` id `'robot-arm-pi'` |
+| `robot-arm-animation.ts:1525, 1545`, `tunnel/+server.ts:70` | Audit `recordId` / `changedBy` `'robot-arm-pi'` |
+
+### Locks And Run Ownership
+
+| File:Line | Assumption |
+| --- | --- |
+| `robot-arm-motion.ts:20` | Return Home, Play, Go To Pose and every Step Program run (`step-program/runs.ts:27`, 30 min TTL) share one lease. A run on Line 2 would block Return Home on Line 1. |
+| `robot-arm-lock.ts:83-92` | `deriveArmHolder()` takes the newest open `RobotArmRun` of all; `robot_arm_runs` has no arm field. `robot-arm-stop.ts:31` uses it. |
+| `robot-arm-stop.ts:38, 44` | Stop and torque go to the one Pi |
+| `step-program/arm-link.ts:61` | `getRunnerArmLink` takes any active runner. With two Lines the banner could show the other Line's cable. |
+| `api/robot-arm/quiet/+server.ts:32, 48, 49` | Runner check is per robot; the arm Pi check is global; the robot is looked up in `Equipment`, not `OpentronsRobot` |
+| `step-program/service.ts:918`, `run/+page.server.ts:632` | Recover targets the settings `robotId` |
+
+### Arm-Specific Data In Global Collections
+
+Encoder steps and camera intrinsics belong to one physical arm.
+These collections have no arm field.
+
+| Collection | Today's Key |
+| --- | --- |
+| `robot_arm_poses`, `robot_arm_move_sets`, `robot_arm_sequences` | `_id`, index `{archivedAt, name}` |
+| `robot_arm_home` | `'home'` |
+| `robot_arm_camera_presets` | `cameraName` |
+| `robot_arm_tag_calibrations`, `robot_arm_pose_calibrations`, `robot_arm_tags` | `cameraName`, `poseId` |
+| `robot_arm_recording_cleanups`, `robot_arm_archive_entries`, `robot_arm_deleted_recordings` | Recording name, which is a file on one Pi's disk |
+| `robot_arm_moves`, `robot_arm_changes`, `robot_arm_test_runs`, `robot_arm_unit_runs`, `robot_arm_verified_runs`, `robot_arm_datasets`, `robot_arm_runs` | None |
+| `robot_arm_chute_scans` | Stores the Pi `host` (`robot-arm-chute-scan.ts:30`), not indexed: the only Pi identity BIMS keeps today |
+
+### Pi And Runner Side
+
+| File:Line | Assumption |
+| --- | --- |
+| `services/robot-arm` (all outbound calls) | No identity. Only `socket.gethostname()` on chute scans (`barcode.py:332, 352`) and changes (`bims_changes.py:187`) |
+| `arm_tunnel.py:39, 82`, `outbox.py:371`, `ot2_link.py:872` | One BIMS URL each, no identity in the body |
+| `ot2_link.py:5-6, 85-99` | Finds its OT-2 over the cable (`eth1`, Pi at 169.254.42.1). Already per Line by wiring |
+| `conveyor.py:87`, `gpio.py:81`, `barcode.py:84`, `depth.py:137` | Pins and ports come from the Pi's env. Already per Line |
+| `ot2-step-runner/runner.py:79`, `compile/constants.ts:125` | `ARM_PI_URL = http://169.254.42.1:8000`. Every cable is point to point, so this holds for every Line |
+
+### Already Per Device
+
+These need no change and anchor the design.
+
+| Piece | Key |
+| --- | --- |
+| `step_program_runners` | `_id = deviceId` (`ot2-<slot>-steprunner`), with `robotId`, `armLink`, `floorLink` |
+| `step_program_runs`, `step_programs` | `robot._id`, `deviceId`; indexed |
+| `arm_wax_fill_calibrations` | `_id` = OT-2 robot id |
+| `arm_line_labware_offsets`, `arm_line_labware_pins`, `robot_deck_offsets`, `tip_calibrator_fixtures` | `robotId` |
+| `ot2_bridge_commands`, `ot2_direct_calls`, `ot2_move_syncs`, OT-2 rows in `robot_arm_moves` | `robot` |
+| Run Mode | `runModeByRobot` map (goes with the Protocol-mode removal) |
+
+Because each arm Pi is cabled to exactly one OT-2, the OT-2 robot id is a natural Line key.
+
+## The Line Data Model
+
+A new collection, `arm_lines`, model `ArmLine` in `src/lib/server/db/models/arm-line.ts`.
+
+```ts
+const armPiSchema = new Schema(
+  {
+    deviceId: { type: String, required: true },   // e.g. 'robot-arm-pi' for Line 1, 'arm-pi-2' after
+    hostname: String,                             // 'alejandrospi3'
+    lanUrl: String,                               // http://10.42.0.11:8000 on the floor network
+    funnelUrl: String,                            // today's ROBOT_ARM_BASE_URL for Line 1
+    apiKeyRef: String                             // name of the env var holding this Pi's key
+  },
+  { _id: false }
+);
+
+const legacyIdsSchema = new Schema(
+  { settingsId: String, homeId: String, leaseId: String, endpointId: String, deviceEventId: String },
+  { _id: false }
+);
+
+const armLineSchema = new Schema(
+  {
+    _id: { type: String, default: () => generateId() },
+    number: { type: Number, required: true },      // 1, 2, 3: shown as "Line 1"
+    name: { type: String, required: true },
+    robotId: { type: String, required: true },     // OpentronsRobot._id this arm feeds
+    runnerDeviceId: String,                        // ot2-<slot>-steprunner
+    armPi: { type: armPiSchema, required: true },
+    cameras: [{ type: String }],                   // camera names on this Pi
+    legacy: legacyIdsSchema,                       // Line 1 only
+    active: { type: Boolean, default: true },
+    createdBy: { _id: String, username: String },
+    updatedBy: { _id: String, username: String }
+  },
+  { timestamps: true }
+);
+```
+
+Rules it follows:
+- `_id` is a nanoid string; no ObjectId anywhere.
+- Every subdocument has `_id: false`.
+- Writes go through one service that audits each change.
+- The Pi's key is never stored in Mongo; `apiKeyRef` names the env var that holds it.
+
+### Indexes
+
+| Collection | Index |
+| --- | --- |
+| `arm_lines` | `{ robotId: 1 }` unique |
+| `arm_lines` | `{ 'armPi.deviceId': 1 }` unique |
+| `arm_lines` | `{ number: 1 }` unique |
+| `robot_arm_moves` | `{ lineId: 1, at: -1 }`, `{ lineId: 1, servo: 1, at: -1 }` |
+| `robot_arm_chute_scans`, `robot_arm_changes` | `{ lineId: 1, at: -1 }` |
+| `robot_arm_runs` | `{ lineId: 1, status: 1, createdAt: -1 }` |
+| `robot_arm_poses`, `robot_arm_move_sets`, `robot_arm_sequences` | `{ lineId: 1, archivedAt: 1, name: 1 }` |
+| `robot_arm_camera_presets` | `{ lineId: 1, cameraName: 1, archivedAt: 1, createdAt: -1 }` |
+| `robot_arm_tag_calibrations`, `robot_arm_pose_calibrations` | `{ lineId: 1, cameraName: 1, status: 1 }` |
+
+Indexes are not created on boot.
+After each model change, run `npx tsx --tsconfig tsconfig.json scripts/ensure-indexes.ts` to report, then `--apply`.
+Never run `syncIndexes()`.
+Build the `robot_arm_moves` indexes in a quiet hour; it is the largest arm collection.
+
+## How Each Piece Becomes Per-Line
+
+### The Zero-Downtime Rule
+
+Line 1 keeps every legacy singleton id.
+New Lines get keyed ids.
+
+| Singleton | Line 1 Keeps | Line N Uses |
+| --- | --- | --- |
+| Settings | `'default'` | `<lineId>` |
+| Home | `'home'` | `<lineId>` |
+| Motion lease | `'arm'` | `arm:<lineId>` |
+| Tunnel endpoint | `'tunnel'` | `tunnel:<lineId>` |
+| `DeviceEvent` id | `'robot-arm-pi'` | `armPi.deviceId` |
+
+This avoids a migration window.
+An old server instance and a new one both use `'arm'` for Line 1, so no two movers can overlap during a deploy.
+
+### Pieces
+
+| Piece | Per-Line Form |
+| --- | --- |
+| Pi client | `armClient(line)` returns the same method set with the Line's routes, key and caches. `robotArm` stays as `armClient(line1)` until every caller is moved. |
+| Settings | One `arm_wax_fill_settings` document per Line. `robotId` moves to the Line and becomes read-only on settings. |
+| Motion lease | `claimArmMotion({ lineId, ... })`. Step Program runs claim their own Line's lease. |
+| Run holder | `deriveArmHolder(lineId)` filters `robot_arm_runs` by `lineId`. |
+| Home | `getHome(lineId)`. |
+| Poses, move sets, sequences | Stamped with `lineId`. A "Copy To Line" action makes a Line's own copy, since encoder steps differ per arm. |
+| Camera presets and calibrations | Stamped with `lineId`; camera names only need to be unique within a Line. |
+| Recordings and the R2 trash | Rows stamped with `lineId`; R2 keys get a `<lineId>/` prefix for new uploads. |
+| Logs (moves, changes, chute scans, GPIO events, video log, tests, verified runs) | Every write stamps `lineId`. Reads filter by it. A row without `lineId` counts as Line 1. |
+| Inbound Pi calls | The Pi sends `x-arm-device: <deviceId>`. BIMS maps it to the Line. A missing header means Line 1. |
+| Runner link | `getRunnerArmLink(line)` filters runners by `line.robotId`. |
+| Quiet and Recover | Take `lineId`; check that Line's runner and that Line's Pi. Quiet looks the robot up in `OpentronsRobot`. |
+| Step Program runs | Already per robot. They gain nothing but the per-Line lease. |
+
+## How The Robot Arm Page Picks A Line
+
+- The layout loads all active Lines and the selected one.
+- The selection comes from `?line=<number>`, then a `bims_arm_line` cookie, then Line 1.
+- A Line picker sits in the Robot Arm header. It is hidden while only one Line exists.
+- Every load and form action reads the Line from the same helper, so no page can mix two Lines.
+- Links built inside the arm pages carry `?line=` through one helper.
+- The layout's Pi calls (`preflight`, `listCameras`, `getThermal`) go to the selected Line only.
+- The 5 s `/api/robot-arm/arm-link` poll sends the Line.
+
+The cookie holds a choice of view, not a setting, so it does not conflict with "settings stored in BIMS with Save".
+The user may still prefer path segments (`/robot-arm/line-2/run`); that moves every arm route.
+
+## Per-Line Addressing On The Floor Network
+
+Planned network: every arm Pi and the floor server on one Ethernet switch, behind a small router.
+Each OT-2 is cabled to its own arm Pi over USB.
+
+| Link | Address | Notes |
+| --- | --- | --- |
+| Router LAN | e.g. `10.42.0.1/24` | DHCP with fixed reservations |
+| Floor server | `10.42.0.2`, also `bims-floor.<tailnet>.ts.net` | LOCAL-FIRST-1-C |
+| Line N arm Pi, `eth0` | `10.42.0.1N` (Line 1 = `.11`) | Reserved by MAC on the router |
+| OT-2 ↔ arm Pi cable | Pi `eth1` = `169.254.42.1`, OT-2 link-local | The same on every Line; each cable is point to point |
+| Step runner → arm Pi | `http://169.254.42.1:8000` | Unchanged |
+| Step runner → BIMS | Floor server, then Vercel | LOCAL-FIRST Phase 2 |
+
+Route order per Line:
+
+| Caller | Route Order |
+| --- | --- |
+| Floor server BIMS | `lanUrl`, then the tunnel, then the Funnel |
+| Vercel BIMS | The tunnel, then the Funnel (it cannot reach the LAN) |
+| Floor browser video | `lanUrl` first in the race the camera panel already runs |
+| Office browser video | The tunnel or the tailnet, as today |
+
+Each Pi runs its own `arm_tunnel.py` and Funnel, and registers with its `deviceId`.
+The floor server reaches each Pi directly, so LOCAL-FIRST Phase 5 (arm Pi to the floor) needs no extra design.
+
+## Migration Of Today's Line Into Line 1
+
+1. A script creates Line 1 from what exists today:
+   - `robotId` from `arm_wax_fill_settings.default.robotId`.
+   - `armPi.funnelUrl` from `ROBOT_ARM_BASE_URL`.
+   - `armPi.deviceId = 'robot-arm-pi'`, `hostname = 'alejandrospi3'`.
+   - `runnerDeviceId` from the B07 runner row.
+   - `legacy` ids as in the table above.
+2. Nothing reads the Line yet, so the script is safe to run at any time.
+3. Every later step reads "missing Line" as Line 1, so old rows and old Pi builds keep working.
+4. A backfill stamps `lineId = <Line 1>` on existing rows in batches of 1,000, collection by collection.
+5. Reads keep the "missing means Line 1" rule until every backfill reports zero unstamped rows.
+
+## Ordered Step Plan
+
+Each step ships alone.
+Line 1 keeps working after every step.
+
+| Step | Change | Line 1 Effect |
+| --- | --- | --- |
+| 0 | Land the Protocol-mode removal and the audit's Low PRs | Less single-arm code to convert |
+| 1 | `ArmLine` model, indexes, seed script for Line 1 | None |
+| 2 | `getLine()` resolver and `armClient(line)` factory; `robotArm` becomes `armClient(line1)`; module caches keyed by Line | None |
+| 3 | Keyed singletons with legacy ids: settings, Home, lease, endpoint, `DeviceEvent` id | None |
+| 4 | `lineId` on log collections; writes stamp it; backfill script; indexes | None |
+| 5 | Pi identity: `ARM_DEVICE_ID` env and the `x-arm-device` header via an install script; BIMS maps it, missing means Line 1 | None |
+| 6 | `lineId` on poses, move sets, sequences, camera presets, calibrations, recordings; "Copy To Line" | None |
+| 7 | Robot Arm Line picker, hidden with one Line; Quiet, Recover, arm-link and stream-url take the Line | None |
+| 8 | Bring up Line 2: build its Pi from the install recipe, register it, start its runner, calibrate, copy move sets | Line 1 untouched |
+| 9 | Floor network: `lanUrl` per Line, floor-first route order | Faster route for Line 1 |
+| 10 | Retire `ROBOT_ARM_BASE_URL` once Line 1's `funnelUrl` is read from Mongo for a week | None |
+
+Steps 3 and 4 may swap.
+Step 8 is the first step that needs new hardware.
+
+## Decisions For The User
+
+1. **Name:** "Arm Line" in code to avoid the three existing meanings of "Line"?
+2. **Pi keys:** one shared `ROBOT_ARM_API_KEY` plus the `x-arm-device` header, or one key per Pi? Per Pi is safer; shared is simpler. Proposal: shared now, per Pi before Line 2 is on the internet.
+3. **Move set library:** a copy per Line with "Copy To Line", or one shared library with per-arm offsets? Proposal: copy per Line.
+4. **Line picker:** `?line=` plus a cookie, or a path segment per Line?
+5. **Settings split:** is every Setup field per Line, or should any stay shared (gate volumes, channels, step-run options)?
+6. **Floor addresses:** confirm the subnet and the `.1N` reservation scheme with whoever sets up the router.
+7. **Floor server box:** the LOCAL-FIRST docs recommend an x86 mini PC; this brief says a Mac. Which?
+8. **The unused `robot_arms` registry:** drop it (audit B6) rather than reuse it? Its unique `role` allows only one follower.
+
+## Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| Two server versions use different lease ids during a deploy | Line 1 keeps `'arm'` forever |
+| A Pi without the identity header is mistaken for another Line | Missing header means Line 1 only while one Line exists; once Line 2 exists, a missing header is refused |
+| Recording names collide across Pis | `lineId` on trash and archive rows; R2 prefix for new uploads |
+| Line 2's encoder steps differ from Line 1's | Never play a Line 1 move set on Line 2 without a copy and a check run |
+| Large index builds on `robot_arm_moves` | Build in a quiet hour; `ensure-indexes.ts` reports first |
