@@ -80,6 +80,12 @@ robot's.
 | `park` | `moveToWell` top −`park_depth(sourceVolume, loaded, remainder)` |
 | `probeTip` | the `.py`'s `_probe_once`: lift, planned move to the calibrator, X and Y sweeps (1.0 mm steps to the trip, back off 1.0 mm, 0.1 mm steps: the `.py`'s result in fewer moves), off the switches, lift (no rise to z + 20 first) |
 
+Lookahead (0.6.7): up to `runner.lookahead` commands go out with `waitUntilComplete=false`; with that many queued the
+runner waits for the oldest only, so the robot always has the next ones while the runner reads, records and sends.
+Status reads (`GET .../commands/<id>`): every 50 ms for the first 1 s, then 100 ms, when the robot goes idle after the
+command (a flush); every 100 ms, then 200 ms after 0.5 s, when commands are queued behind it. Commands with no
+lookahead use `waitUntilComplete=true` and are not polled.
+
 Every aspirate and park depth comes from the tube ledger, the `.py`'s own bookkeeping: `sourceVolume` drops by
 every cart dispense, wax or dry; `loaded` is the last aspirate's volume, cleared by a filled cart, a blow-out and a
 drop tip. The collision guard covers the stage, the calibrator and the scan position.

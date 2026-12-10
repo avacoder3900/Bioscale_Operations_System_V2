@@ -22,6 +22,13 @@ log = logging.getLogger('ot2-step-runner')
 # server, which writes every line to it, froze with it, then answered again).
 READ_SILENT_LIMIT_S = 120.0
 READ_RETRY_PAUSE_S = 0.5
+# Status polls (0.6.7). Every GET costs the robot server an access-log line and SQL log lines in
+# journald, and B07's SD card stalls under that load (2026-12-09/10). A command the robot goes idle
+# after (a flush) is read every 50 ms for its first second, so a short command is seen as soon as
+# before, then every 100 ms. A command with others queued behind it (the lookahead window) is read
+# every 100 ms, then 200 ms after 0.5 s: the queue keeps the robot moving while it is seen.
+POLL_FLUSH = (0.05, 1.0, 0.1)    # (interval, for the first s, then interval)
+POLL_QUEUED = (0.1, 0.5, 0.2)
 
 
 class RobotError(RuntimeError):
@@ -229,12 +236,15 @@ class Robot(object):
             raise RobotError(error_text(r, 'Robot returned %d reading a command' % r.status))
         return (r.json or {}).get('data') or {}
 
-    def wait_command(self, cmd, poll_s=0.05):
-        """Poll until the command settles; returns the final command object."""
+    def wait_command(self, cmd, poll=POLL_FLUSH):
+        """Poll until the command settles; returns the final command object.
+        poll: (interval, fast for this many s, then interval), timed from the start of the wait."""
+        fast_s, fast_for_s, slow_s = poll
+        start = self._clock()
         while cmd.get('status') not in CMD_DONE:
             if not cmd.get('id'):
                 raise RobotError('Robot command has no id')
-            self._sleep(poll_s)
+            self._sleep(fast_s if self._clock() - start < fast_for_s else slow_s)
             client = cmd.get(CLIENT_KEY)
             cmd = dict(self.get_command(cmd['id']))
             if client:
@@ -297,4 +307,4 @@ def _iso(s):
     return datetime.fromisoformat(s).timestamp()
 
 
-__all__ = ['Robot', 'RobotError', 'CommandFailed', 'RunGone', 'LinkError', 'duration_ms']
+__all__ = ['Robot', 'RobotError', 'CommandFailed', 'RunGone', 'LinkError', 'duration_ms', 'POLL_FLUSH', 'POLL_QUEUED']

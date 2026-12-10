@@ -262,7 +262,7 @@ params. Never guess.
 - **The simulator's expansion is the reference** for exact params. If a param shape is uncertain, mirror what the
   recorded protocol runs sent (the golden fixture shows the robot's own params).
 - **Lookahead:** queue up to `runner.lookahead` consecutive motion/liquid commands with `waitUntilComplete=false`,
-  then wait on the last.
+  then wait on the oldest (runner 0.6.7: a sliding window; before, it waited on the last of each batch).
   - The queue is flushed (wait for idle) before `probeTip`, `scanBarcode`, `checkCart`, `signal`, `waitFor`, `ifDecision`, `pausePoint`, `delay`, `cartOutcome`, any Pause/Stop, and any step that reads a variable a queued command changes.
   - Default lookahead is 1 (no queue) until it is proven on B14.
 - **Every robot command** becomes a `robot_command` event: params, status, `durationMs` from `startedAt`/`completedAt`, `robotCommandId`.
