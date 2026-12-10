@@ -71,10 +71,6 @@ ev = load("gpio_events")
 gpio = load("gpio")
 belt = load("conveyor")
 
-driver = types.ModuleType("src.server.loop_driver")
-driver.DRIVER = types.SimpleNamespace(state={"running": False, "loop_id": None})
-sys.modules["src.server.loop_driver"] = driver
-
 
 def new_events(since):
     return [e for e in ev.events(since, 2000) if e.get("source") != "boot"]
@@ -110,17 +106,6 @@ class TestGpioEvents(unittest.TestCase):
         self.assertTrue(out["r"]["ok"])
         rows = new_events(self.since)
         self.assertEqual([(e["pin"], e["state"], e["source"], e.get("run_id")) for e in rows], [(27, 1, "replay-fire", "R42"), (27, 0, "replay-fire", "R42")])
-
-    def test_loop_driver_when_loop_runs(self):
-        driver.DRIVER.state = {"running": True, "loop_id": "L7"}
-        try:
-            t = threading.Thread(target=lambda: gpio.pulse_blocking(17, 25), name="replay-fire")
-            t.start()
-            t.join(3)
-        finally:
-            driver.DRIVER.state = {"running": False, "loop_id": None}
-        rows = new_events(self.since)
-        self.assertEqual({(e["source"], e.get("loop_id")) for e in rows}, {("loop-driver", "L7")})
 
     def test_outside_change_is_unknown(self):
         with ev.write_lock:

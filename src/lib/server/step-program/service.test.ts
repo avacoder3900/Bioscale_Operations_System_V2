@@ -1,8 +1,8 @@
 /**
  * The Step Program server (STEP-PROGRAM-1 §8, §9) against an in-memory
- * database: compile stamps, Run Mode rules, startStepRun refusals and what a
+ * database: compile stamps, startStepRun refusals and what a
  * start creates, operator controls, runner events (dedupe, rows, effects,
- * dry / barcode-present-only), check-cart, the control long-poll and the
+ * barcode-present-only, old dry records), check-cart, the control long-poll and the
  * heartbeat. The compiler and checker are mocked (builders B / A).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -13,7 +13,6 @@ const h = vi.hoisted(() => ({
 	settings: {
 		robotId: 'robot-b14',
 		scanPresenceOnly: false,
-		testMode: false,
 		cartPosition: 1,
 		waxSourceLot: null as string | null
 	},
@@ -30,7 +29,10 @@ const h = vi.hoisted(() => ({
 	attachMovesCart: false,
 	finalize: [] as any[],
 	/** recordLateFill calls (runner 0.5.0: a fill reported after BIMS ended the run). */
-	late: [] as { barcode: string; waxRunId: string }[]
+	late: [] as { barcode: string; waxRunId: string }[],
+	/** waxLotProblem's answer at Start (2026-12-10); its calls. */
+	lotProblem: null as null | string,
+	lotChecks: [] as { lot: string | null | undefined; carts: number }[]
 }));
 
 vi.mock('$lib/server/db', async () => {
@@ -54,6 +56,12 @@ vi.mock('$lib/server/opentrons/proxy', () => ({
 	}
 }));
 vi.mock('$lib/server/manufacturing/resource-locks', () => ({ findRobotConflict: async () => h.conflict }));
+vi.mock('$lib/server/manufacturing/wax-lots', () => ({
+	waxLotProblem: async (lot: string | null | undefined, carts: number) => {
+		h.lotChecks.push({ lot, carts });
+		return h.lotProblem;
+	}
+}));
 vi.mock('$lib/server/opentrons/tip-cursor', () => ({
 	nextStudioTipWell: async () => ({ ...h.tip }),
 	profileForTiprack: () => 'wax',
@@ -118,28 +126,22 @@ import { checkProgram } from '$lib/step-program/check';
 import { tinyProgram } from './__tests__/program-fixture';
 import {
 	StepProgramError,
-	cancelStepRun,
 	compileStepProgram,
 	controlRefusal,
 	controlStepRun,
-	editStepValues,
 	getStepRun,
 	recoverStepRun,
-	runModeReadiness,
 	runnerAssignment,
 	runnerCheckCart,
 	runnerControl,
 	runnerEvents,
 	runnerHeartbeat,
-	saveRunMode,
 	startStepRun,
-	stepRunGuard,
 	cleanCompileOptions,
 	cleanStepRunOptions,
 	getStepRunOptions,
 	saveStepRunOptions,
-	startStepRunFromSetup,
-	getStepModeSettings
+	startStepRunFromSetup
 } from './service';
 import { stampOf } from './common';
 import { cartListHash, localControlOf } from './runner';
@@ -173,7 +175,7 @@ function freshRunner(at = new Date()) {
 	M.StepProgramRunner.reset([{ _id: DEVICE, robotId: 'robot-b14', lastSeenAt: at, version: 'r1', robot: { apiVersion: '7.0.2', systemVersion: null }, armLink: { up: true } }]);
 }
 
-const stepMode = () => M.ArmWaxFillSettings.reset([{ _id: 'default', runModeByRobot: { 'robot-b14': 'step-program' } }]);
+const seedSettings = () => M.ArmWaxFillSettings.reset([{ _id: 'default' }]);
 
 async function refusal(p: Promise<unknown>): Promise<string> {
 	try {
@@ -188,7 +190,7 @@ async function refusal(p: Promise<unknown>): Promise<string> {
 beforeEach(() => {
 	for (const m of Object.values(M)) if (m && typeof (m as FakeModel).reset === 'function') (m as FakeModel).reset();
 	h.robots = new Map([['robot-b14', { _id: 'robot-b14', name: 'OT-2 B14' }]]);
-	h.settings = { robotId: 'robot-b14', scanPresenceOnly: false, testMode: false, cartPosition: 1, waxSourceLot: null };
+	h.settings = { robotId: 'robot-b14', scanPresenceOnly: false, cartPosition: 1, waxSourceLot: null };
 	h.conflict = null;
 	h.tip = { well: 'F1', index: 5, source: 'run', at: null };
 	h.lease = { holder: null, claims: [], releases: [] };
@@ -199,6 +201,8 @@ beforeEach(() => {
 	h.attachMovesCart = false;
 	h.finalize = [];
 	h.late = [];
+	h.lotProblem = null;
+	h.lotChecks = [];
 	vi.mocked(compileArmWaxLine).mockReset();
 	vi.mocked(checkProgram).mockReset();
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -234,17 +238,6 @@ describe('compileStepProgram', () => {
 		expect(await refusal(compileStepProgram(USER, { robotId: 'robot-b14', name: 'X', options: { carts: 30, fluid: 'wax' } as any }))).toBe('400 Carts Must Be 1 To 24');
 		expect(await refusal(compileStepProgram(USER, { robotId: 'robot-b14', name: 'X', options: { carts: 1, fluid: 'wax', lookahead: 9 } as any }))).toBe('400 Lookahead Must Be 1 To 8');
 	});
-	it('a value edit re-checks, re-stamps and bumps the version', async () => {
-		seedProgram();
-		vi.mocked(checkProgram).mockReturnValue({ ...OK_CHECK, ok: false, errors: [{ rule: 'bounds', stepId: 'ot2.c1.move', message: 'Out' }] });
-		const d = await editStepValues(USER, 'prog1', [{ track: 'ot2', stepId: 'ot2.c1.move', path: 'to.z', value: 999 }]);
-		const row = M.StepProgram.get('prog1')!;
-		expect(row.version).toBe(2);
-		expect(row.stamp).toBe(stampOf(row.programJson));
-		expect(JSON.parse(row.programJson).tracks.ot2[3].to.z).toBe(999);
-		expect(d.checkOk).toBe(false);
-		expect(d.errorCount).toBe(1);
-	});
 });
 
 // ── Run tab start (2026-12-07) ─────────────────────────────────────────────
@@ -278,15 +271,14 @@ describe('Step run options and the Run card start', () => {
 		await saveStepRunOptions(USER, { cartCheck: 'live', cartCheckMaxAgeS: '600' });
 		expect(await getStepRunOptions()).toMatchObject({ liftMode: 'safeHeight', safeTravelZ: 145 });
 	});
-	it('refuses outside Step Program mode and for more than 24 carts, compiling nothing', async () => {
+	it('refuses more than 24 carts, compiling nothing', async () => {
 		const start = (carts: number) => startStepRunFromSetup(USER, { robotId: 'robot-b14', carts, tiprackRefilled: false });
-		expect(await refusal(start(2))).toBe('409 Run Mode Is Not Step Program');
-		stepMode();
+		seedSettings();
 		expect(await refusal(start(25))).toBe('400 Runs Must Be 1 To 24');
 		expect(M.StepProgram.all()).toHaveLength(0);
 	});
 	it('compiles from the saved options with the Protocol defaults, archives a program whose check fails', async () => {
-		stepMode();
+		seedSettings();
 		vi.mocked(compileArmWaxLine).mockReturnValue(tinyProgram());
 		vi.mocked(checkProgram).mockReturnValue({ ...OK_CHECK, ok: false, errors: [{ rule: 'bounds', stepId: null, message: 'Cart Too Low' }] });
 		expect(await refusal(startStepRunFromSetup(USER, { robotId: 'robot-b14', carts: 3, tiprackRefilled: false }))).toBe('409 Check Failed: Cart Too Low');
@@ -296,7 +288,7 @@ describe('Step run options and the Run card start', () => {
 		expect(M.StepProgramRun.all()).toHaveLength(0);
 	});
 	it('builds the program again when the Next Tip moved under the start, up to 3 times', async () => {
-		stepMode();
+		seedSettings();
 		freshRunner();
 		vi.mocked(compileArmWaxLine).mockReturnValue(tinyProgram());
 		vi.mocked(checkProgram).mockReturnValue(OK_CHECK);
@@ -309,7 +301,7 @@ describe('Step run options and the Run card start', () => {
 		h.tip = { well: 'F1', index: 5, source: 'run', at: null };
 	});
 	it('starts the compiled program', async () => {
-		stepMode();
+		seedSettings();
 		freshRunner();
 		vi.mocked(compileArmWaxLine).mockReturnValue(tinyProgram());
 		vi.mocked(checkProgram).mockReturnValue(OK_CHECK);
@@ -318,7 +310,7 @@ describe('Step run options and the Run card start', () => {
 		expect(M.StepProgramRun.all()[0].tiprackRefilled).toBe(true);
 	});
 	it('compiles Safe Height with its travel Z when Lift Mode is saved as Safe Height', async () => {
-		stepMode();
+		seedSettings();
 		freshRunner();
 		await saveStepRunOptions(USER, { cartCheck: 'prefetched', cartCheckMaxAgeS: '1800', liftMode: 'safeHeight', safeTravelZ: '142' });
 		vi.mocked(compileArmWaxLine).mockReturnValue(tinyProgram());
@@ -328,47 +320,12 @@ describe('Step run options and the Run card start', () => {
 	});
 });
 
-// ── run mode ───────────────────────────────────────────────────────────────
-
-describe('Run Mode', () => {
-	it('reports every readiness reason in Title Case', async () => {
-		const r = await runModeReadiness('robot-b14');
-		expect(r).toMatchObject({ mode: 'protocol', ready: false, reasons: ['Runner Not Installed'], runner: null, activeRunId: null });
-		freshRunner(new Date(Date.now() - 120_000));
-		M.ArmWaxFillRun.reset([{ _id: 'loop', status: 'running' }]);
-		expect((await runModeReadiness('robot-b14')).reasons).toEqual(['Runner Offline', 'Robot Busy']);
-	});
-	it('refuses Step Program until ready, then saves it and audits', async () => {
-		expect(await refusal(saveRunMode(USER, 'robot-b14', 'step-program'))).toBe('409 Runner Not Installed');
-		freshRunner(new Date(Date.now() - 120_000));
-		M.ArmWaxFillRun.reset([{ _id: 'loop', status: 'running' }]);
-		expect(await refusal(saveRunMode(USER, 'robot-b14', 'step-program'))).toBe('409 Runner Offline, Robot Busy');
-		M.ArmWaxFillRun.reset([]);
-		freshRunner();
-		expect(await saveRunMode(USER, 'robot-b14', 'step-program')).toEqual({ mode: 'step-program' });
-		expect(await getStepModeSettings('robot-b14')).toMatchObject({ mode: 'step-program', options: { cartCheck: 'prefetched' } });
-		expect(M.ArmWaxFillSettings.get('default')!.runModeByRobot['robot-b14']).toBe('step-program');
-		expect(M.AuditLog.all().find((a) => a.action === 'step_program.run_mode')?.newData).toMatchObject({ robotId: 'robot-b14', from: 'protocol', to: 'step-program' });
-	});
-	it('refuses switching back to Protocol while a step run is active', async () => {
-		stepMode();
-		M.StepProgramRun.reset([{ _id: 'r1', robot: { _id: 'robot-b14' }, status: 'running', startedAt: new Date(), deviceId: DEVICE }]);
-		expect(await refusal(saveRunMode(USER, 'robot-b14', 'protocol'))).toBe('409 Step Program Run Active');
-		M.StepProgramRun.reset([]);
-		expect((await saveRunMode(USER, 'robot-b14', 'protocol')).mode).toBe('protocol');
-	});
-	it('shows the robot software warning', async () => {
-		M.RobotSoftwareVersion.reset([{ _id: 'robot-b14', first: { api: '7.0.2', system: null }, current: { api: '7.1.0', system: null }, changes: [] }]);
-		expect((await runModeReadiness('robot-b14')).versionWarning).toBe('Robot Software Changed: 7.0.2 → 7.1.0');
-	});
-});
-
 // ── start ──────────────────────────────────────────────────────────────────
 
 describe('startStepRun', () => {
 	const start = () => startStepRun(USER, { programId: 'prog1', tiprackRefilled: false });
 
-	it('refuses: check not ok, stamp mismatch, archived, run mode, active run, loop running, robot busy, runner offline, arm busy', async () => {
+	it('refuses: check not ok, stamp mismatch, archived, active run, robot busy, runner offline, arm busy', async () => {
 		seedProgram({ check: { ...OK_CHECK, ok: false } });
 		expect(await refusal(start())).toBe('409 Program Check Not Ok');
 		seedProgram({ stamp: 'deadbeef' });
@@ -376,14 +333,10 @@ describe('startStepRun', () => {
 		seedProgram({ archived: true });
 		expect(await refusal(start())).toBe('409 Program Archived');
 		seedProgram();
-		expect(await refusal(start())).toBe('409 Run Mode Is Not Step Program');
-		stepMode();
+		seedSettings();
 		M.StepProgramRun.reset([{ _id: 'other', robot: { _id: 'robot-b14' }, status: 'paused', startedAt: new Date(), deviceId: DEVICE }]);
 		expect(await refusal(start())).toBe('409 Step Program Run Active');
 		M.StepProgramRun.reset([]);
-		M.ArmWaxFillRun.reset([{ _id: 'loop', status: 'running' }]);
-		expect(await refusal(start())).toBe('409 Protocol Loop Running');
-		M.ArmWaxFillRun.reset([]);
 		h.conflict = { message: 'Robot already has an active wax run (Running).' };
 		expect(await refusal(start())).toBe('409 Robot Busy: Robot already has an active wax run (Running).');
 		h.conflict = null;
@@ -404,7 +357,7 @@ describe('startStepRun', () => {
 
 	it('creates the WaxFillingRun (experimental), the queued run and holds the arm lease', async () => {
 		seedProgram();
-		stepMode();
+		seedSettings();
 		freshRunner();
 		const v = await start();
 		expect(v).toMatchObject({ status: 'queued', fluid: 'wax', carts: 2, programName: 'Tiny', control: null });
@@ -423,16 +376,48 @@ describe('startStepRun', () => {
 		expect(M.AuditLog.all().map((a) => a.action)).toEqual(expect.arrayContaining(['step_program.run_start', 'step_program.wax_run_create']));
 	});
 
+	it('records Setup\'s Wax Lot on the run, its wax run and the audit rows (2026-12-10)', async () => {
+		seedProgram();
+		seedSettings();
+		freshRunner();
+		h.settings.waxSourceLot = 'WAX-LOT-7';
+		const v = await start();
+		expect(h.lotChecks).toEqual([{ lot: 'WAX-LOT-7', carts: 2 }]);
+		expect(v.waxSourceLot).toBe('WAX-LOT-7');
+		expect(M.StepProgramRun.get(v._id)!.waxSourceLot).toBe('WAX-LOT-7');
+		expect(M.WaxFillingRun.get(v.waxRunId!)!.waxSourceLot).toBe('WAX-LOT-7');
+		const rows = M.AuditLog.all().filter((a) => a.action === 'step_program.run_start' || a.action === 'step_program.wax_run_create');
+		expect(rows).toHaveLength(2);
+		for (const a of rows) expect(a.newData.waxSourceLot).toBe('WAX-LOT-7');
+	});
+
+	it('refuses a start when the Wax Lot check fails, before anything is claimed', async () => {
+		seedProgram();
+		seedSettings();
+		freshRunner();
+		h.lotProblem = 'No Wax Lot Chosen';
+		expect(await refusal(start())).toBe('409 No Wax Lot Chosen');
+		h.lotProblem = 'Wax Lot W1 Has 50 µL, Run Needs 119 µL';
+		expect(await refusal(start())).toBe('409 Wax Lot W1 Has 50 µL, Run Needs 119 µL');
+		expect(M.StepProgramRun.all()).toHaveLength(0);
+		expect(M.WaxFillingRun.all()).toHaveLength(0);
+		expect(h.lease.claims).toHaveLength(0);
+	});
+
 	it('refuses a dry program: real wax runs only', async () => {
 		seedProgram({ fluid: 'dry' });
-		stepMode();
+		seedSettings();
 		freshRunner();
 		expect(await refusal(start())).toBe('409 Only Real Wax Runs');
 		expect(M.StepProgramRun.all()).toHaveLength(0);
 	});
 	it('compile refuses a dry fluid', async () => {
-		expect(() => cleanCompileOptions({ carts: 2, fluid: 'dry' })).toThrow('Only Real Wax Runs');
+		expect(() => cleanCompileOptions({ carts: 2, fluid: 'dry' })).toThrow('Only Real Wax Or Reagent Runs');
 		expect(cleanCompileOptions({ carts: 2 })).toMatchObject({ fluid: 'wax' });
+	});
+	it('an old dry run from before real fills only still reads', async () => {
+		seedRun({ status: 'completed', fluid: 'dry' });
+		expect(await getStepRun('r1')).toMatchObject({ _id: 'r1', status: 'completed', fluid: 'dry' });
 	});
 });
 
@@ -520,18 +505,6 @@ describe('controls', () => {
 	});
 });
 
-describe('stepRunGuard (the Protocol mode guards)', () => {
-	it('matches an active run by robot or by its wax run, and writes nothing', async () => {
-		seedRun({ status: 'queued', startedAt: new Date(Date.now() - 60 * 60_000) });   // stale: a reaper would fail it
-		expect(await stepRunGuard({ robotId: 'robot-b14' })).toBe(true);
-		expect(await stepRunGuard({ robotId: 'robot-r04', waxRunId: 'w1' })).toBe(true);
-		expect(await stepRunGuard({ robotId: 'robot-r04', waxRunId: 'w-other' })).toBe(false);
-		expect(await stepRunGuard({})).toBe(false);
-		expect(M.StepProgramRun.get('r1')!.status).toBe('queued');
-		expect(h.finalize).toEqual([]);
-	});
-});
-
 // ── runner side ────────────────────────────────────────────────────────────
 
 function seedRun(over: Record<string, unknown> = {}) {
@@ -544,7 +517,6 @@ function seedRun(over: Record<string, unknown> = {}) {
 			fluid: 'wax',
 			carts: 2,
 			scanPresenceOnly: false,
-			testMode: false,
 			control: [],
 			controlSeq: 0,
 			cartOutcomes: [{ cart: 1 }, { cart: 2 }],
@@ -680,16 +652,11 @@ describe('runnerEvents', () => {
 		expect(M.StepProgramRun.get('r1')!.cartOutcomes[0].attached).toBeFalsy();
 	});
 
-	it('dry fluid and barcode-present-only record no cart', async () => {
-		for (const over of [{ fluid: 'dry' }, { scanPresenceOnly: true }]) {
-			h.attach = [];
-			h.finalize = [];
-			M.RobotArmMove.reset();
-			seedRun({ status: 'running', ...over });
-			await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' }), ev(3, 'run_state', { state: 'completed' })] as any);
-			expect(h.attach).toEqual([]);
-			expect(h.finalize[0]).toMatchObject({ recordsCarts: false });
-		}
+	it('barcode-present-only records no cart', async () => {
+		seedRun({ status: 'running', scanPresenceOnly: true });
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' }), ev(3, 'run_state', { state: 'completed' })] as any);
+		expect(h.attach).toEqual([]);
+		expect(h.finalize[0]).toMatchObject({ recordsCarts: false });
 	});
 
 	it('failed: the reason is kept, the lease released, the control answer is the newest control', async () => {
@@ -730,13 +697,11 @@ describe('runnerCheckCart', () => {
 		expect(await runnerCheckCart(DEVICE, 'r1', 1, 'CART-A')).toEqual({ decision: 'skip', reason: 'Bucket B1 #2: pass closed' });
 		expect(await runnerCheckCart(DEVICE, 'r1', 1, 'OTHER')).toEqual({ decision: 'skip', reason: 'Barcode Changed Since The First Check' });
 	});
-	it('dry and barcode-present-only fill any barcode without a lookup', async () => {
-		for (const over of [{ fluid: 'dry' }, { scanPresenceOnly: true }]) {
-			seedRun({ status: 'running', ...over });
-			h.problem = 'would refuse';
-			expect(await runnerCheckCart(DEVICE, 'r1', 1, 'ANY')).toEqual({ decision: 'fill', reason: null });
-			expect(await runnerCheckCart(DEVICE, 'r1', 2, '')).toEqual({ decision: 'skip', reason: 'No Barcode Read' });
-		}
+	it('barcode-present-only fills any barcode without a lookup', async () => {
+		seedRun({ status: 'running', scanPresenceOnly: true });
+		h.problem = 'would refuse';
+		expect(await runnerCheckCart(DEVICE, 'r1', 1, 'ANY')).toEqual({ decision: 'fill', reason: null });
+		expect(await runnerCheckCart(DEVICE, 'r1', 2, '')).toEqual({ decision: 'skip', reason: 'No Barcode Read' });
 		expect(h.attach).toEqual([]);
 	});
 	it('refuses a run that is not active and a cart out of range', async () => {
@@ -862,6 +827,17 @@ describe('runner 0.5.0: heartbeat-carried run state, journal at the end', () => 
 		expect(h.attach).toEqual([{ barcode: 'CART-A', waxRunId: 'w1' }]);
 		expect(M.StepProgramRun.get('r1')!.status).toBe('completed');
 		expect(h.finalize).toEqual([expect.objectContaining({ status: 'completed', filledBarcodes: ['CART-A'] })]);
+	});
+
+	it('each cart outcome keeps its event time, not the time the journal landed', async () => {
+		seedRun({ status: 'running', stateSeq: 2 });
+		const bad = { ...ev(4, 'cart', { cart: 2, outcome: 'skipped' }), at: 'not a time' };
+		const before = Date.now();
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' }), ev(3, 'cart', { cart: 2, barcode: 'CART-B', decision: 'skip' }), bad] as any);
+		const run = M.StepProgramRun.get('r1')!;
+		expect(new Date(run.cartOutcomes[0].outcomeAt).toISOString()).toBe(ev(2, 'cart').at);
+		// A bad event time falls back to the upload time.
+		expect(new Date(run.cartOutcomes[1].outcomeAt).getTime()).toBeGreaterThanOrEqual(before);
 	});
 
 	it('a journal that lands after the lease expired is still accepted and finalized once, at the time the run ended', async () => {
@@ -1020,47 +996,6 @@ describe('recoverStepRun', () => {
 	});
 });
 
-describe('cancelStepRun', () => {
-	it('sends the normal Stop; the carts are sorted only when the runner reports the run stopped', async () => {
-		freshRunner();
-		seedRun({ status: 'running' });
-		const r = await cancelStepRun(USER, { robotId: 'robot-b14', waxRunId: 'w1' });
-		expect(r).toMatchObject({ stopAlreadySent: false, stepRun: { status: 'running', control: { seq: 1, action: 'stop' } } });
-		expect(h.finalize).toEqual([]);   // nothing sorted while the runner is still stopping
-		// The runner's last fill lands, then its Safe Stop ends the run.
-		await runnerEvents(DEVICE, 'r1', [
-			ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }),
-			ev(2, 'run_state', { state: 'stopping', reason: 'Operator Stop', controlSeq: 1 }),
-			ev(3, 'cart', { cart: 1, outcome: 'filled' }),
-			ev(4, 'run_state', { state: 'stopped', reason: 'Operator Stop' })
-		] as any);
-		expect(h.finalize).toEqual([expect.objectContaining({ status: 'stopped', recordsCarts: true, filledBarcodes: ['CART-A'], waxRunId: 'w1' })]);
-		expect(M.AuditLog.all().map((a: any) => a.action)).toContain('step_program.cancel');
-	});
-
-	it('a second Cancel is not an error while the Stop is on its way', async () => {
-		freshRunner();
-		seedRun({ status: 'stopping', control: [{ seq: 1, action: 'stop', at: new Date(), ackedAt: new Date() }], controlSeq: 1, lastEventAt: new Date() });
-		const r = await cancelStepRun(USER, { robotId: 'robot-b14', waxRunId: 'w1' });
-		expect(r).toMatchObject({ stopAlreadySent: true, stepRun: { status: 'stopping' } });
-	});
-
-	it('a silent runner: the run is ended in BIMS and sorted with what BIMS knows', async () => {
-		const old = new Date(Date.now() - 10 * 60_000);
-		M.StepProgramRunner.reset([{ _id: DEVICE, lastSeenAt: old }]);
-		seedRun({ status: 'running', startedAt: old, lastEventAt: old, cartOutcomes: [{ cart: 1, barcode: 'CART-A', decision: 'fill', outcome: 'filled' }, { cart: 2 }] });
-		const r = await cancelStepRun(USER, { robotId: 'robot-b14', waxRunId: 'w1' });
-		expect(r.stepRun).toMatchObject({ status: 'stopped', error: 'Stopped In BIMS: Runner Silent' });
-		expect(h.finalize).toEqual([expect.objectContaining({ status: 'stopped', recordsCarts: true, filledBarcodes: ['CART-A'] })]);
-	});
-
-	it('refuses when the active step run owns another wax run', async () => {
-		seedRun({ status: 'running' });
-		expect(await refusal(cancelStepRun(USER, { robotId: 'robot-b14', waxRunId: 'w-other' }))).toBe('409 Step Program Run Active');
-		expect(M.StepProgramRun.get('r1')!.control).toEqual([]);
-	});
-});
-
 // ── Cart Check Pre-fetched (§14.22) ────────────────────────────────────────
 
 function prefetchedProgramJson(maxAgeS = 900): string {
@@ -1100,9 +1035,7 @@ describe('runnerHeartbeat: Pre-fetched cart list refresh', () => {
 		expect(r.cartRefresh!.eligible).toBeUndefined();
 		expect(M.StepProgramRun.get('r1')!.cartSnapshot.changes).toBeUndefined();
 	});
-	it('dry, barcode-present-only and hashless heartbeats get nothing', async () => {
-		seedRun({ status: 'running', fluid: 'dry', programJson: prefetchedProgramJson(900), cartSnapshot: old() });
-		expect((await runnerHeartbeat(DEVICE, { state: 'running', runId: 'r1', cartsHash: 'x' })).cartRefresh).toBeUndefined();
+	it('barcode-present-only and hashless heartbeats get nothing', async () => {
 		seedRun({ status: 'running', scanPresenceOnly: true, programJson: prefetchedProgramJson(900), cartSnapshot: old() });
 		expect((await runnerHeartbeat(DEVICE, { state: 'running', runId: 'r1', cartsHash: 'x' })).cartRefresh).toBeUndefined();
 		seedRun({ status: 'running', programJson: prefetchedProgramJson(900), cartSnapshot: old() });
@@ -1179,8 +1112,8 @@ describe('Cart Check Pre-fetched: the snapshot', () => {
 		expect(new Date(summary.lastTakenAt).toISOString()).toBe(again!.cartSnapshot!.takenAt);
 		expect(M.AuditLog.all().filter((r) => r.action === 'step_program.cart_snapshot')).toHaveLength(1);
 	});
-	it('a dry run gets a snapshot with no carts and no lookup', async () => {
-		seedRun({ programJson: prefetchedProgramJson(), fluid: 'dry' });
+	it('a barcode-present-only run gets a snapshot with no carts and no lookup', async () => {
+		seedRun({ programJson: prefetchedProgramJson(), scanPresenceOnly: true });
 		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'backing' }]);
 		const a = await runnerAssignment(DEVICE, 0);
 		expect(a!.cartSnapshot).toMatchObject({ recordsCarts: false, eligible: [] });

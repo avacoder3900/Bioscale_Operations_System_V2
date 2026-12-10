@@ -168,7 +168,7 @@ describe('simulate', () => {
 		]);
 		const asp = r.ot2.filter((c) => c.stepId === 'ot2.start.park.aspirate');
 		// the ledger: the whole tube, the first batch (8.4 µL) + the 11.5 µL remainder
-		const below = tubeDepthFor(x.setup.tubeModel, startLedger(x.setup.sourceVolume).source, 19.9)!;
+		const below = tubeDepthFor(x.setup.tubeModel, startLedger(x.setup).sources.A3, 19.9)!;
 		expect(below).toBeGreaterThan(30);
 		expect(asp).toEqual([
 			{
@@ -222,19 +222,11 @@ describe('simulate', () => {
 		expect(skipped.arm.some((a) => a.path === '/gpio/status')).toBe(true);
 	});
 
-	it('dry: aspirate is a moveToWell to the same location; no dispense, drip, touch-off or blow-out commands', () => {
-		const r = simulate(prog({ fluid: 'dry', scanSource: 'arm-chute' }), scen({ barcodes: { 1: 'abc' } }));
+	it('arm-chute: the barcode is read through the arm Pi', () => {
+		const r = simulate(prog({ scanSource: 'arm-chute' }), scen({ barcodes: { 1: 'abc' } }));
 		expect(r.error).toBeNull();
-		const kinds = new Set(r.ot2.map((c) => c.commandType));
-		for (const k of ['aspirate', 'dispenseInPlace', 'dispense', 'blowout', 'touchTip']) expect(kinds.has(k)).toBe(false);
-		const wet = simulate(prog(), scen()).ot2.find((c) => c.stepId === 'ot2.start.park.aspirate')!;
-		const dry = r.ot2.filter((c) => c.stepId === 'ot2.start.park.aspirate');
-		expect(dry).toEqual([
-			{ commandType: 'moveToWell', params: { pipetteId: 'pipette', labwareId: 'tuberack', wellName: 'A3', wellLocation: wet.params.wellLocation, forceDirect: false }, stepId: 'ot2.start.park.aspirate' }
-		]);
 		expect(r.arm.filter((a) => a.path === '/barcode/scan')).toEqual([{ method: 'POST', path: '/barcode/scan', body: { timeout_ms: 5000 }, stepId: 'ot2.c1.scan.read' }]);
 		expect(r.finalVars['cart.1.barcode']).toBe('abc');
-		expect(r.finalVars.sourceVolume).toBeCloseTo(50 + 8.4, 9);
 	});
 
 	it('playArm sends the pre-check, the replay start, the wait and the arrival check', () => {
@@ -276,6 +268,34 @@ describe('simulate', () => {
 		]);
 		expect(r.arm).toEqual([]);
 		expect(r.finalVars.tipIndex).toBe(18); // the BIMS exact tip 16, two tips
+	});
+
+	it('reagent fields: probe geometry, a bottom blow-out, the Safe Stop blows back into the held tube', () => {
+		const geo = { xStart: { dx: -1.4, dy: -7.0 }, yStart: { dx: 8.829, dy: -7.5 }, exit: { dx: 2, dy: 1 } };
+		const r1 = probeOnce(CAL, 4, { x: 1.2, y: 0.8 }, { xSteps: 18, ySteps: 22 }, geo);
+		expect(r1.ops[2]).toEqual({ kind: 'move', to: { x: CAL.x - 1.4, y: CAL.y - 7.0, z: CAL.z }, forceDirect: true, speed: 20 });
+		expect(r1.adj).toEqual({ x: -0.7, y: -1.5 });
+		const x = prog();
+		for (const s of x.safeStop) {
+			if (s.type === 'moveToWell' || s.type === 'blowOut') s.well = 'held';
+			if (s.type === 'blowOut') Object.assign(s, { origin: 'bottom', offset: { x: 0, y: 0, z: 2.4 } });
+		}
+		const blow = findStep(x.tracks.ot2, 'ot2.c1.fill.b1.blowout');
+		Object.assign(blow!, { origin: 'bottom', offset: { x: 0, y: 0, z: 2.4 } });
+		const ok = simulate(x, scen());
+		expect(ok.error).toBeNull();
+		const bo = ok.ot2.find((c) => c.stepId === 'ot2.c1.fill.b1.blowout')!;
+		expect(bo.params.wellLocation).toEqual({ origin: 'bottom', offset: { x: 0, y: 0, z: 2.4 } });
+		// A run failure while the tip holds liquid: the Safe Stop goes to the held tube (A3) and blows out at its bottom.
+		const w = findStep(x.tracks.ot2, 'ot2.c1.wait-on-stage');
+		Object.assign(w!, { timeoutS: 0.001 });
+		const arm = x.tracks.arm;
+		x.tracks.arm = [arm[0], { id: 'arm.hold', label: 'Hold', type: 'delay', seconds: 1000 }, ...arm.slice(1)];
+		const failed = simulate(x, scen());
+		expect(failed.error).toMatch(/Timed Out/);
+		const safe = failed.ot2.filter((c) => c.stepId === 'safe.tube' || c.stepId === 'safe.blowout');
+		expect(safe.map((c) => [c.stepId, c.params.wellName])).toEqual([['safe.tube', 'A3'], ['safe.blowout', 'A3']]);
+		expect(safe[1].params.wellLocation).toEqual({ origin: 'bottom', offset: { x: 0, y: 0, z: 2.4 } });
 	});
 
 	it('a rack run out wraps to A1 (the Tiprack Empty pause, Resume from A1)', () => {

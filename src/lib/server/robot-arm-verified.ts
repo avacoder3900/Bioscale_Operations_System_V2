@@ -661,14 +661,6 @@ export async function getVerifiedRun(id: string, snapshots: 'latest' | 'all' = '
 	return runSummary(await loadRun(id), { snapshots });
 }
 
-export async function listVerifiedRuns(o: { sourceId?: string; limit?: number } = {}): Promise<VerifiedRunSummary[]> {
-	await connectDB();
-	const q: Record<string, unknown> = {};
-	if (o.sourceId) q.sourceId = o.sourceId;
-	const docs = (await RobotArmVerifiedRun.find(q).select('-results.snapshotDataUrl').sort({ startedAt: -1 }).limit(o.limit ?? 10).lean()) as any[];
-	return docs.map((d) => runSummary(d, { snapshots: 'none' }));
-}
-
 /** A run still marked running (one at a time: the arm is one arm). */
 export async function activeVerifiedRun(): Promise<VerifiedRunSummary | null> {
 	await connectDB();

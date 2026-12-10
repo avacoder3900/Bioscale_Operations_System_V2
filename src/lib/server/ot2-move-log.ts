@@ -7,11 +7,7 @@
  * (Ot2MoveSync.cursor), writing one robot_arm_moves row per command that has
  * ended. Row ids are the run id + the command's index, so a read repeated
  * after a timeout never doubles a row. Bounded by a time budget: whatever is
- * left is read next time. Callers: the Movement Log page on load and the
- * wax-fill loop when its OT-2 run ends.
- *
- * recordArmLoopStep() writes the arm's measured side: one row per loop play
- * (Grab, Withdraw, Fail), from the play request to the arrival check.
+ * left is read next time. Caller: the Movement Log page on load.
  *
  * Neither throws: a missing log row must never fail a run or a page.
  */
@@ -25,13 +21,11 @@ import {
 	isRunEnded,
 	onPiClock,
 	keptParams,
-	loopStepLine,
 	ot2CommandError,
 	ot2CommandCancelled,
 	ot2CommandLine,
 	pickLoggable,
 	runNames,
-	type LoopStep,
 	type Ot2RowDraft,
 	type Ot2RunNames
 } from '$lib/robot-arm/ot2-move-log';
@@ -249,41 +243,5 @@ export async function syncRobotRecord(robot: any, deadline: number, runId?: stri
 		if (e instanceof OutOfTime) return { robot: robot?.name ?? null, logged, pending: true, error: null };
 		console.warn('[ot2-move-log] sync failed:', e instanceof Error ? e.message : e);
 		return { robot: robot?.name ?? null, logged, pending: true, error: e instanceof Error ? e.message : String(e) };
-	}
-}
-
-/** One measured arm loop step: the play was sent at `startedAt`, the arrival check passed now. */
-export async function recordArmLoopStep(o: {
-	step: LoopStep;
-	loopId: string;
-	cart: number;
-	startedAt: Date | string | null | undefined;
-	plannedS: number | null | undefined;
-	animation: string | null | undefined;
-	user: { _id: string; username: string } | null;
-}): Promise<void> {
-	if (process.env.VITEST || !o.startedAt) return;
-	const at = new Date(o.startedAt);
-	if (!Number.isFinite(at.getTime())) return;
-	const endAt = new Date();
-	try {
-		await connectDB();
-		await RobotArmMove.create({
-			device: 'arm',
-			at,
-			endAt,
-			durationMs: Math.max(0, endAt.getTime() - at.getTime()),
-			kind: 'loop_step',
-			what: o.step,
-			line: loopStepLine(o.step, o.cart, o.plannedS ?? null, o.animation ?? null),
-			ok: true,
-			error: null,
-			from: 'Run',
-			movedBy: o.user ? { _id: o.user._id, username: o.user.username } : null,
-			loopId: o.loopId,
-			cart: o.cart
-		});
-	} catch (err) {
-		console.warn('[arm-move-log] loop step write failed:', err instanceof Error ? err.message : err);
 	}
 }

@@ -37,12 +37,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-try:
-    from arm.recordings import RECORDINGS_DIR
-except Exception:  # pragma: no cover - mirrors arm/recordings.py's default
-    RECORDINGS_DIR = Path(
-        os.environ.get("BIMS_ARM_RECORDINGS_DIR", str(Path.home() / ".bims-arm" / "recordings"))
-    )
+RECORDINGS_DIR = Path(os.environ.get("BIMS_ARM_RECORDINGS_DIR", str(Path.home() / ".bims-arm" / "recordings")))
 
 router = APIRouter()
 

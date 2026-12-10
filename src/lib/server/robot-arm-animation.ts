@@ -20,7 +20,6 @@
  * Pi calls:
  *   GET  /servos                 follower positions, temperatures, torque state
  *   POST /servos/{id}/move       live slider: one servo to an absolute goal
- *   POST /servos/{id}/jog        fallback for /move on an older Pi
  *   POST /teleop/start           follower tracks the control (leader) arm under torque
  *   POST /sessions/stop          stop that / a play
  *   POST /torque                 torque back ON after a session dropped it
@@ -33,7 +32,7 @@
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmMoveSet, RobotArmPose, RobotArmPoseCalibration, RobotArmRun, RobotArmSequence } from '$lib/server/db/models';
 import { recordingStem, robotArm, type RecordingSidecar, type ServoState } from './robot-arm-client';
-import { forgetPreviewPath, lookUpPath, PreviewWriteError, writePreviewRecording } from './robot-arm-preview';
+import { PreviewWriteError, writePreviewRecording } from './robot-arm-preview';
 import { ArmMotionBusy, claimArmMotion, releaseArmMotion } from './robot-arm-motion';
 import { withPlayRecording } from './robot-arm-move-log';
 import { logPlayArrivalLater, logPoseSave } from './robot-arm-arrival';
@@ -56,7 +55,6 @@ import {
 	flattenSequence,
 	heatCheck,
 	isEasing,
-	jogChunks,
 	keyframePositions,
 	pathStats,
 	isFireTarget,
@@ -71,7 +69,6 @@ import {
 	type FireTarget,
 	type SolenoidStatus,
 	ENCODER_MAX,
-	JOG_CHUNK_STEPS,
 	MAX_OFFSET_STEPS,
 	MAX_TRANSITION_S,
 	MIN_TRANSITION_S,
@@ -104,8 +101,6 @@ async function viaArchive<T>(fn: () => Promise<T>): Promise<T> {
 
 /** Scratch recording every Play / Go to writes on the Pi (overwritten each time). */
 export const PREVIEW_RECORDING = 'animate-preview';
-/** The Pi caps one jog at 300 steps. */
-const JOG_CHUNK = JOG_CHUNK_STEPS;
 /** Go to pose holds the pose this long at the end. */
 const GOTO_HOLD_S = 1;
 
@@ -250,13 +245,7 @@ export interface HoldResult {
 	error: string | null;
 }
 
-/**
- * Torque on. Prefers the Pi's hold route (goal := present first, so nothing
- * moves); without it (404 — never installed on arm-pi as of 2026-10-22) a
- * plain torque-on sends each servo to its last goal, which after a play or a
- * control-arm session is where the arm already is. The page warns before
- * calling this.
- */
+/** Torque on through the Pi's hold route (goal := present first, so nothing moves). */
 export async function holdArm(user: User): Promise<HoldResult> {
 	await connectDB();
 	await requireIdle();
@@ -265,12 +254,8 @@ export async function holdArm(user: User): Promise<HoldResult> {
 		await audit(user, 'robot_arm.animate.hold', 'robot_arm_poses', 'arm', { positions: r.positions, via: 'hold' });
 		return { held: !!r.held, error: r.held ? null : 'The Pi did not confirm the hold.' };
 	} catch (err) {
-		const msg = (err as Error).message ?? String(err);
-		if (!/robot-arm 404/.test(msg)) return { held: false, error: `Torque is still OFF: ${msg}` };
+		return { held: false, error: `Torque is still OFF: ${(err as Error).message ?? String(err)}` };
 	}
-	const t = await torqueBackOn();
-	await audit(user, 'robot_arm.animate.hold', 'robot_arm_poses', 'arm', { via: 'torque', ok: t.ok, error: t.error });
-	return { held: t.ok, error: t.ok ? null : `Torque is still OFF: ${t.error}` };
 }
 
 // ── live sliders ─────────────────────────────────────────────────────────
@@ -290,12 +275,7 @@ export interface LiveResult {
 	temps: (number | null)[];
 	torqueOn: boolean | null;
 	warnings: string[];
-	/** 'move' = absolute goal route; 'jog' = older Pi without it (goal = present + delta). */
-	via: 'move' | 'jog';
 }
-
-/** Set by the first 404 from /servos/{id}/move; the jog fallback is used from then on. */
-let moveRouteMissing = false;
 
 /**
  * Send servos to absolute goals (live slider). Refused while a session owns
@@ -322,30 +302,17 @@ export async function liveMove(input: { goals: unknown }): Promise<LiveResult> {
 	const now = await readArm();
 	if (now.torqueOn === false) throw new AnimateError('Torque is off — press Torque on first.', 409);
 	const warnings = requireCool(now);
-	let via: LiveResult['via'] = moveRouteMissing ? 'jog' : 'move';
 	for (const [k, pos] of Object.entries(goals)) {
 		const sid = Number(k);
 		try {
-			if (via === 'move') {
-				try {
-					await robotArm.moveJoint(sid, pos);
-					continue;
-				} catch (err) {
-					if (!/robot-arm 404/.test((err as Error).message ?? '')) throw err;
-					moveRouteMissing = true;
-					via = 'jog';
-				}
-			}
-			// Older Pi: a jog of (goal − present) from the read just taken. Exact while the
-			// arm is at rest, which a slider-paced edit almost always is.
-			for (const piece of jogChunks(pos - now.positions[sid - 1], JOG_CHUNK)) await robotArm.jogJoint(sid, piece);
+			await robotArm.moveJoint(sid, pos);
 		} catch (err) {
 			const msg = (err as Error).message ?? String(err);
 			if (/robot-arm 409/.test(msg)) throw new AnimateError(/torque/i.test(msg) ? `Torque is off on servo ${sid} — press Torque on first.` : `The arm is busy: ${msg}`, 409);
 			throw new AnimateError(`Servo ${sid} did not move: ${msg}`, 502);
 		}
 	}
-	return { goals, positions: now.positions, temps: now.temps, torqueOn: now.torqueOn, warnings, via };
+	return { goals, positions: now.positions, temps: now.temps, torqueOn: now.torqueOn, warnings };
 }
 
 // ── pose with the control (leader) arm ───────────────────────────────────
@@ -1336,7 +1303,7 @@ export async function writeAndPlay(
 			rate_hz: o.rateHz,
 			animated: o.title
 		};
-		// Write the scratch recording (one replacing upload on an updated Pi; see robot-arm-preview.ts) and
+		// Write the scratch recording (one replacing upload; see robot-arm-preview.ts) and
 		// replay it by the path the Pi lists, exactly as the Control tab does: the live Pi's replay does not
 		// find a restored recording by bare name (seen 2026-10-21: "400: recording not found: animate-preview").
 		let source: string;
@@ -1354,21 +1321,7 @@ export async function writeAndPlay(
 			);
 		let runId: string;
 		try {
-			let started;
-			try {
-				started = await replay(source);
-			} catch (err) {
-				// A remembered path the Pi no longer knows: look it up once and retry.
-				if (!/recording not found/i.test((err as Error).message ?? '')) throw err;
-				forgetPreviewPath(PREVIEW_RECORDING);
-				try {
-					source = await lookUpPath(robotArm, PREVIEW_RECORDING);
-				} catch (lookErr) {
-					throw new AnimateError((lookErr as Error).message, 502);
-				}
-				started = await replay(source);
-			}
-			runId = started.run_id;
+			runId = (await replay(source)).run_id;
 		} catch (err) {
 			if (err instanceof AnimateError) throw err;
 			const msg = (err as Error).message ?? String(err);
@@ -1631,90 +1584,6 @@ export async function playbackActive(runId?: string | null): Promise<{ runId: st
 	}
 	const a = (await robotArm.getActive()).active;
 	return a ? { runId: a.run_id, kind: a.kind } : null;
-}
-
-// ── loop plays: arrival check and chained plays (the arm wax-fill line) ─────
-
-/** Steps a servo may be off the end pose of a loop play and still count as arrived. */
-export const ARRIVAL_TOL_STEPS = 150;
-/** Servos checked for arrival: 1–5. The gripper (6) stops on the cart, not at its goal. */
-const ARRIVAL_SERVOS = [1, 2, 3, 4, 5];
-
-export interface AnimationEnd {
-	/** "<animation> · <last pose>" for messages. */
-	name: string;
-	/** Where the animation leaves the arm: its last pose (plus that step's offsets). */
-	target: number[];
-}
-
-/** Where a move set or sequence leaves the arm. */
-export async function animationEnd(ref: { kind: 'move_set' | 'sequence'; id: string }): Promise<AnimationEnd> {
-	const r = ref.kind === 'sequence' ? await resolveSequence(ref.id) : await resolveMoveSet(ref.id);
-	const poses = r.keyframes.filter((k) => !k.fire);
-	const last = poses[poses.length - 1];
-	if (!last) throw new AnimateError(`"${r.summary.name}" has no poses.`, 409);
-	return { name: `${r.summary.name} · ${last.name}`, target: last.positions.map(Number) };
-}
-
-/** Where a move set or sequence expects the arm to BE when it starts: its first pose's target. */
-export async function animationStart(ref: { kind: 'move_set' | 'sequence'; id: string }): Promise<AnimationEnd> {
-	const r = ref.kind === 'sequence' ? await resolveSequence(ref.id) : await resolveMoveSet(ref.id);
-	const first = r.keyframes.find((k) => !k.fire);
-	if (!first) throw new AnimateError(`"${r.summary.name}" has no poses.`, 409);
-	return { name: `${r.summary.name} · ${first.name}`, target: first.positions.map(Number) };
-}
-
-export interface ArrivalCheck {
-	ok: boolean;
-	positions: number[];
-	/** Per servo: where the arm is minus where it should be (steps). */
-	off: number[];
-	worst: { servo: number; steps: number } | null;
-	tol: number;
-}
-
-/**
- * Did the arm actually get there? The Pi reports a replay "finished" even when
- * nothing moved (torque off, a wedged session — 2026-10-30: a grab that never
- * played, and the OT-2 was then sent to scan an empty stage). Read the arm and
- * compare it with the animation's end on servos 1–5. No motion.
- */
-export async function checkArrival(target: number[], tol = ARRIVAL_TOL_STEPS): Promise<ArrivalCheck> {
-	const now = await readArm();
-	const off = now.positions.map((p, i) => p - (Number.isFinite(target[i]) ? target[i] : p));
-	let worst: { servo: number; steps: number } | null = null;
-	for (const sid of ARRIVAL_SERVOS) {
-		const d = Math.abs(off[sid - 1] ?? 0);
-		if (!worst || d > worst.steps) worst = { servo: sid, steps: d };
-	}
-	return { ok: !worst || worst.steps <= tol, positions: now.positions, off, worst, tol };
-}
-
-/**
- * Play several move sets / sequences as ONE path, joined the way a sequence
- * joins its sets (an automatic transition from the last pose of one to the
- * first of the next). The arm wax-fill line plays "withdraw + next grab" this
- * way: one play and one end-of-play tail per cart hand-over instead of two.
- * lastPlay lands on the LAST ref — its end is where the arm is left. The arm MOVES.
- */
-export async function playChain(user: User, refs: { kind: 'move_set' | 'sequence'; id: string }[], title: string): Promise<PlayResult> {
-	if (!refs.length) throw new AnimateError('Nothing to play.');
-	const items: SequenceItem[] = [];
-	for (const ref of refs) {
-		const r = ref.kind === 'sequence' ? await resolveSequence(ref.id) : await resolveMoveSet(ref.id);
-		if (!r.keyframes.length) throw new AnimateError(`"${r.summary.name}" has no poses.`, 409);
-		items.push({ name: r.summary.name, keyframes: r.keyframes, join: { durationS: null, easing: 'ease' } });
-	}
-	const last = refs[refs.length - 1];
-	return writeAndPlay(user, {
-		title,
-		keyframes: flattenSequence(items),
-		rateHz: DEFAULT_RATE_HZ,
-		kind: last.kind,
-		id: last.id,
-		auditAction: 'robot_arm.animate.play_chain',
-		auditExtra: { chain: refs.map((r) => `${r.kind}:${r.id}`), title }
-	});
 }
 
 // ── save to Pi ───────────────────────────────────────────────────────────

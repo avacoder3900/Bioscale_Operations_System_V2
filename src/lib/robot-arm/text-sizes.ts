@@ -421,19 +421,11 @@ export const ARM_TEXT = {
 			'text': '10px', // calX, the number box, calY, Approach Z, Probe Z · ‹pip› (‹zCalKey›), Max Tip Adjust (mm)
 			'button': '11px' // Go To Calibrator, From Live ↧, Save → ‹robotName›
 		},
-		'protocol-on-robot': {
-			'heading': '14px', // Protocol On Robot
-			'text': '11px', // No wax-filling protocol on ‹robotName›.,
-			//   ‹protocolName› is the carriage protocol; it reads no stage calibration.,
-			//   ✓ ‹protocolName› reads the first hole, rotation and dispense depth.,
-			//   ✓ reads the per-hole corrections (hole_01…12). / ○ This upload predates per-hole corrections; Apply / Align will not reach the fill.
-			'button': '11px' // Re-Check
-		},
 		'tour-fill-motion': {
 			'heading': '14px', // Tour / Fill Motion
-			'message': '11px', // Paused / Dry Fill‹dryStatus›, Paused
-			'button': '12px', // Resume, Pause, Stop, Play, ▶ Resume, ❚❚ Pause, ■ Stop, Run Through All Holes,
-			//   ▶ Fill Motion (‹selCount› Selected), Dry Fill All Holes
+			'message': '11px', // Paused
+			'button': '12px', // Pause, Stop, Play, ▶ Resume, ❚❚ Pause, ■ Stop, Run Through All Holes,
+			//   ▶ Fill Motion (‹selCount› Selected)
 			'text': '11px' // ‹tourIndex› / ‹tourWells› — ‹tourIndex›, Fill, Protocol Speed, Cap, the number box, mm/s, Dwell, ms
 		},
 		'set-position-selection': {

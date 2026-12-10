@@ -3,13 +3,11 @@
  *
  *   GET  → { torqueOn: true | false | null, servos: [{ id, torque }] }
  *   POST { enable: boolean }
- *        → { torqueOn, mode: 'off' | 'hold' | 'plain', warning: string | null }
+ *        → { torqueOn, mode: 'off' | 'hold' }
  *
  * Turning torque ON goes through the Pi's hold route (goal := present,
- * then torque on) so the arm stays where it is. If that route is not
- * installed yet, a plain torque-on is sent and the response warns that
- * the servos drive to their last goal. Refused (409) while a session owns
- * the arm: a session controls torque itself.
+ * then torque on) so the arm stays where it is. Refused (409) while a
+ * session owns the arm: a session controls torque itself.
  */
 import { error, json } from '@sveltejs/kit';
 import { AuditLog, generateId } from '$lib/server/db';
@@ -53,22 +51,13 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 	}
 	if (active) error(409, `A ${active.kind} session is using the arm — stop it first.`);
 
-	let mode: 'off' | 'hold' | 'plain' = 'off';
-	let warning: string | null = null;
+	let mode: 'off' | 'hold' = 'off';
 	try {
 		if (!enable) {
 			await robotArm.setTorque(false);
 		} else {
-			try {
-				await robotArm.holdServos();
-				mode = 'hold';
-			} catch (err) {
-				const msg = err instanceof Error ? err.message : String(err);
-				if (!/robot-arm 404/.test(msg)) throw err;
-				await robotArm.setTorque(true);
-				mode = 'plain';
-				warning = 'The Pi has no hold route (scripts/install_hold_router.py), so torque was switched on plainly — each servo drives to its last commanded position.';
-			}
+			await robotArm.holdServos();
+			mode = 'hold';
 		}
 	} catch (err) {
 		error(502, `Torque ${enable ? 'on' : 'off'} failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -79,11 +68,11 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 		tableName: 'robot_arm_servos',
 		recordId: 'follower',
 		action: enable ? 'robot_arm.torque.on' : 'robot_arm.torque.off',
-		newData: { userId: locals.user._id, enable, mode, warning },
+		newData: { userId: locals.user._id, enable, mode },
 		changedBy: locals.user.username,
 		changedAt: new Date()
 	});
-	await logArmChange({ _id: locals.user._id, username: locals.user.username }, { page: 'arm-card', hardware: 'servo', key: 'servo.torque', target: 'follower', newValue: enable, source: 'ui', note: warning });
+	await logArmChange({ _id: locals.user._id, username: locals.user.username }, { page: 'arm-card', hardware: 'servo', key: 'servo.torque', target: 'follower', newValue: enable, source: 'ui' });
 
 	let torqueOn: boolean | null = enable;
 	try {
@@ -91,5 +80,5 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 	} catch {
 		/* the write succeeded; report the intent */
 	}
-	return json({ torqueOn, mode, warning }, { headers: { 'Cache-Control': 'no-store' } });
+	return json({ torqueOn, mode }, { headers: { 'Cache-Control': 'no-store' } });
 };

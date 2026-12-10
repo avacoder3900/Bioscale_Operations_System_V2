@@ -10,24 +10,18 @@
  *              ifDecision i { fill: lift (§14.6) · fill_cart … signal filled:i … park_for(i+1, clear_of=i)
  *                             skip: lift · tube top · signal clear:i · park }
  *   Wind-Down  finish(): lift · tube top · (blow out if the last cart was skipped) · lift · drop tip · home · signal done
- * Arm track:
- *   wait calibrated · play grab · signal onStage:1 ·
- *   per cart: wait decided:i · ifDecision i { fill: wait filled:i · withdraw (+ grab chained)
- *                                             skip: wait clear:i · fail · grab } · signal onStage:i+1
- *   (no chainGrab: the fill branch's grab of the next cart waits for clear:i, §14.8)
+ * Arm track: ./arm-track.ts (shared with the reagent compiler).
  *
  * Decisions at integration (spec §14) this file carries:
  *   §14.6  a full lift between the scan position and the fill branch's first settle
  *          (the .py moves there without one; the lift rule wins);
  *   §14.7  no fail animation → refused, "Fail Animation Required";
- *   §14.9  dry = the .py with wax off: no settle ritual, no after-aspirate delay, no blow-outs;
  *   §14.13 each animation plays at its own rateHz (a chained withdraw + grab at the
- *          default rate, as the protocol mode's playChain does).
+ *          default rate, as the retired protocol mode's playChain did).
  */
 import type {
 	CompileOptions,
 	LiftStep,
-	PlayArmStep,
 	Point3,
 	Step,
 	StepProgram,
@@ -35,12 +29,10 @@ import type {
 } from '../types';
 import { STEP_PROGRAM_SCHEMA } from '../types';
 import { CART_CHECK_MAX_AGE_DEFAULT_S, CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S } from '../cart-check';
-import { DEFAULT_RATE_HZ } from '$lib/robot-arm/animation';
-import { composePlay, stampJsonl, type ComposedPlay } from './arm';
+import { buildArmTrack, stampRecordings } from './arm-track';
 import {
 	ARM_LINK_LOST_MS,
 	ARM_PI_URL,
-	ARRIVAL_TOLERANCE_STEPS,
 	ASPIRATE_COVER_MM,
 	ASPIRATE_FLOW_UL_S,
 	BLOWOUT_FLOW_UL_S,
@@ -79,9 +71,9 @@ import {
 	slotOrigin,
 	type DelayKey
 } from './constants';
-import { canonicalJson, hash8 } from './hash';
 import { labwareBox, tipLength, tipWells, wellDeckPoints } from './labware';
 import { fillHoles, planTrips, sourceVolume, type Batch, type FillHole } from './plan';
+import { holeApproach } from './hole-approach';
 import type { CompileContext, CompileInputs } from './index';
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -134,11 +126,11 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	// ── Inputs, checked the way the .py refuses them ─────────────────────────
 	const carts = Number(options.carts);
 	if (!Number.isInteger(carts) || carts < 1 || carts > 24) throw new Error('Carts Must Be 1 To 24');
-	if (options.fluid !== 'wax' && options.fluid !== 'dry') throw new Error('Fluid Must Be Wax Or Dry');
+	// Real fills only (2026-12-07): the dry rehearsal is gone.
+	if (options.fluid !== 'wax') throw new Error('Fluid Must Be Wax');
 	if (options.liftMode !== 'home' && options.liftMode !== 'safeHeight') throw new Error('Lift Mode Must Be Home Or Safe Height');
 	if (options.scanSource !== 'ot2-scanner' && options.scanSource !== 'arm-chute') throw new Error('Unknown Scan Source');
 	const safeTravelZ = options.liftMode === 'safeHeight' ? finite(options.safeTravelZ, 'Safe Travel Z') : null;
-	const wax = options.fluid === 'wax';
 	const delays = resolveDelays(options.delays);
 	// §14.22 Cart Check: only 'prefetched' changes the program; Live (or absent) compiles exactly as before.
 	if (options.cartCheck != null && options.cartCheck !== 'live' && options.cartCheck !== 'prefetched') throw new Error('Cart Check Must Be Live Or Pre-fetched');
@@ -252,52 +244,49 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	const signal = (sid: string, name: string, group: string, label: string): Step => ({ id: id(sid), type: 'signal', label, group, name });
 	const waitFor = (sid: string, name: string, group: string, label: string): Step => ({ id: id(sid), type: 'waitFor', label, group, name });
 
-	/** settle_after_aspirate(): wax only. */
-	const settle = (prefix: string, group: string): Step[] =>
-		wax
-			? [
-					{
-						id: id(`${prefix}.settle.top`),
-						type: 'moveToWell',
-						label: 'Move Below Tube Top',
-						group,
-						labware: 'tuberack',
-						well: WAX_WELL,
-						origin: 'top',
-						offset: { x: 0, y: 0, z: -SETTLE_BELOW_TOP_MM }
-					},
-					delay(`${prefix}.settle`, 'settle', group, 'Settle'),
-					{ id: id(`${prefix}.settle.touch`), type: 'touchTip', label: 'Touch Tip', group, labware: 'tuberack', well: WAX_WELL, vOffset: TOUCH_TIP_V_OFFSET_MM, speed: touchTipSpeed, radius: touchTipRadius },
-					{
-						id: id(`${prefix}.settle.drip`),
-						type: 'dispenseToWell',
-						label: 'Drip Back',
-						group,
-						volume: DRIP_BACK_UL,
-						flowRate: DRIP_BACK_FLOW_UL_S,
-						labware: 'tuberack',
-						well: WAX_WELL,
-						origin: 'top',
-						offset: { x: 0, y: 0, z: 0 },
-						draw: true
-					}
-				]
-			: [];
+	/** settle_after_aspirate(). */
+	const settle = (prefix: string, group: string): Step[] => [
+		{
+			id: id(`${prefix}.settle.top`),
+			type: 'moveToWell',
+			label: 'Move Below Tube Top',
+			group,
+			labware: 'tuberack',
+			well: WAX_WELL,
+			origin: 'top',
+			offset: { x: 0, y: 0, z: -SETTLE_BELOW_TOP_MM }
+		},
+		delay(`${prefix}.settle`, 'settle', group, 'Settle'),
+		{ id: id(`${prefix}.settle.touch`), type: 'touchTip', label: 'Touch Tip', group, labware: 'tuberack', well: WAX_WELL, vOffset: TOUCH_TIP_V_OFFSET_MM, speed: touchTipSpeed, radius: touchTipRadius },
+		{
+			id: id(`${prefix}.settle.drip`),
+			type: 'dispenseToWell',
+			label: 'Drip Back',
+			group,
+			volume: DRIP_BACK_UL,
+			flowRate: DRIP_BACK_FLOW_UL_S,
+			labware: 'tuberack',
+			well: WAX_WELL,
+			origin: 'top',
+			offset: { x: 0, y: 0, z: 0 },
+			draw: true
+		}
+	];
 
-	/** aspirate_batch(): aspirate (or, dry, only the move there), the delay, the settle ritual. */
+	/** aspirate_batch(): aspirate, the delay, the settle ritual. */
 	const aspirateBatch = (prefix: string, volume: number, group: string): Step[] => [
 		{
 			id: id(`${prefix}.aspirate`),
 			type: 'aspirate',
-			label: wax ? 'Aspirate' : 'Move To Aspirate Height',
+			label: 'Aspirate',
 			group,
 			volume,
 			flowRate: ASPIRATE_FLOW_UL_S,
 			well: WAX_WELL,
 			depth: 'tubeModel',
-			draw: wax
+			draw: true
 		},
-		...(wax ? [delay(prefix, 'afterAspirate', group, 'After Aspirate')] : []),
+		delay(prefix, 'afterAspirate', group, 'After Aspirate'),
 		...settle(prefix, group)
 	];
 
@@ -315,38 +304,19 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 		parkStep(`${prefix}.park`, group)
 	];
 
-	/** dispense_batch(): arrive (lift + planned move + settle delay) on a batch's first hole or a row change, else a direct hop. */
+	/** dispense_batch(): arrive (lift + planned move + settle delay) on a batch's first hole or a row change, else a direct hop (holeApproach). */
 	const dispenseBatch = (prefix: string, batch: Batch, cartNo: number, group: string): Step[] => {
 		const out: Step[] = [];
 		batch.holes.forEach((h: FillHole, idx) => {
 			const hp = `${prefix}.h${h.index + 1}`;
-			const crossesRow = idx > 0 && h.row !== batch.holes[idx - 1].row;
-			// Unrounded, as the .py sends tz + well_prejump_height.
-			const over: Point3 = { x: h.x, y: h.y, z: h.z + PREJUMP_MM };
-			if (crossesRow || idx === 0) {
-				out.push(lift(`${hp}.lift`, group, true));
-				out.push({ id: id(`${hp}.arrive`), type: 'move', label: `Arrive Over ${h.name}`, group, to: over, applyAdjust: true, direct: false, zone: 'stage' });
-				out.push(delay(hp, 'arriveSettle', group, 'Arrive Settle'));
-			} else {
-				// Rise straight up first, then hop across (Alejandro, 2026-12-08): Z never climbs while X/Y move,
-				// so the tip cannot drag up the hole wall on its way out. Same small height as the .py's hop
-				// (hole + prejump); the hop then holds or drops Z, never climbs.
-				const prev = batch.holes[idx - 1];
-				const riseZ = Math.max(prev.z + PREJUMP_MM, over.z);
-				out.push({ id: id(`${hp}.rise`), type: 'move', label: `Rise Over ${prev.name}`, group, to: { x: prev.x, y: prev.y, z: riseZ }, applyAdjust: true, direct: true, zone: 'stage' });
-				out.push({ id: id(`${hp}.hop`), type: 'move', label: `Hop To ${h.name}`, group, to: over, applyAdjust: true, direct: true, zone: 'stage' });
+			for (const m of holeApproach(batch.holes, idx, dispenseDepth)) {
+				if (m.kind === 'lift') out.push(lift(`${hp}.lift`, group, true));
+				else if (m.kind === 'arrive') out.push({ id: id(`${hp}.arrive`), type: 'move', label: `Arrive Over ${h.name}`, group, to: m.to, applyAdjust: true, direct: false, zone: 'stage' });
+				else if (m.kind === 'arriveSettle') out.push(delay(hp, 'arriveSettle', group, 'Arrive Settle'));
+				else if (m.kind === 'rise') out.push({ id: id(`${hp}.rise`), type: 'move', label: `Rise Over ${m.over}`, group, to: m.to, applyAdjust: true, direct: true, zone: 'stage' });
+				else if (m.kind === 'hop') out.push({ id: id(`${hp}.hop`), type: 'move', label: `Hop To ${h.name}`, group, to: m.to, applyAdjust: true, direct: true, zone: 'stage' });
+				else out.push({ id: id(`${hp}.down`), type: 'move', label: `Lower Into ${h.name}`, group, to: m.to, applyAdjust: true, direct: true, zone: 'stage' });
 			}
-			// well_z_depth = -dispense_depth + z_offset (z_offset = the BIMS global offset, 0 on every BIMS run).
-			out.push({
-				id: id(`${hp}.down`),
-				type: 'move',
-				label: `Lower Into ${h.name}`,
-				group,
-				to: { x: h.x, y: h.y, z: h.z - dispenseDepth },
-				applyAdjust: true,
-				direct: true,
-				zone: 'stage'
-			});
 			out.push({
 				id: id(`${hp}.dispense`),
 				type: 'dispense',
@@ -354,7 +324,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 				group,
 				volume: h.volume,
 				flowRate: CART_DISPENSE_FLOW_UL_S,
-				draw: wax,
+				draw: true,
 				hole: h.name,
 				cart: cartNo
 			});
@@ -369,9 +339,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 			const bp = `ot2.c${i}.fill.b${bi + 1}`;
 			if (bi === 0) {
 				// §14.6: the .py goes from the scan position to the tube settle point without a lift; the lift rule wins.
-				// Dry has no settle ritual: the first hole's arrival lifts anyway.
-				const ritual = settle(bp, group);
-				if (ritual.length) out.push(lift(`${bp}.settle.lift`, group, true), ...ritual);
+				out.push(lift(`${bp}.settle.lift`, group, true), ...settle(bp, group));
 			}
 			else out.push(...aspirateBatch(bp, batch.volume + batch.remainder, group));
 			out.push(...dispenseBatch(bp, batch, i, group));
@@ -380,7 +348,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 			// so the last batch's lift no longer needs a full home before 'filled'.
 			out.push(lift(`${bp}.lift`, group, true));
 			if (last) out.push(signal(`ot2.c${i}.fill.filled`, `filled:${i}`, group, `Signal Filled ${i}`));
-			if (wax) out.push({ id: id(`${bp}.blowout`), type: 'blowOut', label: 'Blow Out', group, labware: 'tuberack', well: WAX_WELL, flowRate: BLOWOUT_FLOW_UL_S, draw: true });
+			out.push({ id: id(`${bp}.blowout`), type: 'blowOut', label: 'Blow Out', group, labware: 'tuberack', well: WAX_WELL, flowRate: BLOWOUT_FLOW_UL_S, draw: true });
 		});
 		return out;
 	};
@@ -434,98 +402,31 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	const W = 'Wind-Down';
 	ot2.push(lift('ot2.end.lift', W, true));
 	ot2.push(tubeTop('ot2.end.tube', W));
-	if (wax) {
-		// `if holding and wax: blow_out` — the tip holds wax only when the last cart was skipped.
-		ot2.push({
-			id: id('ot2.end.if-held'),
-			type: 'ifDecision',
-			label: `If Cart ${carts} Skipped`,
-			group: W,
-			cart: carts,
-			fill: [],
-			skip: [{ id: id('ot2.end.blowout'), type: 'blowOut', label: 'Blow Out', group: W, labware: 'tuberack', well: WAX_WELL, flowRate: BLOWOUT_FLOW_UL_S, draw: true }]
-		});
-	}
+	// `if holding and wax: blow_out` — the tip holds wax only when the last cart was skipped.
+	ot2.push({
+		id: id('ot2.end.if-held'),
+		type: 'ifDecision',
+		label: `If Cart ${carts} Skipped`,
+		group: W,
+		cart: carts,
+		fill: [],
+		skip: [{ id: id('ot2.end.blowout'), type: 'blowOut', label: 'Blow Out', group: W, labware: 'tuberack', well: WAX_WELL, flowRate: BLOWOUT_FLOW_UL_S, draw: true }]
+	});
 	ot2.push(lift('ot2.end.lift-drop', W, true));
 	ot2.push({ id: id('ot2.end.drop'), type: 'dropTip', label: 'Drop Tip', group: W });
 	if (options.finalHome) ot2.push({ id: id('ot2.end.home'), type: 'home', label: 'Home', group: W });
 	ot2.push(signal('ot2.end.done', 'done', W, 'Signal Done'));
 
-	// ── Arm track ────────────────────────────────────────────────────────────
-	const arm: Step[] = [];
-	const plays: { step: PlayArmStep; play: ComposedPlay }[] = [];
-	const play = (sid: string, label: string, group: string, parts: CompileInputs['arm']['grab'][], from: number[] | null): { step: PlayArmStep; end: number[] } => {
-		// §14.13: a single animation at its own rate (then arm.rateHz, then the default); a chain at the default, like playChain.
-		const rate = parts.length === 1 ? (parts[0].rateHz ?? inputs.arm.rateHz) : DEFAULT_RATE_HZ;
-		const p = composePlay(parts, from, rate, label);
-		const step: PlayArmStep = {
-			id: id(sid),
-			type: 'playArm',
-			label,
-			group,
-			animation: p.animation,
-			recording: '',
-			jsonl: p.jsonl,
-			frameCount: p.frameCount,
-			durationS: p.durationS,
-			startPose: p.startPose,
-			endPose: p.endPose,
-			arrivalTolerance: ARRIVAL_TOLERANCE_STEPS,
-			hasFires: p.hasFires
-		};
-		plays.push({ step, play: p });
-		return { step, end: p.endPose };
-	};
+	// ── Arm track (shared with the reagent compiler: ./arm-track.ts) ────────
 	const { grab, withdraw } = inputs.arm;
-	arm.push(waitFor('arm.start.wait-calibrated', 'calibrated', S, 'Wait For Calibrated'));
-	const g1 = play('arm.start.grab', 'Play Grab', S, [grab], null);
-	arm.push(g1.step);
-	arm.push(signal('arm.start.on-stage', 'onStage:1', S, 'Signal Cart 1 On Stage'));
-	let here = g1.end;
-	for (let i = 1; i <= carts; i++) {
-		const G = `Cart ${i}`;
-		const more = i < carts;
-		arm.push(waitFor(`arm.c${i}.wait-decided`, `decided:${i}`, G, `Wait For Decided ${i}`));
-		const fillSteps: Step[] = [];
-		fillSteps.push(waitFor(`arm.c${i}.fill.wait-filled`, `filled:${i}`, G, `Wait For Filled ${i}`));
-		let fillEnd: number[];
-		if (options.chainGrab && more) {
-			const p = play(`arm.c${i}.fill.withdraw-grab`, 'Play Withdraw And Grab', G, [withdraw, grab], here);
-			fillSteps.push(p.step);
-			fillEnd = p.end;
-		} else {
-			const p = play(`arm.c${i}.fill.withdraw`, 'Play Withdraw', G, [withdraw], here);
-			fillSteps.push(p.step);
-			fillEnd = p.end;
-			if (more) {
-				// The next grab waits until the OT-2 is back at the tube ('clear'), the protocol mode's gate for a grab.
-				fillSteps.push(waitFor(`arm.c${i}.fill.wait-clear`, `clear:${i}`, G, `Wait For Clear ${i}`));
-				const g = play(`arm.c${i}.fill.grab`, 'Play Grab', G, [grab], fillEnd);
-				fillSteps.push(g.step);
-				fillEnd = g.end;
-			}
-		}
-		const skipSteps: Step[] = [waitFor(`arm.c${i}.skip.wait-clear`, `clear:${i}`, G, `Wait For Clear ${i}`)];
-		const f = play(`arm.c${i}.skip.fail`, 'Play Fail', G, [fail], here);
-		skipSteps.push(f.step);
-		let skipEnd = f.end;
-		if (more) {
-			const g = play(`arm.c${i}.skip.grab`, 'Play Grab', G, [grab], skipEnd);
-			skipSteps.push(g.step);
-			skipEnd = g.end;
-		}
-		arm.push({ id: id(`arm.c${i}.decide`), type: 'ifDecision', label: `Fill Or Skip Cart ${i}`, group: G, cart: i, fill: fillSteps, skip: skipSteps });
-		if (more) arm.push(signal(`arm.c${i}.on-stage-next`, `onStage:${i + 1}`, G, `Signal Cart ${i + 1} On Stage`));
-		// Both branches end on the grab's last pose when another cart follows.
-		here = fillEnd;
-	}
+	const { arm, plays } = buildArmTrack({ carts, chainGrab: options.chainGrab, grab, withdraw, fail, rateHz: inputs.arm.rateHz, id, startGroup: S });
 
 	// ── Safe Stop (spec §7.3) ───────────────────────────────────────────────
 	const X = 'Safe Stop';
 	const safeStop: Step[] = [
 		{ id: id('safe.lift'), type: 'lift', label: 'Lift', group: X },
 		tubeTop('safe.tube', X),
-		...(wax ? [{ id: id('safe.blowout'), type: 'blowOut', label: 'Blow Out', group: X, labware: 'tuberack', well: WAX_WELL, flowRate: BLOWOUT_FLOW_UL_S, draw: true } as Step] : []),
+		{ id: id('safe.blowout'), type: 'blowOut', label: 'Blow Out', group: X, labware: 'tuberack', well: WAX_WELL, flowRate: BLOWOUT_FLOW_UL_S, draw: true },
 		{ id: id('safe.lift-drop'), type: 'lift', label: 'Lift', group: X },
 		{ id: id('safe.drop'), type: 'dropTip', label: 'Drop Tip', group: X },
 		{ id: id('safe.home'), type: 'home', label: 'Home', group: X }
@@ -638,14 +539,8 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 		runner: { lookahead: options.lookahead, armPiUrl: ARM_PI_URL, armLinkLostMs: ARM_LINK_LOST_MS }
 	};
 
-	// ── Recording names: 'sp-<hash8>-<stepId>', hash8 over the compiled content
-	// (recording names blank, recording headers at the epoch, no compile time / author).
-	const { meta, ...body } = program;
-	const h = hash8(canonicalJson({ compilerVersion, meta: { ...meta, compiledAt: null, compiledBy: null, name: null }, body }));
-	for (const { step } of plays) {
-		step.recording = `sp-${h}-${step.id}`;
-		step.jsonl = stampJsonl(step.jsonl, ctx.compiledAt);
-	}
+	// ── Recording names: 'sp-<hash8>-<stepId>' (arm-track.ts).
+	stampRecordings(program, plays, compilerVersion, ctx);
 	return program;
 }
 

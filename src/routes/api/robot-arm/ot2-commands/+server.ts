@@ -14,7 +14,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { connectDB, OpentronsRobot, Ot2MoveSync } from '$lib/server/db';
-import { isArmPiKey } from '$lib/server/arm-loop-drive';
+import { isArmPiKey } from '$lib/server/arm-pi-key';
 import { insertOt2Docs, ot2Docs } from '$lib/server/ot2-move-log';
 import { robotSlot } from '$lib/server/ot2-arm-link';
 import { runNames, type Ot2RowDraft } from '$lib/robot-arm/ot2-move-log';

@@ -8,6 +8,7 @@ import { connectDB, StepProgramRun, StepProgramRunner } from '$lib/server/db';
 import { claimArmMotion, releaseArmMotion, ArmMotionBusy } from '$lib/server/robot-arm-motion';
 import { ACTIVE_STATUSES, STEP_RUNNER_USER, auditQuiet, isActive, iso, isTerminal, opRef, type User } from './common';
 import { finalizeWaxRun } from './cart-effects';
+import { finalizeReagentStepRun } from './reagent-effects';
 import type { RunnerControlAction } from '$lib/step-program/types';
 import type { StepRunStatus, StepRunView } from './service';
 
@@ -17,7 +18,7 @@ export const leaseOwner = (runId: string) => `step-program:${runId}`;
 
 /** A queued run nobody took within this long is failed (the operator has walked away from Start). */
 export const QUEUE_TTL_MS = 5 * 60_000;
-/** A runner heartbeat older than this means the runner is offline (Run Mode readiness, Start). */
+/** A runner heartbeat older than this means the runner is offline (Start). */
 export const RUNNER_FRESH_MS = 60_000;
 /** Stop of a run whose runner has said nothing for this long ends it in BIMS. */
 export const RUNNER_SILENT_MS = 5 * 60_000;
@@ -57,7 +58,7 @@ export function runView(d: RunDoc): StepRunView {
 		programName: String(d.programName ?? ''),
 		robot: { _id: String(d.robot?._id ?? ''), name: String(d.robot?.name ?? '') },
 		status: d.status as StepRunStatus,
-		fluid: d.fluid === 'dry' ? 'dry' : 'wax',
+		fluid: d.fluid === 'dry' ? 'dry' : d.fluid === 'reagent' ? 'reagent' : 'wax',
 		carts: Number(d.carts) || 0,
 		cartOutcomes: (Array.isArray(d.cartOutcomes) ? d.cartOutcomes : []).map((o: any) => ({
 			cart: Number(o.cart),
@@ -80,7 +81,9 @@ export function runView(d: RunDoc): StepRunView {
 		startedBy: String(d.startedBy?.username ?? ''),
 		startedAt: iso(d.startedAt) ?? '',
 		endedAt: iso(d.endedAt),
-		waxRunId: d.waxRunId ?? null
+		waxRunId: d.waxRunId ?? null,
+		reagentRunId: d.reagentRunId ?? null,
+		waxSourceLot: d.waxSourceLot ?? null
 	};
 }
 
@@ -107,15 +110,26 @@ export async function ensureFinalized(runId: string, user: User = STEP_RUNNER_US
 	try {
 		const status = run.status as 'completed' | 'stopped' | 'failed';
 		const filledBarcodes = (run.cartOutcomes ?? []).filter((o: any) => o.outcome === 'filled' && o.barcode).map((o: any) => String(o.barcode));
-		const wax = await finalizeWaxRun(user, {
-			stepRunId: runId,
-			waxRunId: run.waxRunId ?? null,
-			status,
-			// Recover (leaveCarts) closes the wax run and leaves its carts as they are, as the robot force-reset does.
-			recordsCarts: run.fluid === 'wax' && !run.scanPresenceOnly && !run.leaveCarts,
-			filledBarcodes,
-			reason: run.error ?? null
-		});
+		const wax =
+			run.fluid === 'reagent'
+				? await finalizeReagentStepRun(user, {
+						stepRunId: runId,
+						reagentRunId: run.reagentRunId ?? null,
+						status,
+						recordsCarts: !run.scanPresenceOnly,
+						leaveCarts: !!run.leaveCarts,
+						filledBarcodes,
+						reason: run.error ?? null
+					})
+				: await finalizeWaxRun(user, {
+						stepRunId: runId,
+						waxRunId: run.waxRunId ?? null,
+						status,
+						// Recover (leaveCarts) closes the wax run and leaves its carts as they are, as the robot force-reset does.
+						recordsCarts: run.fluid === 'wax' && !run.scanPresenceOnly && !run.leaveCarts,
+						filledBarcodes,
+						reason: run.error ?? null
+					});
 		await releaseArmMotion(leaseOwner(runId));
 		await StepProgramRun.updateOne({ _id: runId }, { $set: { finalizedAt: new Date(), finalizeError: null } });
 		await auditQuiet(user, 'step_program.run_end', 'step_program_runs', runId, { status, error: run.error ?? null, leaveCarts: !!run.leaveCarts, ...wax });

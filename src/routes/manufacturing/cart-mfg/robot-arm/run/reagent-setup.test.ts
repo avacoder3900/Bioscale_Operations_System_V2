@@ -1,0 +1,127 @@
+/**
+ * The Run page's Fill choice (2026-12-10): saveSetup passes the reagent fields
+ * only when the form carries them (left out = the saved value stays), and Start
+ * with Fill = Reagent starts a reagent step run (reagentFilling:write) once an
+ * assay is chosen or Research Run is ticked. Wax Start is unchanged (waxFilling:write).
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const h = vi.hoisted(() => ({
+	settings: { robotId: 'robot-b14' as string | null, fillKind: 'wax', assayTypeId: null as string | null, isResearch: false, fillLotId: null as string | null }
+}));
+
+vi.mock('$lib/server/db', () => ({ connectDB: async () => {}, AssayDefinition: {}, FillLot: {}, fillLotDay: () => '20261210' }));
+vi.mock('$lib/server/permissions', () => ({ requirePermission: vi.fn() }));
+vi.mock('$lib/server/arm-wax-fill', () => {
+	class ArmWaxFillError extends Error {
+		constructor(
+			message: string,
+			public status = 400
+		) {
+			super(message);
+		}
+	}
+	const names = ['setNextTip', 'loadArmWaxFill', 'saveAnimations', 'switchRobot', 'recoverArm'];
+	return {
+		ArmWaxFillError,
+		...Object.fromEntries(names.map((n) => [n, vi.fn()])),
+		saveSetup: vi.fn(async () => ({})),
+		getSettings: vi.fn(async () => ({ ...h.settings }))
+	};
+});
+vi.mock('$lib/server/step-program/service', () => {
+	class StepProgramError extends Error {
+		constructor(
+			public status: number,
+			message: string
+		) {
+			super(message);
+		}
+	}
+	return {
+		StepProgramError,
+		controlStepRun: vi.fn(),
+		getActiveStepRun: vi.fn(),
+		getStepRunOptions: vi.fn(),
+		recoverStepRun: vi.fn(),
+		saveStepRunOptions: vi.fn(),
+		startStepRunFromSetup: vi.fn(async () => ({ _id: 'sr1', status: 'starting' })),
+		STEP_RUN_OPTIONS_DEFAULT: {}
+	};
+});
+
+import * as wax from '$lib/server/arm-wax-fill';
+import * as sp from '$lib/server/step-program/service';
+import { requirePermission } from '$lib/server/permissions';
+import { actions } from './+page.server';
+
+function ev(fields: Record<string, string> = {}) {
+	const fd = new FormData();
+	for (const [k, v] of Object.entries(fields)) fd.set(k, v);
+	return { request: new Request('http://bims.test/run', { method: 'POST', body: fd }), locals: { user: { _id: 'u1', username: 'alejandro', role: 'admin' } } } as any;
+}
+const saved = () => (wax.saveSetup as any).mock.calls[0][1];
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	h.settings = { robotId: 'robot-b14', fillKind: 'wax', assayTypeId: null, isResearch: false, fillLotId: null };
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+describe('saveSetup: the Fill fields', () => {
+	it('a Wax form (no reagent fields) leaves them out, so the saved values stay', async () => {
+		await actions.saveSetup(ev({ fillKind: 'wax', waxSourceLot: 'WBC-001', channelA: 'on' }));
+		expect(saved()).toMatchObject({ fillKind: 'wax', waxSourceLot: 'WBC-001', assayTypeId: undefined, isResearch: undefined, fillLotId: undefined });
+	});
+
+	it('a Reagent form sends them; the Wax Lot left off stays', async () => {
+		await actions.saveSetup(ev({ fillKind: 'reagent', reagentFields: '1', assayTypeId: 'as-1', fillLotId: '', channelA: 'on' }));
+		expect(saved()).toMatchObject({ fillKind: 'reagent', waxSourceLot: undefined, assayTypeId: 'as-1', isResearch: false, fillLotId: '' });
+	});
+
+	it('Research Run ticked', async () => {
+		await actions.saveSetup(ev({ fillKind: 'reagent', reagentFields: '1', isResearch: 'on', fillLotId: 'fl-1', channelA: 'on' }));
+		expect(saved()).toMatchObject({ isResearch: true, assayTypeId: undefined, fillLotId: 'fl-1' });
+	});
+
+	it('a refused value comes back as the form error', async () => {
+		(wax.saveSetup as any).mockRejectedValueOnce(new (wax as any).ArmWaxFillError('Assay Not Found', 404));
+		const r: any = await actions.saveSetup(ev({ fillKind: 'reagent', reagentFields: '1', assayTypeId: 'nope' }));
+		expect(r.status).toBe(404);
+		expect(r.data).toEqual({ error: 'Assay Not Found' });
+	});
+});
+
+describe('Start', () => {
+	it('Wax starts as before', async () => {
+		const r: any = await actions.startStepRun(ev({ runs: '3', tiprackRefilled: 'false' }));
+		expect(sp.startStepRunFromSetup).toHaveBeenCalledWith({ _id: 'u1', username: 'alejandro' }, { robotId: 'robot-b14', carts: 3, tiprackRefilled: false });
+		expect(r).toEqual({ stepRun: { _id: 'sr1', status: 'starting' } });
+		const perms = (requirePermission as any).mock.calls.map((c: any[]) => c[1]);
+		expect(perms).toContain('waxFilling:write');
+		expect(perms).not.toContain('reagentFilling:write');
+	});
+
+	it('Reagent with an assay starts the reagent step run under reagentFilling:write', async () => {
+		h.settings = { ...h.settings, fillKind: 'reagent', assayTypeId: 'as-1' };
+		const r: any = await actions.startStepRun(ev({ runs: '3' }));
+		expect(sp.startStepRunFromSetup).toHaveBeenCalledWith({ _id: 'u1', username: 'alejandro' }, { robotId: 'robot-b14', carts: 3, tiprackRefilled: false });
+		expect(r).toEqual({ stepRun: { _id: 'sr1', status: 'starting' } });
+		const perms = (requirePermission as any).mock.calls.map((c: any[]) => c[1]);
+		expect(perms).toContain('reagentFilling:write');
+		expect(perms).not.toContain('waxFilling:write');
+	});
+
+	it('Reagent Research Run starts with no assay', async () => {
+		h.settings = { ...h.settings, fillKind: 'reagent', isResearch: true };
+		await actions.startStepRun(ev({ runs: '3' }));
+		expect(sp.startStepRunFromSetup).toHaveBeenCalled();
+	});
+
+	it('Reagent with no assay and Research Run off: Choose An Assay', async () => {
+		h.settings = { ...h.settings, fillKind: 'reagent' };
+		const r: any = await actions.startStepRun(ev({ runs: '3' }));
+		expect(r.data).toEqual({ error: 'Choose An Assay' });
+		expect(sp.startStepRunFromSetup).not.toHaveBeenCalled();
+	});
+});

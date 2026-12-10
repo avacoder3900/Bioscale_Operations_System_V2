@@ -258,8 +258,9 @@ class Runner(object):
         arm = ArmClient(arm_url, cfg['ROBOT_ARM_API_KEY'], http=self.http)
         data_dir = cfg['DATA_DIR']
 
-        def tracker(total):
-            return TipTracker(total, data_dir=data_dir, hostname=self.hostname, log=lambda m: log.info(m))
+        def tracker(total, kind=None):
+            # 0.7.0: kind 'reagent' = the reagent .py's own tracker file.
+            return TipTracker(total, data_dir=data_dir, hostname=self.hostname, log=lambda m: log.info(m), kind=kind)
 
         def watchdog(lost_ms, on_lost, on_back):
             return ArmWatchdog(ArmClient(arm_url, cfg['ROBOT_ARM_API_KEY'], http=self.http), lost_ms, on_lost, on_back)

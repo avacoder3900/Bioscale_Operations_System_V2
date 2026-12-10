@@ -147,10 +147,6 @@ export function describeArmMove(method: string, path: string, body: unknown, res
 	if ((m = /^\/servos\/(\d+)\/jog$/.exec(p))) {
 		return entry('jog', { servo: Number(m[1]), goal: num(r.goal), delta: num(b.delta_steps) });
 	}
-	if (p === '/jog/cartesian') {
-		const d = [b.dx_mm, b.dy_mm, b.dz_mm].map((v) => (typeof v === 'number' ? v : 0));
-		return entry('jog_cartesian', { goals: goalsById(r.goal_steps), what: `dx ${d[0]} dy ${d[1]} dz ${d[2]} mm` });
-	}
 	if (p === '/servos/hold') return entry('hold', { goals: goalsById(r.positions) });
 	if (p === '/torque') return entry(b.enable === false ? 'torque_off' : 'torque_on');
 	if (p === '/replay/start') {

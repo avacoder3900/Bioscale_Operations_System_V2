@@ -85,6 +85,9 @@ const waxFillingRunSchema = new Schema({
 	// multiple transfers we'll widen this to an array.
 	armRunId: { type: String, index: true },
 	// Robot-arm wax fill line: the ArmWaxFillRun loop + 1-based cycle this run was one cart of.
+	// loopId / cycleIndex were written only by the retired Protocol mode (until 2026-12-10)
+	// and stay for old runs; a Step Program run sets oneRunPerLoop (plus stepProgramRunId /
+	// experimental, outside the schema).
 	// oneRunPerLoop (ARM-WAX-LOOP-B): this run serves EVERY cart of the loop — carts join
 	// cartridgeIds as they are scanned and filled, so it starts with none, and the
 	// protocol's own ARM pauses must never be auto-resumed.

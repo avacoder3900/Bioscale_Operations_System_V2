@@ -6,10 +6,12 @@
  */
 import { redirect } from '@sveltejs/kit';
 import {
-	connectDB, ReagentBatchRecord, AssayDefinition, ManufacturingSettings, WaxFillingRun,
-	Equipment, EquipmentLocation, ReagentLot, OpentronsRobot, ReagentSetLot, FillLot, fillLotDay, NON_CALIBRATED_REAGENT_LOT
+	connectDB, ReagentBatchRecord, ManufacturingSettings, WaxFillingRun,
+	Equipment, EquipmentLocation, ReagentLot, OpentronsRobot, ReagentSetLot, fillLotDay, NON_CALIBRATED_REAGENT_LOT
 } from '$lib/server/db';
 import { WAX_PAGE_OWNED } from './run-statuses';
+// The Assay and Fill Lot lists, shared with the Robot Arm Run page's Setup (2026-12-10).
+import { findActiveAssays, findTodayOpenFillLots } from './reagent-choices';
 import { getRobot, robotGet } from '$lib/server/opentrons/proxy';
 import { requirePermission } from '$lib/server/permissions';
 import {
@@ -119,10 +121,7 @@ export async function loadReagentWizard(locals: App.Locals, robotId: string) {
 		// the settings page) but not offered to operators here.
 		const [settingsDoc, assayDefs] = await Promise.all([
 			ManufacturingSettings.findById('default').lean(),
-			AssayDefinition.find(
-				{ isActive: true, hidden: { $ne: true } },
-				{ _id: 1, name: 1, skuCode: 1, reagents: 1 }
-			).lean()
+			findActiveAssays()
 		]);
 
 		const rejectionCodes = ((settingsDoc as any)?.rejectionReasonCodes ?? [])
@@ -342,7 +341,7 @@ export async function loadReagentWizard(locals: App.Locals, robotId: string) {
 		// run joins today's lot for it. Only today's lots matter here. Opt-in per run (default: none) — but
 		// once a deck today has joined a fill lot, its reagent lot is preselected for the next deck.
 		const todayPrefix = `FL-${fillLotDay(new Date())}-`;
-		const openFillLots = await FillLot.find({ status: 'open', fillLotNumber: { $regex: `^${todayPrefix}` } }).select('_id fillLotNumber name reagentLotId reagentLotNumber reagentLotSource runIds fillDate updatedAt').sort({ fillLotNumber: 1 }).lean();
+		const openFillLots = await findTodayOpenFillLots();
 		const lastTodayOnLot = await ReagentBatchRecord.findOne({ fillLotNumber: { $regex: `^${todayPrefix}` } }).select('fillLotId reagentLotId fillLotNumber').sort({ createdAt: -1 }).lean() as any;
 		const defaultFillLotId = (activeRun as any)?.fillLotId ?? lastTodayOnLot?.fillLotId ?? '';
 		const defaultLot = (openFillLots as any[]).find((f) => String(f._id) === String(defaultFillLotId));

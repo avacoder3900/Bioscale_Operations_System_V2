@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { camelTitle, commandTiming, loopStepLine, ot2CommandCancelled, ot2CommandLine, pickLoggable, runNames, summarizeTiming } from './ot2-move-log';
+import { camelTitle, commandTiming, ot2CommandCancelled, ot2CommandLine, pickLoggable, runNames, summarizeTiming } from './ot2-move-log';
 import { kindTitle, summarizeServoMoves } from './move-log';
 
 const names = runNames({
@@ -69,11 +69,10 @@ describe('timing', () => {
 });
 
 describe('titles', () => {
-	it('title-cases OT-2 kinds and names loop steps', () => {
+	it('title-cases OT-2 kinds', () => {
 		expect(camelTitle('moveToAddressableAreaForDropTip')).toBe('Move To Addressable Area For Drop Tip');
 		expect(kindTitle('dispenseInPlace')).toBe('Dispense In Place');
 		expect(kindTitle('loop_step')).toBe('Loop Step');
-		expect(loopStepLine('withdraw_grab', 1, 38, 'withdraw + grab')).toBe('Withdraw + Grab Cart 1 To 2  withdraw + grab  Planned 38.0 s');
 	});
 });
 

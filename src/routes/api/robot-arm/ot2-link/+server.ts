@@ -2,7 +2,7 @@
  * The arm Pi's cable link to the OT-2 (2026-11-06).
  *
  *   GET /api/robot-arm/ot2-link            header x-api-key = agent key (or a logged-in user)
- *     → { link: ArmLinkView, calls: [...the Pi's last robot calls, ms each], events: [...the protocol's announcements] }
+ *     → { link: ArmLinkView, calls: [...the Pi's last robot calls, ms each] }
  *   GET /api/robot-arm/ot2-link?fresh=1    probe the Pi again instead of the 20 s cache
  *   GET /api/robot-arm/ot2-link?live=1&robot=<name>
  *     → { usable, reason, active, latencyMs, latencyFrom, at }: the Run tab's chip, every 3 s (2026-12-07).
@@ -10,8 +10,7 @@
  *       Pi → robot time, x-ot2-ms), or the Pi's own last probe when that read fails.
  *
  * Same read the Run tab makes for its link chip, plus the Pi's own journal
- * (GET /ot2/calls, GET /ot2/loop/events) so a slow handshake can be traced
- * hop by hop.
+ * (GET /ot2/calls) so a slow hop can be traced.
  */
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
@@ -56,6 +55,6 @@ export const GET: RequestHandler = async ({ request, url, locals }) => {
 			return { error: e instanceof Error ? e.message : String(e) };
 		}
 	};
-	const [calls, events] = link.status ? await Promise.all([read('/ot2/calls?limit=100'), read('/ot2/loop/events?limit=100')]) : [null, null];
-	return json({ link, calls: calls?.calls ?? null, events: events?.events ?? null, error: calls?.error ?? events?.error ?? null }, { headers: { 'Cache-Control': 'no-store' } });
+	const calls = link.status ? await read('/ot2/calls?limit=100') : null;
+	return json({ link, calls: calls?.calls ?? null, error: calls?.error ?? null }, { headers: { 'Cache-Control': 'no-store' } });
 };

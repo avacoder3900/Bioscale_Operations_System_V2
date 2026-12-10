@@ -8,8 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { decidePrefetched, prefetchMaxAgeOf, repeatReason, CART_CHECK_MAX_AGE_DEFAULT_S, isCartSnapshot } from './cart-check';
-import { buildVectorProgram, vectorInputs, vectorOptions, VECTOR_SPECS } from './__vectors__/build';
-import { compileArmWaxLine } from './compile';
+import { buildVectorProgram, reagentVectorInputs, reagentVectorOptions, vectorInputs, vectorOptions, VECTOR_SPECS } from './__vectors__/build';
+import { compileArmReagentLine, compileArmWaxLine } from './compile';
 import { checkProgram } from './check';
 import { simulate } from './simulate';
 import type { CheckCartStep, CompileOptions, Step, StepProgram } from './types';
@@ -38,6 +38,8 @@ function checkCarts(p: StepProgram): CheckCartStep[] {
 }
 
 function compileWith(name: string, extra: Partial<CompileOptions>): StepProgram {
+	const r = VECTOR_SPECS[name].reagent;
+	if (r) return compileArmReagentLine(reagentVectorInputs(r), { ...reagentVectorOptions(r), ...extra }, { ...CTX, name: r.name });
 	const spec = VECTOR_SPECS[name].options;
 	return compileArmWaxLine(vectorInputs(spec), { ...vectorOptions(spec), ...extra }, { ...CTX, name: spec.name });
 }
@@ -64,7 +66,7 @@ describe('Live is byte-identical to today', () => {
 		it(`${name}: compiled program text equals the committed vector's, with or without an explicit Live`, () => {
 			const committed = JSON.parse(readFileSync(`${here}__vectors__/${name}.json`, 'utf8')) as { program: StepProgram };
 			const before = JSON.stringify(committed.program);
-			expect(JSON.stringify(buildVectorProgram(VECTOR_SPECS[name].options))).toBe(before);
+			expect(JSON.stringify(VECTOR_SPECS[name].reagent ? compileWith(name, {}) : buildVectorProgram(VECTOR_SPECS[name].options))).toBe(before);
 			expect(JSON.stringify(compileWith(name, { cartCheck: 'live' }))).toBe(before);
 			expect(JSON.stringify(compileWith(name, { cartCheck: 'live', cartCheckMaxAgeS: 900 }))).toBe(before);
 			expect(prefetchMaxAgeOf(committed.program)).toBeNull();

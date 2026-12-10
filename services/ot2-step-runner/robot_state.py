@@ -1,7 +1,8 @@
 """What this runner knew about the OT-2 when its last Step Program run ended (0.3.12).
 
 <DATA_DIR>/ot2-step-runner-robot.json, rewritten atomically at every run end:
-  {runId, startedAt, endedAt, endState, reason, clean, tipDropped, position, probeAdjust, pipette}
+  {runId, startedAt, endedAt, endState, reason, clean, tipDropped, position, probeAdjust, pipette,
+   probeAdjusts (0.7.0: {pipetteName: adjust}, each pipette's last real probe)}
 
 Setup reads it to decide whether the full home and the leftover-tip clear can be skipped
 (decide()): only when the last run ended clean (completed, its tip dropped) and nothing has
@@ -130,9 +131,34 @@ def decide(last, pipette, robot_used, read_latest_run, read_motors, read_positio
     return None, pos
 
 
-def probe_off_mm(adjust, last):
+def last_probe_adjust(last, pipette_name=None):
+    """0.7.0: the last real probe adjust of this pipette, or None. probeAdjust belongs to the
+    state's own pipette (a file that names none counts for any); another pipette's comes from
+    probeAdjusts, which keeps one per pipette name."""
+    last = last or {}
+    lp = (last.get('pipette') or {}).get('name')
+    if not pipette_name or not lp or lp == pipette_name:
+        return last.get('probeAdjust')
+    per = last.get('probeAdjusts')
+    return per.get(pipette_name) if isinstance(per, dict) else None
+
+
+def probe_adjusts_after(last, pipette_name, adjust):
+    """0.7.0: the probeAdjusts map to save: the last one's, with this pipette's real adjust in
+    (None = a stood-in or no reading: keep what it was)."""
+    last = last or {}
+    per = dict(last.get('probeAdjusts') or {}) if isinstance(last.get('probeAdjusts'), dict) else {}
+    lp = (last.get('pipette') or {}).get('name')
+    if lp and lp not in per and isinstance(last.get('probeAdjust'), dict):
+        per[lp] = last['probeAdjust']
+    if pipette_name and isinstance(adjust, dict):
+        per[pipette_name] = adjust
+    return per
+
+
+def probe_off_mm(adjust, last, pipette_name=None):
     """How far this probe's x/y adjust is from the last clean run's, or None when there is none."""
-    prev = (last or {}).get('probeAdjust')
+    prev = last_probe_adjust(last, pipette_name)
     if not isinstance(adjust, dict) or not isinstance(prev, dict):
         return None
     try:
