@@ -442,7 +442,7 @@ export async function robotArmFetchRaw(path: string, opts: FetchOptions = {}): P
 
 // Typed convenience wrappers for the Pi endpoints we use.
 //
-// Match shapes in robot-arm/src/server/app.py:
+// Match shapes in the Pi's app.py (services/robot-arm/tests_local/fixtures/live_pi_2026-12-09/app.py):
 //   POST /teleop/start  body: TeleopRequest
 //   POST /record/start  body: RecordRequest
 //   POST /replay/start  body: ReplayRequest
