@@ -196,28 +196,32 @@ An old server instance and a new one both use `'arm'` for Line 1, so no two move
 | Piece | Per-Line Form |
 | --- | --- |
 | Pi client | `armClient(set)` returns the same method set with the Set's routes, key and caches. `robotArm` stays as `armClient(Set 1)` until every caller is moved; it resolves Set 1 per call (cached 5 min, 5 s after a failed lookup) and falls back to env with no row. |
-| Settings | One `arm_wax_fill_settings` document per Line. `robotId` moves to the Line and becomes read-only on settings. |
-| Motion lease | `claimArmMotion({ lineId, ... })`. Step Program runs claim their own Line's lease. |
+| Settings | One `arm_wax_fill_settings` document per Set (Step 3, done 2026-12-10): Set 1 keeps `'default'`, Set N's is keyed by its `_id`. `getSettings(set)`, `saveSetup(user, input, set)`, `getStepRunOptions(set)`. A Set's Setup before its first Save takes the Set's Opentron as its robot. |
+| Motion lease | `claimArmMotion({ set, ... })` (done 2026-12-10): Set 1 keeps `'arm'`, Set N uses `arm:<setId>`. Step Program runs claim their robot's Set's lease. A claim without `set` is the default Set's. |
 | Run holder | `deriveArmHolder(lineId)` filters `robot_arm_runs` by `lineId`. |
-| Home | `getHome(lineId)`. |
+| Home | `getHome(set)` / `saveHome(user, raw, set)` (done 2026-12-10): Set 1 keeps `'home'`, Set N's is keyed by its `_id`. Only Set 1 falls back to the newest tag calibration, since calibrations are not per Set yet. |
 | Poses, move sets, sequences | Stamped with `lineId`. A "Copy To Line" action makes a Line's own copy, since encoder steps differ per arm. |
 | Camera presets and calibrations | Stamped with `lineId`; camera names only need to be unique within a Line. |
 | Recordings and the R2 trash | Rows stamped with `lineId`; R2 keys get a `<lineId>/` prefix for new uploads. |
 | Logs (moves, changes, chute scans, GPIO events, video log, tests, verified runs) | Every write stamps `setId` (Step 4): Pi calls with the called Set, OT-2 rows with their OT-2's Set, the rest with the default Set. Reads filter by it from Step 7. A row without `setId` follows Rows Written Before Step 4. |
 | Inbound Pi calls | The Pi sends `x-arm-device: <deviceId>`. BIMS maps it to the Line. A missing header means Line 1. |
-| Runner link | `getRunnerArmLink(line)` filters runners by `line.robotId`. |
-| Quiet and Recover | Take `lineId`; check that Line's runner and that Line's Pi. Quiet looks the robot up in `OpentronsRobot`. |
+| Runner link | `getRunnerArmLink(robotId)` filters runners by the picked Set's Opentron (done 2026-12-10). |
+| Quiet and Recover | Take the picked Set (done 2026-12-10): Quiet asks that Set's Pi; Recover stops that Set's arm (`recoverArm(user, set)`). |
+| Cable link | `armLinkFor(robot)` goes through the Pi of the robot's Set, with one 20 s status cache per Pi; a robot in no Set keeps the default Set's Pi and the `'default'` Setup (done 2026-12-10). |
+| Endpoint and device id | `setKeys(set)`: Set 1 keeps `'tunnel'` and `'robot-arm-pi'`, Set N uses `tunnel:<setId>` and its `armPi.deviceId`. The tunnel registration route still writes `'tunnel'` only: it cannot tell Pis apart until per-Pi keys land. |
 | Step Program runs | Already per robot. They gain nothing but the per-Line lease. |
 
-## How The Robot Arm Page Picks A Line
+## How The Robot Arm Page Picks A Set
 
-- The layout loads all active Lines and the selected one.
-- The selection comes from `?line=<number>`, then a `bims_arm_line` cookie, then Line 1.
-- A Line picker sits in the Robot Arm header. It is hidden while only one Line exists.
-- Every load and form action reads the Line from the same helper, so no page can mix two Lines.
-- Links built inside the arm pages carry `?line=` through one helper.
-- The layout's Pi calls (`preflight`, `listCameras`, `getThermal`) go to the selected Line only.
-- The 5 s `/api/robot-arm/arm-link` poll sends the Line.
+Built 2026-12-10 (Step 7):
+
+- The robot menu on the Run and Stage Calibration cards is the Set picker. It lists Sets by name.
+- With one Set the menu holds that one Set, and the bar still shows its Opentron's name.
+- With no Set row the menu is the old robot list (`switchRobot`), so a database without the seed behaves as before.
+- The pick is the `bims_arm_set` cookie (`switchSet`, `$lib/server/robot-arm-set-picker.ts`); a missing or stale cookie means the default Set.
+- Every load and action on those pages reads the Set through `selectedRobotArmSet(cookies)`.
+- The layout's Pi calls (`preflight`, `listCameras`, `getThermal`), its connection log and the `/api/robot-arm/arm-link`, `/quiet`, `/ot2-link` and `/cameras/stream-url` routes use the picked Set.
+- Teach, Calibrate (Home, Arm, racks) and Maintenance still use the default Set; they move when Step 6 makes their data per Set.
 
 The cookie holds a choice of view, not a setting, so it does not conflict with "settings stored in BIMS with Save".
 The user may still prefer path segments (`/robot-arm/line-2/run`); that moves every arm route.
@@ -288,11 +292,11 @@ Line 1 keeps working after every step.
 | 0 | Land the Protocol-mode removal and the audit's Low PRs | Less single-arm code to convert |
 | 1 | `RobotArmSet` model, indexes, seed script for Set 1 (done 2026-12-10) | None |
 | 2 | `getRobotArmSet()` resolver and `armClient(set)` factory; `robotArm` resolves Set 1, falling back to env with no row; module caches keyed by set id (done 2026-12-10) | None |
-| 3 | Keyed singletons with legacy ids: settings, Home, lease, endpoint, `DeviceEvent` id | None |
+| 3 | Keyed singletons with legacy ids: settings, Home, lease, endpoint, `DeviceEvent` id (done 2026-12-10) | None |
 | 4 | `setId` on log collections (moves, changes, chute scans, test runs, verified runs); writes stamp it; indexes; no backfill, old rows follow the rule in Rows Written Before Step 4 (done 2026-12-10) | None |
 | 5 | Pi identity: `ARM_DEVICE_ID` env and the `x-arm-device` header via an install script; BIMS maps it, missing means Line 1 | None |
 | 6 | `lineId` on poses, move sets, sequences, camera presets, calibrations, recordings; "Copy To Line" | None |
-| 7 | Robot Arm Line picker, hidden with one Line; Quiet, Recover, arm-link and stream-url take the Line | None |
+| 7 | Robot Arm Set picker in the Run and Stage robot menus; Quiet, Recover, arm-link and stream-url take the Set (done 2026-12-10) | The robot menu lists Set 1 instead of every OT-2 |
 | 8 | Bring up Line 2: build its Pi from the install recipe, register it, start its runner, calibrate, copy move sets | Line 1 untouched |
 | 9 | Floor network: `lanUrl` per Line, floor-first route order | Faster route for Line 1 |
 | 10 | Retire `ROBOT_ARM_BASE_URL` once Line 1's `funnelUrl` is read from Mongo for a week | None |

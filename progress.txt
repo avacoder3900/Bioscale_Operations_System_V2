@@ -30313,3 +30313,24 @@ controls [{kind, name, gpio, pin}]. Set 1 seed (report only, not applied): "Robo
 "Robot 3 B07", arm "Robot 3 B07 Robot Arm", Pi "Robot 3 B07 Robot Arm Pi"; camera external; controls
 Bottom Solenoid GPIO 17, Top Solenoid GPIO 27, Conveyor Belt GPIO 22 = Pin 15. Unit suite 154 files /
 2228 passed. npm run check: 14 errors (baseline 14). Not pushed.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Scripts never build indexes; Set 1 solenoid pins; Steps 3 and 7 (per-Set singletons, Set picker)
+================================================================================
+Seed and every new script connect with { autoIndex: false, autoCreate: false } (the seed's first apply had
+built indexes). Seed fills Bottom Solenoid GPIO 17 = Pin 11, Top Solenoid GPIO 27 = Pin 13 (map in
+src/lib/robot-arm/header-pins.ts); scripts/set-robot-arm-set-controls.ts fills them on the existing Set 1
+(report by default, --apply writes + audit_log row; not run with --apply here).
+Step 3: keyed singletons through setKeys(set) in robot-arm-set.ts. Set 1 (legacy ids) and no Set row keep
+'default' / 'home' / 'arm' / 'tunnel' / 'robot-arm-pi'; Set N uses <setId> / <setId> / arm:<setId> /
+tunnel:<setId> / armPi.deviceId. Setup (arm-wax-fill getSettings/saveSetup/saveAnimations/setNextTip,
+step-run options), Home (robot-arm-home), the motion lease (robot-arm-motion; Step Program runs claim their
+robot's Set), the cable link (ot2-arm-link: the robot's Set's Pi, one status cache per Pi) and the layout's
+DeviceEvent id all take a Set; left out = the default Set, so every other caller is unchanged.
+Step 7: the Run and Stage Calibration robot menus are the Set picker (switchSet, cookie bims_arm_set,
+robot-arm-set-picker.ts); with no Set row they stay the robot list. Run page load and actions, the layout,
+/api/robot-arm/quiet, arm-link, ot2-link and cameras/stream-url use the picked Set. stream-url publishes the
+env origins only for Set 1. Teach, Calibrate Home/Arm, Maintenance, animation and vision still use the
+default Set. Tunnel registration still writes 'tunnel' only (needs per-Pi keys). Operator change with one
+Set: the robot menu lists "Robot 3 B07 Set" instead of every OT-2. Unit suite 156 files / 2238 passed.
+npm run check: 13 errors (baseline 14). Not pushed.
