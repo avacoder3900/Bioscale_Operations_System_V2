@@ -14,8 +14,8 @@
 	 *   • the "labware" is the cartridge: 12 wax holes laid out rigidly from the
 	 *     taught FIRST hole (row 1, gate 4) + the cart's rotation, each with its
 	 *     own correction (hole offsets) — what Apply / Set position / Align edit;
-	 *   • there is no deck definition and nothing to upload: every value is sent
-	 *     to the stage protocol as run-time parameters at each run start;
+	 *   • there is no deck definition and nothing to upload: the Experimental
+	 *     run's compiler reads every value at each run start;
 	 *   • the stage has its own Z frame, so the DISPENSE DEPTH (how far into the
 	 *     hole the tip end goes when wax is dispensed) is taught here too.
 	 *
@@ -75,10 +75,8 @@
 	// p20 = the wax holes (20 µL rack, probe Z = zCalWax); p300 = the reagent
 	// wells (200 µL rack, probe Z = zCalReagent). Neither is picked on arrival and
 	// nothing is remembered: the operator picks the size and the mount every visit.
-	// Picking a size puts that fill's stage protocol on the robot when it is not
-	// there yet ("Updating Protocol", motion locked meanwhile), once per version.
+	// Picking a size puts nothing on the robot (2026-12-10).
 	let size = $state<PipetteSize | null>(null);
-	let updatingProtocol = $state(false);
 	const line = $derived<StageLine>(size ? LINE_FOR_SIZE[size] : 'wax');
 	const L = $derived(data.lines[line]);
 	const spec = $derived(STAGE_LINE_SPEC[line]);
@@ -472,17 +470,15 @@
 	let connecting = $state(false);
 	let stepSize = $state(1);
 	let zAxis = $state<'leftZ' | 'rightZ'>('leftZ');
-	/** Both pickers set and no protocol upload under way: only then may a run open. */
-	const pickersReady = $derived(!!size && !!desiredMount && !updatingProtocol);
+	/** Both pickers set: only then may a run open. */
+	const pickersReady = $derived(!!size && !!desiredMount);
 
 	/**
 	 * Pipette Size picked. The other fill's selection, undo and nominal point mean
-	 * nothing here, so they go; the tip cursor follows the size's rack. When the
-	 * robot does not hold this fill's stage protocol yet it is uploaded now, once
-	 * (the server keeps it on the robot, so the next pick of this size is instant).
+	 * nothing here, so they go; the tip cursor follows the size's rack.
 	 */
-	async function pickSize(next: PipetteSize) {
-		if (runId || updatingProtocol || next === size) return;
+	function pickSize(next: PipetteSize) {
+		if (runId || next === size) return;
 		clearMsg();
 		size = next;
 		selection = new Set();
@@ -490,28 +486,6 @@
 		nominal = null;
 		refWell = null;
 		tipWell = L.teach?.nextTipWell ?? 'A1';
-		if (L.protocolReady) return;
-		updatingProtocol = true;
-		try {
-			const fd = new FormData();
-			fd.set('size', next);
-			const res = await fetch('?/pipetteSize', { method: 'POST', body: fd, headers: { 'x-sveltekit-action': 'true' } });
-			const result = deserialize(await res.text());
-			if (result.type === 'failure' || result.type === 'error') {
-				size = null;
-				errMsg = result.type === 'failure' ? ((result.data as any)?.error ?? 'Protocol Update Failed.') : (result.error?.message ?? 'Protocol Update Failed.');
-				return;
-			}
-			const out = (result as any).data ?? {};
-			if (out.success) msg = out.success;
-			await invalidateAll();
-			tipWell = L.teach?.nextTipWell ?? 'A1';
-		} catch (e) {
-			size = null;
-			errMsg = e instanceof Error ? e.message : 'Protocol Update Failed.';
-		} finally {
-			updatingProtocol = false;
-		}
 	}
 	let liveX = $state<number | null>(null);
 	let liveY = $state<number | null>(null);
@@ -539,8 +513,8 @@
 
 	async function startMaintenance(opts: { keepProtocolRun?: boolean } = {}): Promise<'open' | 'protocolRun' | 'failed'> {
 		clearMsg();
-		if (!size || !desiredMount || updatingProtocol) {
-			errMsg = updatingProtocol ? 'Updating Protocol. Wait For It To Finish.' : 'Pick A Pipette Size And A Pipette Mount.';
+		if (!size || !desiredMount) {
+			errMsg = 'Pick A Pipette Size And A Pipette Mount.';
 			return 'failed';
 		}
 		connecting = true;
@@ -1432,11 +1406,10 @@
 		<div class="text-[length:var(--cal-stage-header-text)]" style="color: var(--color-tron-text-secondary)">Pipette Size
 			<div class="mt-1 flex overflow-hidden rounded border {size ? 'border-[var(--color-tron-border)]' : 'border-amber-500/50'} text-[length:var(--cal-stage-header-text-small)]">
 				{#each ['p20', 'p300'] as const as s (s)}
-					<button type="button" disabled={!!runId || updatingProtocol} onclick={() => void pickSize(s)}
+					<button type="button" disabled={!!runId} onclick={() => pickSize(s)}
 						class="px-2.5 py-1.5 transition-colors disabled:opacity-50 {size === s ? 'bg-[var(--color-tron-cyan)]/20 text-[var(--color-tron-cyan)]' : 'text-[var(--color-tron-text-secondary)] hover:bg-white/5'}">{s}</button>
 				{/each}
 			</div>
-			{#if updatingProtocol}<span class="mt-1 block text-[length:var(--cal-stage-header-message)] text-amber-300">Updating Protocol…</span>{/if}
 		</div>
 		<div class="text-[length:var(--cal-stage-header-text)]" style="color: var(--color-tron-text-secondary)">Tip
 			<div class="mt-1 rounded border px-2 py-1.5 text-[length:var(--cal-stage-header-message)] border-[var(--color-tron-border)] bg-black/30" style="color: var(--color-tron-text)">
@@ -1723,23 +1696,6 @@
 				<button type="button" onclick={captureCalibratorFromLive} disabled={busy || liveX === null} class="rounded border border-[var(--color-tron-border)] px-2 py-1.5 text-[length:var(--cal-stage-tip-calibrator-button)] hover:border-[var(--color-tron-cyan)] disabled:opacity-40" style="color: var(--color-tron-text)" title="Jog the tip between the prongs at the depth the probe should touch them, then press: calX / calY and Probe Z come from the live position, Approach Z 5 mm above it">From Live ↧</button>
 				<button type="button" onclick={saveCalibratorPosition} disabled={busy || !robotId} class="rounded border border-green-500/40 bg-green-900/15 px-2 py-1.5 text-[length:var(--cal-stage-tip-calibrator-button)] font-semibold text-green-300 hover:bg-green-900/25 disabled:opacity-40">Save → {robotName}</button>
 			</div>
-		</section>
-		<!-- Protocol on robot (the Studio's "Sync" — nothing to upload here) -->
-		<section class="mb-3 break-inside-avoid rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
-			<h2 class="text-[length:var(--cal-stage-protocol-on-robot-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Protocol On Robot</h2>
-			<div class="mt-2 space-y-1 text-[length:var(--cal-stage-protocol-on-robot-text)]">
-				{#if !L.protocol}
-					<p class="text-amber-300">No {line === 'reagent' ? 'reagent stage' : 'wax-filling'} protocol on {robotName}.</p>
-				{:else if !L.protocol.declaresCartLocation}
-					<p class="text-amber-300"><span class="font-mono">{L.protocol.protocolName}</span> is the carriage protocol; it reads no stage calibration.</p>
-				{:else}
-					<p style="color: var(--color-tron-text)">✓ <span class="font-mono">{L.protocol.protocolName}</span> reads the first hole, rotation and dispense depth.</p>
-					<p class={L.teach?.protocolDeclaresHoleOffsets ? '' : 'text-amber-300'} style={L.teach?.protocolDeclaresHoleOffsets ? 'color: var(--color-tron-text)' : ''}>
-						{L.teach?.protocolDeclaresHoleOffsets ? '✓ reads the per-hole corrections (hole_01…12).' : '○ This upload predates per-hole corrections; Apply / Align will not reach the fill.'}
-					</p>
-				{/if}
-			</div>
-			<button type="button" onclick={() => void invalidateAll()} class="mt-2 w-full rounded border border-[var(--color-tron-border)] px-2 py-1.5 text-[length:var(--cal-stage-protocol-on-robot-button)] hover:border-[var(--color-tron-cyan)]" style="color: var(--color-tron-text)">Re-Check</button>
 		</section>
 		<section class="mb-3 break-inside-avoid rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
 			<h2 class="text-[length:var(--cal-stage-tour-fill-motion-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Tour / Fill Motion</h2>
