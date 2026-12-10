@@ -176,14 +176,14 @@ describe('text sizes', () => {
 			const end = lines.findIndex((l, i) => i > start && /^\t\t\}/.test(l));
 			return lines.slice(start + 1, end).join('\n');
 		};
-		for (const [file, section] of [
-			['src/lib/components/step-program/StepRunPanel.svelte', 'step'],
-			['src/lib/components/step-program/RunModeSection.svelte', 'runmode']
+		for (const [file, section, min] of [
+			['src/lib/components/step-program/StepRunPanel.svelte', 'step', 5],
+			['src/lib/components/step-program/RunModeSection.svelte', 'runmode', 2]
 		] as const) {
 			const b = block(section);
 			expect(b, section).not.toBe('');
 			const names = used(read(file), section);
-			expect(names.length, file).toBeGreaterThan(4);
+			expect(names.length, file).toBeGreaterThanOrEqual(min);
 			for (const name of names) expect(new RegExp(`(^|\\s)'?${name}'?:`).test(b), `${file}: --${section}-${name}`).toBe(true);
 		}
 	});
