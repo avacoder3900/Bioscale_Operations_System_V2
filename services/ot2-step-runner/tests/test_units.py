@@ -69,6 +69,57 @@ class TestProgram(unittest.TestCase):
         with self.assertRaises(prog.ProgramError):
             prog.parse('{not json')
 
+    def test_reagent_fields(self):
+        """0.7.0: the reagent contract fields are optional, checked when present."""
+        def reagent(p):
+            tm = p['setup']['tubeModel']
+            models = []
+            for w in ('D3', 'D4'):
+                m = dict(tm, well=w, lookup='clamped', rimZ=89.0, bottomZ=48.2)
+                models.append(m)
+            p['meta']['fluid'] = 'reagent'
+            p['setup']['tubeModel'] = models[0]
+            p['setup']['tubeModels'] = models
+            p['setup']['sourceVolumes'] = {'D3': 107.0, 'D4': 107.0}
+            p['setup']['tipTracker'] = 'reagent'
+            return p
+
+        p = reagent(programs.build())
+        prog.validate(p)
+        self.assertEqual(sorted(prog.tube_models(p)), ['D3', 'D4'])
+        self.assertEqual(prog.source_volumes(p), {'D3': 107.0, 'D4': 107.0})
+        w = programs.build()
+        self.assertEqual(prog.source_volumes(w), {'A3': float(w['setup']['sourceVolume'])})
+        # A blow-out at the bottom, a geometry, a dispense source and 'held' in the Safe Stop are accepted.
+        bo = next(s for s in prog.walk(p['tracks']['ot2']) if s['type'] == 'blowOut')
+        bo.update(origin='bottom', offset={'x': 0, 'y': 0, 'z': 2.4})
+        pr = next(s for s in prog.walk(p['tracks']['ot2']) if s['type'] == 'probeTip')
+        pr['geometry'] = {'xStart': {'dx': -1.4, 'dy': -7.0}, 'yStart': {'dx': 8.829, 'dy': -7.5}, 'exit': {'dx': 2, 'dy': 1}}
+        next(s for s in prog.walk(p['tracks']['ot2']) if s['type'] == 'dispense')['source'] = 'D3'
+        for s in p['safeStop']:
+            if s['type'] in ('moveToWell', 'blowOut'):
+                s['well'] = 'held'
+        prog.validate(p)
+
+        def refused(mut):
+            q = reagent(programs.build())
+            mut(q)
+            with self.assertRaises(prog.ProgramError):
+                prog.validate(q)
+        refused(lambda q: q['meta'].__setitem__('fluid', 'oil'))
+        refused(lambda q: q['setup']['tubeModels'][1].__setitem__('lookup', 'linear'))
+        refused(lambda q: q['setup'].__setitem__('sourceVolumes', {'D3': 107.0}))
+        refused(lambda q: q['setup'].__setitem__('tubeModels', [q['setup']['tubeModels'][1]]))
+        refused(lambda q: q['setup'].__setitem__('tipTracker', 'wax'))
+        refused(lambda q: next(s for s in prog.walk(q['tracks']['ot2']) if s['type'] == 'blowOut').__setitem__('origin', 'side'))
+        refused(lambda q: next(s for s in prog.walk(q['tracks']['ot2']) if s['type'] == 'blowOut').__setitem__('well', 'held'))
+        refused(lambda q: next(s for s in prog.walk(q['tracks']['ot2']) if s['type'] == 'probeTip').__setitem__(
+            'geometry', {'xStart': {'dx': -1.4}, 'yStart': {'dx': 8.829, 'dy': -7.5}, 'exit': {'dx': 2, 'dy': 1}}))
+        w = programs.build()
+        w['setup']['sourceVolumes'] = {'A3': 100.0}
+        with self.assertRaises(prog.ProgramError):
+            prog.validate(w)
+
     def test_questions(self):
         p = programs.build(carts=2)
         self.assertEqual(prog.first_play(p)['id'], 'arm.grab1')

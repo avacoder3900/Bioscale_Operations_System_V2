@@ -122,6 +122,7 @@ export interface MoveStep extends StepBase {
 export interface MoveToWellStep extends StepBase {
 	type: 'moveToWell';
 	labware: 'tiprack' | 'tuberack';
+	/** A rack well. 'held' (Safe Stop only, reagent programs): the tube the tip last aspirated from (HELD_WELL). */
 	well: string;
 	origin: 'top' | 'bottom';
 	/** Offset from the origin, mm (z negative = below the top). */
@@ -173,6 +174,11 @@ export interface DispenseStep extends StepBase {
 	draw: true;
 	/** For logs and cart bookkeeping: the hole this dispense fills, e.g. "W4". */
 	hole?: string;
+	/**
+	 * The tube the dispensed liquid came from (reagent programs: 'D3'…'D6'); the
+	 * TUBE LEDGER drops that tube's volume. Omitted = setup.tubeModel.well (wax).
+	 */
+	source?: string;
 	/** 1-based cart number in the loop, when the dispense is into a cart. */
 	cart?: number;
 }
@@ -191,25 +197,38 @@ export interface DispenseToWellStep extends StepBase {
 }
 
 /**
- * Blow out at a labware well top (robot `blowout`). Sets holding to 0.
+ * Blow out at a labware well (robot `blowout`). Sets holding to 0.
  * Skipped (a note, no command) when the tip physically holds nothing — the
  * .py's `if holding and wax` on the Wind-Down blow-out.
  */
 export interface BlowOutStep extends StepBase {
 	type: 'blowOut';
 	labware: 'tuberack';
+	/** A tube well. 'held' (Safe Stop only, reagent programs): the tube the tip last aspirated from (HELD_WELL). */
 	well: string;
 	flowRate: number;
 	/** Always true: real fills only (2026-12-07). */
 	draw: true;
+	/** Omitted = 'top' (wax). Reagent: 'bottom' with offset z 2.4, the .py's blow_out(source_well.bottom(2.4)). */
+	origin?: 'top' | 'bottom';
+	/** Offset from the origin, mm. Omitted = {0,0,0}. */
+	offset?: Point3;
 }
+
+/**
+ * The well name a Safe Stop's moveToWell / blowOut may use instead of a tube:
+ * the runner (and the simulator) resolve it to the tube the tip last aspirated
+ * from, or setup.tubeModel.well when nothing was aspirated yet. Refused outside
+ * the Safe Stop.
+ */
+export const HELD_WELL = 'held' as const;
 
 /** Touch tip (robot `touchTip`). Without speed / radius the runner sends 60 mm/s and 1, the protocol API 2.19 defaults the recordings show. */
 export interface TouchTipStep extends StepBase {
 	type: 'touchTip';
 	labware: 'tuberack';
 	well: string;
-	/** v_offset, mm (the .py uses -2.3). */
+	/** v_offset, mm (the wax .py uses -2.3; the reagent .py's touch_tip() takes the API default -1). */
 	vOffset: number;
 	/** mm/s (CompileOptions.touchTipSpeed); absent in programs compiled before 2026-12-08. */
 	speed?: number;
@@ -236,7 +255,27 @@ export interface ProbeTipStep extends StepBase {
 	retryWithFreshTip: boolean;
 	/** use_tip_calibration=false: skip the probe, adjust = {0,0}. */
 	enabled: boolean;
+	/**
+	 * Where the sweeps start and where the tip leaves the fixture, relative to
+	 * the calibrator (mm). Omitted = the wax p20 tip's: X start (-0.6, -6.5),
+	 * Y start (+8.829, -7.5), exit (+2, +1). The reagent p300 tip's X start is
+	 * (-1.4, -7.0) (Reagent_Filling_GEN7_ArmStage.py _probe_once).
+	 */
+	geometry?: ProbeGeometry;
 }
+
+export interface ProbeGeometry {
+	xStart: { dx: number; dy: number };
+	yStart: { dx: number; dy: number };
+	exit: { dx: number; dy: number };
+}
+
+/** The wax p20 tip's probe geometry (the default when a probeTip step has none). */
+export const WAX_PROBE_GEOMETRY: ProbeGeometry = {
+	xStart: { dx: -0.6, dy: -6.5 },
+	yStart: { dx: 8.829, dy: -7.5 },
+	exit: { dx: 2, dy: 1 }
+};
 
 /**
  * Read a cart barcode. source 'ot2-scanner' = the gantry scanner, through the
@@ -394,12 +433,19 @@ export const OT2_ONLY: StepType[] = [
 ];
 export const ARM_ONLY: StepType[] = ['playArm', 'fire', 'conveyor'];
 
+/** What a program fills. */
+export type Fluid = 'wax' | 'reagent';
+
 /** How BIMS compiles a program (the Teach page's New Step Program form). */
 export interface CompileOptions {
 	/** Number of carts the loop serves (1–24). */
 	carts: number;
-	/** Real fills only (2026-12-07): no dry rehearsal. */
-	fluid: 'wax';
+	/**
+	 * Real fills only (2026-12-07): no dry rehearsal. 'reagent' compiles
+	 * Reagent_Filling_GEN7_ArmStage.py instead (compileArmReagentLine); it forces
+	 * liftMode 'home' until the p300 tip-end height after a Z home is measured.
+	 */
+	fluid: Fluid;
 	/** 'home' = today's lift rule (Z home before every station move). 'safeHeight' = travel at safeTravelZ when the checker can prove the arm is clear (spec §6.6). */
 	liftMode: 'home' | 'safeHeight';
 	safeTravelZ?: number;
@@ -442,6 +488,9 @@ export interface LabwareSetup {
 	offset: Point3;
 }
 
+/** The program kind, one per .py a compiler mirrors. */
+export type ProgramKind = 'arm-wax-line' | 'arm-reagent-line';
+
 /**
  * The .py's source_height lookup + tube constants (spec §6.3).
  *
@@ -455,15 +504,31 @@ export interface LabwareSetup {
  * aspirate: tube_depth_for(ledgerSource, volume); park: tube_depth_for(ledgerSource,
  * max(ledgerHolding, remainder)) with the floor fallback. The physical
  * sourceVolume / holding variables still drive the live guards.
+ * Reagent (several tubes): ledgerSource is kept per tube well, starting at
+ * setup.sourceVolumes; a cart dispense drops its `source` tube.
+ * aspirate on a 'clamped' model: aspirate_depth_below_rim(ledgerSource[well], volume).
  * Reference implementation: src/lib/step-program/tube-model.ts.
  */
 export interface TubeModel {
 	well: string; // 'A3'
-	/** Tube rim z and bottom z in deck frame, from the loaded labware (+ offset). */
+	/**
+	 * Tube rim z and bottom z in deck frame. Wax: from the loaded labware (+ offset).
+	 * 'clamped' (reagent): the .py's own fixed constants (TUBE_RIM_HEIGHT 89.0,
+	 * TUBE_BOTTOM_HEIGHT 48.2), used only to work out the depth below the rim;
+	 * the tip goes that far below the loaded labware's top.
+	 */
 	rimZ: number;
 	bottomZ: number;
 	/** µL → liquid height above the bottom, mm. Keys ascending. */
 	table: [number, number][];
+	/**
+	 * How the table is read. Omitted = the wax .py: bisect, refused past the
+	 * table, depth null past maxDepthBelowRim. 'clamped' = the reagent .py's
+	 * liquid_height: interpolated, clamped to the table's ends, and the aspirate
+	 * depth is rim - max(bottom + h(source - volume) - cover, bottom + minTipClearance),
+	 * never refused (aspirate_depth_below_rim).
+	 */
+	lookup?: 'clamped';
 	/** aspirate_cover (2 mm) and the max depth below the rim (50.25 mm). */
 	coverMm: number;
 	maxDepthBelowRim: number;
@@ -476,9 +541,9 @@ export interface StepProgram {
 	/** Set by BIMS; not part of the hashed content's meaning but included in it. */
 	meta: {
 		name: string;
-		kind: 'arm-wax-line';
-		/** 'wax' = real fill. Real fills only (2026-12-07): no dry rehearsal. */
-		fluid: 'wax';
+		kind: ProgramKind;
+		/** Real fills only (2026-12-07): no dry rehearsal. 'reagent' = kind 'arm-reagent-line'. */
+		fluid: Fluid;
 		carts: number;
 		compiledAt: string; // ISO
 		compiledBy: string; // username
@@ -500,9 +565,22 @@ export interface StepProgram {
 		/** The rack was refilled before this run: start from A1 and reset the tracker. */
 		tiprackRefilled: boolean;
 		tipsInRack: number;
-		/** The wax tube's starting contents (dead volume + carts × cart volume, as the .py computes). */
+		/**
+		 * The wax tube's starting contents (dead volume + carts × cart volume, as the .py computes).
+		 * Reagent: the sum of sourceVolumes (the physical total the live guards read).
+		 */
 		sourceVolume: number;
+		/** The wax tube; reagent: the first tube's model (tubeModels[0]). */
 		tubeModel: TubeModel;
+		/** Reagent only: one model per tube (well D3…D6). Omitted = tubeModel is the only tube. */
+		tubeModels?: TubeModel[];
+		/** Reagent only: each tube's starting contents, µL, by well (the .py's source_volumes). */
+		sourceVolumes?: Record<string, number>;
+		/**
+		 * Which tip tracker file the runner keeps in step (spec §7.5). Omitted = the wax
+		 * .py's /data/tip_tracker_<host>.json; 'reagent' = /data/tip_tracker_reagent_<host>.json.
+		 */
+		tipTracker?: 'reagent';
 	};
 	/** Regions the checker and the runner's live guard use. */
 	zones: ZoneBox[];
@@ -520,6 +598,7 @@ export interface StepProgram {
 	/**
 	 * Stop / Safe Stop cleanup the runner performs from wherever the run is
 	 * (spec §7.3): lift → tube top → blow out if holding (wax) → lift → drop tip → home.
+	 * Reagent: the tube is 'held' (the tube the tip last drew from), blown out at its bottom + 2.4.
 	 * Present so the checker can prove it valid and BIMS can show it.
 	 */
 	safeStop: Step[];
