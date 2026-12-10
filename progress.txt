@@ -30254,3 +30254,13 @@ Tested 16:53 UTC (B07 idle): nmcli dev disconnect wlan0; the watchdog rejoined A
 TO DO, every OT-2 (Alejandro: very important): replace the SD card with a high-endurance card, cloned
 image-for-image (software, /data and calibration unchanged). B07's is a 2019 SC16G at ~59 ms per write; its
 stalls froze B07 34 s on 2026-12-09 and 13 s on 2026-12-10. Not started.
+
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/7d7aSPoBxP31b3PZdGUM6qPTijcD
+Source: branch master @ commit d328b9bd (merge of feat/arm-next)
+Retrieve this exact code: git checkout master at commit d328b9bd
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Experimental as the Robot Arm mode (Protocol/dry/Dry Fill/Jog
+Cartesian/Test Mode removed), reagent Step Program + Run page fields, wax source lot on
+Experimental runs, Stage Fill Motion like a real run, untaught rack refusal with normal-fill
+fallback, reagent teach pipette, B07 Wi-Fi watchdog, leftover audit + Robot Arm Setup docs.
+Gates: npm run check 14 errors (baseline); unit 150 files / 2198 pass; runner tests OK.
