@@ -11,28 +11,39 @@
  * Program compiler), the per-OT-2 stage calibration (ArmWaxFillCalibration:
  * scan position mirrored into a one-slot OpentronsScannerPositionSet, the
  * tip-neutral cart location, dispense depth, hole offsets, stage geometry),
- * the stage protocols the Stage page puts on the robot for its Dry Fill and
- * jog run, Next Tip and Recover.
+ * Next Tip and Recover. The Stage page puts no stage .py on the robot
+ * (2026-12-10): its jog run needs none and the Experimental run sends none.
  */
 import {
 	connectDB,
 	generateId,
+	AssayDefinition,
+	FillLot,
 	ArmWaxFillCalibration,
 	ArmWaxFillSettings,
 	AuditLog,
-	OpentronProtocol,
 	OpentronsRobot,
 	OpentronsScannerPositionSet,
 	TipCalibratorFixture
 } from '$lib/server/db';
-import crypto from 'node:crypto';
 import { getRobotsHealth, type RobotHealth } from '$lib/server/opentrons/health';
-import { currentProtocolEntry, recordResyncUpload } from '$lib/server/opentrons/protocol-freshness';
-import { assembleProtocolUpload, getRobot, uploadAssembledProtocol } from '$lib/server/opentrons/proxy';
+import { currentProtocolEntry } from '$lib/server/opentrons/protocol-freshness';
+import { getRobot } from '$lib/server/opentrons/proxy';
 // The arm Pi's cable link to the robot (2026-11-06): the link chip on both pages.
 import { armLinkFor } from '$lib/server/ot2-arm-link';
+import { listWaxLots, setupWaxLot, type WaxLotOption } from '$lib/server/manufacturing/wax-lots';
+import {
+	assayLabel,
+	fillLotLabel,
+	listOpenFillLots,
+	listReagentAssays,
+	reagentMenus,
+	reagentSetupNeedsMenus,
+	resolveReagentSetup,
+	type FillKind,
+	type ReagentChoiceOption
+} from '$lib/server/manufacturing/reagent-choices';
 import { nextStudioTipWell, setManualNextTip } from '$lib/server/opentrons/tip-cursor';
-import { missingDeclaredParams } from '$lib/server/opentrons/declared-params';
 import { TIP_PROFILE, asTipProfile, plausibleZ, resolveCalibratorPoint, type TipProfile } from '$lib/server/services/deck-calibration/tip-calibrator';
 import {
 	DISPENSE_DEPTH_LIMITS,
@@ -51,10 +62,6 @@ import {
 	type StageLine
 } from '$lib/robot-arm/stage-geometry';
 import { CAL_Z_LIMITS } from '$lib/server/services/deck-calibration/tip-calibrator';
-// The two stage protocols ship with the app: picking a Pipette Size on the Stage
-// page puts the matching one on the robot when it is not there already.
-import WAX_STAGE_PY from '../../../protocols/Wax_Filling_GEN7_ArmStage.py?raw';
-import REAGENT_STAGE_PY from '../../../protocols/Reagent_Filling_GEN7_ArmStage.py?raw';
 import { GATES, MAX_PER_ASPIRATION_UL, gateVolumesFrom, parseGateVolumes, type GateKey, type GateVolumes } from '$lib/robot-arm/gate-volumes';
 import { logChangesFromAudit } from '$lib/server/robot-arm-change-log';
 import { AUDIT_CHANGE_ACTIONS } from '$lib/robot-arm/change-from-audit';
@@ -99,29 +106,6 @@ export const CHANNELS = [
 	{ key: 'a', rtp: 'row_pattern_2', label: 'A (row V)' }
 ] as const;
 export type ChannelKey = (typeof CHANNELS)[number]['key'];
-/** A stored .py that declares the taught-cart RTPs (a stage protocol). */
-const STAGE_MARKER = `variable_name="${CART_LOCATION_RTPS[0]}"`;
-/**
- * The old p300 / air rehearsal of the stage fill (removed 2026-12-07, Alejandro: "we
- * only need real runs"; a dry run = the wax moved out of the way, same steps). Its
- * library rows are never offered or deployed again.
- */
-const REHEARSAL_MARKER = 'variable_name="z_cal_p300"';
-/**
- * The reagent stage protocol (Reagent_Filling_GEN7_ArmStage.py, 2026-12-07). It
- * also declares arm_cart_x, so every wax-stage list, library add and deploy
- * below leaves it out; it lives on the robot under its own protocol type.
- */
-const REAGENT_STAGE_MARKER = 'variable_name="reagent"';
-/**
- * The robot protocols[] entry the reagent stage protocol is kept under. Its own
- * type, never 'reagent-filling': the normal reagent fill on the same robot reads
- * that entry (and its run-start re-sync the library rows filed under it), and it
- * must never pick up the arm's protocol. The library row is filed as 'other'.
- */
-export const ARM_REAGENT_PROTOCOL_TYPE = 'arm-reagent-filling';
-export const REAGENT_STAGE_FILE = 'Reagent_Filling_GEN7_ArmStage.py';
-export const WAX_STAGE_FILE = 'Wax_Filling_GEN7_ArmStage.py';
 
 /**
  * Where a loop may start its first cart (Alejandro, 2026-11-05): grab (the
@@ -190,6 +174,14 @@ export interface SettingsView {
 	robotId: string | null;
 	cartPosition: number;
 	waxSourceLot: string | null;
+	/** Setup's Fill (2026-12-10): 'wax' (default) or 'reagent'. */
+	fillKind: FillKind;
+	/** Reagent only: the assay (AssayDefinition._id); null on a Research Run. */
+	assayTypeId: string | null;
+	/** Reagent only: a Research Run needs no assay. */
+	isResearch: boolean;
+	/** Reagent only, optional: one of today's open fill lots (FillLot._id). */
+	fillLotId: string | null;
 	testMode: boolean;
 	/** Which channels (rows of four holes) the stage fill does: C = row X, B = row W, A = row V. */
 	channels: Record<ChannelKey, boolean>;
@@ -225,6 +217,10 @@ function settingsView(d: any): SettingsView {
 		robotId: d?.robotId ?? null,
 		cartPosition: Number(d?.cartPosition) || 1,
 		waxSourceLot: d?.waxSourceLot ?? null,
+		fillKind: d?.fillKind === 'reagent' ? 'reagent' : 'wax',
+		assayTypeId: d?.assayTypeId ? String(d.assayTypeId) : null,
+		isResearch: d?.isResearch === true,
+		fillLotId: d?.fillLotId ? String(d.fillLotId) : null,
 		testMode: !!d?.testMode,
 		// Default channel A only (Alejandro, 2026-11-04): C and B are on only when saved so.
 		channels: { c: d?.channels?.c === true, b: d?.channels?.b === true, a: d?.channels?.a !== false },
@@ -252,7 +248,13 @@ export async function saveSetup(
 	input: {
 		robotId: unknown;
 		cartPosition: unknown;
-		waxSourceLot: unknown;
+		/** The Wax Lot menu's key ($lib/server/manufacturing/wax-lots); left out = the saved lot stays. */
+		waxSourceLot?: unknown;
+		/** Setup's Fill, Assay, Research Run and Fill Lot (2026-12-10); each left out = the saved value stays. */
+		fillKind?: unknown;
+		assayTypeId?: unknown;
+		isResearch?: boolean;
+		fillLotId?: unknown;
 		testMode: boolean;
 		channels?: Record<ChannelKey, boolean>;
 		/** Setup's four volume boxes; left out = the saved volumes stay. */
@@ -291,11 +293,37 @@ export async function saveSetup(
 	if (!robot || robot.isActive === false) throw new ArmWaxFillError('That robot is not active.', 404);
 	const cartPosition = input.cartPosition === null || input.cartPosition === undefined || String(input.cartPosition).trim() === '' ? 1 : Math.round(num(input.cartPosition, 'Cart position'));
 	if (cartPosition < 1 || cartPosition > 24) throw new ArmWaxFillError('Cart position must be 1–24.');
-	const waxSourceLot = String(input.waxSourceLot ?? '').trim().slice(0, 100) || null;
+	// Wax Lot (back 2026-12-10, Experimental runs record it): a new choice must be a wax lot with wax left,
+	// as the wax wizard's menu lists them; the Start checks the run's volume (waxLotProblem).
+	let waxSourceLot = current.waxSourceLot;
+	if (input.waxSourceLot !== undefined) {
+		const r = await setupWaxLot(input.waxSourceLot, current.waxSourceLot);
+		if ('error' in r) throw new ArmWaxFillError(r.error, r.status);
+		waxSourceLot = r.lot;
+	}
+	// Fill, Assay, Research Run, Fill Lot (2026-12-10): a new Assay or Fill Lot must be on the reagent wizard's lists.
+	const reagentInput = { fillKind: input.fillKind, assayTypeId: input.assayTypeId, isResearch: input.isResearch, fillLotId: input.fillLotId };
+	const menus = reagentSetupNeedsMenus(reagentInput, current)
+		? { assays: await listReagentAssays(), fillLots: await listOpenFillLots() }
+		: { assays: [], fillLots: [] };
+	const reagent = resolveReagentSetup(reagentInput, current, menus);
+	if ('error' in reagent) throw new ArmWaxFillError(reagent.error, reagent.status);
+	const { fillKind, assayTypeId, isResearch, fillLotId } = reagent.setup;
 	const before = settingsView(await ArmWaxFillSettings.findById('default').lean());
+	// The Change Log prints names, not ids: looked up only for an Assay or Fill Lot that changed.
+	const assayName = async (id: string | null) => (id ? ((await AssayDefinition.findById(id, { _id: 1, name: 1, skuCode: 1 }).lean().catch(() => null)) as any) : null);
+	const lotName = async (id: string | null) => (id ? ((await FillLot.findById(id).select('_id fillLotNumber name reagentLotNumber reagentLotSource').lean().catch(() => null)) as any) : null);
+	const names = {
+		assay: assayTypeId === before.assayTypeId ? null : await assayName(assayTypeId),
+		assayBefore: assayTypeId === before.assayTypeId ? null : await assayName(before.assayTypeId),
+		lot: fillLotId === before.fillLotId ? null : await lotName(fillLotId),
+		lotBefore: fillLotId === before.fillLotId ? null : await lotName(before.fillLotId)
+	};
+	const assayShow = (id: string | null, doc: any) => (id ? (doc ? assayLabel(doc) : id) : null);
+	const lotShow = (id: string | null, doc: any) => (id ? (doc ? fillLotLabel(doc) : id) : null);
 	await ArmWaxFillSettings.updateOne(
 		{ _id: 'default' },
-		{ $set: { robotId, cartPosition, waxSourceLot, testMode: !!input.testMode, channels, gateVolumes, chainGrab, useArmLink, scanPresenceOnly: presenceOnly, skipTipCalError, armPiDrives, updatedBy: opRef(user) } },
+		{ $set: { robotId, cartPosition, waxSourceLot, fillKind, assayTypeId, isResearch, fillLotId, testMode: !!input.testMode, channels, gateVolumes, chainGrab, useArmLink, scanPresenceOnly: presenceOnly, skipTipCalError, armPiDrives, updatedBy: opRef(user) } },
 		{ upsert: true }
 	);
 	await audit(user, 'arm_wax_fill.setup', 'arm_wax_fill_settings', 'default', {
@@ -303,6 +331,12 @@ export async function saveSetup(
 		robotName: robot.name,
 		cartPosition,
 		waxSourceLot,
+		fillKind,
+		assayTypeId,
+		assay: assayShow(assayTypeId, names.assay),
+		isResearch,
+		fillLotId,
+		fillLot: lotShow(fillLotId, names.lot),
 		testMode: !!input.testMode,
 		channels,
 		gateVolumes,
@@ -315,6 +349,12 @@ export async function saveSetup(
 			robotId: before.robotId,
 			cartPosition: before.cartPosition,
 			waxSourceLot: before.waxSourceLot,
+			fillKind: before.fillKind,
+			assayTypeId: before.assayTypeId,
+			assay: assayTypeId === before.assayTypeId ? assayShow(assayTypeId, names.assay) : assayShow(before.assayTypeId, names.assayBefore),
+			isResearch: before.isResearch,
+			fillLotId: before.fillLotId,
+			fillLot: fillLotId === before.fillLotId ? lotShow(fillLotId, names.lot) : lotShow(before.fillLotId, names.lotBefore),
 			testMode: before.testMode,
 			channels: before.channels,
 			gateVolumes: before.gateVolumes,
@@ -927,21 +967,6 @@ export interface ProtocolView {
 	declaresLoop: boolean;
 }
 
-/** A stage protocol in the library the Wax fill tab can put on the arm's OT-2. */
-export interface ProtocolOption {
-	libraryId: string;
-	protocolName: string;
-	fileName: string;
-	/** Its file is the robot's current wax-filling entry. */
-	onRobot: boolean;
-	lastDeployedAt: string | null;
-	lastDeployedBy: string | null;
-	/** First 8 hex of the row's sha256 — tells two rows of the same file name apart. */
-	fileHash8: string;
-	/** When the row was filed in the library. */
-	addedAt: string | null;
-}
-
 export interface LoopCycleView {
 	index: number;
 	step: string;
@@ -1072,25 +1097,15 @@ export function loopView(d: any): LoopView {
 	};
 }
 
-/** The robot's entry for a line's stage protocol: wax = its 'wax-filling' entry, reagent = its own ARM_REAGENT_PROTOCOL_TYPE entry. */
-async function lineProtocolEntry(robotId: string, line: StageLine): Promise<any | null> {
-	if (line === 'wax') return currentProtocolEntry(robotId, 'wax-filling');
-	await connectDB();
-	const robotDoc = (await OpentronsRobot.findById(robotId).select('protocols').lean()) as any;
-	const entries = ((robotDoc?.protocols ?? []) as any[])
-		.filter((p) => p.protocolType === ARM_REAGENT_PROTOCOL_TYPE && p.opentronsProtocolId)
-		.sort((a, b) => new Date(a.createdAt ?? 0).getTime() - new Date(b.createdAt ?? 0).getTime());
-	return entries[entries.length - 1] ?? null;
-}
-
-async function protocolFor(robotId: string | null, line: StageLine = 'wax'): Promise<ProtocolView | null> {
+/** The robot's wax-filling entry, read for Setup's gate check (its aspirate_remainder). */
+async function protocolFor(robotId: string | null): Promise<ProtocolView | null> {
 	if (!robotId) return null;
-	const entry = await lineProtocolEntry(robotId, line);
+	const entry = await currentProtocolEntry(robotId, 'wax-filling');
 	if (!entry) return null;
 	const declared = new Set(((entry.parametersSchema ?? []) as any[]).map((p) => p?.variableName));
 	const remainderDefault = ((entry.parametersSchema ?? []) as any[]).find((p) => p?.variableName === 'aspirate_remainder')?.default;
 	const remainder = remainderDefault === null || remainderDefault === undefined ? NaN : Number(remainderDefault);
-	const protocolName = entry.protocolName ?? (line === 'reagent' ? REAGENT_STAGE_FILE : 'wax-filling');
+	const protocolName = entry.protocolName ?? 'wax-filling';
 	return {
 		opentronsProtocolId: String(entry.opentronsProtocolId),
 		protocolName,
@@ -1116,392 +1131,6 @@ function gateTooBig(v: GateVolumes, protocol: Pick<ProtocolView, 'aspirateRemain
 }
 
 /**
- * The stage protocols in the library (active wax-filling rows whose .py declares
- * arm_cart_x), never the old rehearsal, with whether each
- * is the file on the robot now and when it last went to this robot.
- */
-export async function listStageProtocolOptions(robotId: string, current: ProtocolView | null): Promise<ProtocolOption[]> {
-	await connectDB();
-	// A stage .py filed under 'other' (the library API's default) is still offered; deploy files it under wax-filling.
-	const rows = (await OpentronProtocol.find({ processType: { $in: ['wax-filling', 'other'] }, isActive: true })
-		.select('_id protocolName fileName fileHash createdAt fileContent deployments.robotId deployments.deployedAt deployments.deployedBy updatedAt')
-		.sort({ createdAt: -1 })
-		.lean()) as any[];
-	return rows
-		.filter(
-			(r) =>
-				String(r.fileContent ?? '').includes(STAGE_MARKER) &&
-				!String(r.fileContent).includes(REHEARSAL_MARKER) &&
-				!String(r.fileContent).includes(REAGENT_STAGE_MARKER)
-		)
-		.map((r) => {
-			const mine = ((r.deployments ?? []) as any[])
-				.filter((d) => String(d.robotId) === String(robotId))
-				.sort((a, b) => new Date(b.deployedAt ?? 0).getTime() - new Date(a.deployedAt ?? 0).getTime());
-			const fileName = String(r.fileName ?? r.protocolName);
-			return {
-				libraryId: String(r._id),
-				protocolName: String(r.protocolName ?? fileName),
-				fileName,
-				onRobot: !!current && current.protocolName === fileName,
-				lastDeployedAt: iso(mine[0]?.deployedAt),
-				lastDeployedBy: mine[0]?.deployedBy ?? null,
-				fileHash8: String(r.fileHash ?? '').slice(0, 8),
-				addedAt: iso(r.createdAt)
-			};
-		});
-}
-
-/**
- * File a stage .py in the library AS THE ONE ROW FOR THAT FILE NAME. The generic
- * library POST only ever inserts, so re-adding a corrected .py left the old row
- * active beside the new one; the picker then listed two identical names and the
- * old one was deployed again (2026-10-29, the rehearsal's RTP-description fix
- * never reached the robot). Here: a row with the same sha256 is reused, otherwise
- * a new row is created, and every OTHER active wax-filling / other row with the
- * same file name is archived (isActive false — its deployment history stays).
- */
-export async function addStageProtocolToLibrary(
-	user: User,
-	input: { fileName: unknown; content: unknown }
-): Promise<{ libraryId: string; reused: boolean; archived: string[]; fileHash8: string }> {
-	await connectDB();
-	const fileName = String(input.fileName ?? '').trim();
-	const content = String(input.content ?? '');
-	if (!/\.py$/i.test(fileName)) throw new ArmWaxFillError('Pick a .py file.');
-	if (!content.trim()) throw new ArmWaxFillError(`${fileName} is empty.`);
-	if (!content.includes(STAGE_MARKER)) throw new ArmWaxFillError(`${fileName} does not declare arm_cart_x/y/z — only a stage protocol goes in from here.`);
-	if (content.includes(REAGENT_STAGE_MARKER)) throw new ArmWaxFillError(`${fileName} is the reagent stage protocol. It goes on the robot from the Stage page: pick Pipette Size p300.`);
-	const fileHash = crypto.createHash('sha256').update(content).digest('hex');
-	const same = (await OpentronProtocol.findOne({ fileHash, isActive: true }).select('_id').lean()) as any;
-	let libraryId: string;
-	let reused = false;
-	if (same) {
-		libraryId = String(same._id);
-		reused = true;
-	} else {
-		libraryId = generateId();
-		await OpentronProtocol.create({
-			_id: libraryId,
-			protocolName: fileName.replace(/\.py$/i, ''),
-			description: 'Robot-arm stage protocol (added from the Wax fill tab)',
-			processType: 'wax-filling',
-			fileName,
-			fileHash,
-			fileContent: content,
-			tags: [],
-			uploadedBy: user.username
-		});
-	}
-	const others = (await OpentronProtocol.find({
-		_id: { $ne: libraryId },
-		fileName,
-		isActive: true,
-		processType: { $in: ['wax-filling', 'other'] }
-	})
-		.select('_id fileHash')
-		.lean()) as any[];
-	const archived = others.map((o) => String(o._id));
-	if (archived.length) {
-		await OpentronProtocol.updateMany({ _id: { $in: archived } }, { $set: { isActive: false, lastModifiedBy: user.username } });
-	}
-	await audit(user, 'arm_wax_fill.library_replace', 'opentrons_protocols', libraryId, {
-		fileName,
-		fileHash,
-		reused,
-		archived: others.map((o) => ({ _id: String(o._id), fileHash: o.fileHash ?? null }))
-	});
-	return { libraryId, reused, archived, fileHash8: fileHash.slice(0, 8) };
-}
-
-/**
- * Put a stage protocol from the library on the arm's OT-2 and make it the
- * robot's wax-filling protocol. The Opentrons page's Deploy only writes the
- * library's deployments[] (what the run-start re-sync reads) and the Robots
- * page's upload only writes the robot's protocols[] (what this tab, the Stage
- * studio and cycleFill read); a fill needs both to agree, so this writes both.
- * Robot half over the server line (the queue on Vercel): the .py + the BIMS
- * labware it loads, then the on-robot analysis. The robot's entry is only
- * repointed when that analysis completed — a failed upload leaves the robot
- * on the protocol it had.
- */
-export async function deployStageProtocol(user: User, rawLibraryId: unknown): Promise<{ protocol: ProtocolView; analysisStatus: string }> {
-	await connectDB();
-	const libraryId = String(rawLibraryId ?? '').trim();
-	if (!libraryId) throw new ArmWaxFillError('Pick a protocol to deploy.');
-	const settings = await getSettings();
-	if (!settings.robotId) throw new ArmWaxFillError('Setup: pick the OT-2 the arm feeds first.');
-	const robot = await getRobot(settings.robotId);
-	if (!robot) throw new ArmWaxFillError('Robot not found.', 404);
-	const row = (await OpentronProtocol.findById(libraryId).lean()) as any;
-	if (!row || row.isActive === false || !['wax-filling', 'other'].includes(row.processType)) throw new ArmWaxFillError('That protocol is not an active wax-filling protocol in the library.', 404);
-	const content = String(row.fileContent ?? '');
-	if (!content.includes(STAGE_MARKER)) throw new ArmWaxFillError(`${row.protocolName} does not declare arm_cart_x/y/z — only a stage protocol can go on the arm's OT-2 from here.`);
-	if (content.includes(REHEARSAL_MARKER)) throw new ArmWaxFillError(`${row.protocolName} is the old p300 rehearsal; only real fills run now.`);
-	if (content.includes(REAGENT_STAGE_MARKER)) throw new ArmWaxFillError(`${row.protocolName} is the reagent stage protocol. It goes on the robot from the Stage page: pick Pipette Size p300.`);
-	if (row.processType !== 'wax-filling') {
-		// The run-start re-sync looks the robot's .py up under 'wax-filling'; a stage protocol filed as 'other' would never be found.
-		await OpentronProtocol.updateOne({ _id: row._id }, { $set: { processType: 'wax-filling', lastModifiedBy: user.username } });
-		await audit(user, 'arm_wax_fill.protocol_process_type', 'opentrons_protocols', String(row._id), { from: row.processType, to: 'wax-filling' });
-	}
-	const fileName = String(row.fileName ?? `${row.protocolName}.py`);
-	const robotId = String(robot._id);
-
-	const bundle = await assembleProtocolUpload(robot, fileName, content);
-	let uploaded;
-	try {
-		uploaded = await uploadAssembledProtocol(robot, bundle);
-	} catch (e) {
-		throw new ArmWaxFillError(`Upload to ${robot.name} failed: ${e instanceof Error ? e.message : String(e)}`, 502);
-	}
-	const analysisStatus = uploaded.analysisStatus === 'completed' || uploaded.analysisStatus === 'failed' ? uploaded.analysisStatus : 'pending';
-	const analysisErrors: string[] = uploaded.analysisErrors ?? [];
-	// A run-time parameter the robot rejects (description over 100 characters, display
-	// name over 30) can still leave the analysis 'completed' while silently dropping
-	// every parameter declared after it (2026-11-19: the list stopped at
-	// tiprack_refilled, losing the gate volumes and rack offsets). Refuse to point the
-	// robot at it; it stays on the protocol it had.
-	if (analysisStatus === 'completed') {
-		const missing = missingDeclaredParams(content, uploaded.parametersSchema);
-		if (missing.length) {
-			throw new ArmWaxFillError(
-				`${robot.name} did not take ${missing.length} run-time parameter${missing.length === 1 ? '' : 's'} of ${fileName} (${missing.slice(0, 6).join(', ')}${missing.length > 6 ? ', …' : ''}). Check each one's display name (30 characters) and description (100). The robot keeps its current protocol.`,
-				422
-			);
-		}
-	}
-
-	// The library row: deployment history + (on a completed analysis) the requirements, as the Opentrons page's Deploy records them.
-	const set: Record<string, unknown> = {};
-	if (analysisStatus === 'completed') {
-		set.parametersSchema = uploaded.parametersSchema ?? null;
-		set.labwareRequired = ((uploaded.labwareDefinitions ?? []) as any[]).map((lw) => ({
-			loadName: lw.loadName,
-			displayName: lw.displayName ?? lw.loadName,
-			slot: lw.location?.slotName,
-			isCustom: lw.namespace !== 'opentrons'
-		}));
-		set.pipettesRequired = ((uploaded.pipettesRequired ?? []) as any[]).map((p) => ({ pipetteName: p.pipetteName, mount: p.mount }));
-	}
-	await OpentronProtocol.updateOne(
-		{ _id: row._id },
-		{
-			$push: {
-				deployments: {
-					_id: generateId(),
-					robotId,
-					robotName: robot.name,
-					opentronsProtocolId: uploaded.opentronsProtocolId,
-					analysisStatus,
-					analysisErrors,
-					deployedAt: new Date(),
-					deployedBy: user.username
-				}
-			},
-			...(Object.keys(set).length ? { $set: set } : {})
-		}
-	);
-	await AuditLog.create({
-		_id: generateId(),
-		tableName: 'opentrons_protocols',
-		recordId: String(row._id),
-		action: 'deploy',
-		newData: { robotId, opentronsProtocolId: uploaded.opentronsProtocolId, analysisStatus, analysisErrors, line: 'queue', from: 'arm-wax-fill' },
-		changedAt: new Date(),
-		changedBy: user.username
-	});
-
-	// An analysis that 'completed' WITH errors is just as unusable as a failed
-	// one: the run-start freshness gate refuses it ("protocol analysis completed
-	// with errors"). Say so here, with the errors, instead of reporting success.
-	if (analysisStatus !== 'completed' || analysisErrors.length) {
-		const how = analysisStatus === 'failed' ? 'FAILED' : analysisStatus === 'completed' ? 'completed WITH ERRORS' : 'did not complete';
-		throw new ArmWaxFillError(
-			`${fileName} was uploaded to ${robot.name} but its analysis ${how}` +
-				`${analysisErrors.length ? `: ${analysisErrors.join(' | ')}` : ''}. ` +
-				`The robot keeps its previous wax-filling protocol${analysisStatus === 'completed' ? ' entry; fix the .py (or the labware it loads), add it to the library again and deploy' : ''}.`,
-			502
-		);
-	}
-	// The robot's own entry — what this tab, the Stage studio and cycleFill read.
-	await recordResyncUpload(robotId, 'wax-filling', fileName, uploaded, user.username, `arm wax fill deploy (${user.username})`);
-	await audit(user, 'arm_wax_fill.deploy_protocol', 'opentrons_robots', robotId, {
-		libraryId: String(row._id),
-		fileName,
-		opentronsProtocolId: uploaded.opentronsProtocolId
-	});
-	const protocol = await protocolFor(robotId);
-	if (!protocol) throw new ArmWaxFillError('Deployed, but the robot entry could not be read back.', 500);
-	return { protocol, analysisStatus };
-}
-
-// ── Pipette Size: the stage protocol on the robot follows the picked size ──
-
-/**
- * Whether the robot already holds the stage protocol a line runs, so picking that
- * Pipette Size needs no upload. Wax: its 'wax-filling' entry is a wax stage
- * protocol (whichever one the Wax Fill tab deployed is kept). Reagent: its own
- * entry is the reagent stage file THIS app ships, uploaded from the library row
- * of exactly that content. An upload happens once per protocol version; after
- * that every pick is instant.
- */
-export async function stageProtocolReady(robotId: string, line: StageLine): Promise<boolean> {
-	await connectDB();
-	const entry = await lineProtocolEntry(robotId, line).catch(() => null);
-	if (!entry || (entry.analysisStatus && entry.analysisStatus !== 'completed')) return false;
-	const declared = new Set(((entry.parametersSchema ?? []) as any[]).map((p) => p?.variableName));
-	if (line === 'wax') return declared.has(CART_LOCATION_RTPS[0]) && !declared.has('z_cal_p300') && !declared.has('reagent');
-	if (entry.protocolName !== REAGENT_STAGE_FILE) return false;
-	const fileHash = crypto.createHash('sha256').update(REAGENT_STAGE_PY).digest('hex');
-	const row = (await OpentronProtocol.findOne({ fileHash, isActive: true }).select('deployments.robotId deployments.opentronsProtocolId').lean()) as any;
-	return ((row?.deployments ?? []) as any[]).some((d) => String(d.robotId) === robotId && String(d.opentronsProtocolId) === String(entry.opentronsProtocolId));
-}
-
-/** The library row for the reagent stage file this app ships: reused by content, else filed as 'other' (never 'reagent-filling'). */
-async function reagentStageLibraryRow(user: User): Promise<any> {
-	const content = REAGENT_STAGE_PY;
-	const fileHash = crypto.createHash('sha256').update(content).digest('hex');
-	let row = (await OpentronProtocol.findOne({ fileHash, isActive: true }).lean()) as any;
-	if (!row) {
-		const _id = generateId();
-		await OpentronProtocol.create({
-			_id,
-			protocolName: REAGENT_STAGE_FILE.replace(/\.py$/i, ''),
-			description: 'Robot-arm stage protocol, reagents (put on the robot by the Stage page, Pipette Size p300)',
-			processType: 'other',
-			fileName: REAGENT_STAGE_FILE,
-			fileHash,
-			fileContent: content,
-			tags: ['arm-reagent-stage'],
-			uploadedBy: user.username
-		});
-		row = await OpentronProtocol.findById(_id).lean();
-		// Older versions of the same file are archived (their deployment history stays).
-		const older = (await OpentronProtocol.find({ _id: { $ne: _id }, fileName: REAGENT_STAGE_FILE, isActive: true }).select('_id').lean()) as any[];
-		if (older.length) await OpentronProtocol.updateMany({ _id: { $in: older.map((o) => o._id) } }, { $set: { isActive: false, lastModifiedBy: user.username } });
-		await audit(user, 'arm_wax_fill.library_reagent_stage', 'opentrons_protocols', _id, { fileName: REAGENT_STAGE_FILE, fileHash, archived: older.map((o) => String(o._id)) });
-	}
-	return row;
-}
-
-/**
- * Upload the reagent stage protocol to the arm's OT-2 and point the robot's own
- * ARM_REAGENT_PROTOCOL_TYPE entry at it. Same checks as deployStageProtocol: a
- * dropped run-time parameter or an analysis with errors leaves the robot as it was.
- */
-async function deployReagentStageProtocol(user: User, robot: any): Promise<void> {
-	const robotId = String(robot._id);
-	const row = await reagentStageLibraryRow(user);
-	const content = String(row.fileContent ?? REAGENT_STAGE_PY);
-	const bundle = await assembleProtocolUpload(robot, REAGENT_STAGE_FILE, content);
-	let uploaded;
-	try {
-		uploaded = await uploadAssembledProtocol(robot, bundle);
-	} catch (e) {
-		throw new ArmWaxFillError(`Upload to ${robot.name} failed: ${e instanceof Error ? e.message : String(e)}`, 502);
-	}
-	const analysisStatus = uploaded.analysisStatus === 'completed' || uploaded.analysisStatus === 'failed' ? uploaded.analysisStatus : 'pending';
-	const analysisErrors: string[] = uploaded.analysisErrors ?? [];
-	if (analysisStatus === 'completed') {
-		const missing = missingDeclaredParams(content, uploaded.parametersSchema);
-		if (missing.length) {
-			throw new ArmWaxFillError(`${robot.name} did not take ${missing.length} run-time parameter${missing.length === 1 ? '' : 's'} of ${REAGENT_STAGE_FILE} (${missing.slice(0, 6).join(', ')}).`, 422);
-		}
-	}
-	await OpentronProtocol.updateOne(
-		{ _id: row._id },
-		{
-			$push: {
-				deployments: {
-					_id: generateId(),
-					robotId,
-					robotName: robot.name,
-					opentronsProtocolId: uploaded.opentronsProtocolId,
-					analysisStatus,
-					analysisErrors,
-					deployedAt: new Date(),
-					deployedBy: user.username
-				}
-			},
-			...(analysisStatus === 'completed' ? { $set: { parametersSchema: uploaded.parametersSchema ?? null } } : {})
-		}
-	);
-	await AuditLog.create({
-		_id: generateId(),
-		tableName: 'opentrons_protocols',
-		recordId: String(row._id),
-		action: 'deploy',
-		newData: { robotId, opentronsProtocolId: uploaded.opentronsProtocolId, analysisStatus, analysisErrors, line: 'queue', from: 'arm-stage-pipette-size' },
-		changedAt: new Date(),
-		changedBy: user.username
-	});
-	if (analysisStatus !== 'completed' || analysisErrors.length) {
-		throw new ArmWaxFillError(
-			`${REAGENT_STAGE_FILE} was uploaded to ${robot.name} but its analysis ${analysisStatus === 'failed' ? 'FAILED' : analysisStatus === 'completed' ? 'completed WITH ERRORS' : 'did not complete'}` +
-				`${analysisErrors.length ? `: ${analysisErrors.join(' | ')}` : ''}. The robot keeps what it had.`,
-			502
-		);
-	}
-	const before = await lineProtocolEntry(robotId, 'reagent');
-	await OpentronsRobot.updateOne({ _id: robotId }, { $pull: { protocols: { protocolType: ARM_REAGENT_PROTOCOL_TYPE } } });
-	await OpentronsRobot.updateOne(
-		{ _id: robotId },
-		{
-			$push: {
-				protocols: {
-					_id: generateId(),
-					opentronsProtocolId: uploaded.opentronsProtocolId,
-					protocolName: REAGENT_STAGE_FILE,
-					protocolType: ARM_REAGENT_PROTOCOL_TYPE,
-					parametersSchema: uploaded.parametersSchema ?? null,
-					analysisStatus: uploaded.analysisStatus,
-					labwareDefinitions: uploaded.labwareDefinitions ?? null,
-					pipettesRequired: uploaded.pipettesRequired ?? null,
-					uploadedBy: `arm stage pipette size (${user.username})`,
-					createdAt: new Date(),
-					updatedAt: new Date()
-				}
-			}
-		}
-	);
-	await audit(user, 'arm_wax_fill.deploy_reagent_protocol', 'opentrons_robots', robotId, {
-		libraryId: String(row._id),
-		fileName: REAGENT_STAGE_FILE,
-		opentronsProtocolId: uploaded.opentronsProtocolId,
-		before: before?.opentronsProtocolId ?? null
-	});
-}
-
-/**
- * Stage page, Pipette Size picked: make sure the robot holds the stage protocol
- * of that size's fill (p20 = wax, p300 = reagent), uploading it only when it is
- * not there yet.
- */
-export async function ensureStageProtocol(user: User, rawSize: unknown): Promise<{ line: StageLine; uploaded: boolean; protocolName: string | null }> {
-	await connectDB();
-	if (rawSize !== 'p20' && rawSize !== 'p300') throw new ArmWaxFillError('Pipette Size must be p20 or p300.');
-	const size = rawSize as PipetteSize;
-	const line: StageLine = size === 'p300' ? 'reagent' : 'wax';
-	const settings = await getSettings();
-	if (!settings.robotId) throw new ArmWaxFillError('Setup: pick the OT-2 the arm feeds first.');
-	const robotId = settings.robotId;
-	if (await stageProtocolReady(robotId, line)) {
-		return { line, uploaded: false, protocolName: (await protocolFor(robotId, line))?.protocolName ?? null };
-	}
-	const robot = await getRobot(robotId);
-	if (!robot) throw new ArmWaxFillError('Robot not found.', 404);
-	if (line === 'reagent') {
-		await deployReagentStageProtocol(user, robot);
-	} else {
-		// The newest wax stage protocol in the library, else the one this app ships.
-		const options = await listStageProtocolOptions(robotId, null);
-		const libraryId = options[0]?.libraryId ?? (await addStageProtocolToLibrary(user, { fileName: WAX_STAGE_FILE, content: WAX_STAGE_PY })).libraryId;
-		await deployStageProtocol(user, libraryId);
-	}
-	return { line, uploaded: true, protocolName: (await protocolFor(robotId, line))?.protocolName ?? null };
-}
-
-/**
  * What the teach panel needs to pick up and probe a tip the way the Deck
  * Calibration Studio does: the p20 rack to press from, the next fresh rack
  * position, and this robot's tip-calibrator point (approach height + probe Z).
@@ -1524,8 +1153,6 @@ export interface TeachAid {
 	nextTipWell: string;
 	nextTipSource: string;
 	calibrator: { x: number; y: number; approachZ: number; probeZ: number; source: string; maxTipAdjust: number | null; taughtAt: string | null; taughtBy: string | null };
-	/** Whether the robot's current wax-filling protocol declares the per-hole hole_NN_dx/dy/dz RTPs. */
-	protocolDeclaresHoleOffsets: boolean;
 }
 
 /** The Stage Calibration Studio teaches with the stage fill's tip: the p20 / wax tip. */
@@ -1533,13 +1160,12 @@ export function stageTipProfile(_protocol: ProtocolView | null): TipProfile {
 	return 'wax';
 }
 
-/** The Stage calibration tab's checklist: what the stage protocol needs from this OT-2, and what is taught. */
-export function stageChecklist(calibration: CalibrationView | null, protocol: ProtocolView | null, line: StageLine = 'wax'): { key: string; label: string; ok: boolean; detail: string }[] {
+/** The Stage calibration tab's checklist: what is taught on this OT-2. */
+export function stageChecklist(calibration: CalibrationView | null, line: StageLine = 'wax'): { key: string; label: string; ok: boolean; detail: string }[] {
 	const cl = calibration?.cartLocation ?? null;
 	const dd = calibration?.dispenseDepth ?? null;
 	if (line === 'reagent') {
 		return [
-			{ key: 'protocol', label: 'Reagent Stage Protocol', ok: !!protocol?.declaresCartLocation, detail: protocol?.protocolName ?? 'Not on the robot.' },
 			{ key: 'scan', label: 'Scan Position', ok: !!calibration?.scanPosition, detail: calibration?.scanPosition ? `x ${calibration.scanPosition.x} · y ${calibration.scanPosition.y} · z ${calibration.scanPosition.z}` : 'Not taught.' },
 			{
 				key: 'cart',
@@ -1551,16 +1177,6 @@ export function stageChecklist(calibration: CalibrationView | null, protocol: Pr
 		];
 	}
 	return [
-		{
-			key: 'protocol',
-			label: 'Stage protocol on the robot',
-			ok: !!protocol?.declaresCartLocation,
-			detail: !protocol
-				? 'No wax-filling protocol — upload protocols/Wax_Filling_GEN7_ArmStage.py on /opentrons and deploy it to this robot.'
-				: protocol.declaresCartLocation
-					? protocol.protocolName
-					: `${protocol.protocolName} is the carriage protocol (no arm_cart_x/y/z) — upload Wax_Filling_GEN7_ArmStage.py to this robot.`
-		},
 		{
 			key: 'scan',
 			label: 'Scan position (no tip)',
@@ -1582,28 +1198,21 @@ export function stageChecklist(calibration: CalibrationView | null, protocol: Pr
 	];
 }
 
-/** One fill's half of the Stage page: what is taught, the protocol on the robot, the tip. */
+/** One fill's half of the Stage page: what is taught, the tip. */
 export interface StageLineView {
 	line: StageLine;
 	calibration: CalibrationView | null;
-	protocol: ProtocolView | null;
-	/** The robot already holds this fill's stage protocol: picking its size uploads nothing. */
-	protocolReady: boolean;
 	teach: TeachAid | null;
 	checklist: { key: string; label: string; ok: boolean; detail: string }[];
 }
 
 async function stageLineView(robotId: string | null, line: StageLine): Promise<StageLineView> {
 	if (!robotId) {
-		return { line, calibration: null, protocol: null, protocolReady: false, teach: null, checklist: stageChecklist(null, null, line) };
+		return { line, calibration: null, teach: null, checklist: stageChecklist(null, line) };
 	}
-	const [calibration, protocol, protocolReady] = await Promise.all([
-		getCalibration(robotId, line),
-		protocolFor(robotId, line).catch(() => null),
-		stageProtocolReady(robotId, line).catch(() => false)
-	]);
-	const teach = await teachAid(robotId, line === 'reagent' ? 'reagent' : 'wax', calibration, line).catch((): TeachAid | null => null);
-	return { line, calibration, protocol, protocolReady, teach, checklist: stageChecklist(calibration, protocol, line) };
+	const calibration = await getCalibration(robotId, line);
+	const teach = await teachAid(robotId, line === 'reagent' ? 'reagent' : 'wax', calibration).catch((): TeachAid | null => null);
+	return { line, calibration, teach, checklist: stageChecklist(calibration, line) };
 }
 
 /**
@@ -1634,20 +1243,15 @@ export async function loadStageCalibration() {
 		link,
 		robots: (robots as any[]).map((r) => ({ _id: String(r._id), name: r.name ?? String(r._id) })),
 		scannerDeviceId: scannerDeviceIdForRobot(robotName),
-		// The retired Protocol loop locked this page while it ran; nothing locks it now.
-		loopRunning: false,
+		// Setup's wax per gate: Fill Motion holds each hole for the run's dispense time.
+		gateVolumes: settings.gateVolumes,
 		lines: { wax, reagent } as Record<StageLine, StageLineView>
 	};
 }
 
-async function teachAid(robotId: string, profile: TipProfile, calibration: CalibrationView | null, line: StageLine = 'wax'): Promise<TeachAid> {
+async function teachAid(robotId: string, profile: TipProfile, calibration: CalibrationView | null): Promise<TeachAid> {
 	const spec = TIP_PROFILE[profile];
-	const [cal, tip, entry] = await Promise.all([
-		resolveCalibratorPoint(robotId, profile, {}),
-		nextStudioTipWell(robotId, profile),
-		lineProtocolEntry(robotId, line).catch(() => null)
-	]);
-	const declared = new Set(((entry?.parametersSchema ?? []) as any[]).map((p) => p?.variableName));
+	const [cal, tip] = await Promise.all([resolveCalibratorPoint(robotId, profile, {}), nextStudioTipWell(robotId, profile)]);
 	// Mount: the one the cart was last taught on if that was this tip, else where
 	// the fleet normally carries it (wax p20 right, reagent p300 left). The run
 	// discovers whatever is really on the mount; the page warns on a mismatch.
@@ -1673,19 +1277,20 @@ async function teachAid(robotId: string, profile: TipProfile, calibration: Calib
 			maxTipAdjust: typeof cal.fixture?.maxTipAdjust === 'number' ? cal.fixture.maxTipAdjust : null,
 			taughtAt: iso(cal.fixture?.capturedAt),
 			taughtBy: cal.fixture?.capturedBy?.username ?? null
-		},
-		protocolDeclaresHoleOffsets: declared.has('hole_01_dx') && declared.has('hole_12_dz')
+		}
 	};
 }
 
 export async function loadArmWaxFill() {
 	await connectDB();
 	const settings = await getSettings();
-	const [robots, moveSets, sequences, calibration] = await Promise.all([
+	const [robots, moveSets, sequences, calibration, waxLots, reagent] = await Promise.all([
 		OpentronsRobot.find({ isActive: { $ne: false } }).select('_id name').sort({ name: 1 }).lean(),
 		listMoveSets().catch(() => []),
 		listSequences().catch(() => []),
-		getCalibration(settings.robotId)
+		getCalibration(settings.robotId),
+		listWaxLots().catch((): WaxLotOption[] => []),
+		reagentMenus(settings).catch((): { assays: ReagentChoiceOption[]; fillLots: ReagentChoiceOption[] } => ({ assays: [], fillLots: [] }))
 	]);
 	// The teach aid: the p20 / wax tip of the stage fill.
 	const teach: TeachAid | null = settings.robotId ? await teachAid(settings.robotId, stageTipProfile(null), calibration).catch((): TeachAid | null => null) : null;
@@ -1708,7 +1313,12 @@ export async function loadArmWaxFill() {
 		moveSets: moveSets.filter((m) => !m.archived).map((m) => ({ _id: m._id, name: m.name, keyframes: m.keyframes.length })),
 		sequences: sequences.filter((s) => !s.archived).map((s) => ({ _id: s._id, name: s.name, items: s.items.length })),
 		calibration,
-		teach
+		teach,
+		/** Setup's Wax Lot menu: the wax wizard's lots with wax left. */
+		waxLots,
+		/** Setup's Assay and Fill Lot menus (Fill = Reagent): the reagent wizard's lists, the saved choice kept on. */
+		reagentAssays: reagent.assays,
+		fillLots: reagent.fillLots
 	};
 }
 

@@ -23,12 +23,6 @@ scripts/install_ot2_link_router.py so this module never imports app.py):
                                                  (every 5 s, expires after ttl_s); the command stream skips GET /runs
     GET  /ot2/step-run                   (key)  that flag and how many run-list reads it saved (step_run.py)
 
-  The OT-2's bridge daemon (1.7.0, ARM_PI_URLS set) still calls these three; they
-  were the retired Protocol loop's barcode relay (removed 2026-12-10) and now only
-  keep the daemon quiet:
-    POST /ot2/loop/scanner-hello         (key or robot)  the daemon says it is there (every 30 s); shown in /ot2/link
-    GET  /ot2/loop/scan-request?wait_s=  (key or robot)  always 204 after wait_s
-    POST /ot2/loop/scan                  (key or robot)  accepted, not kept
   Live timing (2026-11-06):
     the robot's clock is measured against ours every 60 s over the cable (GET /system/time,
     offset = robot − midpoint of our send/receive): GET /ot2/link → clock {offset_ms, rtt_ms, at}.
@@ -36,9 +30,7 @@ scripts/install_ot2_link_router.py so this module never imports app.py):
     (POST {BIMS}/api/robot-arm/ot2-commands, key ROBOT_ARM_API_KEY) so the Movement Log
     fills in live; BIMS derives from BIMS_CHANGES_URL. GET /ot2/stream shows its state.
 
-The robot is trusted without a key only from its own addresses (the cable's
-169.254/16, IPv6 link-local, or its known LAN address), and only on the
-daemon's routes. Nothing here moves the arm or touches the servo bus.
+Nothing here moves the arm or touches the servo bus.
 
 State survives a service restart in ~/.bims-arm/ot2_link.json (the learned
 addresses).
@@ -46,10 +38,8 @@ addresses).
 
 from __future__ import annotations
 
-import asyncio
 import http.client
 import inspect
-import ipaddress
 import json
 import os
 import re
@@ -77,9 +67,6 @@ HEADERS = {"opentrons-version": "*"}
 PROBE_TIMEOUT_S = 1.5
 CHECK_UP_S = float(os.environ.get("OT2_LINK_CHECK_UP_S", "15"))
 CHECK_DOWN_S = float(os.environ.get("OT2_LINK_CHECK_DOWN_S", "3"))
-MAX_WAIT_S = 25.0
-SCANNER_FRESH_S = 90.0
-LINK_LOCAL_V4 = ipaddress.ip_network("169.254.0.0/16")
 
 # Injected by the installer: app.py's require_api_key(x_api_key). None = open (dev).
 require_api_key = None
@@ -91,29 +78,6 @@ async def _key(x_api_key: Optional[str] = Header(None)) -> None:
         r = require_api_key(x_api_key)
         if inspect.isawaitable(r):
             await r
-
-
-def _peer_is_robot(host: Optional[str]) -> bool:
-    """The robot itself: on the cable (169.254/16 or fe80::/10) or at its known LAN address."""
-    if not host:
-        return False
-    bare = host.split("%")[0]
-    try:
-        ip = ipaddress.ip_address(bare)
-    except ValueError:
-        return False
-    if ip.version == 4 and ip in LINK_LOCAL_V4:
-        return True
-    if ip.version == 6 and ip.is_link_local:
-        return True
-    lan = LINK.lan.get("addr")
-    return bool(lan) and bare == lan
-
-
-async def _key_or_robot(request: Request, x_api_key: Optional[str] = Header(None)) -> None:
-    if request.client and _peer_is_robot(request.client.host):
-        return
-    await _key(x_api_key)
 
 
 # ---------------------------------------------------------------- helpers
@@ -212,7 +176,6 @@ class Link:
                 "robot": dict(self.robot),
                 "self": dict(self.self_addrs),
                 "port": PORT,
-                "scanner": SCANS.scanner_view(),
                 "clock": dict(self.clock) if self.clock else None,
             }
 
@@ -455,65 +418,6 @@ async def proxy(path: str, request: Request, timeout_s: float = Query(10.0, ge=0
         media_type=r.headers.get("content-type", "application/json"),
         headers={"x-ot2-link": link, "x-ot2-ms": f"{ms:.1f}"},
     )
-
-
-# ---------------------------------------------------------------- the barcode over the cable
-
-class Scans:
-    """The OT-2 daemon's hello, shown in GET /ot2/link. Scan requests came only from
-    the retired Protocol loop (2026-12-10), so the daemon's long-poll now always
-    ends empty and a result it posts is not kept."""
-
-    def __init__(self) -> None:
-        self.hello: Optional[dict] = None
-
-    def scanner_view(self) -> Optional[dict]:
-        h = self.hello
-        if not h:
-            return None
-        age = _now() - h["at"]
-        return {"version": h.get("version"), "at": h["at"], "age_s": round(age, 1), "fresh": age < SCANNER_FRESH_S}
-
-    def say_hello(self, info: dict) -> None:
-        self.hello = {**info, "at": _now()}
-
-
-SCANS = Scans()
-
-
-class Hello(BaseModel):
-    version: Optional[str] = None
-    device: Optional[str] = None
-
-
-@router.post("/loop/scanner-hello", dependencies=[Depends(_key_or_robot)])
-async def scanner_hello(body: Hello, request: Request) -> dict:
-    SCANS.say_hello({"version": body.version, "device": body.device, "peer": request.client.host if request.client else None})
-    return {"ok": True}
-
-
-@router.get("/loop/scan-request", dependencies=[Depends(_key_or_robot)])
-async def scan_request(wait_s: float = Query(20.0, ge=0.0, le=MAX_WAIT_S)) -> Response:
-    # Nothing asks for a scan any more: hold the long-poll its full time so the daemon keeps its pace.
-    await asyncio.sleep(wait_s)
-    return Response(status_code=204)
-
-
-class ScanResult(BaseModel):
-    req_id: Optional[str] = None
-    run_id: str
-    cart: int
-    barcode: Optional[str] = None
-    raw: Optional[str] = None
-    error: Optional[str] = None
-    attempts: Optional[int] = None
-    scan_ms: Optional[float] = None
-    pause: Optional[str] = None
-
-
-@router.post("/loop/scan", dependencies=[Depends(_key_or_robot)])
-async def scan_result(body: ScanResult) -> dict:
-    return {"ok": True}
 
 
 # ---------------------------------------------------------------- live command stream to BIMS

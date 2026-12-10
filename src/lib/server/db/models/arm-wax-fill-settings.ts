@@ -2,7 +2,7 @@ import mongoose, { Schema } from 'mongoose';
 
 /**
  * ArmWaxFillSettings — one document (`_id: 'default'`) for the robot-arm wax
- * fill line (/manufacturing/cart-mfg/robot-arm/wax-fill).
+ * fill line (/manufacturing/cart-mfg/robot-arm/run).
  *
  * The arm feeds ONE cartridge at a time to an OT-2. With the stage protocol
  * (protocols/Wax_Filling_GEN7_ArmStage.py, which declares arm_cart_x/y/z)
@@ -46,8 +46,23 @@ const armWaxFillSettingsSchema = new Schema(
 		robotId: String,
 		/** 1-based deck position the protocol fills (`resume_cartridge`), default 1. */
 		cartPosition: { type: Number, default: 1 },
-		/** Optional wax lot stamped on every cycle's wax run (traceability only). */
+		/**
+		 * Setup's Wax Lot (back 2026-12-10): the wax wizard's lot key ($lib/server/manufacturing/wax-lots).
+		 * An Experimental Start needs it; it is copied onto the StepProgramRun and its WaxFillingRun, and
+		 * from there onto each filled cart's waxFilling.waxSourceLot.
+		 */
 		waxSourceLot: String,
+		/**
+		 * Setup's Fill (2026-12-10): which fill the line runs. Wax uses the Wax Lot;
+		 * Reagent uses the three fields below ($lib/server/manufacturing/reagent-choices).
+		 */
+		fillKind: { type: String, enum: ['wax', 'reagent'], default: 'wax' },
+		/** Reagent only: AssayDefinition._id from the reagent wizard's assay list. Null on a Research Run. */
+		assayTypeId: { type: String, default: null },
+		/** Reagent only: a Research Run needs no assay (the wizard's research path). */
+		isResearch: { type: Boolean, default: false },
+		/** Reagent only, optional: FillLot._id, one of today's open fill lots. */
+		fillLotId: { type: String, default: null },
 		/** Unknown barcodes become synthetic backed carts (same as the wax wizard's test mode). */
 		testMode: { type: Boolean, default: false },
 		/**

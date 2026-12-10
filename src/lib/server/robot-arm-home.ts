@@ -79,12 +79,6 @@ export async function getHome(): Promise<SharedHome> {
 	};
 }
 
-/** Home as servo id → steps, or null when there is none. */
-export async function getHomeSteps(): Promise<JointSteps | null> {
-	const h = await getHome();
-	return h.positions ? positionsToSteps(h.positions) : null;
-}
-
 export function cleanHomePositions(raw: unknown): number[] {
 	if (!Array.isArray(raw) || raw.length !== HOME_SERVO_IDS.length) throw new Error(`Home needs ${HOME_SERVO_IDS.length} values, servos 1–5.`);
 	return raw.map((v, i) => {

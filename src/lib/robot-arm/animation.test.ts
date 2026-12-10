@@ -17,7 +17,6 @@ import {
 	newFireStep,
 	stepCountLabel,
 	MIN_FIRE_WAIT_S,
-	axisTicks,
 	ease,
 	friendlyName,
 	heatCheck,
@@ -28,7 +27,6 @@ import {
 	planPoseDelete,
 	poseGroup,
 	POSE_BULK_MAX,
-	sliderRange,
 	stepToward,
 	type ResolvedKeyframe
 } from './animation';
@@ -213,16 +211,6 @@ describe('friendly names', () => {
 });
 
 describe('sliders', () => {
-	it('sliderRange pads the used travel and stays inside the encoder', () => {
-		expect(sliderRange([2000, 2200])).toEqual({ min: 1500, max: 2700 });
-		expect(sliderRange([100, 3000])).toEqual({ min: 0, max: 3400 });
-		expect(sliderRange([4000])).toEqual({ min: 2895, max: 4095 });
-		expect(sliderRange([])).toEqual({ min: 0, max: 4095 });
-	});
-	it('axisTicks are round numbers inside the range', () => {
-		expect(axisTicks(1500, 2700)).toEqual([1600, 1800, 2000, 2200, 2400, 2600]);
-		expect(axisTicks(0, 4095)).toEqual([0, 1000, 2000, 3000, 4000]);
-	});
 	it('stepToward caps each live move', () => {
 		expect(stepToward(2000, 2100, 150)).toBe(2100);
 		expect(stepToward(2000, 2500, 150)).toBe(2150);

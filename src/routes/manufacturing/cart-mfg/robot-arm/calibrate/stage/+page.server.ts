@@ -5,7 +5,7 @@
  * position, align, recent edits) but for ONE cartridge on an elevated stage.
  *
  * What is taught here, per OT-2 (ArmWaxFillCalibration), is everything the
- * stage protocol (protocols/Wax_Filling_GEN7_ArmStage.py) reads instead of a deck:
+ * Experimental run (the Step Program compiler) reads instead of a deck:
  *
  *   scan position    where the gantry scanner reads the cart — taught with NO tip
  *   cart location    the rim of the cart's first wax hole — taught with a PROBED
@@ -19,8 +19,8 @@
  *
  * PIPETTE SIZE (2026-12-07): p20 teaches the wax holes, p300 the reagent wells
  * (their own first well, depth and corrections in the same document's `reagent`
- * block). Every teach action carries `line`; pipetteSize puts that fill's stage
- * protocol on the robot when it is not there yet.
+ * block). Every teach action carries `line`. Picking a size puts nothing on the
+ * robot (2026-12-10): the Experimental run sends no stage .py.
  *
  * All logic is in $lib/server/arm-wax-fill; this file maps form fields to it.
  */
@@ -30,7 +30,6 @@ import {
 	ArmWaxFillError,
 	applyStageEdits,
 	asStageLine,
-	ensureStageProtocol,
 	getSettings,
 	loadStageCalibration,
 	recoverArm,
@@ -85,17 +84,6 @@ export const actions: Actions = {
 		const { user } = await writer(ev);
 		try {
 			return json(await recoverArm(user));
-		} catch (err) {
-			return failFrom(err);
-		}
-	},
-
-	// Pipette Size picked: p20 = wax, p300 = reagent. Uploads that fill's stage protocol only when the robot lacks it.
-	pipetteSize: async (ev) => {
-		const { d, user } = await writer(ev);
-		try {
-			const r = await ensureStageProtocol(user, field(d, 'size'));
-			return { success: r.uploaded ? `Protocol Updated: ${r.protocolName ?? ''}` : null, line: r.line, uploaded: r.uploaded };
 		} catch (err) {
 			return failFrom(err);
 		}

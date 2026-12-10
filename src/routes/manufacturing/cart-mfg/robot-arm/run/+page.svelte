@@ -150,6 +150,13 @@
 	// Setup saves each change the moment it is made (Alejandro, 2026-12-09; was the Save Setup button).
 	// One save at a time; a change made during a save is sent once it ends. The whole form is sent, so the last save holds every value.
 	let setupForm = $state<HTMLFormElement | null>(null);
+	// The saved Wax Lot stays on the menu when it is no longer listed (emptied), so another Setup change does not clear it.
+	const waxLotListed = $derived(data.waxLots.some((l) => l.barcode === data.settings.waxSourceLot));
+	// Fill (2026-12-10): the choice shows its own fields at once; the saved values take over after each save.
+	let fillPick = $state<'wax' | 'reagent' | null>(null);
+	let researchPick = $state<boolean | null>(null);
+	const fillKind = $derived(fillPick ?? data.settings.fillKind);
+	const isResearch = $derived(researchPick ?? data.settings.isResearch);
 	let setupSaving = $state(false);
 	let setupSaved = $state(false);
 	let setupError = $state<string | null>(null);
@@ -176,6 +183,10 @@
 			if (result.type === 'success') {
 				setupSaved = true;
 				await invalidateAll();
+				if (!setupAgain) {
+					fillPick = null;
+					researchPick = null;
+				}
 			} else if (result.type === 'failure') setupError = String((result.data as { error?: string } | undefined)?.error ?? 'Not Saved');
 			else if (result.type === 'error') setupError = result.error?.message ?? 'Not Saved';
 			if (setupAgain) {
@@ -561,13 +572,62 @@
 		<!-- ── Setup ─────────────────────────────────────────────────── -->
 		<section class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-4">
 			<div class="flex items-center justify-between gap-3">
-				<h3 class="text-[length:var(--setup-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Setup</h3>
+				<h3 class="text-[length:var(--setup-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">{fillKind === 'reagent' ? 'Reagent Fill' : 'Wax Fill'}</h3>
 				{#if setupError}<span class="text-[length:var(--setup-option)] font-semibold text-red-300">Not Saved: {setupError}</span>
 				{:else if setupSaving}<span class="text-[length:var(--setup-option)]" style="color: var(--color-tron-text-secondary)">Saving</span>
 				{:else if setupSaved}<span class="text-[length:var(--setup-option)] text-green-300">Saved</span>{/if}
 			</div>
 			<form method="POST" action="?/saveSetup" bind:this={setupForm} use:enhance={setupEnhance} onchange={saveSetupNow} onsubmit={(e) => { if (!setupForm?.checkValidity()) e.preventDefault(); }}
 				class="mt-3 space-y-3 text-[length:var(--setup-option)]">
+				<!-- Fill (2026-12-10): Wax or Reagent. Fields left off the form keep their saved values. -->
+				<label class="block">
+					<span style="color: var(--color-tron-text-secondary)">Fill</span>
+					<select name="fillKind" value={fillKind} onchange={(e) => (fillPick = e.currentTarget.value === 'reagent' ? 'reagent' : 'wax')}
+						class="mt-1 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5" style="color: var(--color-tron-text)">
+						<option value="wax">Wax</option>
+						<option value="reagent">Reagent</option>
+					</select>
+				</label>
+				{#if fillKind === 'reagent'}
+				<!-- The reagent wizard's lists ($lib/server/manufacturing/reagent-choices). -->
+				<input type="hidden" name="reagentFields" value="1" />
+				<label class="flex items-center gap-2" style="color: var(--color-tron-text-secondary)">
+					<input type="checkbox" name="isResearch" checked={isResearch} onchange={(e) => (researchPick = e.currentTarget.checked)} />
+					<span class="text-[length:var(--setup-option)]">Research Run</span>
+				</label>
+				{#if !isResearch}
+				<label class="block">
+					<span style="color: var(--color-tron-text-secondary)">Assay</span>
+					<select name="assayTypeId" class="mt-1 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5" style="color: var(--color-tron-text)">
+						<option value="" disabled selected={!data.settings.assayTypeId}>Select An Assay</option>
+						{#each data.reagentAssays as a (a.id)}
+							<option value={a.id} selected={a.id === data.settings.assayTypeId}>{a.label}</option>
+						{/each}
+					</select>
+				</label>
+				{/if}
+				<label class="block">
+					<span style="color: var(--color-tron-text-secondary)">Fill Lot</span>
+					<select name="fillLotId" class="mt-1 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5" style="color: var(--color-tron-text)">
+						<option value="" selected={!data.settings.fillLotId}>None</option>
+						{#each data.fillLots as f (f.id)}
+							<option value={f.id} selected={f.id === data.settings.fillLotId}>{f.label}</option>
+						{/each}
+					</select>
+				</label>
+				{:else}
+				<!-- Wax Lot (2026-12-10): the wax wizard's lot menu; the run's wax run and filled carts record it. -->
+				<label class="block">
+					<span style="color: var(--color-tron-text-secondary)">Wax Lot</span>
+					<select name="waxSourceLot" class="mt-1 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5" style="color: var(--color-tron-text)">
+						<option value="" disabled selected={!data.settings.waxSourceLot}>Select A Wax Lot</option>
+						{#if data.settings.waxSourceLot && !waxLotListed}<option value={data.settings.waxSourceLot} selected>{data.settings.waxSourceLot}</option>{/if}
+						{#each data.waxLots as lot (lot.barcode)}
+							<option value={lot.barcode} selected={lot.barcode === data.settings.waxSourceLot}>{lot.label} — {lot.remainingVolumeUl.toLocaleString()} µL</option>
+						{/each}
+					</select>
+				</label>
+				{/if}
 				<fieldset class="rounded border border-[var(--color-tron-border)] p-2">
 					<legend class="px-1 text-[length:var(--setup-channels-heading)]" style="color: var(--color-tron-text-secondary)">Channels To Fill</legend>
 					<div class="flex flex-wrap gap-4">

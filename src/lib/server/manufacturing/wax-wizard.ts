@@ -7,19 +7,20 @@
 import { redirect } from '@sveltejs/kit';
 import {
 	connectDB, WaxFillingRun, CartridgeRecord, Consumable, ManufacturingSettings,
-	Equipment, EquipmentLocation, WaxBatch, ReceivingLot, OpentronsRobot,
+	Equipment, EquipmentLocation, OpentronsRobot,
 	TipCalibratorFixture, BucketCycle, ReagentBatchRecord
 } from '$lib/server/db';
 import { BACKED_STAGE, BACKED_LABEL } from '$lib/server/services/bucket-service';
 import { getRobot, robotGet } from '$lib/server/opentrons/proxy';
 import { requirePermission } from '$lib/server/permissions';
+import { listWaxLots } from './wax-lots';
 import {
 	advanceCartsToWaxFilled,
 	reconcileStartIntent,
 	setRunRecordStatus
 } from '$lib/server/opentrons/run-lifecycle-records';
 
-export const WAX_TUBE_PART_NUMBER = 'PT-CT-114'; // purchased 15ml wax tubes (ReceivingLot source)
+export { WAX_TUBE_PART_NUMBER } from './wax-lots';
 
 /** Map DB status → UI stage string (STAGES const in svelte) */
 function toStage(status: string | null | undefined): string | null {
@@ -319,36 +320,8 @@ export async function loadWaxWizard(locals: App.Locals, robotId: string, robotNa
 		}));
 
 		// Wax lot dropdown (WAX-FLOW-3): in-house WaxBatches + purchased
-		// PT-CT-114 receiving lots with remaining volume. Few of these ever
-		// exist at once, so a dropdown beats a barcode scan.
-		const [waxBatchesRaw, waxReceivingRaw] = await Promise.all([
-			WaxBatch.find({ remainingVolumeUl: { $gt: 0 } })
-				.select('lotNumber lotBarcode remainingVolumeUl initialVolumeUl createdAt')
-				.sort({ createdAt: -1 }).lean().catch(() => []),
-			ReceivingLot.find({
-				'part.partNumber': WAX_TUBE_PART_NUMBER,
-				status: { $in: ['accepted', 'in_progress'] },
-				quantity: { $gt: 0 }
-			}).select('lotId lotNumber quantity consumedUl createdAt').sort({ createdAt: -1 }).lean().catch(() => [])
-		]);
-		const waxLots = [
-			...(waxBatchesRaw as any[]).map((b: any) => ({
-				barcode: b.lotBarcode || b.lotNumber,
-				label: `${b.lotNumber} (in-house)`,
-				remainingVolumeUl: Number(b.remainingVolumeUl ?? 0),
-				source: 'wax_batch' as const
-			})),
-			...(waxReceivingRaw as any[]).map((l: any) => {
-				const totalUl = Number(l.quantity ?? 0) * 12000;
-				const remaining = Math.max(0, totalUl - Number(l.consumedUl ?? 0));
-				return {
-					barcode: l.lotId,
-					label: `${l.lotNumber || l.lotId} (purchased)`,
-					remainingVolumeUl: remaining,
-					source: 'receiving_lot' as const
-				};
-			})
-		].filter((l) => l.remainingVolumeUl > 0);
+		// PT-CT-114 receiving lots with remaining volume ($lib/server/manufacturing/wax-lots).
+		const waxLots = await listWaxLots();
 
 		// Check if robot is blocked by reagent filling
 		const robotBlocked = activeReagentRunRaw

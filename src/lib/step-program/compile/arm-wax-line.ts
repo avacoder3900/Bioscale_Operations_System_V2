@@ -73,6 +73,7 @@ import {
 } from './constants';
 import { labwareBox, tipLength, tipWells, wellDeckPoints } from './labware';
 import { fillHoles, planTrips, sourceVolume, type Batch, type FillHole } from './plan';
+import { holeApproach } from './hole-approach';
 import type { CompileContext, CompileInputs } from './index';
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -303,38 +304,19 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 		parkStep(`${prefix}.park`, group)
 	];
 
-	/** dispense_batch(): arrive (lift + planned move + settle delay) on a batch's first hole or a row change, else a direct hop. */
+	/** dispense_batch(): arrive (lift + planned move + settle delay) on a batch's first hole or a row change, else a direct hop (holeApproach). */
 	const dispenseBatch = (prefix: string, batch: Batch, cartNo: number, group: string): Step[] => {
 		const out: Step[] = [];
 		batch.holes.forEach((h: FillHole, idx) => {
 			const hp = `${prefix}.h${h.index + 1}`;
-			const crossesRow = idx > 0 && h.row !== batch.holes[idx - 1].row;
-			// Unrounded, as the .py sends tz + well_prejump_height.
-			const over: Point3 = { x: h.x, y: h.y, z: h.z + PREJUMP_MM };
-			if (crossesRow || idx === 0) {
-				out.push(lift(`${hp}.lift`, group, true));
-				out.push({ id: id(`${hp}.arrive`), type: 'move', label: `Arrive Over ${h.name}`, group, to: over, applyAdjust: true, direct: false, zone: 'stage' });
-				out.push(delay(hp, 'arriveSettle', group, 'Arrive Settle'));
-			} else {
-				// Rise straight up first, then hop across (Alejandro, 2026-12-08): Z never climbs while X/Y move,
-				// so the tip cannot drag up the hole wall on its way out. Same small height as the .py's hop
-				// (hole + prejump); the hop then holds or drops Z, never climbs.
-				const prev = batch.holes[idx - 1];
-				const riseZ = Math.max(prev.z + PREJUMP_MM, over.z);
-				out.push({ id: id(`${hp}.rise`), type: 'move', label: `Rise Over ${prev.name}`, group, to: { x: prev.x, y: prev.y, z: riseZ }, applyAdjust: true, direct: true, zone: 'stage' });
-				out.push({ id: id(`${hp}.hop`), type: 'move', label: `Hop To ${h.name}`, group, to: over, applyAdjust: true, direct: true, zone: 'stage' });
+			for (const m of holeApproach(batch.holes, idx, dispenseDepth)) {
+				if (m.kind === 'lift') out.push(lift(`${hp}.lift`, group, true));
+				else if (m.kind === 'arrive') out.push({ id: id(`${hp}.arrive`), type: 'move', label: `Arrive Over ${h.name}`, group, to: m.to, applyAdjust: true, direct: false, zone: 'stage' });
+				else if (m.kind === 'arriveSettle') out.push(delay(hp, 'arriveSettle', group, 'Arrive Settle'));
+				else if (m.kind === 'rise') out.push({ id: id(`${hp}.rise`), type: 'move', label: `Rise Over ${m.over}`, group, to: m.to, applyAdjust: true, direct: true, zone: 'stage' });
+				else if (m.kind === 'hop') out.push({ id: id(`${hp}.hop`), type: 'move', label: `Hop To ${h.name}`, group, to: m.to, applyAdjust: true, direct: true, zone: 'stage' });
+				else out.push({ id: id(`${hp}.down`), type: 'move', label: `Lower Into ${h.name}`, group, to: m.to, applyAdjust: true, direct: true, zone: 'stage' });
 			}
-			// well_z_depth = -dispense_depth + z_offset (z_offset = the BIMS global offset, 0 on every BIMS run).
-			out.push({
-				id: id(`${hp}.down`),
-				type: 'move',
-				label: `Lower Into ${h.name}`,
-				group,
-				to: { x: h.x, y: h.y, z: h.z - dispenseDepth },
-				applyAdjust: true,
-				direct: true,
-				zone: 'stage'
-			});
 			out.push({
 				id: id(`${hp}.dispense`),
 				type: 'dispense',

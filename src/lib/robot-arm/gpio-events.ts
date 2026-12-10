@@ -66,7 +66,6 @@ const SOURCE_TITLES: Record<string, string> = {
 export const gpioSourceTitle = (source: string | null | undefined): string => (source ? (SOURCE_TITLES[source] ?? source) : 'Unknown');
 
 export const GPIO_EVENT_KINDS = ['gpio_on', 'gpio_off', 'gpio_boot'] as const;
-export const GPIO_WARNING_KINDS = ['gpio_unexplained', 'gpio_stuck'] as const;
 
 /** A held-on pin past its pulse by more than this is stuck (ms). */
 export const STUCK_GRACE_MS = 3000;

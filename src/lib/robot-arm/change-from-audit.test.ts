@@ -23,6 +23,31 @@ describe('changesFromAudit', () => {
 		});
 		expect(rows).toEqual(['setup.test_mode On -> Off', 'setup.channels A -> C']);
 	});
+	it('Setup: the Wax Lot (2026-12-10)', () => {
+		const row = (waxSourceLot: string | null, before: string | null) =>
+			lines({ _id: 'a', action: 'arm_wax_fill.setup', tableName: 'arm_wax_fill_settings', recordId: 'default', newData: { waxSourceLot, before: { waxSourceLot: before } } });
+		expect(row('WBC-001', null)).toEqual(['setup.wax_source_lot WBC-001']);
+		expect(row('RL-1', 'WBC-001')).toEqual(['setup.wax_source_lot WBC-001 -> RL-1']);
+		expect(row('RL-1', 'RL-1')).toEqual([]);
+	});
+	it('Setup: Fill, Assay, Research Run, Fill Lot (2026-12-10)', () => {
+		const rows = lines({
+			_id: 'a',
+			action: 'arm_wax_fill.setup',
+			tableName: 'arm_wax_fill_settings',
+			recordId: 'default',
+			newData: {
+				fillKind: 'reagent',
+				assayTypeId: 'as-1',
+				assay: 'Cortisol (BT-CORT)',
+				isResearch: true,
+				fillLotId: 'fl-1',
+				fillLot: 'FL-20261210-001 · RL-9',
+				before: { fillKind: 'wax', assayTypeId: null, assay: null, isResearch: false, fillLotId: null, fillLot: null }
+			}
+		});
+		expect(rows).toEqual(['setup.fill Wax -> Reagent', 'setup.assay Cortisol (BT-CORT)', 'setup.research_run Off -> On', 'setup.fill_lot FL-20261210-001 · RL-9']);
+	});
 	it('Setup: the wax per gate, gates 1 to 4', () => {
 		const rows = lines({
 			_id: 'a',
