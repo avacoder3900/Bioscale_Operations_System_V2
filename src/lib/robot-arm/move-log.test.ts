@@ -29,11 +29,6 @@ describe('describeArmMove', () => {
 		expect(describeArmMove('POST', '/sessions/stop', undefined, null)?.kind).toBe('stop');
 		expect(describeArmMove('POST', '/teleop/start', { rate_hz: 30 }, null)?.kind).toBe('leader');
 	});
-	it('a Cartesian jog keys goals by servo id even when the Pi uses joint names', () => {
-		const e = describeArmMove('POST', '/jog/cartesian', { dx_mm: 5, dy_mm: 0, dz_mm: -2 }, { goal_steps: { shoulder_pan: 2010, elbow_flex: 1800 } });
-		expect(e?.goals).toEqual({ '1': 2010, '3': 1800 });
-		expect(e?.what).toBe('dx 5 dy 0 dz -2 mm');
-	});
 	it('reads and settings are not movements', () => {
 		expect(describeArmMove('GET', '/servos', null, [])).toBeNull();
 		expect(describeArmMove('GET', '/gpio/status', null, {})).toBeNull();

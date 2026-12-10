@@ -16,8 +16,10 @@
  *
  * Regenerate: UPDATE_VECTORS=1 npx vitest run --config tests/vitest.unit.config.ts src/lib/step-program/__vectors__
  */
-import type { ArmAnimationInput, CompileInputs } from '../compile';
-import { compileArmWaxLine } from '../compile';
+import type { ArmAnimationInput, CompileInputs, ReagentCompileInputs } from '../compile';
+import { compileArmReagentLine, compileArmWaxLine } from '../compile';
+import reagentLabware from '../__fixtures__/reagent-labware-2026-07-29.json';
+import { reagentOriginFromWax } from '$lib/robot-arm/stage-geometry';
 import { LOOKAHEAD_DEFAULT } from '../compile/constants';
 import { inputsFromFixture, recordedProbe, type GoldenFixture } from '../compile/test-support/golden';
 import newestFixture from '../__fixtures__/golden-2ed9b6e5-7500-4656-9559-baddd8f42c6a.json';
@@ -80,7 +82,7 @@ export const VECTOR_ARM: CompileInputs['arm'] = {
 export interface VectorProgramOptions {
 	name: string;
 	carts: number;
-	fluid: 'wax' | 'dry';
+	fluid: 'wax';
 	liftMode: 'home' | 'safeHeight';
 	chainGrab: boolean;
 	finalHome: boolean;
@@ -124,6 +126,65 @@ export function buildVectorProgram(o: VectorProgramOptions): StepProgram {
 	return compileArmWaxLine(vectorInputs(o), vectorOptions(o), { ...CTX, name: o.name });
 }
 
+// ── reagent programs ────────────────────────────────────────────────────────
+
+export interface ReagentVectorOptions {
+	name: string;
+	carts: number;
+	chainGrab: boolean;
+	finalHome: boolean;
+	scanSource: 'ot2-scanner' | 'arm-chute';
+	channels?: CompileInputs['channels'];
+	tip?: CompileInputs['tip'];
+	dispenseDepth?: number;
+	maxTipAdjust?: number;
+	cartCheck?: 'live' | 'prefetched';
+}
+
+/**
+ * Reagent compile inputs: the newest wax fixture's robot, scan, calibrator
+ * (x, y; z_cal the reagent .py's default 40.8 for the 200 µL tip) and tip
+ * cursor; the reagent cart location derived from its wax cart
+ * (reagentOriginFromWax, what the Stage page proposes); the real reagent racks
+ * (__fixtures__/reagent-labware-2026-07-29.json) with zero rack offsets.
+ */
+export function reagentVectorInputs(o: Partial<ReagentVectorOptions> = {}): ReagentCompileInputs {
+	const { inputs } = inputsFromFixture(NEWEST_FIXTURE);
+	const c = inputs.cart;
+	const origin = reagentOriginFromWax(c.x, c.y, c.z, c.rotationDeg);
+	return {
+		robot: inputs.robot,
+		cart: { x: origin.x, y: origin.y, z: origin.z, rotationDeg: c.rotationDeg, holeOffsets: Array.from({ length: 12 }, () => ({ dx: 0, dy: 0, dz: 0 })) },
+		scan: inputs.scan,
+		dispenseDepth: o.dispenseDepth ?? -2,
+		channels: o.channels ?? { c: true, b: true, a: true },
+		calibrator: { ...inputs.calibrator, zCal: 40.8, maxTipAdjust: o.maxTipAdjust ?? inputs.calibrator.maxTipAdjust },
+		useTipCalibration: true,
+		tiprack: { loadName: reagentLabware.tiprack.loadName, definition: reagentLabware.tiprack.definition, offset: { x: 0, y: 0, z: 0 } },
+		tuberack: { loadName: reagentLabware.tuberack.loadName, definition: reagentLabware.tuberack.definition, offset: { x: 0, y: 0, z: 0 } },
+		tip: o.tip ?? inputs.tip,
+		arm: VECTOR_ARM,
+		sources: { fixture: NEWEST_FIXTURE.runId, labware: 'src/lib/step-program/__fixtures__/reagent-labware-2026-07-29.json', arm: 'synthetic (src/lib/step-program/__vectors__/build.ts)' }
+	};
+}
+
+export function reagentVectorOptions(o: ReagentVectorOptions): CompileOptions {
+	return {
+		carts: o.carts,
+		fluid: 'reagent',
+		liftMode: 'home',
+		finalHome: o.finalHome,
+		chainGrab: o.chainGrab,
+		scanSource: o.scanSource,
+		lookahead: LOOKAHEAD_DEFAULT,
+		...(o.cartCheck ? { cartCheck: o.cartCheck } : {})
+	};
+}
+
+export function buildReagentVectorProgram(o: ReagentVectorOptions): StepProgram {
+	return compileArmReagentLine(reagentVectorInputs(o), reagentVectorOptions(o), { ...CTX, name: o.name });
+}
+
 // ── the vectors ─────────────────────────────────────────────────────────────
 
 export interface Vector {
@@ -136,6 +197,8 @@ export interface Vector {
 export interface VectorSpec {
 	about: string;
 	options: VectorProgramOptions;
+	/** A reagent program (compileArmReagentLine) instead of wax: options is then unused. */
+	reagent?: ReagentVectorOptions;
 	scenario: SimScenario;
 	/** The run fails (expected.error starts with this) and ends with the Safe Stop. */
 	fails?: string;
@@ -173,9 +236,9 @@ export const VECTOR_SPECS: Record<string, VectorSpec> = {
 			trackerTipIndex: 20
 		}
 	},
-	'dry-2cart': {
-		about: '2 carts, dry (the rehearsal: same moves, nothing drawn), arm-chute scanner, no chainGrab (the grab waits for clear), final home on.',
-		options: { ...base, name: 'Dry 2 Carts', carts: 2, fluid: 'dry', chainGrab: false, scanSource: 'arm-chute', finalHome: true },
+	'wax-2cart-arm-chute': {
+		about: '2 carts, wax, arm-chute scanner, no chainGrab (the grab waits for clear), final home on.',
+		options: { ...base, name: 'Wax 2 Carts Arm Chute', carts: 2, chainGrab: false, scanSource: 'arm-chute', finalHome: true },
 		scenario: { decisions: { 1: 'fill', 2: 'fill' }, barcodes: { 1: UUID(1), 2: UUID(2) }, baseline: RECORDED_BASELINE, probes: [RECORDED_PROBE], trackerTipIndex: 0 }
 	},
 	'probe-retry': {
@@ -194,6 +257,36 @@ export const VECTOR_SPECS: Record<string, VectorSpec> = {
 		scenario: { decisions: { 1: 'fill' }, barcodes: { 1: UUID(1) }, baseline: { x: -6, y: 1.2 }, probes: [REJECTED_PROBE, REJECTED_PROBE], trackerTipIndex: 12 },
 		fails: 'Tip calibration REJECTED twice'
 	},
+	'reagent-1cart-fill': {
+		about: 'Reagent fill (Reagent_Filling_GEN7_ArmStage.py), 1 cart, all four reagents and three rows: four probed tips, one trip each, blow-out at the tube bottom + 2.4.',
+		options: { ...base, name: 'Reagent 1 Cart', carts: 1 },
+		reagent: { name: 'Reagent 1 Cart', carts: 1, chainGrab: true, finalHome: false, scanSource: 'ot2-scanner' },
+		scenario: { decisions: { 1: 'fill' }, barcodes: { 1: UUID(1) }, baseline: RECORDED_BASELINE, probes: Array.from({ length: 4 }, () => RECORDED_PROBE), trackerTipIndex: 12 }
+	},
+	'reagent-3cart-fill-skip-fill': {
+		about: 'Reagent fill, 3 carts, chainGrab; cart 2 skipped (its parked probed tip fills cart 3 first), final home on.',
+		options: { ...base, name: 'Reagent 3 Carts', carts: 3 },
+		reagent: { name: 'Reagent 3 Carts', carts: 3, chainGrab: true, finalHome: true, scanSource: 'ot2-scanner', tip: { firstTipIndex: 16, exact: false, refilled: false } },
+		scenario: {
+			decisions: { 1: 'fill', 2: 'skip', 3: 'fill' },
+			barcodes: { 1: UUID(1), 2: UUID(2), 3: UUID(3) },
+			baseline: RECORDED_BASELINE,
+			probes: Array.from({ length: 8 }, () => RECORDED_PROBE),
+			trackerTipIndex: 20
+		}
+	},
+	'reagent-probe-retry': {
+		about: 'Reagent fill, 1 cart: the first p300 tip is rejected (adjust over the limit): drop, next tip, probe again OK at the p300 start points.',
+		options: { ...base, name: 'Reagent Probe Retry', carts: 1 },
+		reagent: { name: 'Reagent Probe Retry', carts: 1, chainGrab: false, finalHome: false, scanSource: 'arm-chute' },
+		scenario: {
+			decisions: { 1: 'fill' },
+			barcodes: { 1: UUID(1) },
+			baseline: { x: -6, y: 1.2 },
+			probes: [REJECTED_PROBE, ...Array.from({ length: 4 }, () => RECORDED_PROBE)],
+			trackerTipIndex: 12
+		}
+	},
 	'safe-height': {
 		about: '2 carts, wax, Safe Travel Height 140 mm where no arm play can run alongside.',
 		options: { ...base, name: 'Safe Height', carts: 2, liftMode: 'safeHeight' },
@@ -203,7 +296,7 @@ export const VECTOR_SPECS: Record<string, VectorSpec> = {
 
 export function buildVector(name: string): Vector {
 	const spec = VECTOR_SPECS[name];
-	const program = buildVectorProgram(spec.options);
+	const program = spec.reagent ? buildReagentVectorProgram(spec.reagent) : buildVectorProgram(spec.options);
 	return { about: spec.about, program, scenario: spec.scenario, expected: simulate(program, spec.scenario) };
 }
 

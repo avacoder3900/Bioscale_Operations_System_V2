@@ -2,6 +2,10 @@ import mongoose, { Schema } from 'mongoose';
 import { generateId } from '../utils.js';
 
 /**
+ * History only (2026-12-10): the Protocol mode that wrote these is retired and
+ * nothing creates or changes them now. The History page still reads them
+ * ($lib/server/arm-wax-fill loopView); the line runs as Step Program runs.
+ *
  * ArmWaxFillRun — one operator-requested loop of N single-cart cycles on the
  * robot-arm wax fill line. Each cycle is grab → scan → fill → withdraw; the
  * browser drives the steps one page action at a time (as the Animate verified

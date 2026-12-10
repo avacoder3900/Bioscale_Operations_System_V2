@@ -30217,3 +30217,228 @@ sonic_upload_parts, deleted once stored). The page sends any file over the proxy
 single form and the batch (each part retried up to 3 times); the limit is 80 MB everywhere. The old
 client direct-to-Worker code is removed (the presign/record actions stay, unused).
 Sonic unit tests pass; npm run check: no errors in changed files (14, all pre-existing files).
+2026-12-10 — feat/arm-next — Experimental-only cleanup, wax lot, Stage Fill Motion; arm-pi install
+================================================================================
+Integration branch feat/arm-next (not pushed, not merged to master) now carries:
+experimental-only (Protocol mode for the arm removed), runner 0.6.7 lookahead window,
+Jog Cartesian + Dry Fill removal, dry-run removal (runner 0.6.8 refuses dry programs),
+wax source lot on Experimental runs (shared src/lib/server/manufacturing/wax-lots.ts;
+Start refused without a usable lot), Stage page without the stage .py (Fill Motion
+plays the compiler's hole approach via src/step-program/compile/hole-approach.ts),
+the dead Protocol-loop lock on the Stage page, and leftover cleanup (~6,170 lines:
+May routes, older-Pi fallbacks, RobotArm/RobotArmServo models, 14 redirect pages,
+deck scripts/labware/runbook, NEXT_STEPS.md, repo app.py copy, src/arm, URDF,
+Mac-era scripts, Pi /ot2/loop/scanner-* routes).
+DB: 15 unused rows (arm deck labware, robot_arms, robot_arm_servos) moved to
+archived_records with audit_log 'archive' rows.
+Gates at 5ce5307d: npm run check 14 errors (baseline 14); unit tests 144 files pass;
+ot2-step-runner tests OK.
+
+Pi install (arm-pi, alejandrospi3), 2026-12-10 12:16 local — robot-arm service:
+Source: branch feat/arm-next @ commit 5ce5307d (services/robot-arm/src)
+Files: server/ot2_link.py (loop + scanner routes removed), server/gpio_events.py,
+server/video_log.py, server/recordings_admin.py, hardware/replay_settle.py
+(load_frames removed); server/loop_driver.py moved aside. Backups: *.bak-pre-cleanup-20261210.
+Idle check before (no active step or wax runs). Service restarted clean; openapi 200,
+78 routes; /ot2/* now link, link/discover, calls, api/{path}, stream, step-run.
+Rollback: for each file, mv <f>.bak-pre-cleanup-20261210 <f>; sudo systemctl restart robot-arm.
+Bridge 1.8.0 stays on B07 only; R04/B14 keep 1.7.3 (Robot Arm changes go on B07 only).
+
+Runner install (B07 only, ot2-b07-steprunner), 2026-12-10 18:55 UTC — ot2-step-runner 0.7.0:
+Source: branch feat/reagent-step-program @ commit 277e0d7b (services/ot2-step-runner)
+Files: executor.py, probe.py, program.py, robot_state.py, runner.py, tips.py, tube_model.py.
+Backups: *.bak-pre-0.7.0 in /data/ot2-step-runner. Idle check before (no active step runs,
+runner idle). Runner tests: 299, one timing-sensitive failure that passed on rerun.
+Restarted clean; BIMS sees state idle, version ot2-step-runner/0.7.0.
+Includes 0.6.8 (dry programs refused) and 0.7.0 (reagent programs). Wax programs unchanged.
+Rollback: for each file, mv <f>.bak-pre-0.7.0 <f>; systemctl restart ot2-step-runner.
+2026-12-10 — feat/ot2-wifi-rejoin — B07 Wi-Fi rejoin watchdog
+================================================================================
+Experimental runs said Runner/OT-2 not answering. B07 left Aquinas_Townpark Wi-Fi at 02:47 UTC; at 03:32 the
+router refused it a few times and NetworkManager marked it no-secrets and stopped trying, so the step
+runner could not reach BIMS on Vercel for 13 h (Protocol mode still worked: it reaches B07 through the
+arm Pi cable). Rejoined by hand at 15:37 (nmcli con up), runner back at 15:38.
+New services/ot2-wifi-rejoin: wifi-rejoin.sh checks wlan0 every 60 s and after 2 misses runs nmcli con up
+on the most recently used saved Wi-Fi; boot.d/50-ot2-wifi-rejoin starts it at boot as a transient
+systemd unit (Opentrons runs /data/boot.d; nothing written outside /data). Installed and running on B07
+15:43 UTC (md5 6a7e6ec3 / f6d8e8ce). Shell only; npm run check not affected.
+Tested 16:53 UTC (B07 idle): nmcli dev disconnect wlan0; the watchdog rejoined Aquinas_Townpark at 16:55:33,
+106 s after the drop (2-check rule), internet back.
+TO DO, every OT-2 (Alejandro: very important): replace the SD card with a high-endurance card, cloned
+image-for-image (software, /data and calibration unchanged). B07's is a 2019 SC16G at ~59 ms per write; its
+stalls froze B07 34 s on 2026-12-09 and 13 s on 2026-12-10. Not started.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Robot Arm Set Steps 1 and 2 (model, seed, resolver, armClient)
+================================================================================
+LINES-DESIGN.md Steps 1 and 2 under the decided name Robot Arm Set (one OT-2 + its arm Pi). No
+behaviour change for today's one Set (B07 + arm-pi).
+Step 1: new model RobotArmSet (src/lib/server/db/models/robot-arm-set.ts, collection
+robot_arm_sets; unique indexes on robotId, armPi.deviceId, number; armPi.keyHash select:false, left
+empty) exported from the models index. scripts/seed-robot-arm-set.ts reports Set 1 from
+arm_wax_fill_settings, opentrons_robots, step_program_runners, chute-scan host, camera names and
+ROBOT_ARM_BASE_URL (never printed); --apply inserts it plus an audit row, never touches an existing
+Set. Dry run only so far; not applied. After applying, run scripts/ensure-indexes.ts then --apply.
+Step 2: src/lib/server/robot-arm-set.ts getRobotArmSet() (30 s cache per reference, null on no row
+or DB error). robot-arm-client.ts runs every call against an ArmTarget; armClient(set) factory;
+robotArm = armClient(Set 1) with the env + 'tunnel' row fallback; tunnel cache, last good route and
+move sequence keyed by set id. Set 1 keeps the 'tunnel' row and env Funnel wins until Step 10.
+New tests robot-arm-set.test.ts, robot-arm-client.set.test.ts. Unit suite 152 files / 2214 passed.
+npm run check: 14 errors (baseline 14), none in touched files. Not pushed.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Robot Arm Set Step 4 (setId on arm logs) + 5-minute Set cache
+================================================================================
+getRobotArmSet now caches a found Set and a "no row" for 5 minutes (fewest Atlas trips,
+LOCAL-FIRST-1); a failed lookup still retries after 5 s.
+Step 4: setId (+ indexes) on robot_arm_moves, robot_arm_changes, robot_arm_chute_scans,
+robot_arm_test_runs, robot_arm_verified_runs. Every write stamps it (robot-arm-set.ts setStamp /
+stampMoveRows): Pi calls with the called Set, OT-2 rows with their OT-2's Set, the rest with the
+default Set; nothing before the seed. Write sites: robot-arm-move-log, robot-arm-client, arrival,
+chute-scan, change-log, tests, verified, ot2-arm-link, ot2-move-log (GPIO/video/OT-2 rows), step-program
+runner, video-log route. Reads unchanged. New scripts/backfill-robot-arm-setup-ids.ts (report only;
+--apply writes through the driver, setId only, batches of 1,000). Dry run: moves 40,049 to stamp,
+1,340 of other OT-2s left; changes 964; chute scans 45; test runs 34; verified runs 0. Not applied.
+Indexes: run scripts/ensure-indexes.ts then --apply (moves in a quiet hour). Unit suite 152 files /
+2219 passed. npm run check: 14 errors (baseline 14). Not pushed.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — No setId backfill; OT-2 robot logs as their own row
+================================================================================
+Decided: immutable logs are never rewritten. Removed scripts/backfill-robot-arm-setup-ids.ts (never
+applied). LINES-DESIGN.md "Rows Written Before Step 4": a row without setId is Set 1's when it is an
+arm row or a row of B07; another OT-2's row belongs to no Set; changes, chute scans, test runs and
+verified runs without setId are Set 1's. No reader filters by setId yet (Step 7 applies the rule).
+ot2-arm-link attachRobotLogs: the update of the hop row in robot_arm_moves was refused by the immutable
+middleware and swallowed (confirmed by a unit test against the real model), so OT-2 5xx rows never got
+the robot server's logs. Now a new row (device link, kind ot2_robot_logs, moveId = hop) carries
+detail.robotLogs; immutable rule untouched. Unit suite 153 files / 2224 passed. npm run check: 14 errors
+(baseline 14). Not pushed.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Robot Arm Setup renamed Robot Arm Set; Set holds Opentron, arm, Pi, controls
+================================================================================
+User decisions: the name is Robot Arm Set (RobotArmSet, robot_arm_sets, setId, getRobotArmSet,
+armClient(set), setStamp; files robot-arm-set.ts, seed-robot-arm-set.ts). Nothing had been written to the
+DB, so no migration. A Set = one arm Pi + one robot arm + one Opentron + the Pi's solenoids and conveyor
+(GPIO) + one camera: opentron {robotId, name}, arm {name}, armPi {name, deviceId, ...}, cameras [{name}],
+controls [{kind, name, gpio, pin}]. Set 1 seed (report only, not applied): "Robot 3 B07 Set", Opentron
+"Robot 3 B07", arm "Robot 3 B07 Robot Arm", Pi "Robot 3 B07 Robot Arm Pi"; camera external; controls
+Bottom Solenoid GPIO 17, Top Solenoid GPIO 27, Conveyor Belt GPIO 22 = Pin 15. Unit suite 154 files /
+2228 passed. npm run check: 14 errors (baseline 14). Not pushed.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Scripts never build indexes; Set 1 solenoid pins; Steps 3 and 7 (per-Set singletons, Set picker)
+================================================================================
+Seed and every new script connect with { autoIndex: false, autoCreate: false } (the seed's first apply had
+built indexes). Seed fills Bottom Solenoid GPIO 17 = Pin 11, Top Solenoid GPIO 27 = Pin 13 (map in
+src/lib/robot-arm/header-pins.ts); scripts/set-robot-arm-set-controls.ts fills them on the existing Set 1
+(report by default, --apply writes + audit_log row; not run with --apply here).
+Step 3: keyed singletons through setKeys(set) in robot-arm-set.ts. Set 1 (legacy ids) and no Set row keep
+'default' / 'home' / 'arm' / 'tunnel' / 'robot-arm-pi'; Set N uses <setId> / <setId> / arm:<setId> /
+tunnel:<setId> / armPi.deviceId. Setup (arm-wax-fill getSettings/saveSetup/saveAnimations/setNextTip,
+step-run options), Home (robot-arm-home), the motion lease (robot-arm-motion; Step Program runs claim their
+robot's Set), the cable link (ot2-arm-link: the robot's Set's Pi, one status cache per Pi) and the layout's
+DeviceEvent id all take a Set; left out = the default Set, so every other caller is unchanged.
+Step 7: the Run and Stage Calibration robot menus are the Set picker (switchSet, cookie bims_arm_set,
+robot-arm-set-picker.ts); with no Set row they stay the robot list. Run page load and actions, the layout,
+/api/robot-arm/quiet, arm-link, ot2-link and cameras/stream-url use the picked Set. stream-url publishes the
+env origins only for Set 1. Teach, Calibrate Home/Arm, Maintenance, animation and vision still use the
+default Set. Tunnel registration still writes 'tunnel' only (needs per-Pi keys). Operator change with one
+Set: the robot menu lists "Robot 3 B07 Set" instead of every OT-2. Unit suite 156 files / 2238 passed.
+npm run check: 13 errors (baseline 14). Not pushed.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/7d7aSPoBxP31b3PZdGUM6qPTijcD
+Source: branch master @ commit d328b9bd (merge of feat/arm-next)
+Retrieve this exact code: git checkout master at commit d328b9bd
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Experimental as the Robot Arm mode (Protocol/dry/Dry Fill/Jog
+Cartesian/Test Mode removed), reagent Step Program + Run page fields, wax source lot on
+Experimental runs, Stage Fill Motion like a real run, untaught rack refusal with normal-fill
+fallback, reagent teach pipette, B07 Wi-Fi watchdog, leftover audit + Robot Arm Setup docs.
+Gates: npm run check 14 errors (baseline); unit 150 files / 2198 pass; runner tests OK.
+
+================================================================================
+2026-12-10 — feat/arm-signing — BIMS signs arm Pi calls with one Ed25519 key (ARM-SIGN-1)
+================================================================================
+BIMS proves itself to each arm Pi: BIMS holds one Ed25519 private key, each Pi holds only the public
+key, so BIMS stores no per-Pi secret and a stolen Pi cannot sign as BIMS. Not live anywhere yet.
+BIMS: src/lib/server/arm-signing.ts (signArmRequest -> x-bims-ts/nonce/key-id/sig over method,
+path+query, ts, nonce, key id, body sha256), model bims-signing-key.ts (bims_signing_keys/arm-pi,
+private key select:false, loaded once per instance), scripts/arm-signing-key.ts (report; --apply
+creates once). NOT wired into robot-arm-client.ts yet (goes in armRequest, signed per attempt).
+Pi: services/robot-arm/src/server/bims_auth.py, pure ASGI middleware; a valid signature gets the Pi's
+own ROBOT_ARM_API_KEY as x-api-key so require_api_key is unchanged. Modes either (default; shared key
+still works, B07 never cut off) / signed / off. Installer scripts/install_bims_auth.py (two
+# ARM-SIGN-1 lines; --check, --uninstall). Not installed on arm-pi.
+Measured: Node sign 42 us; Pi-side verify 85 us (cryptography), 75 us (PyNaCl), 583 us stdlib
+fallback, all on the workstation.
+npm run check: 14 errors (baseline). Unit: 151 files, 2220 pass. Python tests_local all OK.
+
+Install (2026-12-10 ~14:23 Pi local) — ARM-SIGN-1 live in mode "either":
+- BIMS signing key created: bims_signing_keys/arm-pi, key id 3d886a726f68ec3a (audit_log row). Only the
+  public key was printed: 8SCtcGXVoWN6ALdtOIThRK46lrvNgQKNOcoS2Xt5xm0=
+- arm-pi (Robot 3 B07 Robot Arm Pi): cryptography 51.0.1 (+cffi 2.1.1, pycparser 3.12) added to
+  ~/robot-arm via `uv add --no-sync` then `uv sync`; no other package version changed (lock diffed).
+  Backups pyproject.toml/uv.lock .bak-pre-cryptography-20261210.
+- Copied src/server/bims_auth.py (md5 08e618a6) and scripts/install_bims_auth.py (md5 05811420);
+  .env gained BIMS_SIGNING_PUBLIC_KEYS + BIMS_AUTH_MODE=either (backup .env.bak-pre-bims-auth-20261210).
+- install_bims_auth.py: app.py md5 793179cd -> 3e0d0a32, backup app.py.bak-bims-auth. Restart while idle
+  (no step runs, no arm session). Startup clean.
+- Verified: shared key 200, no key 401; BIMS-signed + wrong key 200; replay 401; tampered ts 401;
+  unsigned + wrong key 401. Pi log shows only the two expected rejection lines. Pi verify 138 us/call.
+- BIMS wiring (armRequest in robot-arm-client.ts) not done yet: waits for feat/robot-arm-setup.
+Rollback: BIMS_AUTH_MODE=off in ~/robot-arm/.env + restart; or install_bims_auth.py --uninstall + restart.
+
+================================================================================
+2026-12-10 — feat/reagent-lot-parity — Robot Arm Run page Fill Lot step matches the reagent wizard
+================================================================================
+Alejandro, 2026-12-10: "Make them match exactly. Don't change things." The arm Run page's Fill Lot
+menu (today's open fill lots, fillLotId only) is replaced by the reagent wizard's Fill Lot step.
+- Shared, moved unchanged out of reagent-filling/+page.server.ts: openDayFillLot, the selectFillLot
+  fill lot check (fillLotRunFields), the recordBatchNote pull-then-push (writeBatchNote), in
+  $lib/server/manufacturing/fill-lot-choice.ts; the wizard load's reagent lot / last deck / default
+  reads in reagent-choices.ts (findResearchReagentLots, findLastTodayDeckOnFillLot,
+  defaultReagentLotIdFor). ReagentPreparation.svelte untouched.
+- Run page (Fill = Reagent): the wizard's heading, paragraph, select, info box, empty-list line and
+  Batch Note, verbatim. Setup autosaves, so the pick opens or joins today's fill lot at once and
+  stores fillLotDay/fillLotId/fillLotNumber/reagentLotId/reagentLotNumber (ArmWaxFillSettings).
+  A choice from an earlier day is not used: page and Start take today's default (today's last
+  deck's reagent lot when its fill lot is open, else none). Change Log: setup.reagent_lot added.
+- Batch Note: stored with the Setup (per Set), used on its day; on the run at Start; written on each
+  recorded cart at the run's end and on late fills; Save Note during a run writes it on the carts
+  already reported filled. "Applies to N cartridges" omitted.
+- Start: "Fill lot not found or closed" / "The fill lot's reagent lot is missing or retired"
+  (wizard words) replace "Fill Lot Not Open". Runs join the lot via finalizeReagentRun as before.
+npm run check: 14 errors, 448 warnings (same as d89dd375 baseline in this worktree).
+Unit: 159 files, 2292 pass, 1 skipped.
+
+================================================================================
+2026-12-10 — feat/movelog-ui — Movement Log shows from the database first; two device indexes created
+================================================================================
+Movement Log speed, part 3, combined with the chips branch (bfe14c9b) and the speed branch (8e58b792, merged in).
+- Measured (feat/movelog-speed, scripts/time-movement-log.ts): the DB is not the slow part, ~0.1-0.2 s per read.
+  The page waited on the OT-2 bridge first: GET /runs p50 1.3-1.8 s, p90 up to ~4 s, up to a 6 s budget per load;
+  B07's bridge GETs all expired at 30 s.
+- Fix: the OT-2 / GPIO / video reads left the page load. New src/lib/server/move-log-sync.ts (syncMoveLogDevices)
+  behind POST moves/sync/+server.ts (exports only POST, manufacturing:read). The page shows the DB rows at once,
+  shows "Reading Devices…", then calls sync; if it wrote rows (robotArmMoveWrites counter or OT-2 logged > 0) the
+  page runs invalidateAll() to read the log again. Load More never syncs.
+- Indexes: created by Alejandro's go on robot_arm_moves { device: 1, at: -1 } and { device: 1, kind: 1, at: -1 }
+  with scripts/ensure-indexes.ts --apply (report first: only those two missing, 191/192 models ok).
+- Tests: moves/sync/server.test.ts (3). npm run check 13 errors (baseline); unit tests 162 files, 2309 passed.
+- Not merged into feat/robot-arm-setup yet: Alejandro said wait.
+2026-12-10 — feat/teleop-sessions — Arm Sessions moved off History to Teach › Teleop Sessions
+================================================================================
+Alejandro's call: the raw arm session log (RobotArmRun, robot_arm_runs: 54 rows, 52 teleop, last
+2026-08-05; plays no longer land there) leaves the History page and lives on Teach as "Teleop
+Sessions", under the Teleop card. It shows only while the Teleop card is shown (the card's Hide/Show,
+hidden by default), and its rows are fetched client-side then, so a Teach page load runs no query.
+Same type/status filter chips, 50 per page, newest first, same columns; type links still open
+history/[id] (its back link now says Back To Teach). Filters and pages refetch, no page navigation.
+- New GET teach/sessions/+server.ts (manufacturing:read; ?type=&status=&page=; unknown values
+  ignored) + server.test.ts (permission, filters, pagination: 5 tests).
+- New $lib/components/robot-arm/TeleopSessions.svelte, mounted by TeleopRecordPanel when shown.
+- History: Arm Sessions tab, ?view=sessions branch, filters and the RobotArmRun query removed; an old
+  ?view=sessions link just shows the wax-fill runs. Header comment updated.
+npm run check: 14 errors (same 14 on the base commit f4a9f719; none in touched files).
+Unit: 158 files, 2283 pass, 1 skipped.

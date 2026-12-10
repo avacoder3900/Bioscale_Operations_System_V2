@@ -11,7 +11,6 @@
  * Pi calls:
  *   POST /cameras/{name}/apriltags/detect   tags + poses (+ the frame); 404 until installed
  *   GET  /servos                            encoder steps + load/temp/voltage/torque per servo (no IK)
- *   GET  /pose                              Cartesian pose, record only (501 until IK is ported)
  *   POST /torque, POST /servos/{id}/jog     return to home
  *
  * Calibration and checks rely on BOTH the servos and the camera: a save needs
@@ -338,7 +337,7 @@ export interface CalibrationSummary {
 	tags: CalibratedTag[];
 	tolerances: Tolerances;
 	jointSteps: JointSteps | null;
-	/** Servo state at home (load/temp are null when only /pose could be read). */
+	/** Servo state at home. */
 	servos: ServoReading[];
 	homing: HomingSettings;
 	supersededAt: string | null;
@@ -518,8 +517,8 @@ async function requireArmFree(): Promise<void> {
 export interface ServoRead {
 	steps: JointSteps;
 	readings: ServoReading[];
-	/** Which Pi route answered: /servos carries load/temp, /pose only steps. */
-	source: 'servos' | 'pose';
+	/** Which Pi route answered. */
+	source: 'servos';
 }
 
 function requireHomeJoints(steps: JointSteps): void {
@@ -530,13 +529,9 @@ function requireHomeJoints(steps: JointSteps): void {
 
 /**
  * Read the follower: GET /servos — raw per-servo state (steps + load/temp/
- * voltage/torque), no IK — falling back to GET /pose (steps only) when
- * /servos fails. On the current Pi /pose answers 501 until the IK stack is
- * ported, so the fallback rarely helps, but both report the same raw encoder
- * step. Throws when neither gives all of servos 1–5.
+ * voltage/torque), no IK. Throws when it does not give all of servos 1–5.
  */
 export async function readServos(): Promise<ServoRead> {
-	let servosErr: unknown;
 	try {
 		const list = await robotArm.listServosRetry();
 		if (!Array.isArray(list)) throw new Error('response was not a list');
@@ -555,33 +550,12 @@ export async function readServos(): Promise<ServoRead> {
 		requireHomeJoints(steps);
 		return { steps, readings, source: 'servos' };
 	} catch (e) {
-		servosErr = e;
-	}
-	try {
-		const p = await robotArm.getPose();
-		const steps: JointSteps = {};
-		for (const [k, v] of Object.entries(p.joint_steps ?? {})) steps[String(k)] = Number(v);
-		requireHomeJoints(steps);
-		const readings: ServoReading[] = Object.entries(steps).map(([k, v]) => ({ sid: Number(k), steps: v, load: null, temperatureC: null, voltage: null, torque: null }));
-		return { steps, readings, source: 'pose' };
-	} catch (e) {
-		const msg = (x: unknown) => (x instanceof Error ? x.message : String(x));
-		throw new Error(`the servos could not be read (GET /servos: ${msg(servosErr)}; GET /pose: ${msg(e)})`);
+		throw new Error(`the servos could not be read (GET /servos: ${e instanceof Error ? e.message : String(e)})`);
 	}
 }
 
 function strainText(s: StrainedJoint[]): string {
 	return s.map((j) => (j.reason === 'hot' ? `J${j.sid} is hot (${j.temperatureC} °C)` : `J${j.sid} is pushing hard (load ${j.load})`)).join(', ');
-}
-
-/** Cartesian pose for the record only; null while the Pi has no IK (/pose → 501). */
-async function readCartesianPose(): Promise<{ x_mm: number; y_mm: number; z_mm: number } | null> {
-	try {
-		const p = await robotArm.getPose();
-		return [p.x_mm, p.y_mm, p.z_mm].every(Number.isFinite) ? { x_mm: p.x_mm, y_mm: p.y_mm, z_mm: p.z_mm } : null;
-	} catch {
-		return null;
-	}
 }
 
 function cleanTolerances(t?: { positionMm?: number | null; angleDeg?: number | null }): Tolerances {
@@ -674,7 +648,6 @@ export async function saveCalibration(
 	if (noPose.length) warnings.push(`No pose for ${noPose.map((t) => t.name).join(', ')} — checked on the picture only.`);
 	if (!tags.some((t) => t.role === 'fixed')) warnings.push('No fixed tag in view — a bumped camera cannot be told apart from the arm moving. Add a tag on the deck or the Opentron.');
 	if (det.intrinsics?.source === 'nominal') warnings.push('The Pi used nominal camera intrinsics (pyrealsense2 not available) — millimetres are approximate; movement is still caught.');
-	if (servos.source === 'pose') warnings.push('Servo load and temperature were not available (GET /servos failed, steps came from /pose) — checks will catch a missed position but cannot say a joint is blocked.');
 	const strainedAtHome = strainedJoints(servos.readings);
 	if (strainedAtHome.length) {
 		warnings.push(`At home, ${strainText(strainedAtHome)}. Make sure nothing is pressing on the arm — saved as the baseline anyway.`);
@@ -688,7 +661,6 @@ export async function saveCalibration(
 	if (awayFromHome.length) {
 		warnings.push(`The arm is not at Home (servo ${awayFromHome.join(', ')}). The camera check will not run until you calibrate with the arm at Home.`);
 	}
-	const pose = await readCartesianPose();
 
 	let referenceImageKey: string | null = null;
 	try {
@@ -727,8 +699,7 @@ export async function saveCalibration(
 		servos: servos.readings,
 		servoSource: servos.source,
 		captureDriftSteps,
-		homing,
-		pose
+		homing
 	});
 	if (previous.length) {
 		await RobotArmTagCalibration.updateMany(

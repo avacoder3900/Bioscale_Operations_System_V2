@@ -239,16 +239,6 @@ export function summarizeTiming(rows: TimedRow[]): TimingRow[] {
 	return out.sort((a, b) => (a.device === b.device ? b.totalS - a.totalS : order[a.device] - order[b.device]));
 }
 
-export type LoopStep = 'grab' | 'withdraw' | 'withdraw_grab' | 'fail';
-
-const STEP_TITLES: Record<LoopStep, string> = { grab: 'Grab', withdraw: 'Withdraw', withdraw_grab: 'Withdraw + Grab', fail: 'Fail' };
-
-/** "Grab Cart 2  Planned 38.0 s", "Withdraw + Grab Cart 1 To 2". */
-export function loopStepLine(step: LoopStep, cart: number, plannedS: number | null, animation: string | null): string {
-	const carts = step === 'withdraw_grab' ? `Cart ${cart} To ${cart + 1}` : `Cart ${cart}`;
-	return join(`${STEP_TITLES[step]} ${carts}`, animation, plannedS != null && Number.isFinite(plannedS) ? `Planned ${plannedS.toFixed(1)} s` : null);
-}
-
 /**
  * An OT-2 home or rail-lights request outside a run (2026-11-06) — the kind
  * and line its Movement Log row gets, or null for anything else. `body` may be

@@ -31,6 +31,8 @@ const robotRef = new Schema({ _id: { type: String }, name: { type: String } }, {
 const robotArmMoveSchema = new Schema(
 	{
 		_id: { type: String, default: () => generateId() },
+		/** RobotArmSet._id (LINES-DESIGN Step 4). Missing on older rows, which are never rewritten (immutable log): an arm row (no robot) or a row of Set 1's OT-2 belongs to Set 1; a row of another OT-2 belongs to no Set. */
+		setId: { type: String, default: undefined },
 		/** 'arm' | 'ot2'; missing on rows from before 2026-11-06 (all arm). */
 		device: { type: String, default: 'arm' },
 		at: { type: Date, required: true, default: () => new Date() },
@@ -71,7 +73,7 @@ const robotArmMoveSchema = new Schema(
 		frames: { type: Schema.Types.Mixed, default: undefined },
 		frameCount: { type: Number, default: undefined },
 		frameStats: { type: Schema.Types.Mixed, default: undefined },
-		/** Arm Pi drive-step rows (2026-11-10, $lib/robot-arm/drive-log): the Pi's request id, on BIMS's rows and the Pi's. */
+		/** Arm Pi drive-step rows (2026-11-10 to 2026-12-10, the retired Protocol loop): the Pi's request id, on BIMS's rows and the Pi's. */
 		reqId: { type: String, default: undefined },
 		/** Drive-step rows: status, attempt, Vercel request id and region, the Pi's Wi-Fi. */
 		detail: { type: Schema.Types.Mixed, default: undefined },
@@ -95,6 +97,27 @@ const robotArmMoveSchema = new Schema(
 
 robotArmMoveSchema.index({ at: -1 });
 robotArmMoveSchema.index({ servo: 1, at: -1 });
+robotArmMoveSchema.index({ setId: 1, at: -1 });
+robotArmMoveSchema.index({ setId: 1, servo: 1, at: -1 });
+// Movement Log speed (2026-12-10), created by scripts/ensure-indexes.ts --apply:
+// one device's newest rows (the page's per-device pages and Load More), so a quiet device does not
+// walk the whole window of `at`;
+robotArmMoveSchema.index({ device: 1, at: -1 });
+// one device's kinds newest first: the GPIO and video sync cursors, a run's Run Action Sent rows
+// (a full collection scan per open run without it) and the oldest Run Action Sent.
+robotArmMoveSchema.index({ device: 1, kind: 1, at: -1 });
+
+// Every write this server attempts, so a read made while the Movement Log's syncs ran can tell
+// whether it is still current (readBesideSyncs). Counted before the write, so a failed one counts too.
+let writesAttempted = 0;
+robotArmMoveSchema.pre('save', function () {
+	writesAttempted++;
+});
+robotArmMoveSchema.pre('insertMany', function () {
+	writesAttempted++;
+});
+/** How many robot_arm_moves writes this server has attempted since it started. */
+export const robotArmMoveWrites = (): number => writesAttempted;
 
 applyImmutableMiddleware(robotArmMoveSchema);
 

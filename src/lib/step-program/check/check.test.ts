@@ -56,7 +56,7 @@ describe('checkProgram: passing programs', () => {
 	const cases: [string, Partial<VectorProgramOptions>][] = [
 		['3 carts wax chainGrab, all rows', {}],
 		['2 carts wax no chainGrab, row V', { carts: 2, chainGrab: false, channels: { c: false, b: false, a: true } }],
-		['2 carts dry arm-chute', { carts: 2, fluid: 'dry', scanSource: 'arm-chute' }],
+		['2 carts wax arm-chute', { carts: 2, scanSource: 'arm-chute' }],
 		['4 carts safe height', { carts: 4, liftMode: 'safeHeight' }],
 		['1 cart no final home', { carts: 1, finalHome: false }],
 		['24 carts, row V', { carts: 24, channels: { c: false, b: false, a: true } }]
@@ -79,7 +79,6 @@ describe('checkProgram: passing programs', () => {
 		expect(r.summary.plannedSeconds.arm).toBeGreaterThan(30);
 		expect(r.summary.steps.ot2).toBeGreaterThan(50);
 		expect(r.summary.steps.arm).toBeGreaterThan(10);
-		expect(checkProgram(base({ fluid: 'dry' }), CTX).summary.waxNeededUl).toBe(0);
 	});
 });
 
@@ -448,6 +447,29 @@ describe('safe-stop and runner', () => {
 		p.runner = { lookahead: 0, armLinkLostMs: 100, armPiUrl: 'https://x' };
 		const r = expectError(p, 'runner');
 		expect(r.errors.filter((e) => e.rule === 'runner')).toHaveLength(3);
+	});
+	it('reagent fields: the held tube only in the Safe Stop, a bottom blow-out, a clamped model', () => {
+		const p = base();
+		for (const s of p.safeStop) {
+			if (s.type === 'moveToWell' || s.type === 'blowOut') s.well = 'held';
+			if (s.type === 'blowOut') Object.assign(s, { origin: 'bottom', offset: { x: 0, y: 0, z: 2.4 } });
+		}
+		expect(checkProgram(p, CTX).errors).toEqual([]);
+		const q = base();
+		get(q, 'ot2.end.tube', 'moveToWell').well = 'held';
+		expectError(q, 'structure.labware', 'ot2.end.tube', /only in the Safe Stop/);
+		// A clamped model carries the .py's own rim / bottom, not the rack's: no mismatch.
+		const c = base();
+		Object.assign(c.setup.tubeModel, { lookup: 'clamped', rimZ: c.setup.tubeModel.rimZ + 2 });
+		expect(checkProgram(c, CTX).errors.filter((e) => /does not match the rack/.test(e.message))).toEqual([]);
+	});
+	it('reagent fields: a dispense names a tube that is not one; a tube list without volumes', () => {
+		const p = base();
+		get(p, 'ot2.c1.fill.b1.h1.dispense', 'dispense').source = 'D9';
+		expectError(p, 'liquid.where', 'ot2.c1.fill.b1.h1.dispense', /not a tube/);
+		const q = base();
+		q.setup.tubeModels = [q.setup.tubeModel];
+		expectError(q, 'structure.values', null, /no starting volume/);
 	});
 	it('a malformed program is refused, not thrown', () => {
 		const p = base();

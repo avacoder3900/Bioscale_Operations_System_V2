@@ -138,6 +138,25 @@ export async function getRackOffsetByLoadName(robotId: string, loadName: string,
 	return { uri, slotName, row: await getRackOffset(robotId, uri, slotName, line) };
 }
 
+/**
+ * This robot's stored offset row for a rack on one line, or null when there is
+ * none: no row for the load name's current definition URI, a load name that is
+ * not a slot 10/11 rack, or no definition to resolve it to. Unlike
+ * rackOffsetRtpValues it never fills in 0, so a caller can tell "taught as 0"
+ * from "never taught".
+ */
+export async function findRackOffset(robotId: string, loadName: string, line: RackLine = 'standard'): Promise<RackOffsetRow | null> {
+	const slotName = rackSlotFor(loadName);
+	if (!slotName) return null;
+	let uri: string;
+	try {
+		uri = (await resolveLabwareDefinition(loadName, { strict: true })).uri;
+	} catch {
+		return null;
+	}
+	return getRackOffset(robotId, uri, slotName, line);
+}
+
 export async function listRackOffsets(robotId: string, line: RackLine = 'standard'): Promise<RackOffsetRow[]> {
 	await connectDB();
 	const docs = await modelFor(line).find({ robotId: String(robotId) }).sort({ slotName: 1, loadName: 1 }).lean();

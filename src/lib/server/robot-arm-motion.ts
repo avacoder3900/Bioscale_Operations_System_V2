@@ -13,17 +13,21 @@
  * is busy (…)". The lease lives in Mongo (Vercel runs every request in its
  * own instance) and ends on its own at `until`, so a crashed request cannot
  * strand the arm. The same owner may claim again to renew it.
+ *
+ * One lease per Robot Arm Set (2026-12-10): Set 1 keeps `_id: 'arm'`, Set N
+ * uses `arm:<setId>` (setKeys). A claim without `set` is the default Set's.
  */
 import { connectDB } from './db/connection';
 import { RobotArmMotion } from './db/models';
-
-const LEASE_ID = 'arm';
+import { setKeysFor, type RobotArmSetLike } from './robot-arm-set';
 
 export interface ArmMotionClaim {
 	owner: string;
 	label: string;
 	username?: string | null;
 	ttlMs: number;
+	/** The Set whose arm moves; left out = the default Set. */
+	set?: RobotArmSetLike | null;
 }
 
 export class ArmMotionBusy extends Error {
@@ -39,6 +43,7 @@ function isDuplicateKey(err: unknown): boolean {
 /** Take or renew the lease. Throws ArmMotionBusy while someone else holds it. */
 export async function claimArmMotion(c: ArmMotionClaim): Promise<void> {
 	await connectDB();
+	const LEASE_ID = (await setKeysFor(c.set)).leaseId;
 	const now = new Date();
 	try {
 		await RobotArmMotion.updateOne(
@@ -59,9 +64,10 @@ export async function claimArmMotion(c: ArmMotionClaim): Promise<void> {
  * two requests of one operation (Return Home's attempts, its claw close) is
  * not a window for anything else to start.
  */
-export async function releaseArmMotion(owner: string, lingerMs = 0): Promise<void> {
+export async function releaseArmMotion(owner: string, lingerMs = 0, set?: RobotArmSetLike | null): Promise<void> {
 	try {
 		await connectDB();
+		const LEASE_ID = (await setKeysFor(set)).leaseId;
 		await RobotArmMotion.updateOne({ _id: LEASE_ID, owner }, { $set: { until: new Date(Date.now() + lingerMs) } });
 	} catch (err) {
 		// Never fails the move it ends: the lease runs out by itself.

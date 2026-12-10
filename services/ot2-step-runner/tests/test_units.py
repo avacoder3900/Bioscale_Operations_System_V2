@@ -33,7 +33,7 @@ from watchdog import ArmWatchdog  # noqa: E402
 
 class TestProgram(unittest.TestCase):
     def test_built_programs_parse(self):
-        for kw in ({}, {'carts': 3, 'chain': True}, {'fluid': 'dry', 'carts': 2}, {'lift_mode': 'safeHeight'},
+        for kw in ({}, {'carts': 3, 'chain': True}, {'carts': 2}, {'lift_mode': 'safeHeight'},
                    {'extras': True, 'scan_source': 'arm-chute'}):
             p = programs.build(**kw)
             self.assertEqual(prog.parse(json.dumps(p))['schema'], prog.SCHEMA)
@@ -62,8 +62,63 @@ class TestProgram(unittest.TestCase):
         refused(lambda p: p['safeStop'].append({'id': 'q', 'label': 'Q', 'type': 'aspirate', 'volume': 1, 'flowRate': 1,
                                                 'well': 'A3', 'depth': 'tubeModel', 'draw': True}))
         refused(lambda p: p['setup']['tubeModel'].__setitem__('table', [[100, 1], [50, 2]]))
+        # 0.6.8: real fills only. A dry program, or any liquid step with draw false, is refused.
+        refused(lambda p: p['meta'].__setitem__('fluid', 'dry'))
+        refused(lambda p: next(s for s in prog.walk(p['tracks']['ot2']) if s['type'] == 'aspirate').__setitem__('draw', False))
+        refused(lambda p: p['safeStop'][2].__setitem__('draw', False))
         with self.assertRaises(prog.ProgramError):
             prog.parse('{not json')
+
+    def test_reagent_fields(self):
+        """0.7.0: the reagent contract fields are optional, checked when present."""
+        def reagent(p):
+            tm = p['setup']['tubeModel']
+            models = []
+            for w in ('D3', 'D4'):
+                m = dict(tm, well=w, lookup='clamped', rimZ=89.0, bottomZ=48.2)
+                models.append(m)
+            p['meta']['fluid'] = 'reagent'
+            p['setup']['tubeModel'] = models[0]
+            p['setup']['tubeModels'] = models
+            p['setup']['sourceVolumes'] = {'D3': 107.0, 'D4': 107.0}
+            p['setup']['tipTracker'] = 'reagent'
+            return p
+
+        p = reagent(programs.build())
+        prog.validate(p)
+        self.assertEqual(sorted(prog.tube_models(p)), ['D3', 'D4'])
+        self.assertEqual(prog.source_volumes(p), {'D3': 107.0, 'D4': 107.0})
+        w = programs.build()
+        self.assertEqual(prog.source_volumes(w), {'A3': float(w['setup']['sourceVolume'])})
+        # A blow-out at the bottom, a geometry, a dispense source and 'held' in the Safe Stop are accepted.
+        bo = next(s for s in prog.walk(p['tracks']['ot2']) if s['type'] == 'blowOut')
+        bo.update(origin='bottom', offset={'x': 0, 'y': 0, 'z': 2.4})
+        pr = next(s for s in prog.walk(p['tracks']['ot2']) if s['type'] == 'probeTip')
+        pr['geometry'] = {'xStart': {'dx': -1.4, 'dy': -7.0}, 'yStart': {'dx': 8.829, 'dy': -7.5}, 'exit': {'dx': 2, 'dy': 1}}
+        next(s for s in prog.walk(p['tracks']['ot2']) if s['type'] == 'dispense')['source'] = 'D3'
+        for s in p['safeStop']:
+            if s['type'] in ('moveToWell', 'blowOut'):
+                s['well'] = 'held'
+        prog.validate(p)
+
+        def refused(mut):
+            q = reagent(programs.build())
+            mut(q)
+            with self.assertRaises(prog.ProgramError):
+                prog.validate(q)
+        refused(lambda q: q['meta'].__setitem__('fluid', 'oil'))
+        refused(lambda q: q['setup']['tubeModels'][1].__setitem__('lookup', 'linear'))
+        refused(lambda q: q['setup'].__setitem__('sourceVolumes', {'D3': 107.0}))
+        refused(lambda q: q['setup'].__setitem__('tubeModels', [q['setup']['tubeModels'][1]]))
+        refused(lambda q: q['setup'].__setitem__('tipTracker', 'wax'))
+        refused(lambda q: next(s for s in prog.walk(q['tracks']['ot2']) if s['type'] == 'blowOut').__setitem__('origin', 'side'))
+        refused(lambda q: next(s for s in prog.walk(q['tracks']['ot2']) if s['type'] == 'blowOut').__setitem__('well', 'held'))
+        refused(lambda q: next(s for s in prog.walk(q['tracks']['ot2']) if s['type'] == 'probeTip').__setitem__(
+            'geometry', {'xStart': {'dx': -1.4}, 'yStart': {'dx': 8.829, 'dy': -7.5}, 'exit': {'dx': 2, 'dy': 1}}))
+        w = programs.build()
+        w['setup']['sourceVolumes'] = {'A3': 100.0}
+        with self.assertRaises(prog.ProgramError):
+            prog.validate(w)
 
     def test_questions(self):
         p = programs.build(carts=2)
@@ -169,6 +224,96 @@ VECTOR_TOKEN = (
 )
 
 
+def py_reagent_depth(source_volume, aspirate_volume, min_tip_clearance):
+    """Verbatim from Reagent_Filling_GEN7_ArmStage.py (liquid_height + aspirate_depth_below_rim)."""
+    TUBE_RIM_HEIGHT, TUBE_BOTTOM_HEIGHT, ASPIRATE_COVER = 89.0, 48.20, 2.0
+    LOOKUP_TABLE = ((50, 0.01), (100, 0.02), (150, 0.03), (200, 1.27), (300, 2.41), (400, 4.60),
+                    (500, 5.80), (750, 9.71), (1000, 13.82), (1500, 22.03), (2000, 28.30), (2250, 31.76))
+
+    def liquid_height(volume):
+        vols = [v for v, _ in LOOKUP_TABLE]
+        hs = [h for _, h in LOOKUP_TABLE]
+        if volume <= vols[0]:
+            return hs[0]
+        if volume >= vols[-1]:
+            return hs[-1]
+        i = bisect.bisect_left(vols, volume)
+        f = (volume - vols[i - 1]) / (vols[i] - vols[i - 1])
+        return hs[i - 1] + (hs[i] - hs[i - 1]) * f
+    target = TUBE_BOTTOM_HEIGHT + liquid_height(source_volume - aspirate_volume) - ASPIRATE_COVER
+    floor = TUBE_BOTTOM_HEIGHT + float(min_tip_clearance)
+    return TUBE_RIM_HEIGHT - max(target, floor)
+
+
+REAGENT_MODEL = {'well': 'D3', 'rimZ': 89.0, 'bottomZ': 48.2, 'coverMm': 2.0, 'maxDepthBelowRim': 40.8,
+                 'minTipClearance': 1.5, 'deadVolume': 50.0, 'lookup': 'clamped',
+                 'table': [[50, 0.01], [100, 0.02], [150, 0.03], [200, 1.27], [300, 2.41], [400, 4.60], [500, 5.80],
+                           [750, 9.71], [1000, 13.82], [1500, 22.03], [2000, 28.30], [2250, 31.76]]}
+
+
+class TestReagentTubeModel(unittest.TestCase):
+    """0.7.0: the reagent .py's clamped lookup, the same doubles."""
+
+    def test_same_depth_as_the_py(self):
+        for src in (50.0, 107.0, 164.0, 221.0, 278.0, 620.0, 1418.0, 2300.0, 3000.0):
+            for asp in (68.979, 30.0, 0.0):
+                for clr in (1.5, 0.3, 5.0):
+                    m = dict(REAGENT_MODEL, minTipClearance=clr)
+                    self.assertEqual(tube_model.aspirate_depth(m, src, asp), py_reagent_depth(src, asp, clr))
+
+    def test_never_refused_and_floored(self):
+        # Below the table's first key: clamped, the floor wins (rim - bottom - clearance).
+        self.assertAlmostEqual(tube_model.aspirate_depth(REAGENT_MODEL, 10.0, 68.979), 89.0 - 48.2 - 1.5, places=9)
+        # Past the table's last key: clamped to its height.
+        self.assertAlmostEqual(tube_model.aspirate_depth(REAGENT_MODEL, 9000.0, 0.0), 89.0 - (48.2 + 31.76 - 2.0), places=9)
+        self.assertEqual(tube_model.park_depth(REAGENT_MODEL, 278.0, 0.0, 1.979), py_reagent_depth(278.0, 1.979, 1.5))
+
+    def test_wax_model_unchanged(self):
+        wax = {k: v for k, v in REAGENT_MODEL.items() if k != 'lookup'}
+        self.assertFalse(tube_model.is_clamped(wax))
+        self.assertTrue(tube_model.is_clamped(REAGENT_MODEL))
+
+
+class TestProbeGeometryAndState(unittest.TestCase):
+    """0.7.0: the reagent probe's start points; each pipette's own last adjust."""
+    GEO = {'xStart': {'dx': -1.4, 'dy': -7.0}, 'yStart': {'dx': 8.829, 'dy': -7.5}, 'exit': {'dx': 2, 'dy': 1}}
+
+    def test_reagent_start_points(self):
+        ops, ser = with_ser([(12, 15)])
+        adj, ok, why = probe_once(ops, ser, 125.181, 173.247, 40.8, (0.4, -0.2), 4.0, self.GEO)
+        self.assertTrue(ok, why)
+        self.assertEqual(adj, {'x': round(0.4 - py_shift_after(12), 1), 'y': round(-0.2 - py_shift_after(15), 1)})
+        moves = [m for m in ops.log if m[0] == 'move']
+        self.assertEqual(moves[1][1:], (125.181 - 1.4, 173.247 - 7.0, 40.8, True, 20))
+        self.assertEqual(moves[7][1:], (125.181 + 8.829, 173.247 - 7.5, 40.8, True, 20))
+        self.assertEqual(moves[-1][1:], (127.181, 174.247, 40.8, True, 20))
+
+    def test_step_geometry_reaches_the_probe(self):
+        ops, ser = with_ser([(12, 15)])
+        calibrate_tip(ops, ser, dict(STEP, geometry=self.GEO), (0.4, -0.2))
+        moves = [m for m in ops.log if m[0] == 'move']
+        self.assertEqual(moves[1][1:3], (125.181 - 1.4, 173.247 - 7.0))
+        self.assertEqual(probe_mod.geometry_of(STEP), probe_mod.WAX_GEOMETRY)
+
+    def test_stand_in_follows_the_geometry(self):
+        sw = probe_mod.StandInSwitch(125.0, 173.0, 12, 15, self.GEO)
+        self.assertAlmostEqual(sw.trip_x, 125.0 - 1.4 - probe_mod.shift_at(12))
+        self.assertAlmostEqual(sw.trip_y, 173.0 - 7.5 - probe_mod.shift_at(15))
+
+    def test_adjust_per_pipette(self):
+        import robot_state
+        old = {'pipette': {'name': 'p20_single_gen2', 'mount': 'right'}, 'probeAdjust': {'x': -1.3, 'y': -1.6}}
+        self.assertEqual(robot_state.last_probe_adjust(old, 'p20_single_gen2'), {'x': -1.3, 'y': -1.6})
+        self.assertIsNone(robot_state.last_probe_adjust(old, 'p300_single_gen2'))
+        both = robot_state.probe_adjusts_after(old, 'p300_single_gen2', {'x': 0.2, 'y': 0.1})
+        self.assertEqual(both, {'p20_single_gen2': {'x': -1.3, 'y': -1.6}, 'p300_single_gen2': {'x': 0.2, 'y': 0.1}})
+        new = {'pipette': {'name': 'p300_single_gen2'}, 'probeAdjust': {'x': 0.2, 'y': 0.1}, 'probeAdjusts': both}
+        self.assertEqual(robot_state.last_probe_adjust(new, 'p20_single_gen2'), {'x': -1.3, 'y': -1.6})
+        # A stood-in run keeps the map as it was.
+        self.assertEqual(robot_state.probe_adjusts_after(new, 'p300_single_gen2', None), both)
+        self.assertIsNone(robot_state.probe_off_mm({'x': 0.0, 'y': 0.0}, old, 'p300_single_gen2'))
+
+
 class TestScanner(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -248,6 +393,14 @@ class TestTipTracker(unittest.TestCase):
         self.assertEqual(os.path.basename(t.path), 'tip_tracker_h.json')
         t.save(7)
         self.assertEqual(self.saved(t), {'next_tip_index': 7, 'hostname': 'h'})
+
+    def test_reagent_file(self):
+        """0.7.0: the reagent .py's own file, beside the wax one."""
+        t = TipTracker(96, data_dir=self.tmp, hostname='h', kind='reagent')
+        self.assertEqual(os.path.basename(t.path), 'tip_tracker_reagent_h.json')
+        t.save(7)
+        self.assertEqual(self.tracker().load(), 0)
+        self.assertEqual(t.load(), 7)
 
     def test_load_semantics(self):
         self.assertEqual(self.tracker().load(), 0)                                   # missing

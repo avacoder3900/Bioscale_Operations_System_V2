@@ -209,7 +209,7 @@ Rotation therefore touches several homes; a shared key like `AGENT_API_KEY` is b
 
 ### Robot arm
 - **SO-ARM101** on Pi `arm-pi`, FastAPI/uvicorn **:8000**, exposed via **Tailscale Funnel** `https://arm-pi.tailf65a70.ts.net` (public HTTPS). BIMS → arm: `src/lib/server/robot-arm-client.ts` (`ROBOT_ARM_BASE_URL`, header `x-api-key: ROBOT_ARM_API_KEY`, 5 s timeout): `POST /teleop/start`, `/record/start`, `/replay/start`, `/sessions/stop`, `GET /sessions/active`, tasks `cartridge_pick_and_place_relay`, `xyz_calibration`. Arm → BIMS: `POST /api/robot-arm/webhook {run_id, event}` with `x-agent-api-key` → upsert sacred `RobotArmRun`, terminal events stamp `finalizedAt`.
-- Models `RobotArm`, `RobotArmServo`, `RobotArmRun`, `RobotArmDataset`; UI `/manufacturing/cart-mfg/robot-arm/control`; PRDs `ARM-01`, `ROBOTARM-01`; runbook `docs/runbooks/robot-arm-deck-calibration.md`; north star `docs/robot-arm-wax-filling-vision.md`. Two divergent server copies exist (vendored `services/robot-arm/` vs the Pi's standalone repo; the Pi runs the standalone one).
+- Models `RobotArmRun`, `RobotArmDataset`; UI `/manufacturing/cart-mfg/robot-arm`; PRDs `ARM-01`, `ROBOTARM-01`; north star `docs/robot-arm-wax-filling-vision.md`. Two divergent server copies exist (vendored `services/robot-arm/` vs the Pi's standalone repo; the Pi runs the standalone one).
 
 ### Other lab I/O
 - Barcode surfaces: OT-2 gantry scanner (serial, owned by `ot2-bridge.py`; `OpentronsScannerPositionSet`, `OpentronsScannerSweepRun`, `ScannerTrigger/ScannerEvent`), CV-station HID scanner (evdev → `/ws`), browser wedge / jsQR. `docs/scanner-automation-plan.md`.

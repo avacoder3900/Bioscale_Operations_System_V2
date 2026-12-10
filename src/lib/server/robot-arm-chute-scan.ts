@@ -11,6 +11,7 @@
 import { connectDB } from './db/connection';
 import { AuditLog, RobotArmChuteScan, RobotArmMove } from './db/models';
 import { generateId } from './db/utils';
+import { setStamp } from './robot-arm-set';
 import { chuteScanLine, type ChuteScanInput, type ChuteScanWarning } from '$lib/robot-arm/chute-scan';
 
 const WARNING_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -20,6 +21,8 @@ export async function recordChuteScans(host: string | null, scans: ChuteScanInpu
 	let written = 0;
 	let duplicates = 0;
 	let failed = 0;
+	// One Pi sends these; until it names itself (Step 5) they belong to the default Set.
+	const stamp = await setStamp();
 	for (const s of scans) {
 		if (s.piScanId && (await RobotArmChuteScan.exists({ piScanId: s.piScanId }))) {
 			duplicates++;
@@ -27,7 +30,7 @@ export async function recordChuteScans(host: string | null, scans: ChuteScanInpu
 		}
 		const id = generateId();
 		try {
-			await RobotArmChuteScan.create({ _id: id, ...s, host });
+			await RobotArmChuteScan.create({ _id: id, ...s, host, ...stamp });
 			written++;
 		} catch (err) {
 			// A re-sent row racing its first copy hits the unique piScanId index.
@@ -41,6 +44,7 @@ export async function recordChuteScans(host: string | null, scans: ChuteScanInpu
 		try {
 			await RobotArmMove.create({
 				_id: generateId(),
+				...stamp,
 				device: 'arm',
 				at: s.at,
 				kind: 'chute_scan',

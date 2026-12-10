@@ -29,7 +29,13 @@ vi.mock('$env/dynamic/private', () => ({ env: mockEnv }));
 
 vi.mock('$lib/server/permissions', () => ({ requirePermission }));
 
-vi.mock('$lib/server/robot-arm-client', () => ({ robotArm: { mintStreamToken } }));
+vi.mock('$lib/server/robot-arm-client', () => ({ armClientFor: () => ({ mintStreamToken }) }));
+
+// No Set row: the route behaves exactly as before Robot Arm Sets.
+vi.mock('$lib/server/robot-arm-set', () => ({
+	selectedRobotArmSet: async () => null,
+	setKeys: () => ({ endpointId: 'tunnel' })
+}));
 
 vi.mock('$lib/server/db/connection', () => ({ connectDB: async () => {} }));
 
@@ -54,7 +60,7 @@ const user = { _id: 'u_test', username: 'tester', roles: [] };
 
 /** Minimal event shape — the handler only destructures `locals`. */
 function callGET(locals: unknown = { user }) {
-	return GET({ locals } as unknown as Parameters<typeof GET>[0]);
+	return GET({ locals, cookies: { get: () => undefined } } as unknown as Parameters<typeof GET>[0]);
 }
 
 /** Route logs the mint failure on purpose; keep test output clean. */

@@ -15,6 +15,7 @@
 import { env } from '$env/dynamic/private';
 import { connectDB } from './db/connection';
 import { ArmWaxFillSettings, RobotArmCameraPreset, RobotArmEndpoint, RobotArmTagCalibration, RobotArmTestRun, RobotArmUnitRun } from './db/models';
+import { setStamp } from './robot-arm-set';
 import { robotArm, robotArmFetch, type ServoState } from './robot-arm-client';
 import { readArm, requireCool, requireIdle, type ArmNow } from './robot-arm-animation';
 import { checkHome, returnToHome } from './robot-arm-vision';
@@ -481,7 +482,7 @@ export async function runArmTest(user: User, key: string): Promise<ArmTestResult
 	const measured = out.measured === undefined ? null : JSON.parse(JSON.stringify(out.measured));
 	try {
 		await connectDB();
-		await RobotArmTestRun.create({ at, key: def.key, title: def.title, hardware: def.hardware, status: out.status, message: out.message.slice(0, 1000), expected: def.expected, measured, durationMs, ranBy: { _id: user._id, username: user.username } });
+		await RobotArmTestRun.create({ ...(await setStamp()), at, key: def.key, title: def.title, hardware: def.hardware, status: out.status, message: out.message.slice(0, 1000), expected: def.expected, measured, durationMs, ranBy: { _id: user._id, username: user.username } });
 	} catch (err) {
 		console.warn('[arm-tests] run not logged:', err instanceof Error ? err.message : err);
 	}

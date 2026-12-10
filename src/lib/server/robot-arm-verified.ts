@@ -31,6 +31,7 @@
 import { archiveSuperseded } from '$lib/server/robot-arm-archive';
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmPose, RobotArmPoseCalibration, RobotArmVerifiedRun } from '$lib/server/db/models';
+import { setStamp } from '$lib/server/robot-arm-set';
 import { robotArm } from './robot-arm-client';
 import { detectTags, listTags, readServos, thumbnail, CALIBRATION_FRAMES, CHECK_FRAMES, CALIBRATION_AVERAGE, CHECK_AVERAGE, CALIBRATION_FRAMES_NO_STACK, CHECK_FRAMES_NO_STACK } from './robot-arm-vision';
 import {
@@ -661,14 +662,6 @@ export async function getVerifiedRun(id: string, snapshots: 'latest' | 'all' = '
 	return runSummary(await loadRun(id), { snapshots });
 }
 
-export async function listVerifiedRuns(o: { sourceId?: string; limit?: number } = {}): Promise<VerifiedRunSummary[]> {
-	await connectDB();
-	const q: Record<string, unknown> = {};
-	if (o.sourceId) q.sourceId = o.sourceId;
-	const docs = (await RobotArmVerifiedRun.find(q).select('-results.snapshotDataUrl').sort({ startedAt: -1 }).limit(o.limit ?? 10).lean()) as any[];
-	return docs.map((d) => runSummary(d, { snapshots: 'none' }));
-}
-
 /** A run still marked running (one at a time: the arm is one arm). */
 export async function activeVerifiedRun(): Promise<VerifiedRunSummary | null> {
 	await connectDB();
@@ -744,6 +737,7 @@ export async function startVerifiedRun(user: User, o: { kind: PlayKind; id: stri
 	const now = new Date();
 	await RobotArmVerifiedRun.create({
 		_id,
+		...(await setStamp()),
 		kind: o.kind,
 		sourceId: o.id,
 		name: src.name,

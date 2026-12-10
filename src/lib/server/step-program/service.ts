@@ -26,26 +26,26 @@ import {
 import {
 	connectDB,
 	generateId,
-	ArmWaxFillRun,
 	ArmWaxFillSettings,
-	RobotSoftwareVersion,
+	ReagentBatchRecord,
 	StepProgram as StepProgramModel,
 	StepProgramRun,
-	StepProgramRunner,
 	WaxFillingRun
 } from '$lib/server/db';
 import { getSettings } from '$lib/server/arm-wax-fill';
+import { setForRobot, setKeysFor, type RobotArmSetLike } from '$lib/server/robot-arm-set';
 import { getRobot } from '$lib/server/opentrons/proxy';
 import { findRobotConflict } from '$lib/server/manufacturing/resource-locks';
+import { waxLotProblem } from '$lib/server/manufacturing/wax-lots';
 import { nextStudioTipWell, profileForTiprack } from '$lib/server/opentrons/tip-cursor';
 import { ArmMotionBusy, releaseArmMotion } from '$lib/server/robot-arm-motion';
-import { ACTIVE_STATUSES, audit, iso, isTerminal, opRef, runChecker, stampOf } from './common';
-import { applyStructureEdit, applyValueEdits } from './edits';
+import { ACTIVE_STATUSES, audit, iso, isTerminal, opRef, stampOf } from './common';
 import { compileWithoutSaving } from './preview';
 import { robotSlot, runnerDeviceIdForRobot } from './devices';
-import { RUNNER_FRESH_MS, RUNNER_SILENT_MS, claimRunLease, endRunInBims, ensureFinalized, leaseOwner, reapStaleQueued, runView, runnerState } from './runs';
-import { versionLabel, versionWarning } from './software-version';
+import { RUNNER_SILENT_MS, claimRunLease, endRunInBims, ensureFinalized, leaseOwner, reapStaleQueued, runView, runnerState } from './runs';
 import * as runner from './runner';
+import { reagentStartRecord } from './reagent-effects';
+import { batchNoteEntryFrom, todaysBatchNote } from '$lib/server/manufacturing/fill-lot-choice';
 
 export class StepProgramError extends Error {
 	constructor(
@@ -59,15 +59,14 @@ export class StepProgramError extends Error {
 
 type User = { _id: string; username: string };
 
-export type RunMode = 'protocol' | 'step-program';
-
 export type { CompileOptions } from '$lib/step-program/types';
 
 export interface StepProgramSummary {
 	_id: string;
 	name: string;
 	robot: { _id: string; name: string };
-	fluid: 'wax' | 'dry';
+	/** 'dry' only on records from before real fills only (2026-12-07); 'reagent' since 2026-12-10. */
+	fluid: 'wax' | 'reagent' | 'dry';
 	carts: number;
 	checkOk: boolean;
 	errorCount: number;
@@ -86,20 +85,6 @@ export interface StepProgramDetail extends StepProgramSummary {
 	stamp: string;
 }
 
-/** One value edit on the Teach page. path is a dot path inside the step, e.g. "to.z", "volume", "seconds". */
-export interface StepEdit {
-	track: 'ot2' | 'arm' | 'safeStop';
-	stepId: string;
-	path: string;
-	value: number | string | boolean;
-}
-
-/** Structure edits allowed in v1 (re-checked after every edit). */
-export type StepStructureEdit =
-	| { op: 'delete'; track: 'ot2' | 'arm'; stepId: string }
-	| { op: 'moveUp' | 'moveDown'; track: 'ot2' | 'arm'; stepId: string }
-	| { op: 'insertAfter'; track: 'ot2' | 'arm'; afterStepId: string; step: { type: 'pausePoint' | 'note' | 'delay'; label: string; message?: string; text?: string; seconds?: number } };
-
 export type StepRunStatus = 'queued' | 'preflight' | 'running' | 'paused' | 'stopping' | 'completed' | 'stopped' | 'failed';
 
 export interface StepRunView {
@@ -108,7 +93,8 @@ export interface StepRunView {
 	programName: string;
 	robot: { _id: string; name: string };
 	status: StepRunStatus;
-	fluid: 'wax' | 'dry';
+	/** 'dry' only on records from before real fills only (2026-12-07); 'reagent' since 2026-12-10. */
+	fluid: 'wax' | 'reagent' | 'dry';
 	carts: number;
 	/** Per cart: barcode, decision, outcome. */
 	cartOutcomes: {
@@ -137,19 +123,10 @@ export interface StepRunView {
 	startedAt: string;
 	endedAt: string | null;
 	waxRunId: string | null;
-}
-
-export interface RunModeReadiness {
-	mode: RunMode;
-	/** Step Program may be switched on. */
-	ready: boolean;
-	/** Title Case short reasons when not ready: "Runner Not Installed", "Runner Offline", "Robot Busy". */
-	reasons: string[];
-	runner: { deviceId: string; lastSeenAt: string; version: string; robotSoftware: string | null; armLink: boolean | null } | null;
-	/** "Robot Software Changed" warning text, when the robot's version moved since it was first seen. */
-	versionWarning: string | null;
-	/** A Step Program run is active on this robot (switching back to Protocol is refused). */
-	activeRunId: string | null;
+	/** A reagent run's ReagentBatchRecord (2026-12-10); null (or absent, a floor helper's view) on wax runs. */
+	reagentRunId?: string | null;
+	/** Setup's Wax Lot when the run started (the wax run's waxSourceLot). */
+	waxSourceLot: string | null;
 }
 
 // ── Operator side (routes under /manufacturing/cart-mfg/robot-arm) ──────────
@@ -164,7 +141,7 @@ function summaryOf(d: Doc): StepProgramSummary {
 		_id: String(d._id),
 		name: String(d.name ?? ''),
 		robot: { _id: String(d.robot?._id ?? ''), name: String(d.robot?.name ?? '') },
-		fluid: d.fluid === 'dry' ? 'dry' : 'wax',
+		fluid: d.fluid === 'dry' ? 'dry' : d.fluid === 'reagent' ? 'reagent' : 'wax',
 		carts: Number(d.carts) || 0,
 		checkOk: check.ok === true,
 		errorCount: Array.isArray(check.errors) ? check.errors.length : 0,
@@ -210,7 +187,8 @@ export function cleanCompileOptions(raw: unknown): CompileOptions {
 	const carts = Number(o.carts);
 	if (!Number.isInteger(carts) || carts < 1 || carts > 24) bad('Carts Must Be 1 To 24');
 	// Real runs only (Alejandro, 2026-12-07): a dry run is the wax moved out of the way, same steps.
-	const fluid = o.fluid === 'wax' || o.fluid == null || o.fluid === '' ? ('wax' as const) : bad('Only Real Wax Runs');
+	// Reagent (2026-12-10): Reagent_Filling_GEN7_ArmStage.py as a Step Program.
+	const fluid = o.fluid === 'reagent' ? ('reagent' as const) : o.fluid === 'wax' || o.fluid == null || o.fluid === '' ? ('wax' as const) : bad('Only Real Wax Or Reagent Runs');
 	const liftMode: 'home' | 'safeHeight' =
 		o.liftMode === 'safeHeight' ? 'safeHeight' : o.liftMode === 'home' || o.liftMode == null ? 'home' : bad('Unknown Lift Mode');
 	let safeTravelZ: number | undefined;
@@ -293,31 +271,6 @@ async function loadProgram(id: string): Promise<Doc> {
 	return d;
 }
 
-/** Save a new program text on an existing program (optimistic on its version). */
-async function saveNewVersion(user: User, d: Doc, programJson: string, check: CheckResult, extra: Record<string, unknown> = {}): Promise<Doc> {
-	const r = await StepProgramModel.updateOne(
-		{ _id: d._id, version: d.version ?? 1 },
-		{ $set: { programJson, stamp: stampOf(programJson), check, updatedBy: opRef(user), ...extra }, $inc: { version: 1 } }
-	);
-	if (!(r as { modifiedCount?: number }).modifiedCount) throw new StepProgramError(409, 'Program Changed, Reload');
-	return (await StepProgramModel.findById(d._id).lean()) as Doc;
-}
-
-export async function listStepPrograms(robotId?: string, includeArchived = false): Promise<StepProgramSummary[]> {
-	await connectDB();
-	const q: Record<string, unknown> = {};
-	if (robotId) q['robot._id'] = robotId;
-	if (!includeArchived) q.archived = { $ne: true };
-	const rows = (await StepProgramModel.find(q).select('-programJson').sort({ updatedAt: -1 }).limit(500).lean()) as Doc[];
-	return rows.map(summaryOf);
-}
-
-export async function getStepProgram(id: string): Promise<StepProgramDetail | null> {
-	await connectDB();
-	const d = (await StepProgramModel.findById(id).lean()) as Doc | null;
-	return d ? detailOf(d) : null;
-}
-
 /** Resolve every input from BIMS (spec §5), compile, check, save. */
 export async function compileStepProgram(user: User, input: { robotId: string; name: string; options: CompileOptions }): Promise<StepProgramDetail> {
 	await connectDB();
@@ -355,51 +308,6 @@ export async function compileStepProgram(user: User, input: { robotId: string; n
 	return detailOf((await StepProgramModel.findById(_id).lean()) as Doc);
 }
 
-/** Recompile an existing program from today's calibration and settings, keeping its options (a new version, same _id). */
-export async function recompileStepProgram(user: User, id: string): Promise<StepProgramDetail> {
-	const d = await loadProgram(id);
-	if (d.archived) throw new StepProgramError(409, 'Program Archived');
-	const robot = await loadRobot(String(d.robot?._id ?? ''));
-	const options = cleanCompileOptions(d.options);
-	const c = await compileAndCheck(robot, String(d.name), options, user);
-	const saved = await saveNewVersion(user, d, c.programJson, c.check, { options, fluid: options.fluid, carts: options.carts });
-	await audit(user, 'step_program.recompile', PROGRAMS, String(d._id), {
-		fromVersion: d.version ?? 1,
-		toVersion: saved.version,
-		fromStamp: d.stamp,
-		stamp: c.stamp,
-		checkOk: c.check.ok,
-		errors: c.check.errors?.length ?? 0,
-		inputs: c.program.meta?.inputs ?? null
-	});
-	return detailOf(saved);
-}
-
-export async function editStepValues(user: User, id: string, edits: StepEdit[]): Promise<StepProgramDetail> {
-	const d = await loadProgram(id);
-	if (d.archived) throw new StepProgramError(409, 'Program Archived');
-	const r = applyValueEdits(JSON.parse(String(d.programJson)) as StepProgram, edits);
-	if ('error' in r) throw new StepProgramError(400, r.error);
-	if (!r.changes.length) return detailOf(d);
-	const programJson = JSON.stringify(r.program);
-	const check = runChecker(r.program, new Date().toISOString());
-	const saved = await saveNewVersion(user, d, programJson, check);
-	await audit(user, 'step_program.edit_values', PROGRAMS, String(d._id), { version: saved.version, changes: r.changes, stamp: saved.stamp, checkOk: check.ok });
-	return detailOf(saved);
-}
-
-export async function editStepStructure(user: User, id: string, edit: StepStructureEdit): Promise<StepProgramDetail> {
-	const d = await loadProgram(id);
-	if (d.archived) throw new StepProgramError(409, 'Program Archived');
-	const r = applyStructureEdit(JSON.parse(String(d.programJson)) as StepProgram, edit, () => generateId(6));
-	if ('error' in r) throw new StepProgramError(400, r.error);
-	const programJson = JSON.stringify(r.program);
-	const check = runChecker(r.program, new Date().toISOString());
-	const saved = await saveNewVersion(user, d, programJson, check);
-	await audit(user, 'step_program.edit_structure', PROGRAMS, String(d._id), { version: saved.version, ...r.summary, stamp: saved.stamp, checkOk: check.ok });
-	return detailOf(saved);
-}
-
 export async function setStepProgramArchived(user: User, id: string, archived: boolean): Promise<void> {
 	const d = await loadProgram(id);
 	if (!!d.archived === !!archived) return;
@@ -408,102 +316,6 @@ export async function setStepProgramArchived(user: User, id: string, archived: b
 }
 
 const ROBOT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
-
-/** robotId → mode from the settings document (lean gives a plain object; a hydrated one a Map). */
-export function modeFrom(settings: Doc | null, robotId: string): RunMode {
-	const m = settings?.runModeByRobot;
-	const v = m instanceof Map ? m.get(robotId) : m?.[robotId];
-	return v === 'step-program' ? 'step-program' : 'protocol';
-}
-
-export async function getRunMode(robotId: string): Promise<RunMode> {
-	await connectDB();
-	const s = (await ArmWaxFillSettings.findById('default').select('runModeByRobot').lean()) as Doc | null;
-	return modeFrom(s, robotId);
-}
-
-export async function runModeReadiness(robotId: string): Promise<RunModeReadiness> {
-	await connectDB();
-	const mode = await getRunMode(robotId);
-	const robot = (await getRobot(robotId)) as Doc | null;
-	if (!robot) return { mode, ready: false, reasons: ['Robot Not Found'], runner: null, versionWarning: null, activeRunId: null };
-	const deviceId = runnerDeviceIdForRobot(robot as { name?: string; bridgeDeviceId?: string });
-	await reapStaleQueued({ 'robot._id': robotId });
-	// A program is compiled at Start from the Run tab (no saved program needed first).
-	const [rs, loop, version, active] = await Promise.all([
-		runnerState(deviceId),
-		ArmWaxFillRun.findOne({ status: 'running' }).select('_id').lean(),
-		RobotSoftwareVersion.findById(robotId).lean(),
-		StepProgramRun.findOne({ 'robot._id': robotId, status: { $in: [...ACTIVE_STATUSES] } }).sort({ startedAt: -1 }).select('_id').lean()
-	]);
-	const reasons: string[] = [];
-	if (!rs.doc) reasons.push('Runner Not Installed');
-	else if (!rs.fresh) reasons.push('Runner Offline');
-	if (loop) reasons.push('Robot Busy');
-	const r = rs.doc;
-	const sw = r ? { api: r.robot?.apiVersion ?? null, system: r.robot?.systemVersion ?? null } : null;
-	return {
-		mode,
-		ready: reasons.length === 0,
-		reasons,
-		runner: r
-			? {
-					deviceId: String(r._id),
-					lastSeenAt: iso(r.lastSeenAt) ?? '',
-					version: String(r.version ?? ''),
-					robotSoftware: sw && (sw.api || sw.system) ? versionLabel(sw) : null,
-					armLink: typeof r.armLink?.up === 'boolean' ? r.armLink.up : null
-				}
-			: null,
-		versionWarning: versionWarning(version as Doc | null),
-		activeRunId: active ? String((active as Doc)._id) : null
-	};
-}
-
-/**
- * The Run Mode toggle (2026-12-07: one round of reads, one of writes, so the click is quick).
- * Refuses 'step-program' while its runner is not installed / offline or a Python Protocol loop
- * runs; refuses 'protocol' while a Step Program run is active.
- */
-export async function saveRunMode(user: User, robotId: string, mode: RunMode): Promise<{ mode: RunMode }> {
-	if (mode !== 'protocol' && mode !== 'step-program') throw new StepProgramError(400, 'Unknown Run Mode');
-	if (!ROBOT_ID_RE.test(String(robotId ?? ''))) throw new StepProgramError(400, 'Robot Required');
-	await connectDB();
-	const toStep = mode === 'step-program';
-	const [robot, s, runner, loop, active] = await Promise.all([
-		getRobot(robotId) as Promise<Doc | null>,
-		ArmWaxFillSettings.findById('default').select('runModeByRobot').lean() as Promise<Doc | null>,
-		toStep ? (StepProgramRunner.findOne({ robotId }).sort({ lastSeenAt: -1 }).select('lastSeenAt').lean() as Promise<Doc | null>) : null,
-		toStep ? ArmWaxFillRun.exists({ status: 'running' }) : null,
-		toStep ? null : StepProgramRun.exists({ 'robot._id': robotId, status: { $in: [...ACTIVE_STATUSES] } })
-	]);
-	if (!robot) throw new StepProgramError(404, 'Robot Not Found');
-	const before = modeFrom(s, robotId);
-	if (toStep) {
-		const reasons: string[] = [];
-		if (!runner) reasons.push('Runner Not Installed');
-		else if (Date.now() - new Date(runner.lastSeenAt ?? 0).getTime() > RUNNER_FRESH_MS) reasons.push('Runner Offline');
-		if (loop) reasons.push('Robot Busy');
-		if (reasons.length) throw new StepProgramError(409, reasons.join(', '));
-	} else if (active && (await stepRunActiveOn(robotId))) {
-		// Re-read with the stale-queue reap, so a run the runner never took does not hold the toggle.
-		throw new StepProgramError(409, 'Step Program Run Active');
-	}
-	if (before !== mode) {
-		await Promise.all([
-			ArmWaxFillSettings.updateOne({ _id: 'default' }, { $set: { [`runModeByRobot.${robotId}`]: mode, updatedBy: opRef(user) } }, { upsert: true }),
-			audit(user, 'step_program.run_mode', 'arm_wax_fill_settings', 'default', { robotId, from: before, to: mode })
-		]);
-	}
-	return { mode };
-}
-
-/** The Run tab load: the robot's Run Mode and the Step Program settings in one read. */
-export async function getStepModeSettings(robotId: string): Promise<{ mode: RunMode; options: StepRunOptions }> {
-	await connectDB();
-	const s = (await ArmWaxFillSettings.findById('default').select('runModeByRobot stepRunOptions').lean()) as Doc | null;
-	return { mode: modeFrom(s, robotId), options: optionsFrom(s) };
-}
 
 /**
  * Before a start, the BIMS tip cursor must still be the program's first tip, taken
@@ -522,6 +334,18 @@ export async function tipCursorProblem(robotId: string, setup: StepProgram['setu
 	return null;
 }
 
+/** The runner version a reagent program needs (STEP-PROGRAM-1 §14.24). */
+export const REAGENT_RUNNER_MIN: [number, number, number] = [0, 7, 0];
+
+/** True when the runner's reported version ('ot2-step-runner/0.7.0') is at least `min`. */
+export function runnerAtLeast(version: unknown, min: [number, number, number]): boolean {
+	const m = /(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? ''));
+	if (!m) return false;
+	const v = [Number(m[1]), Number(m[2]), Number(m[3])];
+	for (let i = 0; i < 3; i++) if (v[i] !== min[i]) return v[i] > min[i];
+	return true;
+}
+
 /** Queue a run of a checked program; the robot's runner picks it up. */
 export async function startStepRun(user: User, input: { programId: string; tiprackRefilled: boolean }): Promise<StepRunView> {
 	await connectDB();
@@ -535,40 +359,85 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 	const program = JSON.parse(String(d.programJson)) as StepProgram;
 	const robotId = String(d.robot?._id ?? '');
 	const robot = await loadRobot(robotId);
-	if ((await getRunMode(robotId)) !== 'step-program') throw new StepProgramError(409, 'Run Mode Is Not Step Program');
 	if (await stepRunActiveOn(robotId)) throw new StepProgramError(409, 'Step Program Run Active');
-	if (await ArmWaxFillRun.exists({ status: 'running' })) throw new StepProgramError(409, 'Protocol Loop Running');
 	const conflict = await findRobotConflict(robotId);
 	if (conflict) throw new StepProgramError(409, `Robot Busy: ${conflict.message}`);
 	const deviceId = runnerDeviceIdForRobot(robot as { name?: string; bridgeDeviceId?: string });
 	if (!deviceId) throw new StepProgramError(409, 'Robot Has No Slot Name');
-	if (!(await runnerState(deviceId)).fresh) throw new StepProgramError(409, 'Runner Offline');
+	const rs = await runnerState(deviceId);
+	if (!rs.fresh) throw new StepProgramError(409, 'Runner Offline');
+	const reagent = d.fluid === 'reagent';
+	// A reagent program needs runner 0.7.0 (tube models, per-tube sources, the reagent tracker, probe geometry).
+	if (reagent && !runnerAtLeast(rs.doc?.version, REAGENT_RUNNER_MIN)) throw new StepProgramError(409, `Runner Must Be ${REAGENT_RUNNER_MIN.join('.')} Or Newer For Reagent`);
 	if (!tiprackRefilled) {
 		const tip = await tipCursorProblem(robotId, program.setup);
 		if (tip) throw new StepProgramError(409, tip);
 	}
-	const settings = await getSettings();
+	const settings = await getSettings(await setForRobot(robotId));
+	const carts = Number(d.carts) || Number(program.meta?.carts) || 0;
+	// The run records its wax source lot (2026-12-10), checked as the wax wizard checks it: chosen, found, enough wax.
+	// A reagent run records its assay, Research Run and fill lot instead, checked as the reagent wizard checks them.
+	const waxSourceLot = reagent ? null : (settings.waxSourceLot ?? null);
+	let reagentFields: Record<string, unknown> = {};
+	if (reagent) {
+		const r = await reagentStartRecord(settings, { actor: user.username ?? String(user._id) });
+		if ('error' in r) throw new StepProgramError(409, r.error);
+		reagentFields = r.fields;
+	} else {
+		const lotProblem = await waxLotProblem(waxSourceLot, carts);
+		if (lotProblem) throw new StepProgramError(409, lotProblem);
+	}
 
+	const batchNote = reagent ? todaysBatchNote(settings.batchNote) : null;
 	const runId = generateId();
 	try {
-		await claimRunLease(runId, user.username);
+		await claimRunLease(runId, user.username, robotId);
 	} catch (e) {
 		if (e instanceof ArmMotionBusy) throw new StepProgramError(409, `Arm Busy: ${e.holder.label}`);
 		throw e;
 	}
 	const now = new Date();
-	const waxRunId = generateId();
+	const waxRunId = reagent ? null : generateId();
+	const reagentRunId = reagent ? generateId() : null;
 	const robotRef = { _id: String(robot._id), name: String(robot.name ?? robot._id) };
-	const fluid = 'wax' as const;
-	const carts = Number(d.carts) || Number(program.meta?.carts) || 0;
+	const fluid = reagent ? ('reagent' as const) : ('wax' as const);
 	const plural = carts === 1 ? '' : 's';
 	try {
-		await WaxFillingRun.create({
+		if (reagentRunId) {
+			await ReagentBatchRecord.create({
+				_id: reagentRunId,
+				robot: robotRef,
+				...reagentFields,
+				operator: opRef(user),
+				status: 'Loading',
+				cartridgesFilled: [],
+				plannedCartridgeCount: carts,
+				plannedCountAt: now,
+				setupTimestamp: now,
+				pipetteTipState: { before: { nextTipIndex: tiprackRefilled ? 0 : program.setup.firstTipIndex, capturedAt: now } },
+				notes: [
+					{
+						_id: generateId(),
+						body: settings.scanPresenceOnly
+							? `Robot-arm Step Program reagent run (experimental), BARCODE PRESENT ONLY: run ${runId} of "${d.name}" (${carts} cart${plural}); reagent is dispensed but no cart is put on this run.`
+							: `Robot-arm Step Program reagent run (experimental): run ${runId} of "${d.name}" (${carts} cart${plural}) at the taught stage location.`,
+						phase: 'reagent_run',
+						author: opRef(user),
+						createdAt: now
+					},
+					// Setup's Batch Note saved today (the wizard's reagent_prep note): each filled cart gets it at the end.
+					...(batchNote ? [batchNoteEntryFrom(batchNote)] : [])
+				]
+			});
+			// The ReagentBatchRecord schema declares no step-program fields: written with strict off, as the wax run's are.
+			await ReagentBatchRecord.updateOne({ _id: reagentRunId }, { $set: { 'armReagentFill.stepProgramRunId': runId, 'armReagentFill.experimental': true } }, { strict: false });
+		}
+		if (waxRunId) await WaxFillingRun.create({
 			_id: waxRunId,
 			robot: robotRef,
 			operator: opRef(user),
 			status: 'Loading',
-			waxSourceLot: settings.waxSourceLot ?? undefined,
+			waxSourceLot: waxSourceLot ?? undefined,
 			cartridgeIds: [],
 			plannedCartridgeCount: carts,
 			setupTimestamp: now,
@@ -587,7 +456,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 			]
 		});
 		// The WaxFillingRun schema declares no step-program fields (spec §9.3 armWaxFill.stepProgramRunId / experimental): written with strict off.
-		await WaxFillingRun.updateOne({ _id: waxRunId }, { $set: { 'armWaxFill.stepProgramRunId': runId, 'armWaxFill.experimental': true } }, { strict: false });
+		if (waxRunId) await WaxFillingRun.updateOne({ _id: waxRunId }, { $set: { 'armWaxFill.stepProgramRunId': runId, 'armWaxFill.experimental': true } }, { strict: false });
 		await StepProgramRun.create({
 			_id: runId,
 			programId: String(d._id),
@@ -602,7 +471,6 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 			carts,
 			tiprackRefilled,
 			scanPresenceOnly: settings.scanPresenceOnly,
-			testMode: settings.testMode,
 			skipTipCalError: settings.skipTipCalError,
 			cartPosition: settings.cartPosition,
 			control: [],
@@ -611,12 +479,18 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 			current: { ot2: null, arm: null },
 			links: { arm: null, bims: null },
 			waxRunId,
+			reagentRunId,
+			waxSourceLot,
 			startedBy: opRef(user),
 			startedAt: now
 		});
 	} catch (e) {
-		await releaseArmMotion(leaseOwner(runId));
-		await WaxFillingRun.updateOne({ _id: waxRunId }, { $set: { status: 'aborted', abortReason: 'step program run did not start', runEndTime: new Date() } }).catch(() => null);
+		await releaseArmMotion(leaseOwner(runId), 0, await setForRobot(robotId));
+		if (waxRunId) await WaxFillingRun.updateOne({ _id: waxRunId }, { $set: { status: 'aborted', abortReason: 'step program run did not start', runEndTime: new Date() } }).catch(() => null);
+		if (reagentRunId) {
+			const end = new Date();
+			await ReagentBatchRecord.updateOne({ _id: reagentRunId }, { $set: { status: 'Aborted', abortReason: 'step program run did not start', runEndTime: end, robotReleasedAt: end } }).catch(() => null);
+		}
 		if ((e as { code?: number })?.code === 11000) throw new StepProgramError(409, 'Robot Busy');
 		throw e;
 	}
@@ -630,7 +504,8 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 		throw new StepProgramError(409, 'Step Program Run Active');
 	}
 	// A hand-set next tip stays until the run picks a tip up (runner.ts applyTips, 2026-12-09).
-	await audit(user, 'step_program.wax_run_create', 'wax_filling_runs', waxRunId, { stepProgramRunId: runId, fluid, carts });
+	if (waxRunId) await audit(user, 'step_program.wax_run_create', 'wax_filling_runs', waxRunId, { stepProgramRunId: runId, fluid, carts, waxSourceLot });
+	if (reagentRunId) await audit(user, 'step_program.reagent_run_create', 'reagent_batch_records', reagentRunId, { stepProgramRunId: runId, fluid, carts, ...reagentFields });
 	await audit(user, 'step_program.run_start', RUNS, runId, {
 		programId: String(d._id),
 		programVersion: d.version ?? 1,
@@ -639,10 +514,11 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 		deviceId,
 		tiprackRefilled,
 		waxRunId,
+		reagentRunId,
+		waxSourceLot,
 		fluid,
 		carts,
 		scanPresenceOnly: settings.scanPresenceOnly,
-		testMode: settings.testMode,
 		skipTipCalError: settings.skipTipCalError
 	});
 	return (await getStepRun(runId))!;
@@ -729,14 +605,17 @@ function optionsFrom(s: Doc | null): StepRunOptions {
 	}
 }
 
-export async function getStepRunOptions(): Promise<StepRunOptions> {
+/** The Step Program options of a Set's Setup (left out: the default Set; null: no Set row, 'default'). */
+export async function getStepRunOptions(set?: RobotArmSetLike | null): Promise<StepRunOptions> {
 	await connectDB();
-	return optionsFrom((await ArmWaxFillSettings.findById('default').select('stepRunOptions').lean()) as Doc | null);
+	const settingsId = (await setKeysFor(set)).settingsId;
+	return optionsFrom((await ArmWaxFillSettings.findById(settingsId).select('stepRunOptions').lean()) as Doc | null);
 }
 
 /** Saves the Run tab's Step Program settings. A Touch Tip or Lift field left out of the form keeps its saved value. */
-export async function saveStepRunOptions(user: User, raw: StepRunOptionsInput): Promise<StepRunOptions> {
-	const before = await getStepRunOptions();
+export async function saveStepRunOptions(user: User, raw: StepRunOptionsInput, set?: RobotArmSetLike | null): Promise<StepRunOptions> {
+	const settingsId = (await setKeysFor(set)).settingsId;
+	const before = await getStepRunOptions(set);
 	const next = cleanStepRunOptions({
 		...raw,
 		touchTipSpeed: raw.touchTipSpeed === undefined ? before.touchTipSpeed : raw.touchTipSpeed,
@@ -746,8 +625,8 @@ export async function saveStepRunOptions(user: User, raw: StepRunOptionsInput): 
 		rowsPerTrip: raw.rowsPerTrip === undefined ? before.rowsPerTrip : raw.rowsPerTrip
 	});
 	if ((Object.keys(next) as (keyof StepRunOptions)[]).some((k) => before[k] !== next[k])) {
-		await ArmWaxFillSettings.updateOne({ _id: 'default' }, { $set: { stepRunOptions: next, updatedBy: opRef(user) } }, { upsert: true });
-		await audit(user, 'step_program.run_options', 'arm_wax_fill_settings', 'default', { from: before, to: next });
+		await ArmWaxFillSettings.updateOne({ _id: settingsId }, { $set: { stepRunOptions: next, updatedBy: opRef(user) } }, { upsert: true });
+		await audit(user, 'step_program.run_options', 'arm_wax_fill_settings', settingsId, { from: before, to: next });
 	}
 	return next;
 }
@@ -757,26 +636,34 @@ export async function startStepRunFromSetup(user: User, input: { robotId: string
 	await connectDB();
 	const robotId = String(input?.robotId ?? '');
 	if (!ROBOT_ID_RE.test(robotId)) throw new StepProgramError(400, 'No Robot Chosen');
-	if ((await getRunMode(robotId)) !== 'step-program') throw new StepProgramError(409, 'Run Mode Is Not Step Program');
 	if (await stepRunActiveOn(robotId)) throw new StepProgramError(409, 'Step Program Run Active');
-	const o = await getStepRunOptions();
+	// The Setup of the robot's Set ('default' for Set 1 and for a robot in no Set).
+	const set = await setForRobot(robotId);
+	const o = await getStepRunOptions(set);
 	const carts = Number(input?.carts);
 	if (!Number.isInteger(carts) || carts < 1 || carts > 24) throw new StepProgramError(400, 'Runs Must Be 1 To 24');
-	const options: CompileOptions = {
-		carts,
-		fluid: 'wax',
-		liftMode: o.liftMode,
-		...(o.liftMode === 'safeHeight' ? { safeTravelZ: o.safeTravelZ } : {}),
-		rowsPerTrip: o.rowsPerTrip,
-		finalHome: false,
-		chainGrab: true,
-		scanSource: 'ot2-scanner',
-		lookahead: LOOKAHEAD_DEFAULT,
-		...(o.cartCheck === 'prefetched' ? { cartCheck: 'prefetched' as const, cartCheckMaxAgeS: o.cartCheckMaxAgeS } : {}),
-		touchTipSpeed: o.touchTipSpeed,
-		touchTipRadius: o.touchTipRadius
-	};
-	const name = `${carts} Cart${carts === 1 ? '' : 's'}`;
+	// Setup's Fill (2026-12-10). Reagent lifts to a Z home at every lift whatever Lift Mode says: Safe Height
+	// needs the p300 tip's measured height (REAGENT_LIFT_MODE_REFUSAL). Rows Per Trip and Touch Tip are wax
+	// settings; the reagent program uses the .py's (one trip per reagent and cart, touch_tip() defaults).
+	const reagent = (await getSettings(set)).fillKind === 'reagent';
+	const cartCheck = o.cartCheck === 'prefetched' ? { cartCheck: 'prefetched' as const, cartCheckMaxAgeS: o.cartCheckMaxAgeS } : {};
+	const options: CompileOptions = reagent
+		? { carts, fluid: 'reagent', liftMode: 'home', finalHome: false, chainGrab: true, scanSource: 'ot2-scanner', lookahead: LOOKAHEAD_DEFAULT, ...cartCheck }
+		: {
+				carts,
+				fluid: 'wax',
+				liftMode: o.liftMode,
+				...(o.liftMode === 'safeHeight' ? { safeTravelZ: o.safeTravelZ } : {}),
+				rowsPerTrip: o.rowsPerTrip,
+				finalHome: false,
+				chainGrab: true,
+				scanSource: 'ot2-scanner',
+				lookahead: LOOKAHEAD_DEFAULT,
+				...cartCheck,
+				touchTipSpeed: o.touchTipSpeed,
+				touchTipRadius: o.touchTipRadius
+			};
+	const name = `${reagent ? 'Reagent ' : ''}${carts} Cart${carts === 1 ? '' : 's'}`;
 	// 2026-12-09: a Next Tip that moved (or could not be read) between the build and the start is
 	// never the operator's to fix: the program is built again from the cursor and started.
 	for (let attempt = 1; ; attempt++) {
@@ -878,34 +765,11 @@ export async function getStepRun(runId: string): Promise<StepRunView | null> {
 	return d ? runView(d) : null;
 }
 
-export async function listStepRuns(robotId: string, limit = 20): Promise<StepRunView[]> {
-	await connectDB();
-	const n = Math.max(1, Math.min(100, Math.floor(Number(limit) || 20)));
-	const rows = (await StepProgramRun.find({ 'robot._id': robotId }).sort({ startedAt: -1 }).limit(n).select('-programJson').lean()) as Doc[];
-	return rows.map(runView);
-}
-
-/** True while a Step Program run is queued/preflight/running/paused/stopping on this robot (the Protocol mode start guard). */
+/** True while a Step Program run is queued/preflight/running/paused/stopping on this robot (the Start guard). */
 export async function stepRunActiveOn(robotId: string): Promise<boolean> {
 	await connectDB();
 	await reapStaleQueued({ 'robot._id': robotId });
 	return !!(await StepProgramRun.exists({ 'robot._id': robotId, status: { $in: [...ACTIVE_STATUSES] } }));
-}
-
-/**
- * The Protocol mode's guards (startLoop, cancelBlockingRun): is a Step Program
- * run active on this robot, or does an active one own this WaxFillingRun?
- * Read-only on purpose (no reaping, no end effects), so a write fault in the
- * step-program collections can never block the Protocol mode; a read error
- * still throws and the caller refuses (fail safe, spec §14.16).
- */
-export async function stepRunGuard(q: { robotId?: string | null; waxRunId?: string | null }): Promise<boolean> {
-	const or: Record<string, unknown>[] = [];
-	if (q.robotId) or.push({ 'robot._id': q.robotId });
-	if (q.waxRunId) or.push({ waxRunId: q.waxRunId });
-	if (!or.length) return false;
-	await connectDB();
-	return !!(await StepProgramRun.exists({ status: { $in: [...ACTIVE_STATUSES] }, $or: or }));
 }
 
 /**
@@ -931,42 +795,6 @@ export async function recoverStepRun(user: User, robotId: string): Promise<StepR
 		}
 	}
 	return ended ? await getStepRun(ended) : null;
-}
-
-/**
- * The Run tab's Cancel of the wax run a step run records on (spec §14.20): the
- * step run is stopped the normal way (controlStepRun 'stop': the runner's Safe
- * Stop, or ended in BIMS when the runner is silent). Its carts are sorted by the
- * run's own end effects (ensureFinalized → finalizeWaxRun: filled carts to
- * wax_filled, the rest back to backed) once it lands terminal, after the
- * runner's last events, so no late 'filled' is raced. A Stop already sent is not
- * an error. Refuses when the active step run owns a different wax run.
- */
-export async function cancelStepRun(user: User, q: { robotId: string | null; waxRunId: string | null }): Promise<{ stepRun: StepRunView; stopAlreadySent: boolean }> {
-	const or: Record<string, unknown>[] = [];
-	if (q.waxRunId) or.push({ waxRunId: q.waxRunId });
-	if (q.robotId) or.push({ 'robot._id': q.robotId });
-	if (!or.length) throw new StepProgramError(400, 'No Run Chosen');
-	await connectDB();
-	const runs = (await StepProgramRun.find({ status: { $in: [...ACTIVE_STATUSES] }, $or: or })
-		.sort({ startedAt: -1 })
-		.select('_id waxRunId status')
-		.lean()) as Doc[];
-	const run = runs.find((r) => q.waxRunId && r.waxRunId === q.waxRunId) ?? runs[0];
-	if (!run) throw new StepProgramError(409, 'No Step Program Run Active');
-	if (q.waxRunId && run.waxRunId !== q.waxRunId) throw new StepProgramError(409, 'Step Program Run Active');
-	const runId = String(run._id);
-	let stopAlreadySent = false;
-	let view: StepRunView;
-	try {
-		view = await controlStepRun(user, runId, 'stop');
-	} catch (e) {
-		if (!(e instanceof StepProgramError && e.status === 409 && e.message === 'Stop Already Sent')) throw e;
-		stopAlreadySent = true;
-		view = (await getStepRun(runId))!;
-	}
-	await audit(user, 'step_program.cancel', RUNS, runId, { waxRunId: run.waxRunId ?? null, statusBefore: run.status, stopAlreadySent, status: view.status });
-	return { stepRun: view, stopAlreadySent };
 }
 
 // ── Runner side (routes under /api/agent/step-runner, AGENT_API_KEY) ────────

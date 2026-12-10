@@ -144,12 +144,11 @@ export { CvInspection } from './cv-inspection.js';
 export { CaptureStation } from './capture-station.js';
 
 // SO-ARM101 Robot Arm
-export { RobotArm } from './robot-arm.js';
-export { RobotArmServo } from './robot-arm-servo.js';
 export { RobotArmRun } from './robot-arm-run.js';
 export { RobotArmDataset } from './robot-arm-dataset.js';
 export { RobotArmDeletedRecording } from './robot-arm-deleted-recording.js';
 export { RobotArmEndpoint } from './robot-arm-endpoint.js';
+export { RobotArmSet } from './robot-arm-set.js';
 export { RobotArmCameraPreset } from './robot-arm-camera-preset.js';
 export { RobotArmTag } from './robot-arm-tag.js';
 export { RobotArmTagCalibration } from './robot-arm-tag-calibration.js';
@@ -231,7 +230,7 @@ export { RobotArmTestRun } from './robot-arm-test-run.js';
 // One BIMS mover at a time: Return Home / droop settle / Play start (2026-11-06).
 export { RobotArmMotion } from './robot-arm-motion.js';
 // Every arm movement BIMS sends, and the automated arm unit test runs (2026-11-06).
-export { RobotArmMove } from './robot-arm-move.js';
+export { RobotArmMove, robotArmMoveWrites } from './robot-arm-move.js';
 export { Ot2MoveSync } from './ot2-move-sync.js';
 export { RobotArmUnitRun } from './robot-arm-unit-run.js';
 // Chute barcode scans after a trapdoor fire (2026-11-16).

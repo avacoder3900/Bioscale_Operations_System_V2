@@ -2,7 +2,7 @@ import mongoose, { Schema } from 'mongoose';
 
 /**
  * ArmWaxFillSettings — one document (`_id: 'default'`) for the robot-arm wax
- * fill line (/manufacturing/cart-mfg/robot-arm/wax-fill).
+ * fill line (/manufacturing/cart-mfg/robot-arm/run).
  *
  * The arm feeds ONE cartridge at a time to an OT-2. With the stage protocol
  * (protocols/Wax_Filling_GEN7_ArmStage.py, which declares arm_cart_x/y/z)
@@ -21,6 +21,13 @@ import mongoose, { Schema } from 'mongoose';
  * path. (`grabDuringProbe`, 2026-10-30 to 2026-11-06, is gone: the first grab
  * always waits for 'ARM CALIBRATED' — a successful probe with a tip on. Old
  * documents may still carry the field; it is ignored.)
+ *
+ * 2026-12-10: the Protocol mode is retired; the line runs as one Step Program
+ * run. Experimental reads robotId, channels, gateVolumes, the three
+ * animations, waxSourceLot, scanPresenceOnly, skipTipCalError,
+ * cartPosition, useArmLink, stepRunOptions and conveyorPulseMs. `chainGrab`,
+ * `armPiDrives`, `runModeByRobot` and `testMode` (Test Mode, gone 2026-12-10)
+ * are kept on old documents and no longer read (the Step Program takes chainGrab from its own options).
  */
 const animationRefSchema = new Schema(
 	{
@@ -39,10 +46,46 @@ const armWaxFillSettingsSchema = new Schema(
 		robotId: String,
 		/** 1-based deck position the protocol fills (`resume_cartridge`), default 1. */
 		cartPosition: { type: Number, default: 1 },
-		/** Optional wax lot stamped on every cycle's wax run (traceability only). */
+		/**
+		 * Setup's Wax Lot (back 2026-12-10): the wax wizard's lot key ($lib/server/manufacturing/wax-lots).
+		 * An Experimental Start needs it; it is copied onto the StepProgramRun and its WaxFillingRun, and
+		 * from there onto each filled cart's waxFilling.waxSourceLot.
+		 */
 		waxSourceLot: String,
-		/** Unknown barcodes become synthetic backed carts (same as the wax wizard's test mode). */
-		testMode: { type: Boolean, default: false },
+		/**
+		 * Setup's Fill (2026-12-10): which fill the line runs. Wax uses the Wax Lot;
+		 * Reagent uses the three fields below ($lib/server/manufacturing/reagent-choices).
+		 */
+		fillKind: { type: String, enum: ['wax', 'reagent'], default: 'wax' },
+		/** Reagent only: AssayDefinition._id from the reagent wizard's assay list. Null on a Research Run. */
+		assayTypeId: { type: String, default: null },
+		/** Reagent only: a Research Run needs no assay (the wizard's research path). */
+		isResearch: { type: Boolean, default: false },
+		/**
+		 * Reagent only, the Fill Lot step (2026-12-10, the reagent wizard's): the reagent lot picked
+		 * (reagentLotId; '' with a fill lot = non-calibrated) and today's fill lot it opened or joined at
+		 * pick time ($lib/server/manufacturing/fill-lot-choice). fillLotDay is the lab day (YYYYMMDD) of the
+		 * choice: a choice from an earlier day is not used (the page and Start take today's default).
+		 * Null fillLotId with a day = "No fill lot" picked that day.
+		 */
+		fillLotDay: { type: String, default: null },
+		fillLotId: { type: String, default: null },
+		fillLotNumber: { type: String, default: null },
+		reagentLotId: { type: String, default: null },
+		reagentLotNumber: { type: String, default: null },
+		/** Reagent only: the Batch Note (the wizard's), written on each cart an arm reagent run fills on the day it was saved. */
+		batchNote: {
+			type: new Schema(
+				{
+					noteId: String,
+					body: String,
+					author: { _id: String, username: String },
+					savedAt: Date
+				},
+				{ _id: false }
+			),
+			default: null
+		},
 		/**
 		 * Which channels (rows of four wax holes) the stage fill does. On the stage the
 		 * cart has one taught orientation: C = row X (the first row from the taught
@@ -65,17 +108,16 @@ const armWaxFillSettingsSchema = new Schema(
 			g3: { type: Number, default: 2.2 },
 			g4: { type: Number, default: 2.2 }
 		},
-		/** Between carts the withdraw and the next grab play as ONE arm path (one play, no tail between them). */
+		/** Protocol mode only (retired 2026-12-10), no longer read: between carts the withdraw and the next grab played as ONE arm path. */
 		chainGrab: { type: Boolean, default: true },
 		/**
-		 * Robot calls and the loop's instructions go through the arm Pi's USB-B cable
-		 * link to the OT-2 when it is up (2026-11-06); off = the Mongo queue only.
+		 * Robot calls go through the arm Pi's USB-B cable link to the OT-2 when it is
+		 * up (2026-11-06); off = the Mongo queue only.
 		 */
 		useArmLink: { type: Boolean, default: true },
 		/**
-		 * The arm Pi drives the loop (2026-11-06; on by default since 2026-11-16): it runs the
-		 * Run tab's steps itself through /api/robot-arm/wax-fill/drive and the browser only
-		 * watches ($lib/server/arm-loop-drive). Off = the browser drives, as before.
+		 * Protocol mode only (retired 2026-12-10), no longer read: the arm Pi drove the
+		 * loop's steps (2026-11-06; on by default since 2026-11-16).
 		 */
 		armPiDrives: { type: Boolean, default: true },
 		/**
@@ -104,13 +146,13 @@ const armWaxFillSettingsSchema = new Schema(
 		failAnimation: animationRefSchema,
 		/**
 		 * Run Mode per OT-2 (STEP-PROGRAM-1 §9.4, 2026-12-04): robotId → 'protocol' |
-		 * 'step-program'. A robot missing here runs the Protocol mode. Written only by
-		 * $lib/server/step-program saveRunMode.
+		 * 'step-program'. Kept on old documents and no longer read or written: since
+		 * 2026-12-10 every robot runs the Step Program (Protocol mode retired).
 		 */
 		runModeByRobot: { type: Map, of: { type: String, enum: ['protocol', 'step-program'] }, default: undefined },
 		/**
-		 * The Step Program run's own settings (Run tab ▸ Setup ▸ Run Mode, shown only in
-		 * Step Program mode, saved with Setup on each change). Protocol mode never reads them.
+		 * The Step Program run's own settings (Run tab ▸ Setup ▸ Run Mode, saved with
+		 * Setup on each change).
 		 */
 		stepRunOptions: {
 			type: new Schema(

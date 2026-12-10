@@ -13,6 +13,8 @@ const operatorRef = new Schema({ _id: { type: String }, username: { type: String
 const robotArmTestRunSchema = new Schema(
 	{
 		_id: { type: String, default: () => generateId() },
+		/** RobotArmSet._id (LINES-DESIGN Step 4). Missing on older rows, which are never rewritten (immutable logs): they belong to Set 1. */
+		setId: { type: String, default: undefined },
 		at: { type: Date, required: true, default: () => new Date() },
 		key: { type: String, required: true },
 		title: { type: String, required: true },
@@ -30,6 +32,7 @@ const robotArmTestRunSchema = new Schema(
 
 robotArmTestRunSchema.index({ at: -1 });
 robotArmTestRunSchema.index({ key: 1, at: -1 });
+robotArmTestRunSchema.index({ setId: 1, at: -1 });
 
 applyImmutableMiddleware(robotArmTestRunSchema);
 

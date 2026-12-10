@@ -1,7 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const raw = vi.fn();
-vi.mock('./robot-arm-client', () => ({ robotArmFetchRaw: (...a: unknown[]) => raw(...a) }));
+// Each Set's client records which Pi it is (null = the default Set) before the shared fake.
+const pis: (string | null)[] = [];
+vi.mock('./robot-arm-client', () => ({
+	armClientFor: (set?: { _id: string } | null) => ({
+		fetchRaw: (...a: unknown[]) => {
+			pis.push(set ? set._id : null);
+			return raw(...a);
+		}
+	})
+}));
+const set2 = { _id: 'set2', number: 2, opentron: { robotId: 'r14' }, armPi: { deviceId: 'pi-2' } };
+vi.mock('./robot-arm-set', () => ({
+	setStamp: async () => ({}),
+	setForRobot: async (robotId?: string | null) => (robotId === 'r14' ? set2 : null),
+	setKeys: (set: { _id: string } | null) => ({ settingsId: set ? set._id : 'default' })
+}));
 vi.mock('./db/connection', () => ({ connectDB: async () => undefined }));
 vi.mock('./db/models', () => ({
 	ArmWaxFillSettings: { findById: () => ({ select: () => ({ lean: async () => ({ useArmLink: true }) }) }) },
@@ -50,5 +65,22 @@ describe('ot2ViaArm', () => {
 		const r = await ot2ViaArm(robot, 'POST', '/runs/1/actions', { data: { actionType: 'play' } });
 		expect(r?.status).toBe(409);
 		expect(queue).not.toHaveBeenCalled();
+	});
+});
+
+describe('a robot in Set 2 (Robot Arm Sets, 2026-12-10)', () => {
+	it("goes through Set 2's Pi, with its own link cache; a robot in no Set keeps the default Pi", async () => {
+		raw.mockReset();
+		pis.length = 0;
+		const b14 = { _id: 'r14', name: 'Robot 4 B14' };
+		const linkB14 = { ...link, robot: { name: 'OT2CEP20210101B14', serial: null } };
+		raw.mockResolvedValueOnce(res(200, linkB14));
+		raw.mockResolvedValueOnce(res(200, { ok: true }, { 'x-ot2-link': 'cable', 'x-ot2-ms': '5' }));
+		expect((await ot2ViaArm(b14, 'GET', '/health'))?.status).toBe(200);
+		expect(pis).toEqual(['set2', 'set2']);
+		// The default Pi's cached link (B07) was not overwritten by Set 2's read.
+		raw.mockResolvedValueOnce(res(200, { ok: true }, { 'x-ot2-link': 'cable', 'x-ot2-ms': '5' }));
+		expect((await ot2ViaArm(robot, 'GET', '/health'))?.status).toBe(200);
+		expect(pis).toEqual(['set2', 'set2', null]);
 	});
 });
