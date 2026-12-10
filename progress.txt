@@ -30272,3 +30272,19 @@ robotArm = armClient(Setup 1) with the env + 'tunnel' row fallback; tunnel cache
 move sequence keyed by setup id. Setup 1 keeps the 'tunnel' row and env Funnel wins until Step 10.
 New tests robot-arm-setup.test.ts, robot-arm-client.setup.test.ts. Unit suite 152 files / 2214 passed.
 npm run check: 14 errors (baseline 14), none in touched files. Not pushed.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Robot Arm Setup Step 4 (setupId on arm logs) + 5-minute Setup cache
+================================================================================
+getRobotArmSetup now caches a found Setup and a "no row" for 5 minutes (fewest Atlas trips,
+LOCAL-FIRST-1); a failed lookup still retries after 5 s.
+Step 4: setupId (+ indexes) on robot_arm_moves, robot_arm_changes, robot_arm_chute_scans,
+robot_arm_test_runs, robot_arm_verified_runs. Every write stamps it (robot-arm-setup.ts setupStamp /
+stampMoveRows): Pi calls with the called Setup, OT-2 rows with their OT-2's Setup, the rest with the
+default Setup; nothing before the seed. Write sites: robot-arm-move-log, robot-arm-client, arrival,
+chute-scan, change-log, tests, verified, ot2-arm-link, ot2-move-log (GPIO/video/OT-2 rows), step-program
+runner, video-log route. Reads unchanged. New scripts/backfill-robot-arm-setup-ids.ts (report only;
+--apply writes through the driver, setupId only, batches of 1,000). Dry run: moves 40,049 to stamp,
+1,340 of other OT-2s left; changes 964; chute scans 45; test runs 34; verified runs 0. Not applied.
+Indexes: run scripts/ensure-indexes.ts then --apply (moves in a quiet hour). Unit suite 152 files /
+2219 passed. npm run check: 14 errors (baseline 14). Not pushed.
