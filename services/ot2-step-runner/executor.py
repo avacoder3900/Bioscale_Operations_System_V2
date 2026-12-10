@@ -31,7 +31,7 @@ from probe import ProbeRejected, StandInSwitch, calibrate_tip, stand_in_hits
 from robot import CLIENT_KEY, CMD_DONE, POLL_QUEUED, CommandFailed, RobotError, RunGone, duration_ms
 from stallwatch import WATCH
 
-RUNNER_VERSION = 'ot2-step-runner/0.6.7'  # 0.6.7: the lookahead is a sliding window (wait for the oldest queued command, not the whole batch: no robot idle gap between batches); command status reads every 50 ms for the first 1 s then 100 ms at a flush, every 100 ms then 200 ms with commands queued behind (fewer robot-server log lines on the SD card). 0.6.6: the run journal is written by a background thread (journal.py): an SD card stall never holds a track. 0.6.5: a silent robot is asked again for up to 120 s (was 30). 0.6.4: the collision guard covers only the scan zone (§14.23); the stage and calibrator are open to arm plays. 0.6.3: Skip Tip Calibration Error (assignment skipTipCalError): the probe's switches are stood in for at the last real calibration. 0.6.2: a command status read that gets no answer is asked again for up to 30 s (robot.py). 0.6.1: Stop halts the OT-2 mid-move (halt.py, GPIO 18), then a full home and the Safe Stop; heartbeat carries floorLink (Mac Helper Off). Includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
+RUNNER_VERSION = 'ot2-step-runner/0.6.8'  # 0.6.8: real fills only; a dry program (fluid dry, or a step with draw false) is refused before any motion, and the dry branches are gone. 0.6.7: the lookahead is a sliding window (wait for the oldest queued command, not the whole batch: no robot idle gap between batches); command status reads every 50 ms for the first 1 s then 100 ms at a flush, every 100 ms then 200 ms with commands queued behind (fewer robot-server log lines on the SD card). 0.6.6: the run journal is written by a background thread (journal.py): an SD card stall never holds a track. 0.6.5: a silent robot is asked again for up to 120 s (was 30). 0.6.4: the collision guard covers only the scan zone (§14.23); the stage and calibrator are open to arm plays. 0.6.3: Skip Tip Calibration Error (assignment skipTipCalError): the probe's switches are stood in for at the last real calibration. 0.6.2: a command status read that gets no answer is asked again for up to 30 s (robot.py). 0.6.1: Stop halts the OT-2 mid-move (halt.py, GPIO 18), then a full home and the Safe Stop; heartbeat carries floorLink (Mac Helper Off). Includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
 
 # 0.5.0 pre-run storage check (preflight, before any motion). The journal is written all
 # run long and uploaded at the end, so it must fit on the Pi even if the internet is down
@@ -1265,11 +1265,11 @@ class Executor(object):
             raise RunFailed('Tip State Mismatch: Tip Already On')
         if t == 'dropTip' and not self.has_tip:
             raise RunFailed('Tip State Mismatch: No Tip To Drop')
-        if t == 'aspirate' and step.get('draw'):
+        if t == 'aspirate':
             after = self.holding + float(step['volume'])
             if after > float(setup['maxPerAspiration']) + EPS or after > float(setup['tipCapacity']) + EPS:
                 raise RunFailed('Tip Over Capacity')
-        if t in ('dispense', 'dispenseToWell') and step.get('draw'):
+        if t in ('dispense', 'dispenseToWell'):
             if float(step['volume']) > self.holding + EPS:
                 raise RunFailed('Dispense More Than Held')
         # 0.3.12: no per-step GET current_run; a robot answer that our run is gone or not
@@ -1586,43 +1586,37 @@ class Executor(object):
             else:
                 below = float(step['depth']['belowTop'])
             at = {'x': 0.0, 'y': 0.0, 'z': -below}
-            if step['draw']:
-                # The engine's own aspirate at the well location, exactly what the
-                # protocol sends: the engine prepares the plunger itself (spec §14.2).
-                params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
-                          'wellLocation': {'origin': 'top', 'offset': dict(at)},
-                          'volume': vol, 'flowRate': float(step['flowRate'])}
-                self.send(sid, 'aspirate', params, self._well_target('tuberack', step['well'], 'top', at))
-                self.holding += vol
-                self.set_var('ot2', sid, 'holding', self.holding)
-            else:
-                # Dry: the move to the same location, nothing drawn.
-                self._move_to_well(sid, 'tuberack', step['well'], 'top', at)
+            # The engine's own aspirate at the well location, exactly what the
+            # protocol sends: the engine prepares the plunger itself (spec §14.2).
+            params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
+                      'wellLocation': {'origin': 'top', 'offset': dict(at)},
+                      'volume': vol, 'flowRate': float(step['flowRate'])}
+            self.send(sid, 'aspirate', params, self._well_target('tuberack', step['well'], 'top', at))
+            self.holding += vol
+            self.set_var('ot2', sid, 'holding', self.holding)
             self.loaded = vol
         elif t == 'dispense':
             vol = float(step['volume'])
-            if step['draw']:
-                self.send(sid, 'dispenseInPlace', {'pipetteId': pid(), 'volume': vol, 'flowRate': float(step['flowRate'])}, None)
-                self.holding = max(0.0, self.holding - vol)
-                self.set_var('ot2', sid, 'holding', self.holding)
-            # The ledger: the .py's source_volume drops by every cart dispense, wax or dry (its depth model reads it).
+            self.send(sid, 'dispenseInPlace', {'pipetteId': pid(), 'volume': vol, 'flowRate': float(step['flowRate'])}, None)
+            self.holding = max(0.0, self.holding - vol)
+            self.set_var('ot2', sid, 'holding', self.holding)
+            # The ledger: the .py's source_volume drops by every cart dispense (its depth model reads it).
             self.source_volume -= vol
             self.set_var('ot2', sid, 'sourceVolume', self.source_volume)
         elif t == 'dispenseToWell':
-            if step['draw']:
-                o = step['offset']
-                params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
-                          'wellLocation': {'origin': step.get('origin', 'top'),
-                                           'offset': {'x': float(o['x']), 'y': float(o['y']), 'z': float(o['z'])}},
-                          'volume': float(step['volume']), 'flowRate': float(step['flowRate'])}
-                self.send(sid, 'dispense', params, self._well_target('tuberack', step['well'], 'top', o))
-                self.holding = max(0.0, self.holding - float(step['volume']))
-                self.set_var('ot2', sid, 'holding', self.holding)
+            o = step['offset']
+            params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
+                      'wellLocation': {'origin': step.get('origin', 'top'),
+                                       'offset': {'x': float(o['x']), 'y': float(o['y']), 'z': float(o['z'])}},
+                      'volume': float(step['volume']), 'flowRate': float(step['flowRate'])}
+            self.send(sid, 'dispense', params, self._well_target('tuberack', step['well'], 'top', o))
+            self.holding = max(0.0, self.holding - float(step['volume']))
+            self.set_var('ot2', sid, 'holding', self.holding)
         elif t == 'blowOut':
-            if step['draw'] and self.holding <= EPS:
+            if self.holding <= EPS:
                 # The .py's `if holding` (spec §14.5): nothing to blow out.
                 self.note('ot2', sid, 'Blow Out Skipped: Tip Empty')
-            elif step['draw']:
+            else:
                 params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
                           'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0}},
                           'flowRate': float(step['flowRate'])}
@@ -1746,7 +1740,7 @@ class Executor(object):
     # ── Cart Check Pre-fetched: kept fresh on the heartbeat (0.3.1) ──────────
     def carts_hash(self):
         """The sha1 of the Pi's fillable-cart list, sent on the heartbeat; None when
-        there is no list to keep fresh (Live, dry or barcode-present-only runs)."""
+        there is no list to keep fresh (Live or barcode-present-only runs)."""
         with self._snapshot_lock:
             snap = self.cart_snapshot
             if not snap or not snap.get('recordsCarts') or self._snapshot_eligible is None:
@@ -1980,7 +1974,6 @@ class Executor(object):
             self.robot_run_id = None
             raise SafeStopFailed('Robot Taken Over')
         steps = self.program.get('safeStop') or self._default_safe_stop()
-        wax = self.program['meta'].get('fluid') == 'wax'
         self._emit_run_state('stopping', 'Safe Stop')
         with self._live:
             self.arm_busy = False
@@ -2002,7 +1995,7 @@ class Executor(object):
                 elif t == 'moveToWell':
                     self._move_to_well(sid, s['labware'], s['well'], s['origin'], s['offset'], s.get('speed'), track='runner')
                 elif t == 'blowOut':
-                    if wax and self.holding > EPS and self.has_tip and s.get('draw', True):
+                    if self.holding > EPS and self.has_tip:
                         params = {'pipetteId': self._pid(), 'labwareId': self.ids['tuberack'], 'wellName': s['well'],
                                   'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0}},
                                   'flowRate': float(s['flowRate'])}

@@ -179,17 +179,6 @@ class TestWholeRuns(unittest.TestCase):
         self.assertFalse([c for c in cmds if c[2] == 'ot2.end.blowout'])
         self.assertAlmostEqual(h.var('sourceVolume'), p['setup']['sourceVolume'] - 2 * 6.4)
 
-    def test_dry_2cart(self):
-        p = programs.build(carts=2, fluid='dry')
-        self.h = h = Harness(p, barcodes=['C1', 'C2'])
-        self.assertEqual(h.run(), 'completed', h.states())
-        types = h.command_types()
-        for ct in ('aspirate', 'aspirateInPlace', 'dispenseInPlace', 'dispense', 'blowout', 'touchTip', 'prepareToAspirate'):
-            self.assertNotIn(ct, types)
-        # Same moves: the aspirate point is still visited, the holes still dispensed "dry"
-        self.assertEqual(types.count('moveToCoordinates'), 17 + 2 + 2 * 8)
-        self.assertEqual(h.var('holding'), 0.0)
-
     def test_safe_height(self):
         p = programs.build(carts=1, lift_mode='safeHeight')
         self.h = h = Harness(p, barcodes=['C1'])
@@ -658,6 +647,17 @@ class TestRefusalsAndFailures(unittest.TestCase):
         self.h = h = Harness(programs.build())
         h.executor.assignment['stamp'] = '0' * 64
         self.refused(h, 'Program Stamp Mismatch')
+        self.assertIsNone(h.robot_fake.run_id)
+
+    def test_dry_program_refused_before_any_motion(self):
+        """0.6.8: real fills only. An old dry program fails as Program Refused; nothing moves."""
+        p = programs.build(carts=2)
+        p['meta']['fluid'] = 'dry'
+        for st in prog_walk(p['tracks']['ot2']):
+            if 'draw' in st:
+                st['draw'] = False
+        self.h = h = Harness(p, barcodes=['C1', 'C2'])
+        self.refused(h, 'Program Refused: Dry Runs Are Not Supported')
         self.assertIsNone(h.robot_fake.run_id)
 
     def test_program_tampered_after_stamp(self):
