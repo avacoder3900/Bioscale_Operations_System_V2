@@ -20,6 +20,8 @@ const robotArmArchiveEntrySchema = new Schema(
 			required: true
 		},
 		itemId: { type: String, required: true },
+		/** robot_arm_sets _id of the item; missing = Set 1 (written before Sets). */
+		setId: { type: String },
 		name: { type: String, default: '' },
 		r2Key: { type: String, required: true },
 		sizeBytes: { type: Number, default: 0 },
@@ -33,6 +35,9 @@ const robotArmArchiveEntrySchema = new Schema(
 	},
 	{ timestamps: true, minimize: false }
 );
+
+// Per Robot Arm Set (LINES-DESIGN Step 6): the trash lists. Not built on boot: scripts/ensure-indexes.ts.
+robotArmArchiveEntrySchema.index({ setId: 1, kind: 1, archivedAt: -1 });
 
 export const RobotArmArchiveEntry =
 	mongoose.models.RobotArmArchiveEntry ||

@@ -23,7 +23,8 @@
 import { error, json } from '@sveltejs/kit';
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
-import { robotArm, type CameraControlsResponse } from '$lib/server/robot-arm-client';
+import { armClientFor, type CameraControlsResponse } from '$lib/server/robot-arm-client';
+import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
 import { logArmChange } from '$lib/server/robot-arm-change-log';
 import type { RequestHandler } from './$types';
 // Body parsing lives in ./body.ts: SvelteKit only allows request handlers
@@ -35,13 +36,15 @@ function notInstalled(msg: string): boolean {
 	return /robot-arm 404/.test(msg);
 }
 
-export const GET: RequestHandler = async ({ locals, params }) => {
+export const GET: RequestHandler = async ({ locals, params, cookies }) => {
 	if (!locals.user) error(401, 'Not authenticated');
 	requirePermission(locals.user, 'manufacturing:read');
 	const name = params.name;
 	if (!name) error(400, 'Camera name required');
 	const headers = { 'Cache-Control': 'no-store' };
 	try {
+		// The camera of the Robot Arm Set picked on the Robot Arm pages.
+		const robotArm = armClientFor((await selectedRobotArmSet(cookies)) ?? undefined);
 		const r = await robotArm.getCameraControls(name);
 		return json({ ...r, installed: true }, { headers });
 	} catch (err) {
@@ -58,7 +61,7 @@ export const GET: RequestHandler = async ({ locals, params }) => {
 	}
 };
 
-export const POST: RequestHandler = async ({ locals, params, request }) => {
+export const POST: RequestHandler = async ({ locals, params, request, cookies }) => {
 	if (!locals.user) error(401, 'Not authenticated');
 	requirePermission(locals.user, 'manufacturing:write');
 	const name = params.name;
@@ -68,6 +71,7 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
 
 	let r: CameraControlsResponse;
 	try {
+		const robotArm = armClientFor((await selectedRobotArmSet(cookies)) ?? undefined);
 		r = body.reset ? await robotArm.resetCameraControls(name, body.persist) : await robotArm.setCameraControls(name, body.set!, body.persist);
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
