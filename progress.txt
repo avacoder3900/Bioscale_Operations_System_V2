@@ -30301,3 +30301,15 @@ middleware and swallowed (confirmed by a unit test against the real model), so O
 the robot server's logs. Now a new row (device link, kind ot2_robot_logs, moveId = hop) carries
 detail.robotLogs; immutable rule untouched. Unit suite 153 files / 2224 passed. npm run check: 14 errors
 (baseline 14). Not pushed.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Robot Arm Setup renamed Robot Arm Set; Set holds Opentron, arm, Pi, controls
+================================================================================
+User decisions: the name is Robot Arm Set (RobotArmSet, robot_arm_sets, setId, getRobotArmSet,
+armClient(set), setStamp; files robot-arm-set.ts, seed-robot-arm-set.ts). Nothing had been written to the
+DB, so no migration. A Set = one arm Pi + one robot arm + one Opentron + the Pi's solenoids and conveyor
+(GPIO) + one camera: opentron {robotId, name}, arm {name}, armPi {name, deviceId, ...}, cameras [{name}],
+controls [{kind, name, gpio, pin}]. Set 1 seed (report only, not applied): "Robot 3 B07 Set", Opentron
+"Robot 3 B07", arm "Robot 3 B07 Robot Arm", Pi "Robot 3 B07 Robot Arm Pi"; camera external; controls
+Bottom Solenoid GPIO 17, Top Solenoid GPIO 27, Conveyor Belt GPIO 22 = Pin 15. Unit suite 154 files /
+2228 passed. npm run check: 14 errors (baseline 14). Not pushed.
