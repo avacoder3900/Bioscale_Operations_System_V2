@@ -30444,3 +30444,34 @@ Unit: 158 files, 2283 pass, 1 skipped.
 - Robot Arm layout: the Arm Status / Arm Camera rail drops below the content under xl (1280px) again,
   not 1500px; solid rail panel, z-10 column and text wrapping kept. File: robot-arm/+layout.svelte.
 npm run check: 13 errors (baseline, none in touched files). Unit: 166 files, 2352 passed, 1 skipped.
+
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Robot Arm Sets: Steps 5, 6, 9 merged; Cart Check fixed Pre-fetched
+================================================================================
+Five parallel branches merged into feat/robot-arm-setup (then into feat/arm-run-tweaks on localhost:5180):
+- feat/set-pi-identity (Step 5): per-Pi Ed25519 keys + x-arm-device (src/lib/server/arm-pi-auth.ts,
+  arm-pi-keys.ts, scripts/arm-pi-device-key.ts, services/robot-arm arm_identity.py + install_arm_identity.py,
+  PI_IDENTITY.md). Mode "either": the shared key still works and can only mean Set 1. NOT installed on the Pi.
+- feat/set-teach-per-set (Step 6): setId on poses, move sets, sequences; Teach follows the picked Set;
+  Import From Another Set (shows only when a second Set exists) copies a move set + its poses, never plays.
+- feat/set-calib-per-set (Step 6): setId on camera presets, AprilTags, tag/pose calibrations, recordings,
+  R2 trash (Set N keys get a <setId>/ prefix); Home falls back per Set; Calibrate follows the picked Set.
+- feat/set-maint-per-set: Movement Log, Change Log, Tests, History, chute scans, run holder, Stop read the
+  picked Set (robot-arm-set-logs.ts). OT-2s in no Set (R04, B14) leave the Robot Arm Movement Log (Alejandro: good).
+  Jog + moving tests now claim the motion lease.
+- feat/set-floor-routes (Step 9): BIMS_ROLE=floor + armPi.lanUrl puts the LAN route first (off by default;
+  Vercel never tries it). docs/agent/LINES-DESIGN.md renamed ROBOT-ARM-SETS-DESIGN.md, Line wording -> Set.
+- Conflicts resolved by hand: robot-arm-verified.ts imports, maintenance/control (recording trash takes the
+  picked Set), robot-arm-animation.ts readArm/requireIdle take a Set or a Pi client, robot-arm-change-log.ts
+  (set or setId), the design doc tables.
+- Also: Cart Check + Snapshot Max Age left the Run page Setup; every Run-tab start is Pre-fetched at 30 min
+  (RunModeSection.svelte removed). Movement Log auto Load More, Teleop Controls / Teleop Sessions Hide, rail xl.
+- Index created (Alejandro's go): robot_arm_moves { setId: 1, device: 1, at: -1 }. Declared, NOT created yet:
+  { setId, archivedAt, name } on poses/move sets/sequences; 7 Calibrate indexes (camera presets, tag and pose
+  calibrations, tags, archive entries, deleted recordings, recording cleanups).
+- Hardware docs on feat/set-hw-docs (c8005022): docs/hardware/FLOOR-NETWORK-SHOPPING-LIST.md and
+  OT2-SD-CARD-REPLACEMENT.md.
+- npm run check 13 errors (baseline); unit tests 187 files passed. Pi Python tests: the same Windows-only
+  failures as master (file locks, timing); the new arm_identity tests pass.
+- Not merged to master yet.
