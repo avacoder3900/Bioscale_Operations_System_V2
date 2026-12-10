@@ -278,8 +278,8 @@ Step 8 is the first step that needs new hardware.
 
 ## Decisions For The User
 
-1. **Name:** "Arm Line" in code to avoid the three existing meanings of "Line"?
-2. **Pi keys:** one shared `ROBOT_ARM_API_KEY` plus the `x-arm-device` header, or one key per Pi? Per Pi is safer; shared is simpler. Proposal: shared now, per Pi before Line 2 is on the internet.
+1. **Name:** decided 2026-12-10: **Robot Arm Setup** (code `RobotArmSetup`, `setupId`, collection `robot_arm_setups`). Not Line, Bay or Cell. Where this doc says "Line" or "Arm Line", read Robot Arm Setup.
+2. **Pi keys:** decided 2026-12-10: each Pi gets its own key, stored in BIMS per Robot Arm Setup. The key works both ways: each Pi knows it is talking to BIMS, and BIMS knows which Pi is calling.
 3. **Move set library:** decided 2026-12-10: a copy per arm. An arm can import another arm's move set as a starting point, then it is edited for that arm.
 4. **Line picker:** `?line=` plus a cookie, or a path segment per Line?
 5. **Settings split:** is every Setup field per Line, or should any stay shared (gate volumes, channels, step-run options)?
