@@ -308,7 +308,7 @@
 		try {
 			if (stepRun) {
 				// The step run ends in BIMS first, so its runner is told to stop with no motion. The force-reset
-				// then comes BEFORE resetLoop stops the arm: with its maintenance run gone, a runner that has not
+				// then comes BEFORE recoverArm stops the arm: with its maintenance run gone, a runner that has not
 				// heard the end yet can never start a Safe Stop when the halted play misses its arrival.
 				// On the lab iMac the floor helper tells the runner too, over the cables (it answers only for its runner's run).
 				const activeId = data.stepProgram?.activeRun?._id;
@@ -318,7 +318,7 @@
 				notes.push(sr.ok ? (sr.data.stepRun ? 'Step Program Run Ended.' : 'No Step Program Run Active.') : local?.result === 'sent' ? 'Step Program Run Ended.' : `Step Program Run Not Ended: ${sr.error}`);
 				await forceReset();
 			}
-			const r = await post('resetLoop');
+			const r = await post('recoverArm');
 			if (!r.ok) notes.push(`Run reset failed: ${r.error}`);
 			if (!stepRun) await forceReset();
 			if (willRestart || !reachable) {

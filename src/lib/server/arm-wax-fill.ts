@@ -3587,6 +3587,15 @@ function readRunAtStop(loop: any): Promise<RunPauseRead | null> {
 	]).catch(() => null);
 }
 
+/** Recover: stops the arm if a play is running. Carts and runs are left as they are. */
+export async function recoverArm(user: User): Promise<{ stoppedArm: boolean; torqueOn: boolean | null }> {
+	await connectDB();
+	const active = await playbackActive().catch(() => null);
+	if (!active) return { stoppedArm: false, torqueOn: null };
+	const s = await stopPlayback(user);
+	return { stoppedArm: true, torqueOn: s.torqueOn };
+}
+
 export async function resetLoop(user: User, opts: { piDriver?: PiDriverAtStop } = {}): Promise<{ loop: LoopView | null; stoppedArm: boolean; torqueOn: boolean | null }> {
 	await connectDB();
 	const d = (await ArmWaxFillRun.findOne({ status: 'running' }).sort({ createdAt: -1 }).lean()) as any;
