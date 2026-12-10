@@ -3,15 +3,13 @@
  *
  * The arm Pi and the OT-2 share a USB-B cable (a USB Ethernet link, ~2 ms).
  * The Pi's /ot2/* routes (services/robot-arm/src/server/ot2_link.py) forward
- * requests to the robot's HTTP API over it, long-poll the run's pause state,
- * and hold the loop's next instruction for the stage protocol to fetch over
- * the same cable. For the wax-fill loop that turns a hop of 0.8-3 s through
- * the robot's Mongo command queue into one HTTPS call to the Pi.
+ * requests to the robot's HTTP API over it. That turns a hop of 0.8-3 s
+ * through the robot's Mongo command queue into one HTTPS call to the Pi.
  *
  * Every helper here returns null (or falls back to the queue) when the link
  * cannot be used: the Setup switch is off, the Pi is unreachable, no path to
  * the robot is up, or the robot on the cable is not the robot asked for. The
- * queue line stays exactly as it was, so a loop never depends on the cable.
+ * queue line stays exactly as it was, so a run never depends on the cable.
  *
  * Each hop through the Pi that matters (every non-GET, every long-poll,
  * every failure) is a Movement Log row with device 'link', so the timing of
@@ -20,7 +18,6 @@
 import { connectDB } from './db/connection';
 import { ArmWaxFillSettings, RobotArmMove } from './db/models';
 import { afterResponse, robotArmFetchRaw } from './robot-arm-client';
-import { robotDelete, robotGet, robotPost } from './opentrons/proxy';
 
 export type ArmLinkMethod = 'GET' | 'POST' | 'DELETE' | 'PATCH' | 'PUT';
 
@@ -42,7 +39,6 @@ export interface ArmLinkStatus {
 	self: { cable: string | null; lan: string | null };
 	port: number;
 	/** The OT-2's bridge daemon (1.7.0, ARM_PI_URLS) saying hello over the cable: the barcode can come this way. */
-	scanner?: { version: string | null; at: number; age_s: number; fresh: boolean } | null;
 }
 
 export interface ArmLinkView {
@@ -218,175 +214,4 @@ export async function ot2ViaArm(
 		await logHop({ method, path, status: r.status, link: via, ms, robotMs: Number.isFinite(robotMs) ? robotMs : null, error: r.ok ? null : r.text.slice(0, 200), robot });
 	}
 	return asResponse(r);
-}
-
-/**
- * robotGet / robotPost / robotDelete: since 2026-11-06 (later) proxy.ts tries
- * the arm Pi's link itself for EVERY server-side robot call (the loop, Jog,
- * Teach, Calibrate, Dry Fill, uploads, the Movement Log's reads), falling back
- * to the queue / LAN — so these are the same calls under the loop's names.
- */
-export const ot2Get = (robot: any, path: string): Promise<Response> => robotGet(robot, path);
-export const ot2Post = (robot: any, path: string, body?: unknown, opts: { timeoutMs?: number } = {}): Promise<Response> => robotPost(robot, path, body, opts);
-export const ot2Delete = (robot: any, path: string): Promise<Response> => robotDelete(robot, path);
-
-// ── the run's pause state, long-polled on the Pi ─────────────────────────
-
-export interface PiMarker {
-	kind: string;
-	cart: number;
-	paused: boolean;
-}
-
-export interface PiRunRead {
-	status: string;
-	message: string | null;
-	pause: { kind: string; cart: number } | null;
-	last: PiMarker | null;
-	prev: PiMarker | null;
-	fp: string;
-	link: string;
-	read_ms: number;
-	changed?: boolean;
-	waited_ms?: number;
-	polls?: number;
-}
-
-/**
- * GET /ot2/run/{id}/wait: the read, as soon as it differs from `fp` (at once
- * when fp is null), or after timeoutS. Null when the link is not usable.
- */
-export async function ot2WaitChange(robot: any, runId: string, fp: string | null, timeoutS: number): Promise<PiRunRead | null> {
-	const link = await armLinkFor(robot);
-	if (!link.usable) return null;
-	const t = Math.max(0, Math.min(25, timeoutS));
-	const t0 = Date.now();
-	let r;
-	try {
-		r = await robotArmFetchRaw(`/ot2/run/${encodeURIComponent(runId)}/wait?fp=${encodeURIComponent(fp ?? '')}&timeout_s=${t}`, { timeoutMs: t * 1000 + 6000 });
-	} catch (e) {
-		const why = e instanceof Error ? e.message : String(e);
-		markLinkDown(`arm Pi wait failed: ${why}`);
-		await logHop({ method: 'WAIT', path: `/runs/${runId}`, status: null, link: null, ms: Date.now() - t0, robotMs: null, error: `Pi unreachable, queue polling used: ${why}`.slice(0, 300), robot });
-		return null;
-	}
-	if (!r.ok) {
-		let detail = r.text.slice(0, 200);
-		try {
-			detail = String(JSON.parse(r.text)?.detail ?? detail);
-		} catch {
-			/* keep */
-		}
-		if (r.status === 502 || r.status === 503) markLinkDown(`the Pi cannot read the run: ${detail}`);
-		await logHop({ method: 'WAIT', path: `/runs/${runId}`, status: r.status, link: null, ms: Date.now() - t0, robotMs: null, error: `queue polling used: ${detail}`.slice(0, 300), robot });
-		return null;
-	}
-	const read = JSON.parse(r.text) as PiRunRead;
-	await logHop({
-		method: 'WAIT',
-		path: `/runs/${runId}`,
-		status: 200,
-		link: read.link,
-		ms: Date.now() - t0,
-		robotMs: read.read_ms,
-		error: null,
-		robot
-	}).then(() => undefined);
-	return read;
-}
-
-// ── the loop's instruction, held on the Pi for the protocol ──────────────
-
-export interface ArmPiInstruction {
-	seq: number;
-	loop: string;
-	cart: number;
-	action: string;
-	barcode: string | null;
-	run_id?: string | null;
-}
-
-/** POST /ot2/loop/instruction. True when the Pi holds it; false when the link is not usable or the call failed. */
-export async function armSetInstruction(robot: any, rec: ArmPiInstruction): Promise<boolean> {
-	const link = await armLinkFor(robot);
-	if (!link.usable) return false;
-	const t0 = Date.now();
-	try {
-		const r = await robotArmFetchRaw('/ot2/loop/instruction', { method: 'POST', body: rec, timeoutMs: 8000 });
-		await logHop({ method: 'POST', path: `/ot2/loop/instruction seq ${rec.seq} ${rec.action} cart ${rec.cart}`, status: r.status, link: 'pi', ms: Date.now() - t0, robotMs: null, error: r.ok ? null : r.text.slice(0, 200), robot });
-		return r.ok;
-	} catch (e) {
-		const why = e instanceof Error ? e.message : String(e);
-		markLinkDown(`arm Pi instruction post failed: ${why}`);
-		await logHop({ method: 'POST', path: `/ot2/loop/instruction seq ${rec.seq} ${rec.action}`, status: null, link: null, ms: Date.now() - t0, robotMs: null, error: `file used: ${why}`.slice(0, 300), robot });
-		return false;
-	}
-}
-
-/** The URLs the protocol should try for the Pi, from the Pi's own addresses: the cable first, then the LAN. */
-export function armPiUrls(status: ArmLinkStatus | null, port = 8000): string[] {
-	const out: string[] = [];
-	if (status?.self.cable) out.push(`http://${status.self.cable}:${port}`);
-	if (status?.self.lan) out.push(`http://${status.self.lan}:${port}`);
-	return out;
-}
-
-// ── the barcode over the cable (daemon 1.7.0 on the robot, 2026-11-06) ──
-
-/** The robot's daemon is saying hello to the Pi over the cable: the scan can go that way. */
-export function armScanAvailable(link: ArmLinkView | null): boolean {
-	return !!link?.usable && !!link.status?.scanner?.fresh;
-}
-
-export interface ArmScanWait {
-	result: { barcode: string | null; raw: string | null; error: string | null; attempts: number | null; scan_ms?: number | null; pause?: string | null } | null;
-	run_status: string | null;
-	at_scan: boolean;
-	requested: boolean;
-	waited_ms: number;
-}
-
-/** GET /ot2/loop/scan: the barcode for (run, cart), long-polled up to waitS. Null when the Pi cannot be asked. */
-export async function armScanWait(robot: any, runId: string, cart: number, waitS: number): Promise<ArmScanWait | null> {
-	const t = Math.max(1, Math.min(25, Math.round(waitS)));
-	const t0 = Date.now();
-	try {
-		const r = await robotArmFetchRaw(`/ot2/loop/scan?run_id=${encodeURIComponent(runId)}&cart=${cart}&wait_s=${t}`, { timeoutMs: t * 1000 + 6000 });
-		if (!r.ok) throw new Error(`robot-arm ${r.status}: ${r.text.slice(0, 160)}`);
-		const w = JSON.parse(r.text) as ArmScanWait;
-		if (w.result) {
-			await logHop({
-				method: 'SCAN',
-				path: `cart ${cart} ${w.result.barcode ?? w.result.error ?? 'no barcode'}`,
-				status: 200,
-				link: 'cable',
-				ms: Date.now() - t0,
-				robotMs: w.result.scan_ms ?? null,
-				error: w.result.barcode ? null : (w.result.error ?? 'no barcode'),
-				robot
-			});
-		}
-		return w;
-	} catch (e) {
-		const why = e instanceof Error ? e.message : String(e);
-		markLinkDown(`arm Pi scan wait failed: ${why}`);
-		await logHop({ method: 'SCAN', path: `cart ${cart}`, status: null, link: null, ms: Date.now() - t0, robotMs: null, error: `queue scan used: ${why}`.slice(0, 300), robot });
-		return null;
-	}
-}
-
-/** POST /ot2/loop/file: the arm Pi writes /data/arm_loop.json on the robot over SSH (cable first). False when it could not. */
-export async function armWriteFile(robot: any, json: Record<string, unknown>): Promise<boolean> {
-	const link = await armLinkFor(robot);
-	if (!link.usable) return false;
-	const t0 = Date.now();
-	try {
-		const r = await robotArmFetchRaw('/ot2/loop/file', { method: 'POST', body: { json }, timeoutMs: 12_000 });
-		await logHop({ method: 'FILE', path: `/data/arm_loop.json seq ${json.seq} ${json.action}`, status: r.status, link: 'cable', ms: Date.now() - t0, robotMs: null, error: r.ok ? null : r.text.slice(0, 200), robot });
-		return r.ok;
-	} catch (e) {
-		const why = e instanceof Error ? e.message : String(e);
-		await logHop({ method: 'FILE', path: `/data/arm_loop.json seq ${json.seq}`, status: null, link: null, ms: Date.now() - t0, robotMs: null, error: `queue used: ${why}`.slice(0, 300), robot });
-		return false;
-	}
 }
