@@ -1,7 +1,8 @@
 /**
  * The Run page's Fill choice (2026-12-10): saveSetup passes the reagent fields
  * only when the form carries them (left out = the saved value stays), and Start
- * with Fill = Reagent is refused before anything is claimed. Wax Start is unchanged.
+ * with Fill = Reagent starts a reagent step run (reagentFilling:write) once an
+ * assay is chosen or Research Run is ticked. Wax Start is unchanged (waxFilling:write).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -51,6 +52,7 @@ vi.mock('$lib/server/step-program/service', () => {
 
 import * as wax from '$lib/server/arm-wax-fill';
 import * as sp from '$lib/server/step-program/service';
+import { requirePermission } from '$lib/server/permissions';
 import { actions } from './+page.server';
 
 function ev(fields: Record<string, string> = {}) {
@@ -95,21 +97,25 @@ describe('Start', () => {
 		const r: any = await actions.startStepRun(ev({ runs: '3', tiprackRefilled: 'false' }));
 		expect(sp.startStepRunFromSetup).toHaveBeenCalledWith({ _id: 'u1', username: 'alejandro' }, { robotId: 'robot-b14', carts: 3, tiprackRefilled: false });
 		expect(r).toEqual({ stepRun: { _id: 'sr1', status: 'starting' } });
+		const perms = (requirePermission as any).mock.calls.map((c: any[]) => c[1]);
+		expect(perms).toContain('waxFilling:write');
+		expect(perms).not.toContain('reagentFilling:write');
 	});
 
-	it('Reagent with an assay: Reagent Fill Not Ready, nothing started', async () => {
+	it('Reagent with an assay starts the reagent step run under reagentFilling:write', async () => {
 		h.settings = { ...h.settings, fillKind: 'reagent', assayTypeId: 'as-1' };
 		const r: any = await actions.startStepRun(ev({ runs: '3' }));
-		expect(r.status).toBe(400);
-		expect(r.data).toEqual({ error: 'Reagent Fill Not Ready' });
-		expect(sp.startStepRunFromSetup).not.toHaveBeenCalled();
+		expect(sp.startStepRunFromSetup).toHaveBeenCalledWith({ _id: 'u1', username: 'alejandro' }, { robotId: 'robot-b14', carts: 3, tiprackRefilled: false });
+		expect(r).toEqual({ stepRun: { _id: 'sr1', status: 'starting' } });
+		const perms = (requirePermission as any).mock.calls.map((c: any[]) => c[1]);
+		expect(perms).toContain('reagentFilling:write');
+		expect(perms).not.toContain('waxFilling:write');
 	});
 
-	it('Reagent Research Run: Reagent Fill Not Ready', async () => {
+	it('Reagent Research Run starts with no assay', async () => {
 		h.settings = { ...h.settings, fillKind: 'reagent', isResearch: true };
-		const r: any = await actions.startStepRun(ev({ runs: '3' }));
-		expect(r.data).toEqual({ error: 'Reagent Fill Not Ready' });
-		expect(sp.startStepRunFromSetup).not.toHaveBeenCalled();
+		await actions.startStepRun(ev({ runs: '3' }));
+		expect(sp.startStepRunFromSetup).toHaveBeenCalled();
 	});
 
 	it('Reagent with no assay and Research Run off: Choose An Assay', async () => {

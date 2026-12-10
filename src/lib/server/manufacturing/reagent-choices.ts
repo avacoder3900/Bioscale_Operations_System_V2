@@ -146,12 +146,13 @@ export function reagentSetupNeedsMenus(input: ReagentSetupInput, saved: ReagentS
 }
 
 /**
- * The Run page's Start with Fill = Reagent. Null = a wax Start (unchanged).
- * The reagent run path is not built yet, so every reagent Start is refused
- * before anything is claimed: first for a missing assay, then as not ready.
+ * The Run page's Start with Fill = Reagent, refused before anything is claimed
+ * when no assay is chosen (Research Run needs none). Null = go on: a wax Start,
+ * or a reagent Start (the step program service checks the assay and the fill lot
+ * again at the start, 2026-12-10).
  */
 export function reagentStartProblem(s: Pick<ReagentSetup, 'fillKind' | 'assayTypeId' | 'isResearch'>): string | null {
 	if (s.fillKind !== 'reagent') return null;
 	if (!s.isResearch && !s.assayTypeId) return 'Choose An Assay';
-	return 'Reagent Fill Not Ready';
+	return null;
 }

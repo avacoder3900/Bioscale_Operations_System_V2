@@ -144,4 +144,20 @@ describe('compileArmReagentLine', () => {
 		expect(() => compileArmReagentLine({ ...inputs, dispenseDepth: 3.5 }, opts, CTX)).toThrow('Dispense Depth Must Be -5 To 3');
 		expect(() => compileArmReagentLine(inputs, { ...opts, fluid: 'wax' }, CTX)).toThrow('Fluid Must Be Reagent');
 	});
+
+	it('Channels To Fill picks the rows, as for wax: channel C alone fills row X only, the tubes hold one well a cart', () => {
+		const inputs = reagentVectorInputs(BASE);
+		const holes = (channels: { c: boolean; b: boolean; a: boolean }) => {
+			const p = compileArmReagentLine({ ...inputs, channels }, reagentVectorOptions(BASE), CTX);
+			const d = all(p).filter((s) => s.type === 'dispense') as { hole?: string; cart?: number }[];
+			return { p, rows: [...new Set(d.map((s) => s.hole!.replace(/\d+$/, '')))].sort(), perCart: d.filter((s) => s.cart === 1).length };
+		};
+		const c = holes({ c: true, b: false, a: false });
+		expect(c.rows).toEqual(['X']);
+		expect(c.perCart).toBe(4);
+		expect(c.p.setup.sourceVolumes).toEqual({ D3: 50 + 2 * 19, D4: 50 + 2 * 19, D5: 50 + 2 * 19, D6: 50 + 2 * 19 });
+		expect(holes({ c: false, b: true, a: true }).rows).toEqual(['V', 'W']);
+		// Every box off means all three, as the .py's channel_rows.
+		expect(holes({ c: false, b: false, a: false }).perCart).toBe(12);
+	});
 });

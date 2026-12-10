@@ -62,9 +62,9 @@ describe('reagentStartProblem (the Run page Start)', () => {
 	it('Reagent with no assay and Research Run off: Choose An Assay', () => {
 		expect(reagentStartProblem({ fillKind: 'reagent', assayTypeId: null, isResearch: false })).toBe('Choose An Assay');
 	});
-	it('every other Reagent Start: Reagent Fill Not Ready', () => {
-		expect(reagentStartProblem(SAVED)).toBe('Reagent Fill Not Ready');
-		expect(reagentStartProblem({ fillKind: 'reagent', assayTypeId: null, isResearch: true })).toBe('Reagent Fill Not Ready');
+	it('every other Reagent Start goes on to the step program start', () => {
+		expect(reagentStartProblem(SAVED)).toBeNull();
+		expect(reagentStartProblem({ fillKind: 'reagent', assayTypeId: null, isResearch: true })).toBeNull();
 	});
 });
 

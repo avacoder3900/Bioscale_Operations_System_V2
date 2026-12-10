@@ -425,7 +425,7 @@ describe('startStepRun', () => {
 		expect(M.StepProgramRun.all()).toHaveLength(0);
 	});
 	it('compile refuses a dry fluid', async () => {
-		expect(() => cleanCompileOptions({ carts: 2, fluid: 'dry' })).toThrow('Only Real Wax Runs');
+		expect(() => cleanCompileOptions({ carts: 2, fluid: 'dry' })).toThrow('Only Real Wax Or Reagent Runs');
 		expect(cleanCompileOptions({ carts: 2 })).toMatchObject({ fluid: 'wax' });
 	});
 	it('an old dry run from before real fills only still reads', async () => {
