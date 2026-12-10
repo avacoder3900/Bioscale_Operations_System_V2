@@ -1,12 +1,15 @@
 <script lang="ts">
 	/**
-	 * Teleop Sessions on the Teach tab, under the Teleop card (moved off
-	 * History › Arm Sessions, 2026-12-10). The old arm session log
+	 * Teleop Sessions on the Teach tab, under the Teleop Controls card (moved
+	 * off History › Arm Sessions, 2026-12-10). The old arm session log
 	 * (RobotArmRun): type and status filters, 50 per page, newest first.
-	 * Mounted only while the Teleop card is shown; rows are fetched from
-	 * ./teach/sessions on mount and on every filter / page change, so a Teach
-	 * page load runs no query for them.
+	 * Its own Hide / Show, hidden by default (2026-12-10), independent of
+	 * Teleop Controls; rows are fetched from ./teach/sessions only while it is
+	 * shown, on Show and on every filter / page change, so a Teach page load
+	 * runs no query for them.
 	 */
+	import { HideToggle } from '$lib/robot-arm/hide-toggle.svelte';
+
 	const ENDPOINT = '/manufacturing/cart-mfg/robot-arm/teach/sessions';
 	const TYPES = ['teleop', 'record', 'replay', 'calibrate', 'task'];
 	const STATUSES = ['running', 'completed', 'failed', 'cancelled'];
@@ -30,8 +33,10 @@
 	let pageSize = $state(50);
 	let loading = $state(true);
 	let loadError = $state<string | null>(null);
+	const panel = new HideToggle('robot-arm:teleop-sessions-hidden');
 
 	$effect(() => {
+		if (panel.hidden) return;
 		const p = new URLSearchParams();
 		if (type) p.set('type', type);
 		if (status) p.set('status', status);
@@ -93,7 +98,12 @@
 </script>
 
 <section class="space-y-3 rounded border p-3 sm:p-4" style="border-color: var(--color-tron-border); background: var(--color-tron-surface);">
-	<h2 class="text-[length:var(--teach-teleop-sessions-heading,14px)] font-semibold tracking-wide" style="color: var(--color-tron-text)">Teleop Sessions</h2>
+	<div class="flex items-center justify-between gap-2">
+		<h2 class="text-[length:var(--teach-teleop-sessions-heading,14px)] font-semibold tracking-wide" style="color: var(--color-tron-text)">Teleop Sessions</h2>
+		<button type="button" onclick={() => panel.toggle()} class="rounded border px-2 py-0.5 text-[length:var(--teach-teleop-sessions-hide-button,12px)]" style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)" aria-expanded={!panel.hidden}>{panel.hidden ? 'Show' : 'Hide'}</button>
+	</div>
+
+	{#if !panel.hidden}
 
 	<div class="flex flex-wrap gap-2 text-xs">
 		<span style="color: var(--color-tron-text-secondary)" class="self-center pr-1">Type:</span>
@@ -161,5 +171,6 @@
 				{/if}
 			</div>
 		</div>
+	{/if}
 	{/if}
 </section>

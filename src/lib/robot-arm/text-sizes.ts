@@ -144,7 +144,7 @@ export const ARM_TEXT = {
 			'note': '12px' // Drives The Pose Editor
 		},
 		'teleop-record': {
-			'heading': '14px', // Teleop
+			'heading': '14px', // Teleop Controls
 			'import-link': '12px', // Import Recording
 			'hide-button': '12px', // Show / Hide
 			'label': '12px', // Name, Rate (Hz), Duration (s)

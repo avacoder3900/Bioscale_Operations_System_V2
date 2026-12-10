@@ -30442,3 +30442,18 @@ history/[id] (its back link now says Back To Teach). Filters and pages refetch, 
   ?view=sessions link just shows the wax-fill runs. Header comment updated.
 npm run check: 14 errors (same 14 on the base commit f4a9f719; none in touched files).
 Unit: 158 files, 2283 pass, 1 skipped.
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Movement Log auto Load More; Teleop Sessions own Hide/Show; rail back to xl
+================================================================================
+- Movement Log: when the chips / Exact Type leave fewer rows shown than the Newest number, the page runs
+  Load More by itself. Stops when nothing older is left, on a fetch error (no retry loop), at the Newest
+  number, after a fetch that added no shown rows, and after 10 automatic fetches per filter change. Load
+  More button kept. shouldAutoLoad() + AUTO_MORE_MAX in src/lib/robot-arm/move-pages.ts (5 tests in
+  move-pages.test.ts); wired in maintenance/moves/+page.svelte.
+- Teach: the Teleop card is headed "Teleop Controls". Teleop Sessions has its own Hide/Show (HideToggle,
+  key robot-arm:teleop-sessions-hidden, hidden by default), independent of Teleop Controls, and fetches
+  only while shown. Files: TeleopRecordPanel.svelte, TeleopSessions.svelte, text-sizes.ts (comment),
+  teach/sessions/+server.ts (comment).
+- Robot Arm layout: the Arm Status / Arm Camera rail drops below the content under xl (1280px) again,
+  not 1500px; solid rail panel, z-10 column and text wrapping kept. File: robot-arm/+layout.svelte.
+npm run check: 13 errors (baseline, none in touched files). Unit: 166 files, 2352 passed, 1 skipped.
