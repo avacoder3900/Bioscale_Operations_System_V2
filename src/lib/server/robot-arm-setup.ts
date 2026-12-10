@@ -1,0 +1,84 @@
+/**
+ * Which Robot Arm Setup a call is for (docs/agent/LINES-DESIGN.md, Step 2).
+ *
+ * A Robot Arm Setup is one OT-2 plus its arm Pi (robot_arm_setups). Today
+ * there is one. getRobotArmSetup() with no reference gives the default Setup:
+ * the active one with the lowest number, i.e. Setup 1.
+ *
+ * Null means "no Setup": no row yet (before the seed runs) or the lookup
+ * failed. Callers then keep today's behaviour (robot-arm-client.ts falls back
+ * to ROBOT_ARM_BASE_URL and the 'tunnel' row), so this never throws and a DB
+ * hiccup never takes the arm down.
+ */
+import { connectDB } from './db/connection';
+import { RobotArmSetup } from './db/models';
+
+export interface RobotArmSetupLike {
+	_id: string;
+	number: number;
+	name: string;
+	robotId: string;
+	runnerDeviceId?: string | null;
+	armPi: {
+		deviceId: string;
+		hostname?: string | null;
+		lanUrl?: string | null;
+		funnelUrl?: string | null;
+	};
+	cameras?: string[];
+	legacy?: {
+		settingsId?: string | null;
+		homeId?: string | null;
+		leaseId?: string | null;
+		endpointId?: string | null;
+		deviceEventId?: string | null;
+	} | null;
+	active?: boolean;
+}
+
+/** One of these picks a Setup; none picks the default (Setup 1). */
+export interface RobotArmSetupRef {
+	setupId?: string;
+	robotId?: string;
+	deviceId?: string;
+	number?: number;
+}
+
+/** A found (or confirmed missing) Setup is reused this long per instance. */
+export const SETUP_CACHE_MS = 30_000;
+/** A failed lookup is retried after this long, not on every Pi call. */
+export const SETUP_ERROR_CACHE_MS = 5_000;
+
+const setupCache = new Map<string, { setup: RobotArmSetupLike | null; at: number; ttl: number }>();
+
+export function clearRobotArmSetupCache(): void {
+	setupCache.clear();
+}
+
+function refFilter(ref: RobotArmSetupRef): { key: string; filter: Record<string, unknown> } {
+	if (ref.setupId) return { key: `id:${ref.setupId}`, filter: { _id: ref.setupId } };
+	if (ref.robotId) return { key: `robot:${ref.robotId}`, filter: { robotId: ref.robotId } };
+	if (ref.deviceId) return { key: `device:${ref.deviceId}`, filter: { 'armPi.deviceId': ref.deviceId } };
+	if (ref.number != null) return { key: `number:${ref.number}`, filter: { number: ref.number } };
+	return { key: 'default', filter: {} };
+}
+
+export async function getRobotArmSetup(ref: RobotArmSetupRef = {}): Promise<RobotArmSetupLike | null> {
+	const { key, filter } = refFilter(ref);
+	const hit = setupCache.get(key);
+	if (hit && Date.now() - hit.at < hit.ttl) return hit.setup;
+	let setup: RobotArmSetupLike | null = null;
+	let ttl = SETUP_CACHE_MS;
+	try {
+		await connectDB();
+		const row = (await RobotArmSetup.findOne({ ...filter, active: { $ne: false } })
+			.sort({ number: 1 })
+			.lean()) as RobotArmSetupLike | null;
+		setup = row ? (JSON.parse(JSON.stringify(row)) as RobotArmSetupLike) : null;
+	} catch {
+		setup = null;
+		ttl = SETUP_ERROR_CACHE_MS;
+	}
+	setupCache.set(key, { setup, at: Date.now(), ttl });
+	return setup;
+}

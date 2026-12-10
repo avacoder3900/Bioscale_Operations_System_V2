@@ -189,7 +189,7 @@ An old server instance and a new one both use `'arm'` for Line 1, so no two move
 
 | Piece | Per-Line Form |
 | --- | --- |
-| Pi client | `armClient(line)` returns the same method set with the Line's routes, key and caches. `robotArm` stays as `armClient(line1)` until every caller is moved. |
+| Pi client | `armClient(setup)` returns the same method set with the Setup's routes, key and caches. `robotArm` stays as `armClient(Setup 1)` until every caller is moved; it resolves Setup 1 per call (cached 30 s) and falls back to env with no row. |
 | Settings | One `arm_wax_fill_settings` document per Line. `robotId` moves to the Line and becomes read-only on settings. |
 | Motion lease | `claimArmMotion({ lineId, ... })`. Step Program runs claim their own Line's lease. |
 | Run holder | `deriveArmHolder(lineId)` filters `robot_arm_runs` by `lineId`. |
@@ -252,7 +252,7 @@ The floor server reaches each Pi directly, so LOCAL-FIRST Phase 5 (arm Pi to the
    - `legacy` ids as in the table above.
    - `cameras` from the camera names on presets and tag calibrations.
    - No key material: `armPi.keyHash` stays empty.
-2. Nothing reads the Setup yet, so the script is safe to run at any time.
+2. The client reads Setup 1 with a fallback to today's env and `'tunnel'` row, and Setup 1 keeps both, so the script is safe to run at any time.
 3. Every later step reads "missing Line" as Line 1, so old rows and old Pi builds keep working.
 4. A backfill stamps `lineId = <Line 1>` on existing rows in batches of 1,000, collection by collection.
 5. Reads keep the "missing means Line 1" rule until every backfill reports zero unstamped rows.
@@ -266,7 +266,7 @@ Line 1 keeps working after every step.
 | --- | --- | --- |
 | 0 | Land the Protocol-mode removal and the audit's Low PRs | Less single-arm code to convert |
 | 1 | `RobotArmSetup` model, indexes, seed script for Setup 1 (done 2026-12-10) | None |
-| 2 | `getRobotArmSetup()` resolver and `armClient(setup)` factory; `robotArm` resolves Setup 1, falling back to env with no row; module caches keyed by setup id | None |
+| 2 | `getRobotArmSetup()` resolver and `armClient(setup)` factory; `robotArm` resolves Setup 1, falling back to env with no row; module caches keyed by setup id (done 2026-12-10) | None |
 | 3 | Keyed singletons with legacy ids: settings, Home, lease, endpoint, `DeviceEvent` id | None |
 | 4 | `lineId` on log collections; writes stamp it; backfill script; indexes | None |
 | 5 | Pi identity: `ARM_DEVICE_ID` env and the `x-arm-device` header via an install script; BIMS maps it, missing means Line 1 | None |

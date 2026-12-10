@@ -1,0 +1,111 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+// getRobotArmSetup(): which Robot Arm Setup a call is for, cached per reference,
+// and null (never a throw) when there is no row or the lookup fails.
+
+const findOne = vi.fn();
+let rows: Record<string, unknown>[] = [];
+let fail = false;
+
+vi.mock('./db/connection', () => ({ connectDB: async () => {} }));
+vi.mock('./db/models', () => ({
+	RobotArmSetup: {
+		findOne: (filter: Record<string, unknown>) => {
+			findOne(filter);
+			return {
+				sort: () => ({
+					lean: async () => {
+						if (fail) throw new Error('db down');
+						const match = rows
+							.filter((r) => r.active !== false)
+							.filter((r) =>
+								Object.entries(filter).every(([k, v]) => {
+									if (k === 'active') return true;
+									const val = k.split('.').reduce<unknown>((o, p) => (o as Record<string, unknown>)?.[p], r);
+									return val === v;
+								})
+							)
+							.sort((a, b) => (a.number as number) - (b.number as number));
+						return match[0] ?? null;
+					}
+				})
+			};
+		}
+	}
+}));
+
+const SETUP1 = { _id: 's1', number: 1, name: 'B07 Arm', robotId: 'b07', armPi: { deviceId: 'robot-arm-pi' }, active: true };
+const SETUP2 = { _id: 's2', number: 2, name: 'B14 Arm', robotId: 'b14', armPi: { deviceId: 'arm-pi-2' }, active: true };
+
+async function load() {
+	vi.resetModules();
+	return import('./robot-arm-setup');
+}
+
+beforeEach(() => {
+	findOne.mockReset();
+	rows = [SETUP2, SETUP1];
+	fail = false;
+});
+
+describe('getRobotArmSetup', () => {
+	it('gives Setup 1 (lowest active number) with no reference', async () => {
+		const { getRobotArmSetup } = await load();
+		expect((await getRobotArmSetup())?._id).toBe('s1');
+	});
+
+	it('skips an inactive Setup for the default', async () => {
+		rows = [{ ...SETUP1, active: false }, SETUP2];
+		const { getRobotArmSetup } = await load();
+		expect((await getRobotArmSetup())?._id).toBe('s2');
+	});
+
+	it('finds a Setup by id, robot, Pi device and number', async () => {
+		const { getRobotArmSetup } = await load();
+		expect((await getRobotArmSetup({ setupId: 's2' }))?._id).toBe('s2');
+		expect((await getRobotArmSetup({ robotId: 'b14' }))?._id).toBe('s2');
+		expect((await getRobotArmSetup({ deviceId: 'robot-arm-pi' }))?._id).toBe('s1');
+		expect((await getRobotArmSetup({ number: 2 }))?._id).toBe('s2');
+	});
+
+	it('gives null when no Setup row exists', async () => {
+		rows = [];
+		const { getRobotArmSetup } = await load();
+		expect(await getRobotArmSetup()).toBeNull();
+	});
+
+	it('gives null instead of throwing when the lookup fails, and retries after the short error TTL', async () => {
+		fail = true;
+		const { getRobotArmSetup, SETUP_ERROR_CACHE_MS } = await load();
+		vi.useFakeTimers();
+		try {
+			expect(await getRobotArmSetup()).toBeNull();
+			fail = false;
+			expect(await getRobotArmSetup()).toBeNull();
+			expect(findOne).toHaveBeenCalledTimes(1);
+			vi.advanceTimersByTime(SETUP_ERROR_CACHE_MS + 1);
+			expect((await getRobotArmSetup())?._id).toBe('s1');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('caches each reference separately for 30 s', async () => {
+		const { getRobotArmSetup, clearRobotArmSetupCache, SETUP_CACHE_MS } = await load();
+		vi.useFakeTimers();
+		try {
+			await getRobotArmSetup();
+			await getRobotArmSetup();
+			await getRobotArmSetup({ robotId: 'b14' });
+			expect(findOne).toHaveBeenCalledTimes(2);
+			vi.advanceTimersByTime(SETUP_CACHE_MS + 1);
+			await getRobotArmSetup();
+			expect(findOne).toHaveBeenCalledTimes(3);
+			clearRobotArmSetupCache();
+			await getRobotArmSetup();
+			expect(findOne).toHaveBeenCalledTimes(4);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});

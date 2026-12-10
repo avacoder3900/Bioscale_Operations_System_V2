@@ -9,10 +9,16 @@
 // Cloudflare quick tunnel and registers its (changing) URL in
 // robot_arm_endpoints via POST /api/robot-arm/tunnel. Requests go to whichever
 // route last worked, tunnel first by default, and fall over to the other.
+//
+// Robot Arm Setups (2026-12-10, docs/agent/LINES-DESIGN.md Step 2): every
+// call goes to one Setup's Pi. armClient(setup) builds that Setup's client;
+// robotArm is armClient(Setup 1), falling back to the env above when no
+// robot_arm_setups row exists. Caches are kept per Setup.
 
 import { env } from '$env/dynamic/private';
 import { connectDB } from './db/connection';
 import { RobotArmEndpoint } from './db/models';
+import { getRobotArmSetup, type RobotArmSetupLike } from './robot-arm-setup';
 import { currentArmActor, recordArmMove, recordArmReading } from './robot-arm-move-log';
 import { generateId } from './db/utils';
 import {
@@ -57,19 +63,84 @@ interface TunnelRoute {
 	fresh: boolean;
 }
 
-let tunnelCache: { route: TunnelRoute | null; at: number } | null = null;
-let lastGoodRoute: string | null = null;
-
-export function invalidateTunnelCache(): void {
-	tunnelCache = null;
+/**
+ * Where one Robot Arm Setup's Pi is and how BIMS authenticates to it
+ * (LINES-DESIGN Step 2, 2026-12-10). Built by armTarget() from a Setup row,
+ * or from today's env when there is none.
+ */
+export interface ArmTarget {
+	/** Key of this target's caches: the setup _id, or LEGACY_ARM_KEY with no setup row. */
+	key: string;
+	setupId: string | null;
+	/** robot_arm_endpoints row holding the Pi's tunnel URL. Setup 1 keeps 'tunnel'. */
+	endpointId: string;
+	/** The Pi's Funnel origin, as configured (trailing slash allowed). */
+	funnelUrl: string | null;
+	apiKey: string | null;
 }
 
-async function tunnelRoute(): Promise<TunnelRoute | null> {
-	if (tunnelCache && Date.now() - tunnelCache.at < TUNNEL_CACHE_MS) return tunnelCache.route;
+/** Cache key used when no Robot Arm Setup row exists yet (before the seed runs). */
+export const LEGACY_ARM_KEY = 'legacy';
+const LEGACY_ENDPOINT_ID = 'tunnel';
+
+/**
+ * The target for a Setup, or today's behaviour when `setup` is null:
+ * ROBOT_ARM_BASE_URL, the 'tunnel' endpoint row and ROBOT_ARM_API_KEY.
+ *
+ * Setup 1 (the one carrying `legacy` ids) keeps its 'tunnel' row, and
+ * ROBOT_ARM_BASE_URL still wins over its stored funnelUrl until Step 10
+ * retires the env var, so seeding it changes no route. Every Setup sends the
+ * shared ROBOT_ARM_API_KEY until per-Pi keys are issued (Decision 2).
+ */
+export function armTarget(setup: RobotArmSetupLike | null): ArmTarget {
+	const apiKey = env.ROBOT_ARM_API_KEY || null;
+	const envFunnel = env.ROBOT_ARM_BASE_URL || null;
+	if (!setup) return { key: LEGACY_ARM_KEY, setupId: null, endpointId: LEGACY_ENDPOINT_ID, funnelUrl: envFunnel, apiKey };
+	const legacyEndpoint = setup.legacy?.endpointId || null;
+	const ownFunnel = setup.armPi?.funnelUrl || null;
+	return {
+		key: setup._id,
+		setupId: setup._id,
+		endpointId: legacyEndpoint ?? `tunnel:${setup._id}`,
+		funnelUrl: legacyEndpoint ? (envFunnel ?? ownFunnel) : ownFunnel,
+		apiKey
+	};
+}
+
+/** Everything this instance remembers about one Pi, keyed by ArmTarget.key. */
+interface ArmState {
+	tunnelCache: { route: TunnelRoute | null; at: number } | null;
+	lastGoodRoute: string | null;
+	// Moves this instance has sent, and the newest one's before read: when a new
+	// move starts while the last is still settling (a held jog), the new move's
+	// before read is the last one's after read, so the bus is not read twice.
+	moveSeq: number;
+	latestBefore: { seq: number; reading: Promise<TimedReading> } | null;
+}
+
+const armStates = new Map<string, ArmState>();
+
+function armState(key: string): ArmState {
+	let s = armStates.get(key);
+	if (!s) {
+		s = { tunnelCache: null, lastGoodRoute: null, moveSeq: 0, latestBefore: null };
+		armStates.set(key, s);
+	}
+	return s;
+}
+
+/** Forget the cached tunnel URL of one Setup's Pi, or of every Pi when no key is given. */
+export function invalidateTunnelCache(key?: string): void {
+	for (const [k, s] of armStates) if (key === undefined || k === key) s.tunnelCache = null;
+}
+
+async function tunnelRoute(t: ArmTarget): Promise<TunnelRoute | null> {
+	const st = armState(t.key);
+	if (st.tunnelCache && Date.now() - st.tunnelCache.at < TUNNEL_CACHE_MS) return st.tunnelCache.route;
 	let route: TunnelRoute | null = null;
 	try {
 		await connectDB();
-		const row = (await RobotArmEndpoint.findById('tunnel').lean()) as {
+		const row = (await RobotArmEndpoint.findById(t.endpointId).lean()) as {
 			url?: string;
 			registeredAt?: Date;
 		} | null;
@@ -81,27 +152,29 @@ async function tunnelRoute(): Promise<TunnelRoute | null> {
 		// A DB hiccup must not take the arm down with it; use the Funnel alone.
 		route = null;
 	}
-	tunnelCache = { route, at: Date.now() };
+	st.tunnelCache = { route, at: Date.now() };
 	return route;
 }
 
-async function armRoutes(): Promise<string[]> {
+async function armRoutes(t: ArmTarget): Promise<string[]> {
 	const routes: string[] = [];
-	const tunnel = await tunnelRoute();
+	const tunnel = await tunnelRoute(t);
 	if (tunnel?.fresh) routes.push(tunnel.url);
-	const funnel = env.ROBOT_ARM_BASE_URL?.replace(/\/$/, '');
+	const funnel = t.funnelUrl?.replace(/\/$/, '');
 	if (funnel) routes.push(funnel);
 	if (tunnel && !tunnel.fresh) routes.push(tunnel.url);
-	if (!routes.length) throw new Error('ROBOT_ARM_BASE_URL not set in env');
+	if (!routes.length) {
+		throw new Error(t.setupId ? `Robot Arm Setup ${t.setupId} has no route to its Pi` : 'ROBOT_ARM_BASE_URL not set in env');
+	}
+	const lastGoodRoute = armState(t.key).lastGoodRoute;
 	if (lastGoodRoute && routes.includes(lastGoodRoute)) {
 		routes.sort((a, b) => (a === lastGoodRoute ? -1 : b === lastGoodRoute ? 1 : 0));
 	}
 	return routes;
 }
 
-/** The route the last successful request in this instance used, for display/logs. */
-export function currentArmRoute(): string | null {
-	return lastGoodRoute ?? env.ROBOT_ARM_BASE_URL ?? null;
+function currentRouteOf(t: ArmTarget): string | null {
+	return armState(t.key).lastGoodRoute ?? t.funnelUrl ?? null;
 }
 
 // Failed before the request could have reached the Pi, so even a motion or
@@ -132,12 +205,14 @@ function routeFailed(res: Response, idempotent: boolean): boolean {
 }
 
 async function armRequest(
+	t: ArmTarget,
 	path: string,
 	init: { method: string; headers: Record<string, string>; body?: string },
 	timeoutMs: number
 ): Promise<Response> {
 	const idempotent = init.method === 'GET';
-	const routes = await armRoutes();
+	const routes = await armRoutes(t);
+	const st = armState(t.key);
 	const deadline = Date.now() + timeoutMs;
 	let lastErr: unknown = new Error('fetch failed');
 
@@ -154,14 +229,14 @@ async function armRequest(
 				await res.body?.cancel().catch(() => {});
 				continue;
 			}
-			lastGoodRoute = base;
+			st.lastGoodRoute = base;
 			return res;
 		} catch (err) {
 			lastErr = err;
 			// A timeout spent the whole budget; a mid-request failure on a
 			// mutation may already have reached the Pi. Neither retries.
 			if (isAbort(err) || (!idempotent && !failedBeforeSend(err))) break;
-			if (lastGoodRoute === base) lastGoodRoute = null;
+			if (st.lastGoodRoute === base) st.lastGoodRoute = null;
 			await new Promise((r) => setTimeout(r, Math.min(RETRY_BACKOFF_MS, Math.max(0, deadline - Date.now()))));
 		} finally {
 			clearTimeout(timer);
@@ -186,28 +261,29 @@ async function armRequest(
  * comes with its JSONL) has its row written once the recording is read back,
  * after the answer, so the row keeps every frame.
  */
-export async function robotArmFetch<T>(path: string, opts: FetchOptions = {}): Promise<T> {
+async function armFetch<T>(t: ArmTarget, path: string, opts: FetchOptions = {}): Promise<T> {
 	const method = opts.method ?? 'GET';
-	if (method === 'GET') return armFetchJson<T>(path, opts);
+	if (method === 'GET') return armFetchJson<T>(t, path, opts);
 	const planned = process.env.VITEST ? null : describeArmMove(method, path, opts.body, null);
-	if (!planned || FIRE_KINDS.has(planned.kind)) return sendArmCommand<T>(path, method, opts);
+	if (!planned || FIRE_KINDS.has(planned.kind)) return sendArmCommand<T>(t, path, method, opts);
 
+	const st = armState(t.key);
 	const moveId = generateId();
-	const seq = ++moveSeq;
+	const seq = ++st.moveSeq;
 	let before: Promise<TimedReading> | null = null;
 	if (planned.kind !== 'stop') {
-		before = readServosTimed();
-		latestBefore = { seq, reading: before };
+		before = readServosTimedAt(t);
+		st.latestBefore = { seq, reading: before };
 		await before;
 	}
 	const startedAt = Date.now();
 	let entry: ArmMoveEntry | null = null;
 	let failure: unknown = null;
 	try {
-		const data = await armFetchJson<T>(path, opts);
+		const data = await armFetchJson<T>(t, path, opts);
 		if (planned.kind === 'play' && !currentArmActor()?.play) {
 			entry = describeArmMove(method, path, opts.body, data);
-			afterResponse(recordPiRecordingPlay(method, path, opts.body, data, startedAt, moveId));
+			afterResponse(recordPiRecordingPlay(t, method, path, opts.body, data, startedAt, moveId));
 		} else entry = await recordArmMove(method, path, opts.body, data, null, startedAt, moveId);
 		return data;
 	} catch (err) {
@@ -216,18 +292,18 @@ export async function robotArmFetch<T>(path: string, opts: FetchOptions = {}): P
 		throw err;
 	} finally {
 		const e = entry ?? planned;
-		afterResponse(readingsAround(e, moveId, seq, before, startedAt, !failure));
+		afterResponse(readingsAround(t, e, moveId, seq, before, startedAt, !failure));
 	}
 }
 
 /** A play of a recording on the Pi: read it back and log the play with its frames (without them if the read fails). */
-async function recordPiRecordingPlay(method: string, path: string, body: unknown, data: unknown, startedAt: number, moveId: string): Promise<void> {
+async function recordPiRecordingPlay(t: ArmTarget, method: string, path: string, body: unknown, data: unknown, startedAt: number, moveId: string): Promise<void> {
 	const source = (body as { source?: unknown } | null)?.source;
 	let frames = null;
 	if (typeof source === 'string' && source) {
 		try {
 			const stem = recordingStem(source.split('/').pop() ?? source);
-			const exp = await armFetchJson<RecordingExport>(`/recordings/${encodeURIComponent(stem)}/export`, { timeoutMs: 20000 });
+			const exp = await armFetchJson<RecordingExport>(t, `/recordings/${encodeURIComponent(stem)}/export`, { timeoutMs: 20000 });
 			frames = typeof exp?.jsonl === 'string' ? playFramesFromJsonl(exp.jsonl) : null;
 		} catch (err) {
 			console.warn('[arm-move-log] recording read-back failed:', err instanceof Error ? err.message : err);
@@ -236,10 +312,10 @@ async function recordPiRecordingPlay(method: string, path: string, body: unknown
 	await recordArmMove(method, path, body, data, null, startedAt, moveId, frames);
 }
 
-async function sendArmCommand<T>(path: string, method: string, opts: FetchOptions): Promise<T> {
+async function sendArmCommand<T>(t: ArmTarget, path: string, method: string, opts: FetchOptions): Promise<T> {
 	const startedAt = Date.now();
 	try {
-		const data = await armFetchJson<T>(path, opts);
+		const data = await armFetchJson<T>(t, path, opts);
 		await recordArmMove(method, path, opts.body, data, null, startedAt);
 		return data;
 	} catch (err) {
@@ -260,16 +336,10 @@ const READ_TIMEOUT_MS = 1500;
 const SETTLE_BUDGET_MS = 4000;
 const SETTLE_POLL_MS = 250;
 
-// Moves this instance has sent, and the newest one's before read: when a new
-// move starts while the last is still settling (a held jog), the new move's
-// before read is the last one's after read, so the bus is not read twice.
-let moveSeq = 0;
-let latestBefore: { seq: number; reading: Promise<TimedReading> } | null = null;
-
-export async function readServosTimed(): Promise<TimedReading> {
+async function readServosTimedAt(t: ArmTarget): Promise<TimedReading> {
 	const at = Date.now();
 	try {
-		const raw = await armFetchJson<unknown>('/servos', { timeoutMs: READ_TIMEOUT_MS });
+		const raw = await armFetchJson<unknown>(t, '/servos', { timeoutMs: READ_TIMEOUT_MS });
 		const readings = servoReadings(raw);
 		return { at, ms: Date.now() - at, readings, error: readings ? null : 'GET /servos gave no servos' };
 	} catch (err) {
@@ -277,34 +347,25 @@ export async function readServosTimed(): Promise<TimedReading> {
 	}
 }
 
-/**
- * The servos' own registers (GET /servos/state, 2026-11-10): goal register, current, error flags, gains.
- * Null when the Pi lacks the route (404), the bus is busy, or the read fails — never throws.
- */
-export async function readServoRegisters(): Promise<{ raw: unknown; error: string | null }> {
+async function readServoRegistersAt(t: ArmTarget): Promise<{ raw: unknown; error: string | null }> {
 	try {
-		return { raw: await armFetchJson<unknown>('/servos/state', { timeoutMs: 2500 }), error: null };
+		return { raw: await armFetchJson<unknown>(t, '/servos/state', { timeoutMs: 2500 }), error: null };
 	} catch (err) {
 		return { raw: null, error: err instanceof Error ? err.message : String(err) };
 	}
 }
 
-/**
- * Fast samples of the servos taken on the Pi (GET /servos/trace, 2026-11-11): positions and load
- * at up to `hz` for `ms`, stopping early if a play is waiting. Never throws.
- */
-export async function readServoTrace(ms: number, hz: number): Promise<{ raw: unknown; error: string | null }> {
+async function readServoTraceAt(t: ArmTarget, ms: number, hz: number): Promise<{ raw: unknown; error: string | null }> {
 	try {
-		return { raw: await armFetchJson<unknown>(`/servos/trace?ms=${ms}&hz=${hz}`, { timeoutMs: ms + 8000 }), error: null };
+		return { raw: await armFetchJson<unknown>(t, `/servos/trace?ms=${ms}&hz=${hz}`, { timeoutMs: ms + 8000 }), error: null };
 	} catch (err) {
 		return { raw: null, error: err instanceof Error ? err.message : String(err) };
 	}
 }
 
-/** One play's in-play samples from the Pi (GET /replay/measured/{runId}, 2026-11-11). Never throws. */
-export async function readReplayMeasured(runId: string): Promise<{ raw: unknown; error: string | null }> {
+async function readReplayMeasuredAt(t: ArmTarget, runId: string): Promise<{ raw: unknown; error: string | null }> {
 	try {
-		return { raw: await armFetchJson<unknown>(`/replay/measured/${encodeURIComponent(runId)}`, { timeoutMs: 10000 }), error: null };
+		return { raw: await armFetchJson<unknown>(t, `/replay/measured/${encodeURIComponent(runId)}`, { timeoutMs: 10000 }), error: null };
 	} catch (err) {
 		return { raw: null, error: err instanceof Error ? err.message : String(err) };
 	}
@@ -320,6 +381,7 @@ export function afterResponse(p: Promise<unknown>): void {
 }
 
 async function readingsAround(
+	t: ArmTarget,
 	e: ArmMoveEntry,
 	moveId: string,
 	seq: number,
@@ -327,6 +389,7 @@ async function readingsAround(
 	sentAt: number,
 	sent: boolean
 ): Promise<void> {
+	const st = armState(t.key);
 	const servo = e.servo;
 	const watch = servo != null ? [servo] : e.goals ? Object.keys(e.goals).map(Number) : null;
 	if (before) {
@@ -339,16 +402,16 @@ async function readingsAround(
 	let note: string | null = null;
 	let settledMs: number | null = null;
 	// A refused command moved nothing: one read is the after.
-	if (!sent) last = await readServosTimed();
+	if (!sent) last = await readServosTimedAt(t);
 	else {
 		while (Date.now() - sentAt < SETTLE_BUDGET_MS) {
 			await new Promise((r) => setTimeout(r, SETTLE_POLL_MS));
-			if (moveSeq !== seq && latestBefore && latestBefore.seq > seq) {
-				last = await latestBefore.reading;
+			if (st.moveSeq !== seq && st.latestBefore && st.latestBefore.seq > seq) {
+				last = await st.latestBefore.reading;
 				note = 'Next Move Started';
 				break;
 			}
-			const r = await readServosTimed();
+			const r = await readServosTimedAt(t);
 			if (!r.readings) {
 				last ??= r;
 				continue;
@@ -377,11 +440,12 @@ async function readingsAround(
 	});
 }
 
-async function armFetchJson<T>(path: string, opts: FetchOptions): Promise<T> {
-	const apiKey = env.ROBOT_ARM_API_KEY;
+async function armFetchJson<T>(t: ArmTarget, path: string, opts: FetchOptions): Promise<T> {
+	const apiKey = t.apiKey;
 	if (!apiKey) throw new Error('ROBOT_ARM_API_KEY not set in env');
 
 	const res = await armRequest(
+		t,
 		path,
 		{
 			method: opts.method ?? 'GET',
@@ -425,10 +489,11 @@ export interface ArmRawResponse {
  * for the OT-2 proxy (/ot2/api/…, 2026-11-06), where the robot's own status
  * code is the point. Transport failures still throw; HTTP errors do not.
  */
-export async function robotArmFetchRaw(path: string, opts: FetchOptions = {}): Promise<ArmRawResponse> {
-	const apiKey = env.ROBOT_ARM_API_KEY;
+async function armFetchRaw(t: ArmTarget, path: string, opts: FetchOptions = {}): Promise<ArmRawResponse> {
+	const apiKey = t.apiKey;
 	if (!apiKey) throw new Error('ROBOT_ARM_API_KEY not set in env');
 	const res = await armRequest(
+		t,
 		path,
 		{
 			method: opts.method ?? 'GET',
@@ -438,6 +503,38 @@ export async function robotArmFetchRaw(path: string, opts: FetchOptions = {}): P
 		opts.timeoutMs ?? 5000
 	);
 	return { status: res.status, ok: res.ok, headers: res.headers, text: await res.text() };
+}
+
+/**
+ * Fetch raw (non-JSON) bytes from the Pi — currently only camera JPEGs.
+ *
+ * Deliberately separate from armFetch, which JSON.parses every body and
+ * would corrupt a JPEG. Returns the bytes plus the upstream content type so
+ * the proxy route can pass both through unchanged; nothing here re-encodes.
+ */
+async function armFetchBytes(
+	t: ArmTarget,
+	path: string,
+	opts: { timeoutMs?: number } = {}
+): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+	const apiKey = t.apiKey;
+	if (!apiKey) throw new Error('ROBOT_ARM_API_KEY not set in env');
+
+	const res = await armRequest(
+		t,
+		path,
+		{ method: 'GET', headers: { 'x-api-key': apiKey } },
+		opts.timeoutMs ?? 5000
+	);
+	if (!res.ok) {
+		// Error bodies from FastAPI are small JSON/text, safe to read as text.
+		const text = await res.text().catch(() => '');
+		throw new Error(`robot-arm ${res.status}: ${text.slice(0, 200)}`);
+	}
+	return {
+		bytes: await res.arrayBuffer(),
+		contentType: res.headers.get('content-type') ?? 'image/jpeg'
+	};
 }
 
 // Typed convenience wrappers for the Pi endpoints we use.
@@ -876,324 +973,382 @@ export interface DepthConfig {
 }
 
 /**
- * Fetch raw (non-JSON) bytes from the Pi — currently only camera JPEGs.
- *
- * Deliberately separate from robotArmFetch, which JSON.parses every body and
- * would corrupt a JPEG. Returns the bytes plus the upstream content type so
- * the proxy route can pass both through unchanged; nothing here re-encodes.
+ * The Pi client of one Robot Arm Setup (LINES-DESIGN Step 2, 2026-12-10).
+ * `resolve` gives the target on every call; `initial` is the target
+ * currentRoute() reports before the first call.
  */
-export async function robotArmFetchBytes(
-	path: string,
-	opts: { timeoutMs?: number } = {}
-): Promise<{ bytes: ArrayBuffer; contentType: string }> {
-	const apiKey = env.ROBOT_ARM_API_KEY;
-	if (!apiKey) throw new Error('ROBOT_ARM_API_KEY not set in env');
+function buildArmClient(resolve: () => Promise<ArmTarget>, initial: () => ArmTarget) {
+	let last: ArmTarget | null = null;
+	const target = async (): Promise<ArmTarget> => (last = await resolve());
+	const robotArmFetch = async <T>(path: string, opts: FetchOptions = {}): Promise<T> => armFetch<T>(await target(), path, opts);
+	const robotArmFetchBytes = async (path: string, opts: { timeoutMs?: number } = {}) => armFetchBytes(await target(), path, opts);
+	const client = {
+		/** The target this client's next call goes to. */
+		target,
+		/** The route the last successful request to this Pi used, for display/logs. */
+		currentRoute: (): string | null => currentRouteOf(last ?? initial()),
+		fetch: robotArmFetch,
+		fetchRaw: async (path: string, opts: FetchOptions = {}): Promise<ArmRawResponse> => armFetchRaw(await target(), path, opts),
+		fetchBytes: robotArmFetchBytes,
+		readServosTimed: async (): Promise<TimedReading> => readServosTimedAt(await target()),
+		readServoRegisters: async () => readServoRegistersAt(await target()),
+		readServoTrace: async (ms: number, hz: number) => readServoTraceAt(await target(), ms, hz),
+		readReplayMeasured: async (runId: string) => readReplayMeasuredAt(await target(), runId),
+		getActive: () => robotArmFetch<ActiveSession>('/sessions/active'),
+		stop: () => robotArmFetch<{ stopped_run_id: string | null }>('/sessions/stop', { method: 'POST' }),
+		startTeleop: (
+			body: { rate_hz?: number; duration_s?: number; triggered_by?: TriggeredBy } & ProvenanceFields
+		) => robotArmFetch<SessionStarted>('/teleop/start', { method: 'POST', body }),
+		startRecord: (
+			body: {
+				name: string;
+				rate_hz?: number;
+				duration_s?: number;
+				triggered_by?: TriggeredBy;
+			} & ProvenanceFields
+		) => robotArmFetch<SessionStarted>('/record/start', { method: 'POST', body }),
+		startReplay: (
+			body: {
+				source: string;
+				loops?: number;
+				triggered_by?: TriggeredBy;
+				enforce_preflight?: boolean;
+				preflight_tolerance_steps?: number;
+			} & ProvenanceFields
+		) => robotArmFetch<SessionStarted>('/replay/start', { method: 'POST', body }),
+		listServos: () => robotArmFetch<ServoState[]>('/servos'),
+		// sysfs + vcgencmd only; touches no bus. 404 until install_thermal_router.py has run on the Pi.
+		/**
+		 * listServos with one retry on a 5xx after a short pause. The Pi's
+		 * one-shot routes used to open the serial port concurrently (two GET
+		 * /servos in the same instant → pyserial "multiple access on port" → 500,
+		 * seen 2026-10-22 while capturing a pose reference during the editor's
+		 * poll). The Pi now serialises them (bus_lock.py); this covers a Pi
+		 * without that installed and any other one-off bus hiccup.
+		 */
+		listServosRetry: async (): Promise<ServoState[]> => {
+			try {
+				return await client.listServos();
+			} catch (err) {
+				if (!/robot-arm 5\d\d/.test((err as Error).message ?? '')) throw err;
+				await new Promise((r) => setTimeout(r, 400));
+				return client.listServos();
+			}
+		},
+		getThermal: (opts: { timeoutMs?: number } = {}) => robotArmFetch<ArmThermal>('/health/thermal', { timeoutMs: opts.timeoutMs ?? 3000 }),
+		/**
+		 * Torque back on WITHOUT a jump (ARM-06): the Pi writes goal = present on
+		 * every servo, then enables torque — the driver's pause(). Used after the
+		 * operator posed the arm by hand with torque off; a bare setTorque(true)
+		 * would drive every servo back to its last goal. Route from
+		 * services/robot-arm/src/server/hold.py (scripts/install_hold_router.py).
+		 */
+		holdServos: () =>
+			robotArmFetch<{ held: boolean; positions: Record<string, number> }>('/servos/hold', { method: 'POST', timeoutMs: 8000 }),
+		setTorque: (enable: boolean) =>
+			robotArmFetch<{ enabled: boolean }>('/torque', { method: 'POST', body: { enable } }),
+		jogJoint: (sid: number, delta_steps: number, speed?: number) =>
+			robotArmFetch<{ id: number; goal: number }>(`/servos/${sid}/jog`, {
+				method: 'POST',
+				body: { delta_steps, ...(speed !== undefined ? { speed } : {}) }
+			}),
+		/**
+		 * Set one servo's goal to an ABSOLUTE position (Animate's live sliders).
+		 * Unlike jogJoint (goal = wherever the servo is right now + delta) the
+		 * result does not depend on where the arm happened to be, so the same
+		 * value always sends the servo to the same place. Normally no speed is
+		 * sent: the Goal_Speed register persists on the servo and would slow later
+		 * replays. The one caller that passes `speed` is Return Home putting full
+		 * speed (0) back after its capped jogs — re-sending the servo's own goal,
+		 * so nothing moves. 409 when that servo's torque is off.
+		 */
+		moveJoint: (sid: number, position: number, speed?: number) =>
+			robotArmFetch<{ id: number; goal: number }>(`/servos/${sid}/move`, {
+				method: 'POST',
+				body: { position: Math.round(position), ...(speed !== undefined ? { speed } : {}) }
+			}),
+		listRecordings: () => robotArmFetch<{ recordings: RecordingMeta[] }>('/recordings'),
+		// Recording trash (recordings_admin.py on the Pi). BIMS exports a recording
+		// to R2 before deleting it, and restores from R2 on recover. Bodies carry the
+		// whole JSONL, so these get more room than the 5s default.
+		// The live Pi lists recordings by file name ("x.jsonl"); its trash router
+		// wants the bare stem, so every wrapper strips the extension.
+		exportRecording: (name: string) =>
+			robotArmFetch<RecordingExport>(`/recordings/${encodeURIComponent(recordingStem(name))}/export`, {
+				timeoutMs: 20000
+			}),
+		deleteRecording: (name: string) =>
+			robotArmFetch<{ deleted: string }>(`/recordings/${encodeURIComponent(recordingStem(name))}`, {
+				method: 'DELETE',
+				timeoutMs: 10000
+			}),
+		// `replace: true` (recordings_admin.py 2026-11-05) overwrites in one call and answers with the
+		// replay path; an older Pi ignores the flag and answers 409 "already exists" for an existing file.
+		restoreRecording: (body: RecordingExport & { replace?: boolean }) =>
+			robotArmFetch<{ restored: string; replaced?: boolean; path?: string }>('/recordings/restore', {
+				method: 'POST',
+				body: { ...body, name: recordingStem(body.name) },
+				timeoutMs: 20000
+			}),
+		health: () => robotArmFetch<{ status: string; service: string; version: string }>('/health'),
 
-	const res = await armRequest(
-		path,
-		{ method: 'GET', headers: { 'x-api-key': apiKey } },
-		opts.timeoutMs ?? 5000
-	);
-	if (!res.ok) {
-		// Error bodies from FastAPI are small JSON/text, safe to read as text.
-		const text = await res.text().catch(() => '');
-		throw new Error(`robot-arm ${res.status}: ${text.slice(0, 200)}`);
-	}
-	return {
-		bytes: await res.arrayBuffer(),
-		contentType: res.headers.get('content-type') ?? 'image/jpeg'
+		// Connection health for the ARM-01 panel. Enumerating serial ports is
+		// slower than a bare /health, so give it more room than the 5s default
+		// without going all the way to the 15s used for calibration.
+		// Default 8s suits a page load that exists to diagnose the arm. The ARM-02
+		// layout load overrides it to 3s: it renders on all four tabs, so it must
+		// never be the thing that stalls a page. Safe to call often — the Pi only
+		// checks port *presence* against comports(), it never opens the bus, so
+		// this cannot contend with the calibrate load's servo traffic.
+		preflight: (opts: { timeoutMs?: number } = {}) =>
+			robotArmFetch<ArmPreflight>('/health/preflight', { timeoutMs: opts.timeoutMs ?? 8000 }),
+
+		// Solenoid GPIO on the arm Pi (cartridge chute). The Pi owns the pins and
+		// serializes pulses; a 409 means a pulse is already in progress. The budget
+		// covers the longest allowed pulse (2 s) with headroom.
+		pulseGpio: (body: { pin: number; ms: number }) =>
+			robotArmFetch<GpioPulseResult>('/gpio/pulse', { method: 'POST', body, timeoutMs: 6000 }),
+		gpioStatus: () => robotArmFetch<GpioStatus>('/gpio/status'),
+
+		// Conveyor belt (BCM 22). The Pi schedules the pulse and returns at once, so
+		// pulses longer than the 30 s adapter budget still work; poll status.
+		conveyorStatus: () => robotArmFetch<ConveyorStatus>('/conveyor/status', { timeoutMs: 4000 }),
+		conveyorPulse: (body: { ms: number; delay_ms: number }) =>
+			robotArmFetch<ConveyorStatus>('/conveyor/pulse', { method: 'POST', body, timeoutMs: 6000 }),
+		conveyorStop: () =>
+			robotArmFetch<ConveyorStatus>('/conveyor/stop', { method: 'POST', timeoutMs: 6000 }),
+		conveyorForceOff: () =>
+			robotArmFetch<ConveyorStatus>('/conveyor/off', { method: 'POST', timeoutMs: 6000 }),
+
+		// Fire steps without the arm (services/robot-arm fires.py): a fires-only move set
+		// plays here, not through the replay, so it works with the arm's power off.
+		firesPlay: (body: { fires: { t: number; pin: number; ms: number; solenoid?: string; scan?: boolean; scan_delay_ms?: number }[]; title?: string }) =>
+			robotArmFetch<{ run_id: string; duration_s: number; fires: number }>('/fires/play', { method: 'POST', body, timeoutMs: 6000 }),
+		firesStatus: () => robotArmFetch<{ active: string | null }>('/fires/status', { timeoutMs: 4000 }),
+		firesStop: () => robotArmFetch<{ stopped_run_id: string | null }>('/fires/stop', { method: 'POST', timeoutMs: 6000 }),
+
+		// Live budget is 10s, not 15s: the calibrate load awaits getActive (5s),
+		// then this, then getJointMap sequentially — the serial bus is
+		// single-owner so they cannot be parallelised. 5+10+10=25s has to stay
+		// under the adapter's maxDuration of 30 in svelte.config.js, or Vercel
+		// kills the invocation with a bare 504 and the live_error banner these
+		// wrappers exist to render never gets a chance to.
+		getCalibration: (opts: { live?: boolean } = {}) =>
+			robotArmFetch<CalibrationStatus>(
+				`/calibrate/sync${opts.live ? '?live=true' : ''}`,
+				{ timeoutMs: opts.live ? 10000 : 5000 }
+			),
+		captureCalibration: (body: { triggered_by?: TriggeredBy } = {}) =>
+			robotArmFetch<SyncZeroRecord>('/calibrate/sync', {
+				method: 'POST',
+				body,
+				timeoutMs: 15000
+			}),
+		clearCalibration: () =>
+			robotArmFetch<{ removed: boolean }>('/calibrate/sync', {
+				method: 'DELETE',
+				timeoutMs: 5000
+			}),
+
+		// --- multi-pose joint map ---
+
+		// 10s live, for the shared-deadline reason documented on getCalibration.
+		getJointMap: (opts: { live?: boolean } = {}) =>
+			robotArmFetch<JointMapStatus>(`/calibrate/map${opts.live ? '?live=true' : ''}`, {
+				timeoutMs: opts.live ? 10000 : 5000
+			}),
+
+		// Capture opens both buses and briefly holds follower torque before
+		// reading, so it needs the same 15s allowance as a sync-zero capture.
+		capturePose: (body: { triggered_by?: TriggeredBy } = {}) =>
+			robotArmFetch<JointMapRecord>('/calibrate/map/poses', {
+				method: 'POST',
+				body,
+				timeoutMs: 15000
+			}),
+
+		// Delete and clear only touch disk (they refit from saved poses), so the
+		// default timeout is plenty.
+		deletePose: (index: number) =>
+			robotArmFetch<JointMapRecord>(`/calibrate/map/poses/${index}`, {
+				method: 'DELETE',
+				timeoutMs: 5000
+			}),
+		clearJointMap: () =>
+			robotArmFetch<{ removed: boolean }>('/calibrate/map', {
+				method: 'DELETE',
+				timeoutMs: 5000
+			}),
+
+		// --- Cameras (ARM-02) -------------------------------------------------
+		//
+		// listCameras is safe to call from a layout load on every arm page view:
+		// cameras.py:408-411 documents that status "deliberately does *not* start
+		// workers — polling status should never power on a camera as a side
+		// effect". It also touches no serial bus, so it cannot contend with the
+		// calibrate load's 25s of servo traffic (see the getCalibration note).
+		//
+		// Short timeout on purpose: this runs in a layout load that renders on
+		// all four arm tabs, so it must never be the thing that stalls a page.
+		// app.py:857-860 returns an *envelope* — `{"cameras": [...]}` — not a bare
+		// array. Unwrap it here so callers get the array their types promise: the
+		// generic on robotArmFetch is an unchecked cast, so getting this wrong is
+		// invisible to `npm run check` and only shows up as a render-time
+		// "cameras.find is not a function" 500.
+		listCameras: async (): Promise<CameraStatus[]> => {
+			const body = await robotArmFetch<{ cameras?: CameraStatus[] }>('/cameras', {
+				timeoutMs: 3000
+			});
+			return Array.isArray(body?.cameras) ? body.cameras : [];
+		},
+
+		// One JPEG, whatever the worker's latest frame is. The Pi answers from a
+		// slot rather than waiting on the camera, so this returns fast or not at
+		// all; 4s is generous and keeps a wedged camera from pinning the function.
+		getCameraSnapshot: (name: string) =>
+			robotArmFetchBytes(`/cameras/${encodeURIComponent(name)}/snapshot.jpg`, {
+				timeoutMs: 4000
+			}),
+
+		/**
+		 * Every AprilTag 36h11 tag in the camera's current frame (ARM-05), with its
+		 * pose in mm where the tag's size is given, the D415 depth at its centre
+		 * when depth.py is installed, and optionally the JPEG it was found in.
+		 *
+		 * The route comes from services/robot-arm/src/server/apriltags.py, installed
+		 * onto the live Pi by scripts/install_apriltag_router.py. A Pi without it
+		 * answers FastAPI's bare 404 "Not Found"; that comes back as
+		 * `available: false` with a reason saying what to install. The Pi itself
+		 * also answers `available: false` (never an HTTP error) when it has no
+		 * frame or no OpenCV aruco.
+		 */
+		detectAprilTags: async (name: string, req: AprilTagDetectRequest): Promise<AprilTagDetectResponse> => {
+			try {
+				return await robotArmFetch<AprilTagDetectResponse>(`/cameras/${encodeURIComponent(name)}/apriltags/detect`, {
+					method: 'POST',
+					body: req,
+					timeoutMs: 8000
+				});
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				if (/^robot-arm 404: Not Found/.test(msg)) {
+					return {
+						available: false,
+						tags: [],
+						reason: 'The Pi has no AprilTag route installed yet (services/robot-arm/scripts/install_apriltag_router.py).'
+					};
+				}
+				throw err;
+			}
+		},
+
+		/**
+		 * Exchange the API key for a short-lived, camera-only token the browser
+		 * can put in a stream URL (ARM-02 mode B).
+		 *
+		 * The snapshot proxy above exists because the browser cannot authenticate
+		 * to the Pi. This is the other half of that story: for viewers who *can*
+		 * reach the Pi directly, one token turns the feed into a real MJPEG stream
+		 * instead of a sequence of stills, at ~1 round trip instead of ~1 per frame.
+		 *
+		 * The API key still never leaves the server — only this token does, and it
+		 * reads pixels, cannot move the arm, and expires in minutes (app.py's auth
+		 * note covers the reasoning). Callers must treat the result as a credential:
+		 * never log it, never cache it.
+		 */
+		mintStreamToken: () =>
+			robotArmFetch<{ stream_token?: string; stream_token_expires_in_s?: number }>(
+				'/cameras/auth',
+				{ method: 'POST', timeoutMs: 4000 }
+			),
+
+		// --- Camera controls + depth stream mode (2026-10-23) -------------------
+		//
+		// camera_controls.py and the depth.py config routes are installed by
+		// scripts/install_vision_quality.py. A Pi without them answers 404, which
+		// the BIMS routes turn into `installed: false` rather than an error.
+		getCameraControls: (name: string) =>
+			robotArmFetch<CameraControlsResponse>(`/cameras/${encodeURIComponent(name)}/controls`, { timeoutMs: 6000 }),
+		setCameraControls: (name: string, set: Record<string, number>, persist = true) =>
+			robotArmFetch<CameraControlsResponse>(`/cameras/${encodeURIComponent(name)}/controls`, {
+				method: 'POST',
+				body: { set, persist },
+				timeoutMs: 8000
+			}),
+		resetCameraControls: (name: string, persist = true) =>
+			robotArmFetch<CameraControlsResponse>(`/cameras/${encodeURIComponent(name)}/controls/reset`, {
+				method: 'POST',
+				body: { persist },
+				timeoutMs: 8000
+			}),
+		getDepthConfig: () => robotArmFetch<DepthConfig>('/depth/config', { timeoutMs: 4000 }),
+		setDepthConfig: (body: { mode?: '480p' | '720p'; fps?: number; persist?: boolean }) =>
+			robotArmFetch<DepthConfig>('/depth/config', { method: 'POST', body, timeoutMs: 8000 })
 	};
+	return client;
 }
 
-export const robotArm = {
-	getActive: () => robotArmFetch<ActiveSession>('/sessions/active'),
-	stop: () => robotArmFetch<{ stopped_run_id: string | null }>('/sessions/stop', { method: 'POST' }),
-	startTeleop: (
-		body: { rate_hz?: number; duration_s?: number; triggered_by?: TriggeredBy } & ProvenanceFields
-	) => robotArmFetch<SessionStarted>('/teleop/start', { method: 'POST', body }),
-	startRecord: (
-		body: {
-			name: string;
-			rate_hz?: number;
-			duration_s?: number;
-			triggered_by?: TriggeredBy;
-		} & ProvenanceFields
-	) => robotArmFetch<SessionStarted>('/record/start', { method: 'POST', body }),
-	startReplay: (
-		body: {
-			source: string;
-			loops?: number;
-			triggered_by?: TriggeredBy;
-			enforce_preflight?: boolean;
-			preflight_tolerance_steps?: number;
-		} & ProvenanceFields
-	) => robotArmFetch<SessionStarted>('/replay/start', { method: 'POST', body }),
-	listServos: () => robotArmFetch<ServoState[]>('/servos'),
-	// sysfs + vcgencmd only; touches no bus. 404 until install_thermal_router.py has run on the Pi.
-	/**
-	 * listServos with one retry on a 5xx after a short pause. The Pi's
-	 * one-shot routes used to open the serial port concurrently (two GET
-	 * /servos in the same instant → pyserial "multiple access on port" → 500,
-	 * seen 2026-10-22 while capturing a pose reference during the editor's
-	 * poll). The Pi now serialises them (bus_lock.py); this covers a Pi
-	 * without that installed and any other one-off bus hiccup.
-	 */
-	listServosRetry: async (): Promise<ServoState[]> => {
-		try {
-			return await robotArm.listServos();
-		} catch (err) {
-			if (!/robot-arm 5\d\d/.test((err as Error).message ?? '')) throw err;
-			await new Promise((r) => setTimeout(r, 400));
-			return robotArm.listServos();
-		}
-	},
-	getThermal: (opts: { timeoutMs?: number } = {}) => robotArmFetch<ArmThermal>('/health/thermal', { timeoutMs: opts.timeoutMs ?? 3000 }),
-	/**
-	 * Torque back on WITHOUT a jump (ARM-06): the Pi writes goal = present on
-	 * every servo, then enables torque — the driver's pause(). Used after the
-	 * operator posed the arm by hand with torque off; a bare setTorque(true)
-	 * would drive every servo back to its last goal. Route from
-	 * services/robot-arm/src/server/hold.py (scripts/install_hold_router.py).
-	 */
-	holdServos: () =>
-		robotArmFetch<{ held: boolean; positions: Record<string, number> }>('/servos/hold', { method: 'POST', timeoutMs: 8000 }),
-	setTorque: (enable: boolean) =>
-		robotArmFetch<{ enabled: boolean }>('/torque', { method: 'POST', body: { enable } }),
-	jogJoint: (sid: number, delta_steps: number, speed?: number) =>
-		robotArmFetch<{ id: number; goal: number }>(`/servos/${sid}/jog`, {
-			method: 'POST',
-			body: { delta_steps, ...(speed !== undefined ? { speed } : {}) }
-		}),
-	/**
-	 * Set one servo's goal to an ABSOLUTE position (Animate's live sliders).
-	 * Unlike jogJoint (goal = wherever the servo is right now + delta) the
-	 * result does not depend on where the arm happened to be, so the same
-	 * value always sends the servo to the same place. Normally no speed is
-	 * sent: the Goal_Speed register persists on the servo and would slow later
-	 * replays. The one caller that passes `speed` is Return Home putting full
-	 * speed (0) back after its capped jogs — re-sending the servo's own goal,
-	 * so nothing moves. 409 when that servo's torque is off.
-	 */
-	moveJoint: (sid: number, position: number, speed?: number) =>
-		robotArmFetch<{ id: number; goal: number }>(`/servos/${sid}/move`, {
-			method: 'POST',
-			body: { position: Math.round(position), ...(speed !== undefined ? { speed } : {}) }
-		}),
-	listRecordings: () => robotArmFetch<{ recordings: RecordingMeta[] }>('/recordings'),
-	// Recording trash (recordings_admin.py on the Pi). BIMS exports a recording
-	// to R2 before deleting it, and restores from R2 on recover. Bodies carry the
-	// whole JSONL, so these get more room than the 5s default.
-	// The live Pi lists recordings by file name ("x.jsonl"); its trash router
-	// wants the bare stem, so every wrapper strips the extension.
-	exportRecording: (name: string) =>
-		robotArmFetch<RecordingExport>(`/recordings/${encodeURIComponent(recordingStem(name))}/export`, {
-			timeoutMs: 20000
-		}),
-	deleteRecording: (name: string) =>
-		robotArmFetch<{ deleted: string }>(`/recordings/${encodeURIComponent(recordingStem(name))}`, {
-			method: 'DELETE',
-			timeoutMs: 10000
-		}),
-	// `replace: true` (recordings_admin.py 2026-11-05) overwrites in one call and answers with the
-	// replay path; an older Pi ignores the flag and answers 409 "already exists" for an existing file.
-	restoreRecording: (body: RecordingExport & { replace?: boolean }) =>
-		robotArmFetch<{ restored: string; replaced?: boolean; path?: string }>('/recordings/restore', {
-			method: 'POST',
-			body: { ...body, name: recordingStem(body.name) },
-			timeoutMs: 20000
-		}),
-	health: () => robotArmFetch<{ status: string; service: string; version: string }>('/health'),
+export type ArmClient = ReturnType<typeof buildArmClient>;
 
-	// Connection health for the ARM-01 panel. Enumerating serial ports is
-	// slower than a bare /health, so give it more room than the 5s default
-	// without going all the way to the 15s used for calibration.
-	// Default 8s suits a page load that exists to diagnose the arm. The ARM-02
-	// layout load overrides it to 3s: it renders on all four tabs, so it must
-	// never be the thing that stalls a page. Safe to call often — the Pi only
-	// checks port *presence* against comports(), it never opens the bus, so
-	// this cannot contend with the calibrate load's servo traffic.
-	preflight: (opts: { timeoutMs?: number } = {}) =>
-		robotArmFetch<ArmPreflight>('/health/preflight', { timeoutMs: opts.timeoutMs ?? 8000 }),
+/**
+ * The client for one Robot Arm Setup; null gives today's env behaviour. Every
+ * client of the same setup shares that setup's caches (tunnel URL, last good
+ * route, move sequence), so building one per request is cheap.
+ */
+export function armClient(setup: RobotArmSetupLike | null): ArmClient {
+	return buildArmClient(async () => armTarget(setup), () => armTarget(setup));
+}
 
-	// Solenoid GPIO on the arm Pi (cartridge chute). The Pi owns the pins and
-	// serializes pulses; a 409 means a pulse is already in progress. The budget
-	// covers the longest allowed pulse (2 s) with headroom.
-	pulseGpio: (body: { pin: number; ms: number }) =>
-		robotArmFetch<GpioPulseResult>('/gpio/pulse', { method: 'POST', body, timeoutMs: 6000 }),
-	gpioStatus: () => robotArmFetch<GpioStatus>('/gpio/status'),
+/**
+ * The client every caller uses today: armClient(Setup 1). Setup 1 is looked up
+ * on each call (getRobotArmSetup caches it for 30 s). With no setup row, or when
+ * the lookup fails, it is today's behaviour: ROBOT_ARM_BASE_URL, the 'tunnel'
+ * row and ROBOT_ARM_API_KEY, so production works before the seed runs.
+ */
+export const robotArm: ArmClient = buildArmClient(async () => armTarget(await getRobotArmSetup()), () => armTarget(null));
 
-	// Conveyor belt (BCM 22). The Pi schedules the pulse and returns at once, so
-	// pulses longer than the 30 s adapter budget still work; poll status.
-	conveyorStatus: () => robotArmFetch<ConveyorStatus>('/conveyor/status', { timeoutMs: 4000 }),
-	conveyorPulse: (body: { ms: number; delay_ms: number }) =>
-		robotArmFetch<ConveyorStatus>('/conveyor/pulse', { method: 'POST', body, timeoutMs: 6000 }),
-	conveyorStop: () =>
-		robotArmFetch<ConveyorStatus>('/conveyor/stop', { method: 'POST', timeoutMs: 6000 }),
-	conveyorForceOff: () =>
-		robotArmFetch<ConveyorStatus>('/conveyor/off', { method: 'POST', timeoutMs: 6000 }),
+/** robotArm.fetch: a JSON call to Setup 1's Pi, with the Movement Log around moves. */
+export function robotArmFetch<T>(path: string, opts: FetchOptions = {}): Promise<T> {
+	return robotArm.fetch<T>(path, opts);
+}
 
-	// Fire steps without the arm (services/robot-arm fires.py): a fires-only move set
-	// plays here, not through the replay, so it works with the arm's power off.
-	firesPlay: (body: { fires: { t: number; pin: number; ms: number; solenoid?: string; scan?: boolean; scan_delay_ms?: number }[]; title?: string }) =>
-		robotArmFetch<{ run_id: string; duration_s: number; fires: number }>('/fires/play', { method: 'POST', body, timeoutMs: 6000 }),
-	firesStatus: () => robotArmFetch<{ active: string | null }>('/fires/status', { timeoutMs: 4000 }),
-	firesStop: () => robotArmFetch<{ stopped_run_id: string | null }>('/fires/stop', { method: 'POST', timeoutMs: 6000 }),
+/** robotArm.fetchRaw: status, headers and body passed through as-is (the OT-2 proxy). */
+export function robotArmFetchRaw(path: string, opts: FetchOptions = {}): Promise<ArmRawResponse> {
+	return robotArm.fetchRaw(path, opts);
+}
 
-	// Live budget is 10s, not 15s: the calibrate load awaits getActive (5s),
-	// then this, then getJointMap sequentially — the serial bus is
-	// single-owner so they cannot be parallelised. 5+10+10=25s has to stay
-	// under the adapter's maxDuration of 30 in svelte.config.js, or Vercel
-	// kills the invocation with a bare 504 and the live_error banner these
-	// wrappers exist to render never gets a chance to.
-	getCalibration: (opts: { live?: boolean } = {}) =>
-		robotArmFetch<CalibrationStatus>(
-			`/calibrate/sync${opts.live ? '?live=true' : ''}`,
-			{ timeoutMs: opts.live ? 10000 : 5000 }
-		),
-	captureCalibration: (body: { triggered_by?: TriggeredBy } = {}) =>
-		robotArmFetch<SyncZeroRecord>('/calibrate/sync', {
-			method: 'POST',
-			body,
-			timeoutMs: 15000
-		}),
-	clearCalibration: () =>
-		robotArmFetch<{ removed: boolean }>('/calibrate/sync', {
-			method: 'DELETE',
-			timeoutMs: 5000
-		}),
+/** robotArm.fetchBytes: raw bytes (camera JPEGs). */
+export function robotArmFetchBytes(path: string, opts: { timeoutMs?: number } = {}): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+	return robotArm.fetchBytes(path, opts);
+}
 
-	// --- multi-pose joint map ---
+export function readServosTimed(): Promise<TimedReading> {
+	return robotArm.readServosTimed();
+}
 
-	// 10s live, for the shared-deadline reason documented on getCalibration.
-	getJointMap: (opts: { live?: boolean } = {}) =>
-		robotArmFetch<JointMapStatus>(`/calibrate/map${opts.live ? '?live=true' : ''}`, {
-			timeoutMs: opts.live ? 10000 : 5000
-		}),
+/**
+ * The servos' own registers (GET /servos/state, 2026-11-10): goal register, current, error flags, gains.
+ * Null when the Pi lacks the route (404), the bus is busy, or the read fails — never throws.
+ */
+export function readServoRegisters(): Promise<{ raw: unknown; error: string | null }> {
+	return robotArm.readServoRegisters();
+}
 
-	// Capture opens both buses and briefly holds follower torque before
-	// reading, so it needs the same 15s allowance as a sync-zero capture.
-	capturePose: (body: { triggered_by?: TriggeredBy } = {}) =>
-		robotArmFetch<JointMapRecord>('/calibrate/map/poses', {
-			method: 'POST',
-			body,
-			timeoutMs: 15000
-		}),
+/**
+ * Fast samples of the servos taken on the Pi (GET /servos/trace, 2026-11-11): positions and load
+ * at up to `hz` for `ms`, stopping early if a play is waiting. Never throws.
+ */
+export function readServoTrace(ms: number, hz: number): Promise<{ raw: unknown; error: string | null }> {
+	return robotArm.readServoTrace(ms, hz);
+}
 
-	// Delete and clear only touch disk (they refit from saved poses), so the
-	// default timeout is plenty.
-	deletePose: (index: number) =>
-		robotArmFetch<JointMapRecord>(`/calibrate/map/poses/${index}`, {
-			method: 'DELETE',
-			timeoutMs: 5000
-		}),
-	clearJointMap: () =>
-		robotArmFetch<{ removed: boolean }>('/calibrate/map', {
-			method: 'DELETE',
-			timeoutMs: 5000
-		}),
+/** One play's in-play samples from the Pi (GET /replay/measured/{runId}, 2026-11-11). Never throws. */
+export function readReplayMeasured(runId: string): Promise<{ raw: unknown; error: string | null }> {
+	return robotArm.readReplayMeasured(runId);
+}
 
-	// --- Cameras (ARM-02) -------------------------------------------------
-	//
-	// listCameras is safe to call from a layout load on every arm page view:
-	// cameras.py:408-411 documents that status "deliberately does *not* start
-	// workers — polling status should never power on a camera as a side
-	// effect". It also touches no serial bus, so it cannot contend with the
-	// calibrate load's 25s of servo traffic (see the getCalibration note).
-	//
-	// Short timeout on purpose: this runs in a layout load that renders on
-	// all four arm tabs, so it must never be the thing that stalls a page.
-	// app.py:857-860 returns an *envelope* — `{"cameras": [...]}` — not a bare
-	// array. Unwrap it here so callers get the array their types promise: the
-	// generic on robotArmFetch is an unchecked cast, so getting this wrong is
-	// invisible to `npm run check` and only shows up as a render-time
-	// "cameras.find is not a function" 500.
-	listCameras: async (): Promise<CameraStatus[]> => {
-		const body = await robotArmFetch<{ cameras?: CameraStatus[] }>('/cameras', {
-			timeoutMs: 3000
-		});
-		return Array.isArray(body?.cameras) ? body.cameras : [];
-	},
+/** The route the last successful request to Setup 1's Pi used, for display/logs. */
+export function currentArmRoute(): string | null {
+	return robotArm.currentRoute();
+}
 
-	// One JPEG, whatever the worker's latest frame is. The Pi answers from a
-	// slot rather than waiting on the camera, so this returns fast or not at
-	// all; 4s is generous and keeps a wedged camera from pinning the function.
-	getCameraSnapshot: (name: string) =>
-		robotArmFetchBytes(`/cameras/${encodeURIComponent(name)}/snapshot.jpg`, {
-			timeoutMs: 4000
-		}),
-
-	/**
-	 * Every AprilTag 36h11 tag in the camera's current frame (ARM-05), with its
-	 * pose in mm where the tag's size is given, the D415 depth at its centre
-	 * when depth.py is installed, and optionally the JPEG it was found in.
-	 *
-	 * The route comes from services/robot-arm/src/server/apriltags.py, installed
-	 * onto the live Pi by scripts/install_apriltag_router.py. A Pi without it
-	 * answers FastAPI's bare 404 "Not Found"; that comes back as
-	 * `available: false` with a reason saying what to install. The Pi itself
-	 * also answers `available: false` (never an HTTP error) when it has no
-	 * frame or no OpenCV aruco.
-	 */
-	detectAprilTags: async (name: string, req: AprilTagDetectRequest): Promise<AprilTagDetectResponse> => {
-		try {
-			return await robotArmFetch<AprilTagDetectResponse>(`/cameras/${encodeURIComponent(name)}/apriltags/detect`, {
-				method: 'POST',
-				body: req,
-				timeoutMs: 8000
-			});
-		} catch (err) {
-			const msg = err instanceof Error ? err.message : String(err);
-			if (/^robot-arm 404: Not Found/.test(msg)) {
-				return {
-					available: false,
-					tags: [],
-					reason: 'The Pi has no AprilTag route installed yet (services/robot-arm/scripts/install_apriltag_router.py).'
-				};
-			}
-			throw err;
-		}
-	},
-
-	/**
-	 * Exchange the API key for a short-lived, camera-only token the browser
-	 * can put in a stream URL (ARM-02 mode B).
-	 *
-	 * The snapshot proxy above exists because the browser cannot authenticate
-	 * to the Pi. This is the other half of that story: for viewers who *can*
-	 * reach the Pi directly, one token turns the feed into a real MJPEG stream
-	 * instead of a sequence of stills, at ~1 round trip instead of ~1 per frame.
-	 *
-	 * The API key still never leaves the server — only this token does, and it
-	 * reads pixels, cannot move the arm, and expires in minutes (app.py's auth
-	 * note covers the reasoning). Callers must treat the result as a credential:
-	 * never log it, never cache it.
-	 */
-	mintStreamToken: () =>
-		robotArmFetch<{ stream_token?: string; stream_token_expires_in_s?: number }>(
-			'/cameras/auth',
-			{ method: 'POST', timeoutMs: 4000 }
-		),
-
-	// --- Camera controls + depth stream mode (2026-10-23) -------------------
-	//
-	// camera_controls.py and the depth.py config routes are installed by
-	// scripts/install_vision_quality.py. A Pi without them answers 404, which
-	// the BIMS routes turn into `installed: false` rather than an error.
-	getCameraControls: (name: string) =>
-		robotArmFetch<CameraControlsResponse>(`/cameras/${encodeURIComponent(name)}/controls`, { timeoutMs: 6000 }),
-	setCameraControls: (name: string, set: Record<string, number>, persist = true) =>
-		robotArmFetch<CameraControlsResponse>(`/cameras/${encodeURIComponent(name)}/controls`, {
-			method: 'POST',
-			body: { set, persist },
-			timeoutMs: 8000
-		}),
-	resetCameraControls: (name: string, persist = true) =>
-		robotArmFetch<CameraControlsResponse>(`/cameras/${encodeURIComponent(name)}/controls/reset`, {
-			method: 'POST',
-			body: { persist },
-			timeoutMs: 8000
-		}),
-	getDepthConfig: () => robotArmFetch<DepthConfig>('/depth/config', { timeoutMs: 4000 }),
-	setDepthConfig: (body: { mode?: '480p' | '720p'; fps?: number; persist?: boolean }) =>
-		robotArmFetch<DepthConfig>('/depth/config', { method: 'POST', body, timeoutMs: 8000 })
-};
