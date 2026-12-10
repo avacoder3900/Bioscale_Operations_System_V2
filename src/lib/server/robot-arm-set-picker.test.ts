@@ -8,7 +8,7 @@ vi.mock('./robot-arm-set', () => ({
 	getRobotArmSet: async (ref: { setId?: string }) => (ref.setId === 's2' ? SET2 : null)
 }));
 
-const { pickSet, setMenu } = await import('./robot-arm-set-picker');
+const { pickSet, rememberSet, setMenu } = await import('./robot-arm-set-picker');
 
 const jar = () => ({ set: vi.fn(), get: vi.fn(), getAll: vi.fn(), delete: vi.fn(), serialize: vi.fn() });
 
@@ -31,6 +31,21 @@ describe('pickSet', () => {
 		const c = jar();
 		expect(await pickSet(c as any, '')).toMatchObject({ status: 400 });
 		expect(await pickSet(c as any, 'nope')).toMatchObject({ status: 404 });
+		expect(c.set).not.toHaveBeenCalled();
+	});
+});
+
+describe('rememberSet', () => {
+	it('keeps the picked Set in the cookie and hands it back', async () => {
+		const c = jar();
+		expect(await rememberSet(c as any, ' s2 ')).toEqual({ ok: true, set: SET2 });
+		expect(c.set).toHaveBeenCalledWith('bims_arm_set', 's2', expect.objectContaining({ path: '/', httpOnly: true, sameSite: 'lax' }));
+	});
+
+	it('says why an empty or unknown Set is refused and sets no cookie', async () => {
+		const c = jar();
+		expect(await rememberSet(c as any, undefined)).toEqual({ ok: false, status: 400, error: 'Pick A Set' });
+		expect(await rememberSet(c as any, 'nope')).toEqual({ ok: false, status: 404, error: 'Set Not Found' });
 		expect(c.set).not.toHaveBeenCalled();
 	});
 });
