@@ -287,8 +287,8 @@ describe('startStepRun of a reagent program', () => {
 	it('refuses what the reagent record check refuses (no assay, a closed fill lot), creating nothing', async () => {
 		seedReagentProgram();
 		runner();
-		h.start = { error: 'Fill Lot Not Open' };
-		expect(await refusal(start())).toBe('409 Fill Lot Not Open');
+		h.start = { error: 'Fill lot not found or closed' };
+		expect(await refusal(start())).toBe('409 Fill lot not found or closed');
 		expect(M.StepProgramRun.all()).toHaveLength(0);
 		expect(M.ReagentBatchRecord.all()).toHaveLength(0);
 	});
