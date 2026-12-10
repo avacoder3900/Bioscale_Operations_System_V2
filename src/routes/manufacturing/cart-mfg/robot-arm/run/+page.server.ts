@@ -16,7 +16,7 @@ import {
 	StepProgramError,
 	controlStepRun,
 	getActiveStepRun,
-	getStepModeSettings,
+	getStepRunOptions,
 	recoverStepRun,
 	saveStepRunOptions,
 	startStepRunFromSetup,
@@ -42,14 +42,14 @@ const notImplemented = (err: unknown) => err instanceof StepProgramError && err.
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 async function loadStepProgramPanel(robotId: string | null): Promise<StepProgramPanelData> {
-	const empty: StepProgramPanelData = { available: false, error: null, mode: 'protocol', readiness: null, options: { ...STEP_RUN_OPTIONS_DEFAULT }, activeRun: null };
+	const empty: StepProgramPanelData = { available: false, error: null, options: { ...STEP_RUN_OPTIONS_DEFAULT }, activeRun: null };
 	if (!robotId) return { ...empty, available: true };
 	// One settings read (Step Program settings) and the active run, in parallel (2026-12-07).
-	let modeSettings: Awaited<ReturnType<typeof getStepModeSettings>>;
+	let options: Awaited<ReturnType<typeof getStepRunOptions>>;
 	const activeRead = getActiveStepRun(robotId);
 	activeRead.catch(() => null);
 	try {
-		modeSettings = await getStepModeSettings(robotId);
+		options = await getStepRunOptions();
 	} catch (err) {
 		if (notImplemented(err)) return empty;
 		console.error('[step-program] settings', err);
@@ -76,9 +76,7 @@ async function loadStepProgramPanel(robotId: string | null): Promise<StepProgram
 	return {
 		available: true,
 		error: errors.length ? errors.join(' · ') : null,
-		mode: modeSettings.mode,
-		readiness: null,
-		options: modeSettings.options,
+		options,
 		activeRun
 	};
 }

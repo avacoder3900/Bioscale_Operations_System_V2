@@ -5,7 +5,7 @@
  * Svelte components and the route actions.
  */
 import type { Step, StepProgram, CheckIssue } from '$lib/step-program/types';
-import type { RunMode, RunModeReadiness, StepRunOptions, StepRunStatus, StepRunView } from '$lib/server/step-program/service';
+import type { StepRunOptions, StepRunStatus, StepRunView } from '$lib/server/step-program/service';
 
 export type EditTrack = 'ot2' | 'arm' | 'safeStop';
 
@@ -233,9 +233,7 @@ export interface StepProgramPanelData {
 	/** False until the server side is built (the service answers 501) or when it failed to read. */
 	available: boolean;
 	error: string | null;
-	mode: RunMode;
-	readiness: RunModeReadiness | null;
-	/** The Step Program run's own settings (Run Mode, shown only in Step Program mode). */
+	/** The Step Program run's own settings. */
 	options: StepRunOptions;
 	activeRun: StepRunView | null;
 }

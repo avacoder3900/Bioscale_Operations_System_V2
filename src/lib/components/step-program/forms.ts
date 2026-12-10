@@ -126,8 +126,3 @@ export function parseStructureEdit(field: FieldReader): Parsed<StepStructureEdit
 	if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 3600) return bad('Delay Must Be Over 0 And At Most 3600 s');
 	return { ok: true, value: { op: 'insertAfter', track, afterStepId: stepId, step: { type: 'delay', label: 'Delay', seconds } } };
 }
-
-/** The Run Mode select. */
-export function parseRunMode(raw: string | null): Parsed<'protocol' | 'step-program'> {
-	return raw === 'protocol' || raw === 'step-program' ? { ok: true, value: raw } : bad('Unknown Run Mode');
-}

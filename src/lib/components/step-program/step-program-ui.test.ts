@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Step, StepProgram } from '$lib/step-program/types';
-import { parseCompileForm, parseStepEdits, parseStructureEdit, parseRunMode } from './forms';
+import { parseCompileForm, parseStepEdits, parseStructureEdit } from './forms';
 import { checkLabel, editableFields, findStep, getPath, groupSteps, isTerminalStepRun, signalMap, stepAnchor } from './step-view';
 
 const reader = (o: Record<string, string>) => (k: string) => (k in o ? o[k] : null);
@@ -104,10 +104,6 @@ describe('parseStructureEdit', () => {
 		expect(parseStructureEdit(reader({ op: 'insertNote', track: 'ot2', stepId: 's1', text: ' ' })).ok).toBe(false);
 		expect(parseStructureEdit(reader({ op: 'delete', track: 'safeStop', stepId: 's1' })).ok).toBe(false);
 		expect(parseStructureEdit(reader({ op: 'nuke', track: 'ot2', stepId: 's1' })).ok).toBe(false);
-	});
-	it('run mode', () => {
-		expect(parseRunMode('step-program').ok).toBe(true);
-		expect(parseRunMode('x').ok).toBe(false);
 	});
 });
 

@@ -26,12 +26,9 @@ import {
 import {
 	connectDB,
 	generateId,
-	ArmWaxFillRun,
 	ArmWaxFillSettings,
-	RobotSoftwareVersion,
 	StepProgram as StepProgramModel,
 	StepProgramRun,
-	StepProgramRunner,
 	WaxFillingRun
 } from '$lib/server/db';
 import { getSettings } from '$lib/server/arm-wax-fill';
@@ -43,8 +40,7 @@ import { ACTIVE_STATUSES, audit, iso, isTerminal, opRef, runChecker, stampOf } f
 import { applyStructureEdit, applyValueEdits } from './edits';
 import { compileWithoutSaving } from './preview';
 import { robotSlot, runnerDeviceIdForRobot } from './devices';
-import { RUNNER_FRESH_MS, RUNNER_SILENT_MS, claimRunLease, endRunInBims, ensureFinalized, leaseOwner, reapStaleQueued, runView, runnerState } from './runs';
-import { versionLabel, versionWarning } from './software-version';
+import { RUNNER_SILENT_MS, claimRunLease, endRunInBims, ensureFinalized, leaseOwner, reapStaleQueued, runView, runnerState } from './runs';
 import * as runner from './runner';
 
 export class StepProgramError extends Error {
@@ -58,8 +54,6 @@ export class StepProgramError extends Error {
 }
 
 type User = { _id: string; username: string };
-
-export type RunMode = 'protocol' | 'step-program';
 
 export type { CompileOptions } from '$lib/step-program/types';
 
@@ -137,19 +131,6 @@ export interface StepRunView {
 	startedAt: string;
 	endedAt: string | null;
 	waxRunId: string | null;
-}
-
-export interface RunModeReadiness {
-	mode: RunMode;
-	/** Step Program may be switched on. */
-	ready: boolean;
-	/** Title Case short reasons when not ready: "Runner Not Installed", "Runner Offline", "Robot Busy". */
-	reasons: string[];
-	runner: { deviceId: string; lastSeenAt: string; version: string; robotSoftware: string | null; armLink: boolean | null } | null;
-	/** "Robot Software Changed" warning text, when the robot's version moved since it was first seen. */
-	versionWarning: string | null;
-	/** A Step Program run is active on this robot (switching back to Protocol is refused). */
-	activeRunId: string | null;
 }
 
 // ── Operator side (routes under /manufacturing/cart-mfg/robot-arm) ──────────
@@ -409,102 +390,6 @@ export async function setStepProgramArchived(user: User, id: string, archived: b
 
 const ROBOT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** robotId → mode from the settings document (lean gives a plain object; a hydrated one a Map). */
-export function modeFrom(settings: Doc | null, robotId: string): RunMode {
-	const m = settings?.runModeByRobot;
-	const v = m instanceof Map ? m.get(robotId) : m?.[robotId];
-	return v === 'step-program' ? 'step-program' : 'protocol';
-}
-
-export async function getRunMode(robotId: string): Promise<RunMode> {
-	await connectDB();
-	const s = (await ArmWaxFillSettings.findById('default').select('runModeByRobot').lean()) as Doc | null;
-	return modeFrom(s, robotId);
-}
-
-export async function runModeReadiness(robotId: string): Promise<RunModeReadiness> {
-	await connectDB();
-	const mode = await getRunMode(robotId);
-	const robot = (await getRobot(robotId)) as Doc | null;
-	if (!robot) return { mode, ready: false, reasons: ['Robot Not Found'], runner: null, versionWarning: null, activeRunId: null };
-	const deviceId = runnerDeviceIdForRobot(robot as { name?: string; bridgeDeviceId?: string });
-	await reapStaleQueued({ 'robot._id': robotId });
-	// A program is compiled at Start from the Run tab (no saved program needed first).
-	const [rs, loop, version, active] = await Promise.all([
-		runnerState(deviceId),
-		ArmWaxFillRun.findOne({ status: 'running' }).select('_id').lean(),
-		RobotSoftwareVersion.findById(robotId).lean(),
-		StepProgramRun.findOne({ 'robot._id': robotId, status: { $in: [...ACTIVE_STATUSES] } }).sort({ startedAt: -1 }).select('_id').lean()
-	]);
-	const reasons: string[] = [];
-	if (!rs.doc) reasons.push('Runner Not Installed');
-	else if (!rs.fresh) reasons.push('Runner Offline');
-	if (loop) reasons.push('Robot Busy');
-	const r = rs.doc;
-	const sw = r ? { api: r.robot?.apiVersion ?? null, system: r.robot?.systemVersion ?? null } : null;
-	return {
-		mode,
-		ready: reasons.length === 0,
-		reasons,
-		runner: r
-			? {
-					deviceId: String(r._id),
-					lastSeenAt: iso(r.lastSeenAt) ?? '',
-					version: String(r.version ?? ''),
-					robotSoftware: sw && (sw.api || sw.system) ? versionLabel(sw) : null,
-					armLink: typeof r.armLink?.up === 'boolean' ? r.armLink.up : null
-				}
-			: null,
-		versionWarning: versionWarning(version as Doc | null),
-		activeRunId: active ? String((active as Doc)._id) : null
-	};
-}
-
-/**
- * The Run Mode toggle (2026-12-07: one round of reads, one of writes, so the click is quick).
- * Refuses 'step-program' while its runner is not installed / offline or a Python Protocol loop
- * runs; refuses 'protocol' while a Step Program run is active.
- */
-export async function saveRunMode(user: User, robotId: string, mode: RunMode): Promise<{ mode: RunMode }> {
-	if (mode !== 'protocol' && mode !== 'step-program') throw new StepProgramError(400, 'Unknown Run Mode');
-	if (!ROBOT_ID_RE.test(String(robotId ?? ''))) throw new StepProgramError(400, 'Robot Required');
-	await connectDB();
-	const toStep = mode === 'step-program';
-	const [robot, s, runner, loop, active] = await Promise.all([
-		getRobot(robotId) as Promise<Doc | null>,
-		ArmWaxFillSettings.findById('default').select('runModeByRobot').lean() as Promise<Doc | null>,
-		toStep ? (StepProgramRunner.findOne({ robotId }).sort({ lastSeenAt: -1 }).select('lastSeenAt').lean() as Promise<Doc | null>) : null,
-		toStep ? ArmWaxFillRun.exists({ status: 'running' }) : null,
-		toStep ? null : StepProgramRun.exists({ 'robot._id': robotId, status: { $in: [...ACTIVE_STATUSES] } })
-	]);
-	if (!robot) throw new StepProgramError(404, 'Robot Not Found');
-	const before = modeFrom(s, robotId);
-	if (toStep) {
-		const reasons: string[] = [];
-		if (!runner) reasons.push('Runner Not Installed');
-		else if (Date.now() - new Date(runner.lastSeenAt ?? 0).getTime() > RUNNER_FRESH_MS) reasons.push('Runner Offline');
-		if (loop) reasons.push('Robot Busy');
-		if (reasons.length) throw new StepProgramError(409, reasons.join(', '));
-	} else if (active && (await stepRunActiveOn(robotId))) {
-		// Re-read with the stale-queue reap, so a run the runner never took does not hold the toggle.
-		throw new StepProgramError(409, 'Step Program Run Active');
-	}
-	if (before !== mode) {
-		await Promise.all([
-			ArmWaxFillSettings.updateOne({ _id: 'default' }, { $set: { [`runModeByRobot.${robotId}`]: mode, updatedBy: opRef(user) } }, { upsert: true }),
-			audit(user, 'step_program.run_mode', 'arm_wax_fill_settings', 'default', { robotId, from: before, to: mode })
-		]);
-	}
-	return { mode };
-}
-
-/** The Run tab load: the robot's Run Mode and the Step Program settings in one read. */
-export async function getStepModeSettings(robotId: string): Promise<{ mode: RunMode; options: StepRunOptions }> {
-	await connectDB();
-	const s = (await ArmWaxFillSettings.findById('default').select('runModeByRobot stepRunOptions').lean()) as Doc | null;
-	return { mode: modeFrom(s, robotId), options: optionsFrom(s) };
-}
-
 /**
  * Before a start, the BIMS tip cursor must still be the program's first tip, taken
  * exactly (2026-12-09: the tip BIMS shows is the tip the run takes). Null = fine.
@@ -535,9 +420,7 @@ export async function startStepRun(user: User, input: { programId: string; tipra
 	const program = JSON.parse(String(d.programJson)) as StepProgram;
 	const robotId = String(d.robot?._id ?? '');
 	const robot = await loadRobot(robotId);
-	if ((await getRunMode(robotId)) !== 'step-program') throw new StepProgramError(409, 'Run Mode Is Not Step Program');
 	if (await stepRunActiveOn(robotId)) throw new StepProgramError(409, 'Step Program Run Active');
-	if (await ArmWaxFillRun.exists({ status: 'running' })) throw new StepProgramError(409, 'Protocol Loop Running');
 	const conflict = await findRobotConflict(robotId);
 	if (conflict) throw new StepProgramError(409, `Robot Busy: ${conflict.message}`);
 	const deviceId = runnerDeviceIdForRobot(robot as { name?: string; bridgeDeviceId?: string });
@@ -757,7 +640,6 @@ export async function startStepRunFromSetup(user: User, input: { robotId: string
 	await connectDB();
 	const robotId = String(input?.robotId ?? '');
 	if (!ROBOT_ID_RE.test(robotId)) throw new StepProgramError(400, 'No Robot Chosen');
-	if ((await getRunMode(robotId)) !== 'step-program') throw new StepProgramError(409, 'Run Mode Is Not Step Program');
 	if (await stepRunActiveOn(robotId)) throw new StepProgramError(409, 'Step Program Run Active');
 	const o = await getStepRunOptions();
 	const carts = Number(input?.carts);
@@ -885,27 +767,11 @@ export async function listStepRuns(robotId: string, limit = 20): Promise<StepRun
 	return rows.map(runView);
 }
 
-/** True while a Step Program run is queued/preflight/running/paused/stopping on this robot (the Protocol mode start guard). */
+/** True while a Step Program run is queued/preflight/running/paused/stopping on this robot (the Start guard). */
 export async function stepRunActiveOn(robotId: string): Promise<boolean> {
 	await connectDB();
 	await reapStaleQueued({ 'robot._id': robotId });
 	return !!(await StepProgramRun.exists({ 'robot._id': robotId, status: { $in: [...ACTIVE_STATUSES] } }));
-}
-
-/**
- * The Protocol mode's guards (startLoop, cancelBlockingRun): is a Step Program
- * run active on this robot, or does an active one own this WaxFillingRun?
- * Read-only on purpose (no reaping, no end effects), so a write fault in the
- * step-program collections can never block the Protocol mode; a read error
- * still throws and the caller refuses (fail safe, spec §14.16).
- */
-export async function stepRunGuard(q: { robotId?: string | null; waxRunId?: string | null }): Promise<boolean> {
-	const or: Record<string, unknown>[] = [];
-	if (q.robotId) or.push({ 'robot._id': q.robotId });
-	if (q.waxRunId) or.push({ waxRunId: q.waxRunId });
-	if (!or.length) return false;
-	await connectDB();
-	return !!(await StepProgramRun.exists({ status: { $in: [...ACTIVE_STATUSES] }, $or: or }));
 }
 
 /**
@@ -931,42 +797,6 @@ export async function recoverStepRun(user: User, robotId: string): Promise<StepR
 		}
 	}
 	return ended ? await getStepRun(ended) : null;
-}
-
-/**
- * The Run tab's Cancel of the wax run a step run records on (spec §14.20): the
- * step run is stopped the normal way (controlStepRun 'stop': the runner's Safe
- * Stop, or ended in BIMS when the runner is silent). Its carts are sorted by the
- * run's own end effects (ensureFinalized → finalizeWaxRun: filled carts to
- * wax_filled, the rest back to backed) once it lands terminal, after the
- * runner's last events, so no late 'filled' is raced. A Stop already sent is not
- * an error. Refuses when the active step run owns a different wax run.
- */
-export async function cancelStepRun(user: User, q: { robotId: string | null; waxRunId: string | null }): Promise<{ stepRun: StepRunView; stopAlreadySent: boolean }> {
-	const or: Record<string, unknown>[] = [];
-	if (q.waxRunId) or.push({ waxRunId: q.waxRunId });
-	if (q.robotId) or.push({ 'robot._id': q.robotId });
-	if (!or.length) throw new StepProgramError(400, 'No Run Chosen');
-	await connectDB();
-	const runs = (await StepProgramRun.find({ status: { $in: [...ACTIVE_STATUSES] }, $or: or })
-		.sort({ startedAt: -1 })
-		.select('_id waxRunId status')
-		.lean()) as Doc[];
-	const run = runs.find((r) => q.waxRunId && r.waxRunId === q.waxRunId) ?? runs[0];
-	if (!run) throw new StepProgramError(409, 'No Step Program Run Active');
-	if (q.waxRunId && run.waxRunId !== q.waxRunId) throw new StepProgramError(409, 'Step Program Run Active');
-	const runId = String(run._id);
-	let stopAlreadySent = false;
-	let view: StepRunView;
-	try {
-		view = await controlStepRun(user, runId, 'stop');
-	} catch (e) {
-		if (!(e instanceof StepProgramError && e.status === 409 && e.message === 'Stop Already Sent')) throw e;
-		stopAlreadySent = true;
-		view = (await getStepRun(runId))!;
-	}
-	await audit(user, 'step_program.cancel', RUNS, runId, { waxRunId: run.waxRunId ?? null, statusBefore: run.status, stopAlreadySent, status: view.status });
-	return { stepRun: view, stopAlreadySent };
 }
 
 // ── Runner side (routes under /api/agent/step-runner, AGENT_API_KEY) ────────

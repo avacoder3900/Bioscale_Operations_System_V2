@@ -40,7 +40,7 @@ vi.mock('$lib/server/step-program/service', () => {
 		StepProgramError,
 		controlStepRun: vi.fn(),
 		getActiveStepRun: vi.fn(),
-		getStepModeSettings: vi.fn(),
+		getStepRunOptions: vi.fn(),
 		recoverStepRun: vi.fn(async () => ({ _id: 'sr1', status: 'failed', error: 'Recover' })),
 		saveStepRunOptions: vi.fn(),
 		startStepRunFromSetup: vi.fn(),
