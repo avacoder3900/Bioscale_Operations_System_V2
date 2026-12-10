@@ -410,20 +410,6 @@ class FireTimer(threading.Thread):
             self.results.append({"skipped": skipped, "loop": self.loop, "reason": "replay stopped"})
 
 
-def load_frames(source: str, recordings_dir: Optional[Path] = None) -> list[dict]:
-    """Frames of a recording file (kept for callers of the first draft)."""
-    p = Path(source)
-    candidates: list[Path] = [p] if p.is_absolute() else [p]
-    if recordings_dir is not None and not p.is_absolute():
-        candidates += [recordings_dir / source, recordings_dir / f"{source}.jsonl"]
-    path = next((c for c in candidates if c.exists()), None)
-    if path is None:
-        raise FileNotFoundError(f"recording not found: {source}")
-    with path.open("r", encoding="utf-8") as fh:
-        lines = [json.loads(line) for line in fh if line.strip()]
-    return parse_frames(lines)
-
-
 def _target_of(frame: dict) -> Optional[dict[int, int]]:
     """The frame's `target` (BIMS: the bare pose, six steps) as {sid: steps}; None when it has none."""
     t = frame.get("target")
