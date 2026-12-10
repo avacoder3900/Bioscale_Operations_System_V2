@@ -1301,7 +1301,7 @@ export function armClient(setup: RobotArmSetupLike | null): ArmClient {
 
 /**
  * The client every caller uses today: armClient(Setup 1). Setup 1 is looked up
- * on each call (getRobotArmSetup caches it for 30 s). With no setup row, or when
+ * on each call (getRobotArmSetup caches it for 5 min). With no setup row, or when
  * the lookup fails, it is today's behaviour: ROBOT_ARM_BASE_URL, the 'tunnel'
  * row and ROBOT_ARM_API_KEY, so production works before the seed runs.
  */

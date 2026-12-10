@@ -74,6 +74,24 @@ describe('getRobotArmSetup', () => {
 		expect(await getRobotArmSetup()).toBeNull();
 	});
 
+	it('caches a missing row for 5 minutes, not just the error retry time', async () => {
+		rows = [];
+		const { getRobotArmSetup, SETUP_CACHE_MS, SETUP_ERROR_CACHE_MS } = await load();
+		expect(SETUP_CACHE_MS).toBe(5 * 60_000);
+		vi.useFakeTimers();
+		try {
+			expect(await getRobotArmSetup()).toBeNull();
+			rows = [SETUP1];
+			vi.advanceTimersByTime(SETUP_ERROR_CACHE_MS + 1);
+			expect(await getRobotArmSetup()).toBeNull();
+			expect(findOne).toHaveBeenCalledTimes(1);
+			vi.advanceTimersByTime(SETUP_CACHE_MS);
+			expect((await getRobotArmSetup())?._id).toBe('s1');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('gives null instead of throwing when the lookup fails, and retries after the short error TTL', async () => {
 		fail = true;
 		const { getRobotArmSetup, SETUP_ERROR_CACHE_MS } = await load();
@@ -90,7 +108,7 @@ describe('getRobotArmSetup', () => {
 		}
 	});
 
-	it('caches each reference separately for 30 s', async () => {
+	it('caches each reference separately for 5 minutes, a missing row too', async () => {
 		const { getRobotArmSetup, clearRobotArmSetupCache, SETUP_CACHE_MS } = await load();
 		vi.useFakeTimers();
 		try {

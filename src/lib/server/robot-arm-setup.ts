@@ -44,8 +44,8 @@ export interface RobotArmSetupRef {
 	number?: number;
 }
 
-/** A found (or confirmed missing) Setup is reused this long per instance. */
-export const SETUP_CACHE_MS = 30_000;
+/** A found Setup, or a confirmed "no row", is reused this long per instance: Setups change rarely and every lookup is an Atlas trip (LOCAL-FIRST-1). */
+export const SETUP_CACHE_MS = 5 * 60_000;
 /** A failed lookup is retried after this long, not on every Pi call. */
 export const SETUP_ERROR_CACHE_MS = 5_000;
 

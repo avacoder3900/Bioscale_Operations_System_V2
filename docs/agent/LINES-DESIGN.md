@@ -189,7 +189,7 @@ An old server instance and a new one both use `'arm'` for Line 1, so no two move
 
 | Piece | Per-Line Form |
 | --- | --- |
-| Pi client | `armClient(setup)` returns the same method set with the Setup's routes, key and caches. `robotArm` stays as `armClient(Setup 1)` until every caller is moved; it resolves Setup 1 per call (cached 30 s) and falls back to env with no row. |
+| Pi client | `armClient(setup)` returns the same method set with the Setup's routes, key and caches. `robotArm` stays as `armClient(Setup 1)` until every caller is moved; it resolves Setup 1 per call (cached 5 min, 5 s after a failed lookup) and falls back to env with no row. |
 | Settings | One `arm_wax_fill_settings` document per Line. `robotId` moves to the Line and becomes read-only on settings. |
 | Motion lease | `claimArmMotion({ lineId, ... })`. Step Program runs claim their own Line's lease. |
 | Run holder | `deriveArmHolder(lineId)` filters `robot_arm_runs` by `lineId`. |
