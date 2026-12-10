@@ -7,6 +7,12 @@ survives a reboot; pending uploads resume when the runner starts.
 0.5.0: a run's journal is uploaded once the run has ended, not while it runs
 (runner.py pauses the uploader for the run; what BIMS shows live rides the
 heartbeat). Journals left from earlier runs upload whenever no run is active.
+
+0.6.6: append() never touches the disk. It queues the line and returns; one
+writer thread per journal writes, flushes and fsyncs, in seq order. On B07
+2026-12-10 the SD card froze 13 s mid-run and the OT-2 track sat 6.3 s inside
+append's flush; now only the writer waits. run_state events (start, pause,
+stop, end: never mid-move) still return only once they are on disk, as before.
 """
 import glob
 import json
@@ -70,6 +76,14 @@ class Journal(object):
             # The last line was cut mid-write: start the next event on its own line.
             self._f.write('\n')
             self._f.flush()
+        # 0.6.6 background writer: (seq, line, durable) in seq order; '' with durable = a sync request.
+        self._queue = []
+        self._qcond = threading.Condition()
+        self._written = self._next - 1   # seq on disk (flushed) through
+        self._durable = self._next - 1   # seq fsynced through
+        self._stopping = False
+        self._writer = threading.Thread(target=self._write_loop, name='journal-writer', daemon=True)
+        self._writer.start()
 
     def _load(self):
         if os.path.exists(self.path):
@@ -115,31 +129,63 @@ class Journal(object):
                 ev['error'] = str(error)
             if detail is not None:
                 ev['detail'] = detail
-            self._f.write(json.dumps(ev, separators=(',', ':'), default=str) + '\n')
-            self._f.flush()
+            if self._closed:
+                raise ValueError('journal %s is closed' % self.run_id)
+            line = json.dumps(ev, separators=(',', ':'), default=str) + '\n'
             self._next += 1
             self.events.append(ev)
+            # Queued under the journal lock, so the writer sees events in seq order.
+            self._enqueue(ev['seq'], line, kind == 'run_state')
         if kind == 'run_state':
             # Durable before this call returns, as before; other threads keep the journal meanwhile.
-            self._fsync()
+            self._wait_durable(ev['seq'])
         return ev
 
-    def _fsync(self):
-        with self._sync_lock:
-            if self._closed:
-                return
+    def _enqueue(self, seq, line, durable):
+        with self._qcond:
+            self._queue.append((seq, line, durable))
+            self._qcond.notify_all()
+
+    def _write_loop(self):
+        while True:
+            with self._qcond:
+                while not self._queue and not self._stopping:
+                    self._qcond.wait()
+                if not self._queue:
+                    return
+                batch, self._queue = self._queue, []
+            data = ''.join(line for (_, line, _) in batch)
+            durable = any(d for (_, _, d) in batch)
+            t0 = time.monotonic()
             try:
-                os.fsync(self._f.fileno())
+                if data:
+                    self._f.write(data)
+                    self._f.flush()
+                if durable:
+                    with self._sync_lock:
+                        os.fsync(self._f.fileno())
             except Exception:
                 pass
+            WATCH.slow('Journal Write', time.monotonic() - t0, events=len(batch))
+            with self._qcond:
+                self._written = batch[-1][0]
+                if durable:
+                    self._durable = batch[-1][0]
+                self._qcond.notify_all()
+
+    def _wait_durable(self, seq):
+        with self._qcond:
+            while self._durable < seq and self._writer.is_alive():
+                self._qcond.wait(timeout=1.0)
 
     def sync(self):
+        """Everything appended so far is written and fsynced when this returns."""
         with self._lock:
-            try:
-                self._f.flush()
-            except Exception:
-                pass
-        self._fsync()
+            if self._closed:
+                return
+            seq = self._next - 1
+            self._enqueue(seq, '', True)
+        self._wait_durable(seq)
 
     def pending(self, limit=BATCH_MAX):
         with self._lock:
@@ -199,13 +245,19 @@ class Journal(object):
 
     def close(self):
         self.sync()
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        with self._qcond:
+            self._stopping = True
+            self._qcond.notify_all()
+        self._writer.join(timeout=60.0)
         with self._sync_lock:
-            with self._lock:
-                self._closed = True
-                try:
-                    self._f.close()
-                except Exception:
-                    pass
+            try:
+                self._f.close()
+            except Exception:
+                pass
 
 
 def has_journal(directory, run_id):

@@ -30141,3 +30141,19 @@ Deployment: production — https://vercel.com/brevitest/bioscale-operations-syst
 Source: branch master @ commit 7796ef9b
 Retrieve this exact code: git checkout master at commit 7796ef9b
 What this deployment is for: Robot Arm page arm status from the step runner's cable link during a run
+
+================================================================================
+2026-12-10 — fix/force-reset-no-delete — slow Experimental cart: SD stall from the deleted-run log flood
+================================================================================
+Experimental run ikq_fV2ibrVStK2IRk-n5: cart 3->4 took 105.9 s (others 96.2-96.8). 15:50:03-15:50:16 nothing on
+B07 reached the journal; the runner's OT-2 track sat 6.3 s + 4.7 s in Journal.append's flush and the robot
+replied 3.2 s late. Load: Force Reset (Giovanni, 15:35:24, while B07's Wi-Fi was down) stopped AND deleted
+the robot's current run a1d8ba90; from then the robot server logged two RunNotFoundError tracebacks on every
+move/status change (0 in the 15 min before, 1,354 in the 13-min run, ~18/min idle). Same as 2026-12-09 (ff6dd3db).
+Fixes: (1) restarted opentrons-robot-server on B07 while idle 16:10 UTC: 0 tracebacks after. (2) force-reset
++server.ts stops the current run and never deletes it (a stopped run blocks neither a new run nor a
+maintenance run). (3) Runner 0.6.6: journal.py append() only queues; one writer thread per journal writes,
+flushes and fsyncs in seq order, so an SD stall never holds a track; run_state and sync() still wait for
+disk. New tests/test_journal_writer.py (5); 280 runner tests pass (test_interleaved_during_a_run is flaky on
+master too: 1 of 3 runs). Installed on B07 16:21 UTC (backups *.bak-pre-0.6.6; journal.py f2ca8417,
+executor.py 4cc638df). npm run check 14 (baseline).
