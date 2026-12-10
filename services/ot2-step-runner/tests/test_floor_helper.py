@@ -149,7 +149,7 @@ class TestConfig(unittest.TestCase):
         self.assertNotIn('OTHER', cfg)
 
     def test_version(self):
-        self.assertEqual(RUNNER_VERSION, 'ot2-step-runner/0.6.6')
+        self.assertEqual(RUNNER_VERSION, 'ot2-step-runner/0.6.7')
 
 
 class TestStatePosts(_FloorCase):
@@ -338,7 +338,9 @@ class TestBothSources(_FloorCase):
         # The heartbeat to BIMS carries both seqs.
         r.executor = h.executor
         self.floor.add('resume')                                            # local Resume, seq 1
-        wait_until(lambda: h.executor.local_control_seq == 1, what='local resume')
+        # The summary takes a control's seq from the run_state that answers it, which the
+        # helper thread emits just after it bumps local_control_seq: wait for that answer.
+        wait_until(lambda: h.executor.run_summary().get('localControlSeq') == 1, what='local resume answered')
         body = r.heartbeat_body()['run']
         self.assertEqual((body['controlSeq'], body['localControlSeq']), (1, 1))
         self.assertEqual(wait(), 'completed')

@@ -28,10 +28,10 @@ from bims import BimsError
 from http_util import LinkError
 from journal import now_iso as journal_now
 from probe import ProbeRejected, StandInSwitch, calibrate_tip, stand_in_hits
-from robot import CLIENT_KEY, CommandFailed, RobotError, RunGone, duration_ms
+from robot import CLIENT_KEY, CMD_DONE, POLL_QUEUED, CommandFailed, RobotError, RunGone, duration_ms
 from stallwatch import WATCH
 
-RUNNER_VERSION = 'ot2-step-runner/0.6.6'  # 0.6.6: the run journal is written by a background thread (journal.py): an SD card stall never holds a track. 0.6.5: a silent robot is asked again for up to 120 s (was 30). 0.6.4: the collision guard covers only the scan zone (§14.23); the stage and calibrator are open to arm plays. 0.6.3: Skip Tip Calibration Error (assignment skipTipCalError): the probe's switches are stood in for at the last real calibration. 0.6.2: a command status read that gets no answer is asked again for up to 30 s (robot.py). 0.6.1: Stop halts the OT-2 mid-move (halt.py, GPIO 18), then a full home and the Safe Stop; heartbeat carries floorLink (Mac Helper Off). Includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
+RUNNER_VERSION = 'ot2-step-runner/0.6.7'  # 0.6.7: the lookahead is a sliding window (wait for the oldest queued command, not the whole batch: no robot idle gap between batches); command status reads every 50 ms for the first 1 s then 100 ms at a flush, every 100 ms then 200 ms with commands queued behind (fewer robot-server log lines on the SD card). 0.6.6: the run journal is written by a background thread (journal.py): an SD card stall never holds a track. 0.6.5: a silent robot is asked again for up to 120 s (was 30). 0.6.4: the collision guard covers only the scan zone (§14.23); the stage and calibrator are open to arm plays. 0.6.3: Skip Tip Calibration Error (assignment skipTipCalError): the probe's switches are stood in for at the last real calibration. 0.6.2: a command status read that gets no answer is asked again for up to 30 s (robot.py). 0.6.1: Stop halts the OT-2 mid-move (halt.py, GPIO 18), then a full home and the Safe Stop; heartbeat carries floorLink (Mac Helper Off). Includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
 
 # 0.5.0 pre-run storage check (preflight, before any motion). The journal is written all
 # run long and uploaded at the end, so it must fit on the Pi even if the internet is down
@@ -1360,9 +1360,34 @@ class Executor(object):
                     self.inflight.pop()
             raise
         self.pending.append((cmd, command_type, params, step_id, target))
-        if len(self.pending) >= la:
-            self.flush(track, step_id)
+        # 0.6.7: a sliding window. With la queued, wait for the oldest only, so the robot always
+        # has the next la-1 commands to run while this runner reads, records and sends: no gap
+        # between batches (before: wait for all la, then send the next, the robot idle meanwhile).
+        # At most la commands outstanding, as before.
+        while len(self.pending) >= la:
+            self._settle_oldest(track)
         return cmd
+
+    def _settle_oldest(self, track):
+        """0.6.7: wait for the oldest queued command and record it. A failed one settles the
+        rest of the queue first (flush), then raises, exactly as a failure in a flush did."""
+        cmd, ct, params, sid, target = self.pending[0]
+        try:
+            final = cmd if cmd.get('status') in CMD_DONE else self.robot.wait_command(cmd, POLL_QUEUED)
+        except RunGone as e:
+            self.pending = []
+            self._taken_over(e)
+        if final.get('status') == 'failed':
+            self.pending[0] = (final, ct, params, sid, target)
+            self.flush(track, sid)
+            self.robot.check(final, ct)   # flush raised already; never returns past here
+        self.pending.pop(0)
+        with WATCH.expect('Record Robot Reply %s' % ct, 1.0):
+            self._emit_command(track, sid, final, ct, params)
+            self._arrived(final, target, keep_inflight=True)
+        with self._live:
+            if self.inflight:
+                self.inflight.pop(0)
 
     def flush(self, track, step_id):
         """Wait until every queued command has settled (lookahead > 1)."""
