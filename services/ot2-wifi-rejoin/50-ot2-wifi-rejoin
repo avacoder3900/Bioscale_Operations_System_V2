@@ -1,0 +1,7 @@
+#!/bin/sh
+# Opentrons runs /data/boot.d/* once at boot (opentrons-run-boot-scripts, a oneshot that kills
+# what it leaves behind), so start the loop as its own transient unit. Nothing is written to
+# the read-only root filesystem. Logs: journalctl -u ot2-wifi-rejoin
+systemctl is-active --quiet ot2-wifi-rejoin && exit 0
+systemd-run --unit=ot2-wifi-rejoin --description='Rejoin saved Wi-Fi when wlan0 drops' \
+	--property=Restart=always --property=RestartSec=30 /bin/sh /data/ot2-wifi-rejoin/wifi-rejoin.sh

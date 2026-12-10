@@ -30141,3 +30141,15 @@ Deployment: production — https://vercel.com/brevitest/bioscale-operations-syst
 Source: branch master @ commit 7796ef9b
 Retrieve this exact code: git checkout master at commit 7796ef9b
 What this deployment is for: Robot Arm page arm status from the step runner's cable link during a run
+
+================================================================================
+2026-12-10 — feat/ot2-wifi-rejoin — B07 Wi-Fi rejoin watchdog
+================================================================================
+Experimental runs said Runner/OT-2 not answering. B07 left Aquinas_Townpark Wi-Fi at 02:47 UTC; at 03:32 the
+router refused it a few times and NetworkManager marked it no-secrets and stopped trying, so the step
+runner could not reach BIMS on Vercel for 13 h (Protocol mode still worked: it reaches B07 through the
+arm Pi cable). Rejoined by hand at 15:37 (nmcli con up), runner back at 15:38.
+New services/ot2-wifi-rejoin: wifi-rejoin.sh checks wlan0 every 60 s and after 2 misses runs nmcli con up
+on the most recently used saved Wi-Fi; boot.d/50-ot2-wifi-rejoin starts it at boot as a transient
+systemd unit (Opentrons runs /data/boot.d; nothing written outside /data). Installed and running on B07
+15:43 UTC (md5 6a7e6ec3 / f6d8e8ce). Not yet tested by dropping Wi-Fi. Shell only; npm run check not affected.
