@@ -14,8 +14,8 @@
  *   cameras          camera names on presets and tag calibrations ('external' today)
  *   controls         solenoids from SOLENOIDS and the belt from CONVEYOR_FIRE ($lib/robot-arm/animation,
  *                    the same GPIO numbers as the Pi's gpio.py SOLENOID_GPIO_PINS "17,27" and
- *                    conveyor.py CONVEYOR_GPIO_PIN 22). Only the belt's physical pin (Pin 15) is
- *                    written in the repo, so the solenoids get no physical pin.
+ *                    conveyor.py CONVEYOR_GPIO_PIN 22). Physical pins from the 40-pin header:
+ *                    GPIO 17 = Pin 11, GPIO 27 = Pin 13, GPIO 22 = Pin 15.
  *   legacy           the singleton ids Set 1 keeps: 'default', 'home', 'arm', 'tunnel', 'robot-arm-pi'
  *
  * No key material: armPi.keyHash stays null until per-Pi keys are issued.
@@ -28,6 +28,7 @@ import mongoose from 'mongoose';
 import { AuditLog, RobotArmSet } from '../src/lib/server/db/models/index.js';
 import { generateId } from '../src/lib/server/db/utils.js';
 import { CONVEYOR_FIRE, SOLENOIDS } from '../src/lib/robot-arm/animation.js';
+import { physicalPinOf } from '../src/lib/robot-arm/header-pins.js';
 
 const APPLY = process.argv.includes('--apply');
 
@@ -40,14 +41,13 @@ const NAMES = {
 };
 const ARM_PI_DEVICE_ID = 'robot-arm-pi';
 const ARM_PI_HOSTNAME = 'alejandrospi3';
-/** The conveyor belt's physical header pin (services/robot-arm/src/server/conveyor.py: "BCM 22 (physical pin 15)"). */
-const CONVEYOR_PHYSICAL_PIN = 15;
 const LEGACY = { settingsId: 'default', homeId: 'home', leaseId: 'arm', endpointId: 'tunnel', deviceEventId: 'robot-arm-pi' };
 
 async function main() {
 	const uri = process.env.MONGODB_URI;
 	if (!uri) throw new Error('MONGODB_URI not set');
-	await mongoose.connect(uri);
+	// Never build indexes or collections implicitly: ensure-indexes.ts does that on purpose.
+	await mongoose.connect(uri, { autoIndex: false, autoCreate: false });
 	const db = mongoose.connection.db!;
 
 	const robotId = B07_ROBOT_ID;
@@ -75,8 +75,8 @@ async function main() {
 	const funnelUrl = process.env.ROBOT_ARM_BASE_URL?.trim().replace(/\/+$/, '') || null;
 
 	const controls = [
-		...SOLENOIDS.map((s) => ({ kind: 'solenoid', name: s.label, gpio: s.pin, pin: null })),
-		{ kind: 'conveyor', name: CONVEYOR_FIRE.label, gpio: CONVEYOR_FIRE.pin, pin: CONVEYOR_PHYSICAL_PIN }
+		...SOLENOIDS.map((s) => ({ kind: 'solenoid', name: s.label, gpio: s.pin, pin: physicalPinOf(s.pin) })),
+		{ kind: 'conveyor', name: CONVEYOR_FIRE.label, gpio: CONVEYOR_FIRE.pin, pin: physicalPinOf(CONVEYOR_FIRE.pin) }
 	];
 
 	const doc = {
@@ -108,7 +108,7 @@ async function main() {
 	console.log(`  armPi.hostname  ${scan?.host ? 'robot_arm_chute_scans host' : 'default'}`);
 	console.log(`  armPi.funnelUrl ${funnelUrl ? 'ROBOT_ARM_BASE_URL' : 'ROBOT_ARM_BASE_URL not set: null'}`);
 	console.log(`  cameras         camera presets and tag calibrations`);
-	console.log(`  controls        $lib/robot-arm/animation SOLENOIDS + CONVEYOR_FIRE; conveyor Pin 15 from conveyor.py`);
+	console.log(`  controls        $lib/robot-arm/animation SOLENOIDS + CONVEYOR_FIRE; physical pins from the 40-pin header`);
 	console.log(`  tunnel row      ${tunnel ? `present (registered ${tunnel.registeredAt?.toISOString?.() ?? '?'}); stays in robot_arm_endpoints` : 'absent'}`);
 	console.log('Document:');
 	console.log(JSON.stringify(shown, null, 2));

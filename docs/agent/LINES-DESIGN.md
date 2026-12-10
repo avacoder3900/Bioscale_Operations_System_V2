@@ -137,14 +137,14 @@ const robotArmSetSchema = new Schema(
 ```
 
 `controls[].kind` is a plain string (`'solenoid'`, `'conveyor'`, later kinds), so a new kind needs no schema change.
-`gpio` is the Broadcom GPIO number; `pin` is the physical header pin, set only where the repo states it.
+`gpio` is the Broadcom GPIO number; `pin` is the physical header pin, fixed by the Pi's 40-pin header (`$lib/robot-arm/header-pins`).
 
 Set 1's controls:
 
 | Kind | Name | GPIO | Physical Pin |
 | --- | --- | --- | --- |
-| `solenoid` | Bottom Solenoid (A) | 17 | Not recorded |
-| `solenoid` | Top Solenoid (B) | 27 | Not recorded |
+| `solenoid` | Bottom Solenoid (A) | 17 | 11 |
+| `solenoid` | Top Solenoid (B) | 27 | 13 |
 | `conveyor` | Conveyor Belt | 22 | 15 |
 
 Rules it follows:
