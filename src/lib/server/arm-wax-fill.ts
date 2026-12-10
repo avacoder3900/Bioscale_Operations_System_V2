@@ -111,24 +111,19 @@ import {
 	holeOffsetParamNames,
 	lineTargets,
 	reagentOriginFromWax,
-	stageTargets,
 	type HoleOffsets,
 	type PipetteSize,
 	type StageHole,
 	type StageLine
 } from '$lib/robot-arm/stage-geometry';
 import { CAL_Z_LIMITS } from '$lib/server/services/deck-calibration/tip-calibrator';
-import { DRY_FILL_TUBE, planDryFill, type DryFillPlan } from '$lib/robot-arm/dry-fill-plan';
-import { REAGENT_DRY_FILL_TUBE, REAGENT_RECIPE, planReagentDryFill } from '$lib/robot-arm/reagent-dry-fill-plan';
 // The two stage protocols ship with the app: picking a Pipette Size on the Stage
 // page puts the matching one on the robot when it is not there already.
 import WAX_STAGE_PY from '../../../protocols/Wax_Filling_GEN7_ArmStage.py?raw';
 import REAGENT_STAGE_PY from '../../../protocols/Reagent_Filling_GEN7_ArmStage.py?raw';
 import { GATES, MAX_PER_ASPIRATION_UL, gateVolumesFrom, gateVolumesText, parseGateVolumes, rowTotalUl, tripsPerRow, type GateKey, type GateVolumes } from '$lib/robot-arm/gate-volumes';
-import { calibrationRtpValues } from '$lib/server/opentrons/calibration-rtps';
 import { logChangesFromAudit } from '$lib/server/robot-arm-change-log';
 import { AUDIT_CHANGE_ACTIONS } from '$lib/robot-arm/change-from-audit';
-import { resolveLabwareForRobot } from '$lib/server/opentrons/maintenance-records';
 import {
 	isActionFail,
 	recordRunFinishedQueue,
@@ -1817,7 +1812,7 @@ export function stageChecklist(calibration: CalibrationView | null, protocol: Pr
 	];
 }
 
-/** One fill's half of the Stage page: what is taught, the protocol on the robot, the tip, the Dry Fill. */
+/** One fill's half of the Stage page: what is taught, the protocol on the robot, the tip. */
 export interface StageLineView {
 	line: StageLine;
 	calibration: CalibrationView | null;
@@ -1825,14 +1820,12 @@ export interface StageLineView {
 	/** The robot already holds this fill's stage protocol: picking its size uploads nothing. */
 	protocolReady: boolean;
 	teach: TeachAid | null;
-	dryFill: DryFillView;
 	checklist: { key: string; label: string; ok: boolean; detail: string }[];
 }
 
 async function stageLineView(robotId: string | null, line: StageLine): Promise<StageLineView> {
-	const tube = line === 'reagent' ? REAGENT_DRY_FILL_TUBE : DRY_FILL_TUBE;
 	if (!robotId) {
-		return { line, calibration: null, protocol: null, protocolReady: false, teach: null, dryFill: { plan: null, why: 'No OT-2 is chosen.', tube }, checklist: stageChecklist(null, null, line) };
+		return { line, calibration: null, protocol: null, protocolReady: false, teach: null, checklist: stageChecklist(null, null, line) };
 	}
 	const [calibration, protocol, protocolReady] = await Promise.all([
 		getCalibration(robotId, line),
@@ -1840,8 +1833,7 @@ async function stageLineView(robotId: string | null, line: StageLine): Promise<S
 		stageProtocolReady(robotId, line).catch(() => false)
 	]);
 	const teach = await teachAid(robotId, line === 'reagent' ? 'reagent' : 'wax', calibration, line).catch((): TeachAid | null => null);
-	const dryFill = line === 'reagent' ? await reagentDryFillPlanFor(robotId, protocol, calibration) : await dryFillPlanFor(robotId, protocol, calibration);
-	return { line, calibration, protocol, protocolReady, teach, dryFill, checklist: stageChecklist(calibration, protocol, line) };
+	return { line, calibration, protocol, protocolReady, teach, checklist: stageChecklist(calibration, protocol, line) };
 }
 
 /**
@@ -1876,102 +1868,6 @@ export async function loadStageCalibration() {
 		loopRunning: !!active,
 		lines: { wax, reagent } as Record<StageLine, StageLineView>
 	};
-}
-
-export interface DryFillView {
-	plan: DryFillPlan | null;
-	/** Why there is no plan (shown on the button). */
-	why: string | null;
-	/** The rack the plan's tubes are in (slot 10) and its default tube. */
-	tube: { loadName: string; slot: string; well: string };
-}
-
-/**
- * Dry Fill All Wells for the reagent fill: one cart by the reagent stage
- * protocol's own defaults (rows, reagents, volume per well, tube floor) and the
- * standard 24-tube rack's labware depth. Nothing of the normal reagent fill is
- * read: its fixture settings and rack offsets belong to that line.
- */
-async function reagentDryFillPlanFor(robotId: string, protocol: ProtocolView | null, calibration: CalibrationView | null): Promise<DryFillView> {
-	const none = (why: string): DryFillView => ({ plan: null, why, tube: REAGENT_DRY_FILL_TUBE });
-	if (!protocol) return none('The reagent stage protocol is not on the robot.');
-	if (!calibration?.cartLocation) return none('Teach the first hole first.');
-	try {
-		const entry = await lineProtocolEntry(robotId, 'reagent');
-		const schema = ((entry?.parametersSchema ?? []) as any[]).filter((p) => p?.variableName);
-		const def = (k: string): unknown => schema.find((p) => p.variableName === k)?.default;
-		const num = (k: string, fallback: number) => {
-			const v = Number(def(k));
-			return Number.isFinite(v) ? v : fallback;
-		};
-		const on = (k: string) => def(k) !== false;
-		const rows = CHANNELS.filter((c) => on(c.rtp)).map((c) => c.label.match(/row (\w)/)?.[1] ?? '');
-		const fillRows = rows.length ? rows : ['X', 'W', 'V'];
-		const lw = await resolveLabwareForRobot(REAGENT_DRY_FILL_TUBE.loadName, { robotId, slot: REAGENT_DRY_FILL_TUBE.slot });
-		const depth = Number((lw.definition as any)?.wells?.[REAGENT_DRY_FILL_TUBE.well]?.depth);
-		if (!Number.isFinite(depth) || depth <= 0) return none(`The ${REAGENT_DRY_FILL_TUBE.loadName} definition has no ${REAGENT_DRY_FILL_TUBE.well} depth.`);
-		const plan = planReagentDryFill({
-			wells: STAGE_LINE_SPEC.reagent.names.filter((n) => fillRows.includes(n.replace(/\d+$/, ''))),
-			reagents: ['well_2', 'well_3', 'well_4', 'well_5'].filter(on),
-			wellVolume: num('well_volume', REAGENT_RECIPE.wellVolume),
-			minTipClearanceMm: num('min_tip_clearance', 1.5),
-			tubeDepthMm: depth
-		});
-		return { plan, why: null, tube: REAGENT_DRY_FILL_TUBE };
-	} catch (e) {
-		return none(e instanceof Error ? e.message : String(e));
-	}
-}
-
-/**
- * Stage Calibration's Dry Fill All Holes: the stage protocol's fill of one cart
- * at all 12 holes, built from the run-time parameters the robot's own protocol
- * would run with (its vol_gate / aspirate_remainder defaults, the fixture's
- * min_tip_clearance as a run start injects it) and the wax tube's labware depth.
- * The page plays it in its Jog run on the tip already on (rebuilt 2026-11-06).
- */
-async function dryFillPlanFor(robotId: string, protocol: ProtocolView | null, calibration: CalibrationView | null): Promise<DryFillView> {
-	const none = (why: string): DryFillView => ({ plan: null, why, tube: DRY_FILL_TUBE });
-	if (!protocol) return none('No stage protocol is on the robot.');
-	if (!calibration?.cartLocation) return none('Teach the first hole first.');
-	try {
-		const entry = await currentProtocolEntry(robotId, 'wax-filling');
-		const schema = ((entry?.parametersSchema ?? []) as any[]).filter((p) => p?.variableName);
-		const def = (k: string): number | null => {
-			const v = Number(schema.find((p) => p.variableName === k)?.default);
-			return Number.isFinite(v) ? v : null;
-		};
-		const injected = await calibrationRtpValues(robotId, 'wax-filling', schema);
-		// The volumes a loop sends (Setup's); the .py's own when it declares none to send.
-		const sent = protocol.declaresGateVolumes ? (await getSettings()).gateVolumes : null;
-		const gates = sent ? GATES.map((g) => sent[g.key]) : [def('vol_gate1'), def('vol_gate2'), def('vol_gate3'), def('vol_gate4')];
-		const remainder = def('aspirate_remainder');
-		const clearance = typeof injected.min_tip_clearance === 'number' ? injected.min_tip_clearance : def('min_tip_clearance');
-		if (gates.some((g) => g === null) || remainder === null || clearance === null) {
-			return none('The protocol on the robot does not declare the gate volumes, aspirate remainder and tube floor.');
-		}
-		const lw = await resolveLabwareForRobot(DRY_FILL_TUBE.loadName, { robotId, slot: DRY_FILL_TUBE.slot });
-		const depth = Number((lw.definition as any)?.wells?.[DRY_FILL_TUBE.well]?.depth);
-		if (!Number.isFinite(depth) || depth <= 0) return none(`The ${DRY_FILL_TUBE.loadName} definition has no ${DRY_FILL_TUBE.well} depth.`);
-		const plan = planDryFill({
-			holes: stageTargets(0, 0, 0).map((h) => ({ name: h.name, gate: h.gate })),
-			gateVolumes: { 1: gates[0]!, 2: gates[1]!, 3: gates[2]!, 4: gates[3]! },
-			aspirateRemainder: remainder,
-			minTipClearanceMm: clearance,
-			tubeDepthMm: depth
-		});
-		return { plan, why: null, tube: DRY_FILL_TUBE };
-	} catch (e) {
-		return none(e instanceof Error ? e.message : String(e));
-	}
-}
-
-/** One Dry Fill All Holes on the Stage Calibration page: its start and how it ended. */
-export async function recordDryFill(user: User, robotId: string, input: { event: unknown; detail?: unknown }): Promise<void> {
-	await connectDB();
-	const event = String(input.event ?? '');
-	if (!['start', 'done', 'stopped', 'failed'].includes(event)) throw new ArmWaxFillError('Dry Fill event must be start, done, stopped or failed.');
-	await audit(user, `arm_wax_fill.dry_fill_${event}`, 'opentrons_robots', robotId, { detail: String(input.detail ?? '').slice(0, 500) || null });
 }
 
 async function teachAid(robotId: string, profile: TipProfile, calibration: CalibrationView | null, line: StageLine = 'wax'): Promise<TeachAid> {

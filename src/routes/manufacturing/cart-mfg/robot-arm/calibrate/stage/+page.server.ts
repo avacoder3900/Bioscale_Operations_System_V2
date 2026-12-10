@@ -22,10 +22,6 @@
  * block). Every teach action carries `line`; pipetteSize puts that fill's stage
  * protocol on the robot when it is not there yet.
  *
- * DRY FILL (rebuilt 2026-11-06): the page plays the stage protocol's fill of one
- * cart (loadStageCalibration's dryFill plan) in its own Jog run, on the tip
- * already on the pipette; dryFillRecord logs each one.
- *
  * All logic is in $lib/server/arm-wax-fill; this file maps form fields to it.
  */
 import { fail, redirect } from '@sveltejs/kit';
@@ -37,7 +33,6 @@ import {
 	ensureStageProtocol,
 	getSettings,
 	loadStageCalibration,
-	recordDryFill,
 	resetLoop,
 	saveCartLocation,
 	saveDispenseDepth,
@@ -190,17 +185,6 @@ export const actions: Actions = {
 				maxTipAdjust: field(d, 'maxTipAdjust')
 			});
 			return { success: `Tip calibrator saved: approach (${r.position.x}, ${r.position.y}, ${r.position.z}), probe Z ${r.probeZ} (${r.tipProfile === 'reagent' ? 'p300 · zCalReagent' : 'p20 · zCalWax'})${r.maxTipAdjust != null ? `, max adjust ${r.maxTipAdjust}` : ''}.`, calibrator: r };
-		} catch (err) {
-			return failFrom(err);
-		}
-	},
-
-	// A Dry Fill All Holes started or ended (the page plays it in its Jog run).
-	dryFillRecord: async (ev) => {
-		const { d, user, robotId } = await writer(ev);
-		try {
-			await recordDryFill(user, robotId, { event: field(d, 'event'), detail: field(d, 'detail') });
-			return { ok: true };
 		} catch (err) {
 			return failFrom(err);
 		}

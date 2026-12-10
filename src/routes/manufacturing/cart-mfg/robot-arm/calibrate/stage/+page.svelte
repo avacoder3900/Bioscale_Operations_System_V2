@@ -824,158 +824,11 @@
 		fillPaused = false;
 	}
 
-	// ── Dry Fill All Holes (rebuilt 2026-11-06) ──────────────────────────────
-	// The stage protocol's fill of one cart, step for step (L.dryFill.plan from
-	// $lib/robot-arm/dry-fill-plan: tube, aspirate, settle, touch tip, every hole at
-	// the dispense height, blow out), played in THIS page's Jog run on the tip
-	// already on the pipette. No tip is picked up or dropped, so the same tip runs
-	// it again or keeps jogging. Stop ends after the current step, all the way up.
-	const dryPlan = $derived(L.dryFill?.plan ?? null);
-	let dryRunning = $state(false);
-	let dryPaused = $state(false);
-	let dryStop = false;
-	let dryStatus = $state<string | null>(null);
-	let tubeLabware: { runId: string; labwareId: string; loadName: string } | null = null;
-	/** Why Dry Fill cannot run now, or null. */
-	const dryBlocked = $derived.by((): string | null => {
-		if (!dryPlan) return L.dryFill?.why ?? 'Dry Fill is not available.';
-		if (!taught) return 'Teach the first hole first.';
-		if (!runId || !pipetteId) return 'Open a Jog run first.';
-		if (!hasTip) return `Put a tip on first: Pick Up A ${pip} Tip And Calibrate.`;
-		if (!tipAdjust) return 'Calibrate the tip first: the holes use its probe adjust.';
-		return null;
-	});
-	/** One engine command in the Jog run (the shared mx.command verb, on the session's line). */
-	async function mxCommand(commandType: string, params: Record<string, unknown>): Promise<void> {
-		const args = { runId, commandType, params: { pipetteId, ...params }, timeoutMs: 60_000 };
-		const res = robotSession
-			? await robotSession.call('mx.command', args)
-			: await fetch(`/api/opentrons-lab/robots/${robotId}/verb?verb=mx.command&runId=${encodeURIComponent(String(runId))}`, {
-					method: 'POST',
-					credentials: 'same-origin',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ commandType: args.commandType, params: args.params, timeoutMs: args.timeoutMs })
-				});
-		const body = await res.json().catch(() => null);
-		if (!res.ok) throw new Error(body?.message ?? `${commandType}: HTTP ${res.status}`);
-	}
-	/** The tube rack, loaded once per Jog run and rack (slot 10, with this robot's arm-line rack offset, as a run loads it). */
-	async function tubeLabwareId(): Promise<string> {
-		const tube = L.dryFill!.tube;
-		if (tubeLabware && tubeLabware.runId === runId && tubeLabware.loadName === tube.loadName) return tubeLabware.labwareId;
-		const r = await api(mx('load-labware'), { method: 'POST', body: JSON.stringify({ loadName: tube.loadName, slot: tube.slot, rackLine: 'arm' }) });
-		if (!r?.labwareId) throw new Error(`Could not load ${tube.loadName} in slot ${tube.slot}.`);
-		tubeLabware = { runId: String(runId), labwareId: r.labwareId, loadName: tube.loadName };
-		return r.labwareId;
-	}
-	function recordDryFill(event: 'start' | 'done' | 'stopped' | 'failed', detail = '') {
-		const fd = new FormData();
-		fd.set('event', event);
-		fd.set('detail', detail);
-		void fetch('?/dryFillRecord', { method: 'POST', body: fd, headers: { 'x-sveltekit-action': 'true' } }).catch(() => null);
-	}
-	async function runDryFill() {
-		if (dryBlocked) {
-			errMsg = dryBlocked;
-			return;
-		}
-		if (locked) {
-			errMsg = 'A wax-fill loop is running on this robot.';
-			return;
-		}
-		const plan = dryPlan!;
-		const tube = L.dryFill!.tube;
-		clearMsg();
-		dryRunning = true;
-		dryPaused = false;
-		dryStop = false;
-		busy = true;
-		recordDryFill('start', `run ${runId}, ${plan.batches.length} rows, tip adjust ${tipAdjust!.x}, ${tipAdjust!.y}`);
-		let row = 0;
-		let outcome: 'done' | 'stopped' | 'failed' = 'done';
-		try {
-			// The run must model the tip: one pushed on by hand is invisible to it, so
-			// every hole move would put the tip end a whole tip length low. The plunger
-			// prepare (all the way up, nothing moves but the plunger) refuses without one.
-			await lift();
-			try {
-				await mxCommand('prepareToAspirate', {});
-			} catch (e) {
-				throw new Error(`The Jog run does not know a tip is on, so it will not move to the holes. Pick Up A ${pip} Tip And Calibrate first. (${e instanceof Error ? e.message : String(e)})`);
-			}
-			const labwareId = await tubeLabwareId();
-			for (const step of plan.steps) {
-				while (dryPaused && !dryStop) await sleep(150);
-				if (dryStop) {
-					outcome = 'stopped';
-					break;
-				}
-				switch (step.op) {
-					case 'lift':
-						await lift();
-						break;
-					case 'tube':
-						await api(mx('move-to-well'), { method: 'POST', body: JSON.stringify({ pipetteId, labwareId, wellName: step.well ?? tube.well, zOffsetMm: -step.belowRimMm }) });
-						break;
-					case 'prepare':
-						await mxCommand('prepareToAspirate', {});
-						break;
-					case 'aspirate':
-						row += 1;
-						dryStatus = `Aspirate, ${plan.kind === 'reagent' ? 'Trip' : 'Row'} ${row} Of ${plan.batches.length}`;
-						await mxCommand('aspirateInPlace', { volume: step.volume, flowRate: step.flowRate });
-						break;
-					case 'dispense':
-						await mxCommand('dispenseInPlace', { volume: step.volume, flowRate: step.flowRate });
-						break;
-					case 'blowOut':
-						dryStatus = `Blow Out, ${plan.kind === 'reagent' ? 'Trip' : 'Row'} ${row} Of ${plan.batches.length}`;
-						await mxCommand('blowOutInPlace', { flowRate: step.flowRate });
-						break;
-					case 'touchTip':
-						await mxCommand('touchTip', { labwareId, wellName: step.well ?? tube.well, wellLocation: { origin: 'top', offset: { x: 0, y: 0, z: -step.belowRimMm } }, radius: step.radius, speed: step.speed });
-						break;
-					case 'delay':
-						await sleep(step.seconds * 1000);
-						break;
-					case 'hole': {
-						const w = wellByName.get(step.name);
-						if (!w) throw new Error(`Unknown hole ${step.name}`);
-						const a = adj();
-						const z = step.at === 'prejump' ? w.z + STAGE_PREJUMP_MM : dispenseZ(w.z, depthMm ?? spec.depthDefault);
-						if (step.at === 'dispense') {
-							selection = new Set([step.name]);
-							refWell = step.name;
-							dryStatus = `Hole ${step.name}`;
-						}
-						await moveAbs({ x: w.x + a.x, y: w.y + a.y, z }, { direct: !step.planned });
-						break;
-					}
-				}
-			}
-			if (outcome === 'stopped') {
-				await lift();
-				msg = 'Dry Fill stopped. The tip is still on.';
-			} else msg = `Dry Fill Complete: All 12 ${spec.wells}. The Tip Is Still On.`;
-		} catch (e) {
-			outcome = 'failed';
-			errMsg = `Dry Fill: ${e instanceof Error ? e.message : String(e)}`;
-			await lift().catch(() => null);
-		} finally {
-			recordDryFill(outcome, outcome === 'failed' ? (errMsg ?? '') : '');
-			dryRunning = false;
-			dryPaused = false;
-			dryStatus = null;
-			busy = false;
-			await refreshPosition();
-		}
-	}
-
 	// ── OT-2 robot bar (the Run page's, 2026-11-06) ──────────────────────────
 	// The same bar as on Wax Fill → Run: robot menu, bridge health (polled every
 	// 10 s), Lights, Recover. No Stage Calibration link:
 	// this is that page. Home and the robot menu wait while this page's Jog run
-	// (a Dry Fill plays in it) or a loop holds the robot; Recover ends all of them.
+	// or a loop holds the robot; Recover ends all of them.
 	let robotMenuOpen = $state(false);
 	let switchingRobot = $state(false);
 	let health = $state<RobotHealth | null>(data.health);
@@ -1063,7 +916,7 @@
 	}
 
 	/**
-	 * Recover, as on the Run page: any running loop ends now, a Dry Fill stops, the
+	 * Recover, as on the Run page: any running loop ends now, the
 	 * OT-2 force-reset aborts its run and clears any maintenance run (this page's
 	 * Jog run included), then the robot server is restarted only when it needs it
 	 * (hung, or force-reset could not reach it). Shift-click forces the restart.
@@ -1074,7 +927,7 @@
 		const lines = [
 			`Recover ${robotName}?`,
 			'',
-			"This ENDS any loop or Dry Fill on this robot, ABORTS its active run, closes this page's Jog run and clears its run state. Carts are left as-is.",
+			"This ENDS any loop on this robot, ABORTS its active run, closes this page's Jog run and clears its run state. Carts are left as-is.",
 			willRestart
 				? 'The robot server will also be restarted (it boots for 2–3 min).'
 				: 'If the robot server turns out to be hung or unreachable, it will also be restarted (2–3 min boot).'
@@ -1082,7 +935,6 @@
 		if (!confirm(lines.join('\n'))) return;
 		robotBusy = 'reset';
 		robotMsg = null;
-		dryStop = true;
 		const notes: string[] = [];
 		let reachable = true;
 		try {
@@ -1545,7 +1397,7 @@
 					{lightsOn === null ? 'Lights' : lightsOn ? 'Lights On' : 'Lights Off'}
 				</button>
 				<button type="button" onclick={(e) => void recover(e.shiftKey)} disabled={!robotId || robotBusy !== null}
-					title="Ends any loop or Dry Fill, aborts any stale run and forces this robot back to idle; restarts the robot server only if it is hung or unreachable (shift-click: always restart)"
+					title="Ends any loop, aborts any stale run and forces this robot back to idle; restarts the robot server only if it is hung or unreachable (shift-click: always restart)"
 					class="{ctl} {health?.status === 'hung' ? 'border-red-500/60 bg-red-900/30 text-red-200 hover:bg-red-900/50' : 'border-red-500/40 bg-red-900/15 text-red-300 hover:bg-red-900/30'}">
 					{robotBusy === 'restart' ? 'Restarting…' : robotBusy === 'reset' ? 'Recovering…' : 'Recover'}
 				</button>
@@ -1891,17 +1743,7 @@
 		</section>
 		<section class="mb-3 break-inside-avoid rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
 			<h2 class="text-[length:var(--cal-stage-tour-fill-motion-heading)] font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">Tour / Fill Motion</h2>
-			{#if dryRunning}
-				<div class="mb-1 text-center text-[length:var(--cal-stage-tour-fill-motion-message)] {dryPaused ? 'text-amber-300' : ''}" style={dryPaused ? '' : 'color: var(--color-tron-cyan)'}>{dryPaused ? 'Paused' : `Dry Fill${dryStatus ? `: ${dryStatus}` : ''}`}</div>
-				<div class="grid grid-cols-2 gap-1">
-					{#if dryPaused}
-						<button type="button" onclick={() => (dryPaused = false)} class="rounded border border-[var(--color-tron-cyan)]/40 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">Resume</button>
-					{:else}
-						<button type="button" onclick={() => (dryPaused = true)} class="rounded border border-amber-500/40 bg-amber-900/15 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-amber-300">Pause</button>
-					{/if}
-					<button type="button" onclick={() => { dryStop = true; dryPaused = false; }} class="rounded border border-red-500/40 bg-red-900/15 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-red-300">Stop</button>
-				</div>
-			{:else if touring}
+			{#if touring}
 				<div class="mb-1 text-center text-[length:var(--cal-stage-tour-fill-motion-text)]" style="color: var(--color-tron-cyan)">{tourIndex + 1} / {tourWells.length} — {tourWells[tourIndex]}</div>
 				<div class="grid grid-cols-4 gap-1">
 					<button type="button" onclick={tourPrev} disabled={busy || tourIndex === 0} class={pad} style="color: var(--color-tron-text)">‹ Prev</button>
@@ -1927,7 +1769,6 @@
 				<div class="grid grid-cols-2 gap-1">
 					<button type="button" onclick={startTour} disabled={!pipetteId || busy || !taught} class="rounded border border-[var(--color-tron-cyan)]/40 px-2 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" >Run Through All {spec.wells}</button>
 					<button type="button" onclick={runFillMotion} disabled={!pipetteId || busy || selCount === 0 || !taught} class="rounded border border-[var(--color-tron-cyan)]/40 px-2 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="The stage protocol's exact approach at the selected hole(s): all the way up → pre-jump → dispense depth → dwell → pre-jump → all the way up">▶ Fill Motion ({selCount} Selected)</button>
-					<button type="button" onclick={runDryFill} disabled={!robotId || busy || locked} class="col-span-2 rounded border border-[var(--color-tron-cyan)]/40 px-2 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title={dryBlocked ?? ''}>Dry Fill All {spec.wells}</button>
 				</div>
 				<div class="mt-2 flex flex-wrap items-center gap-2 text-[length:var(--cal-stage-tour-fill-motion-text)]" style="color: var(--color-tron-text-secondary)">
 					<span class="opacity-70">Fill:</span>

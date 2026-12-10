@@ -223,7 +223,7 @@ export async function ot2ViaArm(
 /**
  * robotGet / robotPost / robotDelete: since 2026-11-06 (later) proxy.ts tries
  * the arm Pi's link itself for EVERY server-side robot call (the loop, Jog,
- * Teach, Calibrate, Dry Fill, uploads, the Movement Log's reads), falling back
+ * Teach, Calibrate, uploads, the Movement Log's reads), falling back
  * to the queue / LAN — so these are the same calls under the loop's names.
  */
 export const ot2Get = (robot: any, path: string): Promise<Response> => robotGet(robot, path);
