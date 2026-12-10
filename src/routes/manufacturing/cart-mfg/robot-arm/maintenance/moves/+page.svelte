@@ -212,6 +212,8 @@
 	const on = `${pill} border-[var(--color-tron-cyan)] text-[var(--color-tron-cyan)]`;
 	const off = `${pill} border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)] hover:border-[var(--color-tron-cyan)]`;
 	const label = 'w-20 shrink-0 font-semibold text-[var(--color-tron-text-secondary)]';
+	// One Type line per device, in the order the groups list them.
+	const typeDevices = $derived([...new Set(groupsShown.map((g) => g.device))]);
 	const badge = 'rounded border px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide';
 </script>
 
@@ -227,6 +229,9 @@
 		</a>
 	</div>
 
+	{#snippet typeChip(g: (typeof MOVE_GROUPS)[number])}
+		<a href={href({ group: g.id, kind: null, servo: g.device === 'ot2' ? null : data.servo })} class={data.group === g.id && !data.kind ? on : off}>{g.title}</a>
+	{/snippet}
 	<section class="space-y-2 rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3 text-xs">
 		<div class="flex flex-wrap items-center gap-2">
 			<span class={label}>Device</span>
@@ -237,13 +242,18 @@
 		<div class="flex flex-wrap items-center gap-2">
 			<span class={label}>Type</span>
 			<a href={href({ group: null, kind: null })} class={!data.group && !data.kind ? on : off}>All Types</a>
-			{#each groupsShown as g, i (g.id)}
-				{#if !data.device && (i === 0 || groupsShown[i - 1].device !== g.device)}
-					<span class="ml-1" style="color: var(--color-tron-text-secondary)">{DEVICE_TITLES[g.device]}:</span>
-				{/if}
-				<a href={href({ group: g.id, kind: null, servo: g.device === 'ot2' ? null : data.servo })} class={data.group === g.id && !data.kind ? on : off}>{g.title}</a>
-			{/each}
+			{#if data.device}
+				{#each groupsShown as g (g.id)}{@render typeChip(g)}{/each}
+			{/if}
 		</div>
+		{#if !data.device}
+			{#each typeDevices as dev (dev)}
+				<div class="flex flex-wrap items-center gap-2">
+					<span class="w-20 shrink-0 pl-2 text-[var(--color-tron-text-secondary)]">{DEVICE_TITLES[dev]}</span>
+					{#each groupsShown.filter((g) => g.device === dev) as g (g.id)}{@render typeChip(g)}{/each}
+				</div>
+			{/each}
+		{/if}
 		<div class="flex flex-wrap items-center gap-2">
 			<span class={label}>Exact Type</span>
 			<select
