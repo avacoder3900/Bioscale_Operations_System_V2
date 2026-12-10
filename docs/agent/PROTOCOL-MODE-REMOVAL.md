@@ -278,3 +278,15 @@ Each commit: `npm run check` at 14 errors and `npx vitest run --config tests/vit
 8. **`runModeByRobot`.** Leave the stored map (unread), or `$unset` it? The plan leaves it (no data changes).
 9. **Locks during a Step Program run.** The loop locked the robot menu, Animations and the Stage page while it ran. The plan locks the robot menu and Animations while `stepRunActive`; the Stage page gets no lock. Is that right, or should nothing be locked (today's Experimental behaviour)?
 10. **`maxDuration` 120 on the Run page.** Needed only for the loop's 85 s waits. Does `startStepRun` (compile + check + start) need more than the default? Keep 120 unless measured.
+
+## 10. Where The Removal Differs From This Map
+
+Done on branch `feat/experimental-only`, commits 0 to 8 (2026-12-10).
+
+- **Kept `gateTooBig` and `protocolFor`.** Setup still refuses a gate one aspiration cannot hold, so Experimental's Setup works as before.
+- **Kept `START_STEPS` / `StartStep`.** `loopView` uses them, and the History page reads old loops through it.
+- **Kept the stage protocol helpers** (`listStageProtocolOptions`, `addStageProtocolToLibrary`, `deployStageProtocol`). The Stage page's Pipette Size picker puts the stage .py on the robot through them.
+- **Kept three Pi scanner routes.** `scripts/ot2-bridge.py` stays untouched and still calls `/ot2/loop/scanner-hello`, `/ot2/loop/scan-request` and `POST /ot2/loop/scan`. They stay so the daemon does not log a warning every 2 s: scan-request answers 204 after its wait, and a posted scan is not kept.
+- **Stage page lock.** `loopRunning` is always `false`, so the page behaves as it did with no loop running.
+- **Kept `run-profile.ts`.** Its types are still used by the Movement Log; only its reader went.
+- **Kept the stage .py loop code.** `Wax_Filling_GEN7_ArmStage.py` and `Reagent_Filling_GEN7_ArmStage.py` still long-poll `/ot2/loop/instruction` when run as a loop. Nothing starts them that way now (question 1: leave the .py as is).

@@ -294,7 +294,7 @@ export interface PlayArmStep extends StepBase {
 	/** Servo goals 1..6 the JSONL starts from / ends at. */
 	startPose: number[];
 	endPose: number[];
-	/** Steps; 150 like the protocol mode's checkArrival. */
+	/** Steps; 150 like the retired protocol mode's arrival check. */
 	arrivalTolerance: number;
 	/** The animation carries solenoid / conveyor fires: replay_fire must be on. */
 	hasFires: boolean;

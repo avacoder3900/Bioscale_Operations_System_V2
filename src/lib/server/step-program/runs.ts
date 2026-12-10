@@ -17,7 +17,7 @@ export const leaseOwner = (runId: string) => `step-program:${runId}`;
 
 /** A queued run nobody took within this long is failed (the operator has walked away from Start). */
 export const QUEUE_TTL_MS = 5 * 60_000;
-/** A runner heartbeat older than this means the runner is offline (Run Mode readiness, Start). */
+/** A runner heartbeat older than this means the runner is offline (Start). */
 export const RUNNER_FRESH_MS = 60_000;
 /** Stop of a run whose runner has said nothing for this long ends it in BIMS. */
 export const RUNNER_SILENT_MS = 5 * 60_000;

@@ -22,7 +22,7 @@
  *   §14.7  no fail animation → refused, "Fail Animation Required";
  *   §14.9  dry = the .py with wax off: no settle ritual, no after-aspirate delay, no blow-outs;
  *   §14.13 each animation plays at its own rateHz (a chained withdraw + grab at the
- *          default rate, as the protocol mode's playChain does).
+ *          default rate, as the retired protocol mode's playChain did).
  */
 import type {
 	CompileOptions,
@@ -455,7 +455,7 @@ export function compileImpl(inputs: CompileInputs, options: CompileOptions, ctx:
 	const arm: Step[] = [];
 	const plays: { step: PlayArmStep; play: ComposedPlay }[] = [];
 	const play = (sid: string, label: string, group: string, parts: CompileInputs['arm']['grab'][], from: number[] | null): { step: PlayArmStep; end: number[] } => {
-		// §14.13: a single animation at its own rate (then arm.rateHz, then the default); a chain at the default, like playChain.
+		// §14.13: a single animation at its own rate (then arm.rateHz, then the default); a chain at the default, like the retired playChain.
 		const rate = parts.length === 1 ? (parts[0].rateHz ?? inputs.arm.rateHz) : DEFAULT_RATE_HZ;
 		const p = composePlay(parts, from, rate, label);
 		const step: PlayArmStep = {

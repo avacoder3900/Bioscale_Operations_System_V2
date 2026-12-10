@@ -2,7 +2,7 @@
  * The arm track's recordings, composed at compile time exactly as the
  * protocol mode composes a Play: buildPath (+ lead-in from where the arm is)
  * then composeAnimationJsonl. A chained withdraw + grab is flattened the way
- * playChain() does (flattenSequence with automatic joins).
+ * the retired playChain() did (flattenSequence with automatic joins).
  */
 import {
 	buildPath,

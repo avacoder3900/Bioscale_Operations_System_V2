@@ -21,6 +21,13 @@ import mongoose, { Schema } from 'mongoose';
  * path. (`grabDuringProbe`, 2026-10-30 to 2026-11-06, is gone: the first grab
  * always waits for 'ARM CALIBRATED' — a successful probe with a tip on. Old
  * documents may still carry the field; it is ignored.)
+ *
+ * 2026-12-10: the Protocol mode is retired; the line runs as one Step Program
+ * run. Experimental reads robotId, channels, gateVolumes, the three
+ * animations, waxSourceLot, testMode, scanPresenceOnly, skipTipCalError,
+ * cartPosition, useArmLink, stepRunOptions and conveyorPulseMs. `chainGrab`,
+ * `armPiDrives` and `runModeByRobot` are kept on old documents and no longer
+ * read (the Step Program takes chainGrab from its own options).
  */
 const animationRefSchema = new Schema(
 	{
@@ -65,17 +72,16 @@ const armWaxFillSettingsSchema = new Schema(
 			g3: { type: Number, default: 2.2 },
 			g4: { type: Number, default: 2.2 }
 		},
-		/** Between carts the withdraw and the next grab play as ONE arm path (one play, no tail between them). */
+		/** Protocol mode only (retired 2026-12-10), no longer read: between carts the withdraw and the next grab played as ONE arm path. */
 		chainGrab: { type: Boolean, default: true },
 		/**
-		 * Robot calls and the loop's instructions go through the arm Pi's USB-B cable
-		 * link to the OT-2 when it is up (2026-11-06); off = the Mongo queue only.
+		 * Robot calls go through the arm Pi's USB-B cable link to the OT-2 when it is
+		 * up (2026-11-06); off = the Mongo queue only.
 		 */
 		useArmLink: { type: Boolean, default: true },
 		/**
-		 * The arm Pi drives the loop (2026-11-06; on by default since 2026-11-16): it runs the
-		 * Run tab's steps itself through /api/robot-arm/wax-fill/drive and the browser only
-		 * watches ($lib/server/arm-loop-drive). Off = the browser drives, as before.
+		 * Protocol mode only (retired 2026-12-10), no longer read: the arm Pi drove the
+		 * loop's steps (2026-11-06; on by default since 2026-11-16).
 		 */
 		armPiDrives: { type: Boolean, default: true },
 		/**
@@ -104,13 +110,13 @@ const armWaxFillSettingsSchema = new Schema(
 		failAnimation: animationRefSchema,
 		/**
 		 * Run Mode per OT-2 (STEP-PROGRAM-1 §9.4, 2026-12-04): robotId → 'protocol' |
-		 * 'step-program'. A robot missing here runs the Protocol mode. Written only by
-		 * $lib/server/step-program saveRunMode.
+		 * 'step-program'. Kept on old documents and no longer read or written: since
+		 * 2026-12-10 every robot runs the Step Program (Protocol mode retired).
 		 */
 		runModeByRobot: { type: Map, of: { type: String, enum: ['protocol', 'step-program'] }, default: undefined },
 		/**
-		 * The Step Program run's own settings (Run tab ▸ Setup ▸ Run Mode, shown only in
-		 * Step Program mode, saved with Setup on each change). Protocol mode never reads them.
+		 * The Step Program run's own settings (Run tab ▸ Setup ▸ Run Mode, saved with
+		 * Setup on each change).
 		 */
 		stepRunOptions: {
 			type: new Schema(

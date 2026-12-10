@@ -42,7 +42,7 @@ export const EDITABLE: Partial<Record<Step['type'], readonly string[]>> = {
 /** Allowed string values for string leaves that are enums. */
 const ENUM_LEAVES: Record<string, readonly string[]> = { 'checkCart.offline': ['pause', 'skip'] };
 
-/** The Protocol mode's arrival limit (robot-arm-animation.ts ARRIVAL_TOL_STEPS); a copy so this file stays pure. */
+/** The arrival limit the retired Protocol mode used (150 steps). */
 const ARRIVAL_TOL_STEPS = 150;
 
 /**
@@ -50,7 +50,7 @@ const ARRIVAL_TOL_STEPS = 150;
  * The checker proves motion, tips and liquid; these are the values it does not
  * judge, held to the limits the Protocol mode already has: the .py's own
  * add_parameters() bounds (max_tip_adjust 0.3–12, aspirate_remainder 0–18), the
- * Protocol mode's arrival limit (checkArrival, 150 steps), the Pi's pulse caps.
+ * Protocol mode's arrival limit (150 steps), the Pi's pulse caps.
  * A leaf not listed here is left to the checker.
  */
 export const NUMBER_RANGES: Record<string, { min: number; max: number; minExclusive?: boolean }> = {

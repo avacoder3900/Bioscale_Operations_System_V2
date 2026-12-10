@@ -71,7 +71,7 @@ const robotArmMoveSchema = new Schema(
 		frames: { type: Schema.Types.Mixed, default: undefined },
 		frameCount: { type: Number, default: undefined },
 		frameStats: { type: Schema.Types.Mixed, default: undefined },
-		/** Arm Pi drive-step rows (2026-11-10, $lib/robot-arm/drive-log): the Pi's request id, on BIMS's rows and the Pi's. */
+		/** Arm Pi drive-step rows (2026-11-10 to 2026-12-10, the retired Protocol loop): the Pi's request id, on BIMS's rows and the Pi's. */
 		reqId: { type: String, default: undefined },
 		/** Drive-step rows: status, attempt, Vercel request id and region, the Pi's Wi-Fi. */
 		detail: { type: Schema.Types.Mixed, default: undefined },
