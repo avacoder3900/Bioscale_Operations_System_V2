@@ -12,6 +12,9 @@ const h = vi.hoisted(() => ({
 
 vi.mock('$lib/server/db', () => ({ connectDB: async () => {}, AssayDefinition: {}, FillLot: {}, fillLotDay: () => '20261210' }));
 vi.mock('$lib/server/permissions', () => ({ requirePermission: vi.fn() }));
+// The picked Robot Arm Set (a Set 2 here, so the tests see it reach every call).
+const SET2 = vi.hoisted(() => ({ _id: 'set2', number: 2, name: 'Set 2', opentron: { robotId: 'robot-b14' }, armPi: { deviceId: 'pi-2' } }));
+vi.mock('$lib/server/robot-arm-set', () => ({ selectedRobotArmSet: async () => SET2, listRobotArmSets: async () => [SET2] }));
 vi.mock('$lib/server/arm-wax-fill', () => {
 	class ArmWaxFillError extends Error {
 		constructor(
@@ -58,7 +61,7 @@ import { actions } from './+page.server';
 function ev(fields: Record<string, string> = {}) {
 	const fd = new FormData();
 	for (const [k, v] of Object.entries(fields)) fd.set(k, v);
-	return { request: new Request('http://bims.test/run', { method: 'POST', body: fd }), locals: { user: { _id: 'u1', username: 'alejandro', role: 'admin' } } } as any;
+	return { request: new Request('http://bims.test/run', { method: 'POST', body: fd }), locals: { user: { _id: 'u1', username: 'alejandro', role: 'admin' } }, cookies: { get: () => 'set2', set: vi.fn() } } as any;
 }
 const saved = () => (wax.saveSetup as any).mock.calls[0][1];
 
@@ -72,6 +75,8 @@ describe('saveSetup: the Fill fields', () => {
 	it('a Wax form (no reagent fields) leaves them out, so the saved values stay', async () => {
 		await actions.saveSetup(ev({ fillKind: 'wax', waxSourceLot: 'WBC-001', channelA: 'on' }));
 		expect(saved()).toMatchObject({ fillKind: 'wax', waxSourceLot: 'WBC-001', assayTypeId: undefined, isResearch: undefined, fillLotId: undefined });
+		// Robot Arm Sets: the Setup saved is the picked Set's.
+		expect((wax.saveSetup as any).mock.calls[0][2]).toBe(SET2);
 	});
 
 	it('a Reagent form sends them; the Wax Lot left off stays', async () => {

@@ -5,7 +5,7 @@
  *     → { at, armPi: { answering, detail }, runner: { known, answering, quietMs, detail, macHelper, runId }, ot2: { answering, quietMs, detail } }
  *
  * One read per part, every few seconds:
- *   armPi   GET /sessions/active on the Pi (any reply under 500 counts; no OT-2 involved).
+ *   armPi   GET /sessions/active on the Pi of the Robot Arm Set picked on the Robot Arm pages (any reply under 500 counts; no OT-2 involved).
  *   runner  the step runner's last check-in (step_program_runners.lastSeenAt). It checks in every 10 s
  *           (runner.py HEARTBEAT_S), so it is quiet once a check-in is 2 s overdue; quietMs counts from then.
  *           known false when this robot has no step runner. macHelper: whether the runner reaches the lab
@@ -18,7 +18,8 @@ import type { RequestHandler } from './$types';
 import { requirePermission } from '$lib/server/permissions';
 import { connectDB, Equipment, StepProgramRunner } from '$lib/server/db';
 import { getRobotsHealth } from '$lib/server/opentrons/health';
-import { robotArmFetchRaw } from '$lib/server/robot-arm-client';
+import { armClientFor, type ArmClient } from '$lib/server/robot-arm-client';
+import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
 
 export const config = { maxDuration: 20 };
 
@@ -27,24 +28,25 @@ const RUNNER_BEAT_MS = 10_000;
 const RUNNER_GRACE_MS = 2_000;
 const RUNNER_QUIET_MS = RUNNER_BEAT_MS + RUNNER_GRACE_MS;
 
-async function armPi(): Promise<{ answering: boolean; detail: string | null }> {
+async function armPi(arm: ArmClient): Promise<{ answering: boolean; detail: string | null }> {
 	try {
-		const r = await robotArmFetchRaw('/sessions/active', { timeoutMs: 4000 });
+		const r = await arm.fetchRaw('/sessions/active', { timeoutMs: 4000 });
 		return r.status < 500 ? { answering: true, detail: null } : { answering: false, detail: `Arm Pi ${r.status}` };
 	} catch (e) {
 		return { answering: false, detail: e instanceof Error ? e.message : String(e) };
 	}
 }
 
-export const GET: RequestHandler = async ({ locals, url }) => {
+export const GET: RequestHandler = async ({ locals, url, cookies }) => {
 	if (!locals.user) error(401, 'Not authenticated');
 	requirePermission(locals.user, 'manufacturing:read');
 	const robotId = url.searchParams.get('robot');
 	if (!robotId) error(400, 'robot is required');
 	await connectDB();
 	const now = Date.now();
+	const set = await selectedRobotArmSet(cookies);
 	const [pi, runnerDoc, robot] = await Promise.all([
-		armPi(),
+		armPi(armClientFor(set ?? undefined)),
 		StepProgramRunner.findOne({ robotId }).sort({ lastSeenAt: -1 }).select('lastSeenAt floorLink runId').lean() as Promise<{ lastSeenAt?: Date; floorLink?: { up?: boolean | null }; runId?: string | null } | null>,
 		Equipment.findById(robotId).select('_id name').lean() as Promise<{ _id: string; name?: string } | null>
 	]);

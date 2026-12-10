@@ -10,6 +10,9 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('$lib/server/permissions', () => ({ requirePermission: vi.fn() }));
+// The picked Robot Arm Set (a Set 2 here, so the tests see it reach every call).
+const SET2 = vi.hoisted(() => ({ _id: 'set2', number: 2, name: 'Set 2', opentron: { robotId: 'robot-b14' }, armPi: { deviceId: 'pi-2' } }));
+vi.mock('$lib/server/robot-arm-set', () => ({ selectedRobotArmSet: async () => SET2, listRobotArmSets: async () => [SET2] }));
 vi.mock('$lib/server/arm-wax-fill', () => {
 	class ArmWaxFillError extends Error {
 		constructor(
@@ -57,7 +60,7 @@ const USER = { _id: 'u1', username: 'alejandro' };
 function ev(fields: Record<string, string> = {}) {
 	const fd = new FormData();
 	for (const [k, v] of Object.entries(fields)) fd.set(k, v);
-	return { request: new Request('http://bims.test/run', { method: 'POST', body: fd }), locals: { user: { ...USER, role: 'admin' } } } as any;
+	return { request: new Request('http://bims.test/run', { method: 'POST', body: fd }), locals: { user: { ...USER, role: 'admin' } }, cookies: { get: () => 'set2', set: vi.fn() } } as any;
 }
 
 beforeEach(() => {
@@ -76,7 +79,7 @@ describe('Recover', () => {
 
 	it('recoverArm (the arm step of Recover) never touches a step run', async () => {
 		const r: any = await actions.recoverArm(ev());
-		expect(wax.recoverArm).toHaveBeenCalledWith({ _id: 'u1', username: 'alejandro' });
+		expect(wax.recoverArm).toHaveBeenCalledWith({ _id: 'u1', username: 'alejandro' }, SET2);
 		expect(r).toEqual({ stoppedArm: false, torqueOn: null });
 		expect(sp.recoverStepRun).not.toHaveBeenCalled();
 	});

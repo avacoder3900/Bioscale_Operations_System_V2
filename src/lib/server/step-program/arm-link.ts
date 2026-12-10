@@ -54,11 +54,16 @@ export function toRunnerArmLink(row: RunnerRow | null, now = Date.now()): Runner
 	};
 }
 
-/** The active runner's arm link, or null. Soft: a database error is null, never a throw. */
-export async function getRunnerArmLink(): Promise<RunnerArmLink | null> {
+/**
+ * The active runner's arm link, or null. With `robotId` (the Opentron of the
+ * Robot Arm Set picked on the page) only that robot's runner counts.
+ * Soft: a database error is null, never a throw.
+ */
+export async function getRunnerArmLink(robotId?: string | null): Promise<RunnerArmLink | null> {
 	try {
 		await connectDB();
 		const row = (await StepProgramRunner.findOne({
+			...(robotId ? { robotId } : {}),
 			state: { $in: ACTIVE_STATES },
 			lastSeenAt: { $gte: new Date(Date.now() - RUNNER_LINK_FRESH_MS) }
 		})

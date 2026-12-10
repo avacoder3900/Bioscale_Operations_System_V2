@@ -23,6 +23,9 @@
  * robot (2026-12-10): the Experimental run sends no stage .py.
  *
  * All logic is in $lib/server/arm-wax-fill; this file maps form fields to it.
+ *
+ * Robot Arm Sets (2026-12-10): the robot menu picks a Set (SET_COOKIE), as on
+ * the Run page; the robot taught here is the picked Set's.
  */
 import { fail, redirect } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
@@ -41,12 +44,15 @@ import {
 	switchRobot
 } from '$lib/server/arm-wax-fill';
 import type { Actions, PageServerLoad } from './$types';
+import { listRobotArmSets, selectedRobotArmSet } from '$lib/server/robot-arm-set';
+import { pickSet, setMenu } from '$lib/server/robot-arm-set-picker';
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
-	const page = await loadStageCalibration();
-	return JSON.parse(JSON.stringify(page)) as typeof page;
+	const [set, sets] = await Promise.all([selectedRobotArmSet(cookies), listRobotArmSets()]);
+	const page = await loadStageCalibration(set);
+	return { ...(JSON.parse(JSON.stringify(page)) as typeof page), ...setMenu(sets, set) };
 };
 
 const who = (locals: App.Locals) => ({ _id: locals.user!._id, username: locals.user!.username });
@@ -59,16 +65,24 @@ function failFrom(err: unknown) {
 	return fail(500, { error: err instanceof Error ? err.message : 'Unexpected error.' });
 }
 
-async function writer({ request, locals }: { request: Request; locals: App.Locals }) {
+async function writer({ request, locals, cookies }: { request: Request; locals: App.Locals; cookies: import('@sveltejs/kit').Cookies }) {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:write');
-	const robotId = (await getSettings()).robotId ?? '';
+	// The Robot Arm Set picked on the page: its robot is the one taught.
+	const set = await selectedRobotArmSet(cookies);
+	const robotId = (await getSettings(set)).robotId ?? '';
 	const d = await request.formData();
-	return { d, user: who(locals), robotId, line: asStageLine(field(d, 'line')) };
+	return { d, user: who(locals), set, robotId, line: asStageLine(field(d, 'line')) };
 }
 
 export const actions: Actions = {
-	// The robot bar's menu (as on the Run page): only the robot changes, the rest of Setup stays.
+	// The robot bar's menu with Robot Arm Sets (as on the Run page): pick a Set for this browser.
+	switchSet: async (ev) => {
+		const { d } = await writer(ev);
+		return pickSet(ev.cookies, field(d, 'setId'));
+	},
+
+	// The robot bar's menu with no Set row (as on the Run page): only the robot changes, the rest of Setup stays.
 	switchRobot: async (ev) => {
 		const { d, user } = await writer(ev);
 		try {
@@ -81,9 +95,9 @@ export const actions: Actions = {
 
 	// The robot bar's Recover: stop the arm if it is moving; the page then forces the OT-2 back to idle.
 	recoverArm: async (ev) => {
-		const { user } = await writer(ev);
+		const { user, set } = await writer(ev);
 		try {
-			return json(await recoverArm(user));
+			return json(await recoverArm(user, set));
 		} catch (err) {
 			return failFrom(err);
 		}

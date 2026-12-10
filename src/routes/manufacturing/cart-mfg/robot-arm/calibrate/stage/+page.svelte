@@ -62,6 +62,13 @@
 
 	const WAX_FILL_HREF = '/manufacturing/cart-mfg/robot-arm/run';
 	const robotId = $derived(data.robotId as string | null);
+	// Robot Arm Sets (2026-12-10): the robot menu picks a Set; with no Set row it is the robot list as before.
+	const bySet = $derived(data.sets.length > 0);
+	const robotMenu = $derived(
+		bySet
+			? data.sets.map((s) => ({ value: s._id, name: s.name, on: s._id === data.setId }))
+			: data.robots.map((r: { _id: string; name: string }) => ({ value: r._id, name: r.name, on: r._id === robotId }))
+	);
 	const robotName = $derived((data.robotName as string | null) ?? 'robot');
 	/**
 	 * The tube rack (slot 10) and tip rack (slot 11) have the ARM LINE's own pages
@@ -1345,20 +1352,20 @@
 				<span class="h-2.5 w-2.5 shrink-0 rounded-full {healthDot(health?.status)}" title={health ? `${health.label}: ${health.detail}` : 'No health data'}></span>
 				<div class="relative" onfocusout={(e) => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) robotMenuOpen = false; }}>
 					<button type="button" onclick={() => (robotMenuOpen = !robotMenuOpen)} disabled={robotHeld || switchingRobot}
-						title={runId ? 'Close the Jog run to switch robots' : 'Switch Robot'} aria-haspopup="menu" aria-expanded={robotMenuOpen}
+						title={runId ? 'Close the Jog run to switch robots' : bySet ? 'Switch Set' : 'Switch Robot'} aria-haspopup="menu" aria-expanded={robotMenuOpen}
 						class="flex items-center gap-1 rounded border border-transparent px-1 py-0.5 font-semibold hover:border-[var(--color-tron-border)] disabled:opacity-100 disabled:hover:border-transparent"
 						style="color: var(--color-tron-text)">
 						<span class="truncate">{robotId ? (data.robotName ?? robotId) : 'No OT-2 Chosen'}</span>
 						<svg class="h-3 w-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" style="color: var(--color-tron-text-secondary)"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
 					</button>
 					{#if robotMenuOpen}
-						<form method="POST" action="?/switchRobot" role="menu" use:enhance={() => { switchingRobot = true; return async ({ result, update }) => { switchingRobot = false; robotMenuOpen = false; if (result.type === 'failure') say(String((result.data as any)?.error ?? 'Switch failed.'), 'error'); else if (result.type === 'success') { await update(); health = data.health ?? null; say(`Robot: ${data.robotName ?? robotId}.`); } else await update(); }; }}
+						<form method="POST" action={bySet ? '?/switchSet' : '?/switchRobot'} role="menu" use:enhance={() => { switchingRobot = true; return async ({ result, update }) => { switchingRobot = false; robotMenuOpen = false; if (result.type === 'failure') say(String((result.data as any)?.error ?? 'Switch failed.'), 'error'); else if (result.type === 'success') { await update(); health = data.health ?? null; say(`Robot: ${data.robotName ?? robotId}.`); } else await update(); }; }}
 							class="absolute left-0 top-full z-20 mt-1 min-w-40 rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-primary)] p-1 shadow-lg">
-							{#each data.robots as r (r._id)}
-								<button type="submit" name="robotId" value={r._id} role="menuitem" disabled={switchingRobot}
-									class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[length:var(--cal-stage-header-button)] hover:bg-[var(--color-tron-bg-tertiary)] {r._id === robotId ? 'text-[var(--color-tron-cyan)]' : ''}"
-									style={r._id === robotId ? '' : 'color: var(--color-tron-text)'}>
-									<span class="w-3 shrink-0">{r._id === robotId ? '•' : ''}</span>
+							{#each robotMenu as r (r.value)}
+								<button type="submit" name={bySet ? 'setId' : 'robotId'} value={r.value} role="menuitem" disabled={switchingRobot}
+									class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[length:var(--cal-stage-header-button)] hover:bg-[var(--color-tron-bg-tertiary)] {r.on ? 'text-[var(--color-tron-cyan)]' : ''}"
+									style={r.on ? '' : 'color: var(--color-tron-text)'}>
+									<span class="w-3 shrink-0">{r.on ? '•' : ''}</span>
 									<span class="truncate">{r.name}</span>
 								</button>
 							{/each}
