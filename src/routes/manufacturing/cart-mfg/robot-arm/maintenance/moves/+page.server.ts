@@ -1,11 +1,8 @@
 import { redirect } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
-import { connectDB, OpentronsRobot } from '$lib/server/db';
+import { connectDB } from '$lib/server/db';
 import type { ArmMoveRow } from '$lib/server/robot-arm-move-log';
 import { countMoveBuckets, listMovePages } from '$lib/server/robot-arm-move-pages';
-import { syncOt2Robot, type Ot2SyncResult } from '$lib/server/ot2-move-log';
-import { syncGpioEvents, type GpioSyncResult } from '$lib/server/robot-arm-gpio-events';
-import { syncVideoEvents, type VideoSyncResult } from '$lib/server/robot-arm-video-events';
 import { parseCap, type DevicePage, type MoveBucket } from '$lib/robot-arm/move-pages';
 import type { PageServerLoad } from './$types';
 
@@ -31,20 +28,10 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	let pages: DevicePage[] = [];
 	let buckets: MoveBucket[] = [];
 	let movesError: string | null = null;
-	// Every active OT-2's new commands are read in first, side by side, within a few seconds.
-	let ot2: Ot2SyncResult[] = [];
-	// The arm Pi's pin changes too (2026-11-24), alongside.
-	let gpio: GpioSyncResult | null = null;
-	// And the arm camera's video streams and the Pi's heat (2026-12-03).
-	let video: VideoSyncResult | null = null;
 	try {
+		// The log shows straight from the database; the OT-2, GPIO and video
+		// reads run after it shows (./sync, 2026-12-10).
 		await connectDB();
-		const gpioRead = syncGpioEvents({ timeoutMs: 4000 });
-		const videoRead = syncVideoEvents({ timeoutMs: 4000 });
-		const robots = (await OpentronsRobot.find({ isActive: { $ne: false } }).select('_id').lean()) as { _id: string }[];
-		ot2 = await Promise.all(robots.map((r) => syncOt2Robot(String(r._id), { budgetMs: 6000 })));
-		gpio = await gpioRead;
-		video = await videoRead;
 		const [paged, counted] = await Promise.all([listMovePages({ sinceMinutes: minutes, cap: count }), countMoveBuckets(minutes)]);
 		moves = paged.moves;
 		pages = paged.pages;
@@ -52,5 +39,5 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	} catch (err) {
 		movesError = err instanceof Error ? err.message : String(err);
 	}
-	return { moves, pages, buckets, ot2, gpio, video, movesError, minutes, count };
+	return { moves, pages, buckets, movesError, minutes, count };
 };

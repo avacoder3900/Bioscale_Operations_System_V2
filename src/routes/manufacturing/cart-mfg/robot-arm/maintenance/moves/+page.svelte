@@ -48,7 +48,9 @@
 	 * Show In Play opens every sample against its goal, from ./inplay.
 	 */
 	import { DEFAULT_JOINT_NAMES } from '$lib/robot-arm/recording-cleanup';
-	import { goto } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
+	import { onMount } from 'svelte';
+	import type { MoveLogSync } from '$lib/server/move-log-sync';
 	import { kindTitle, summarizeServoMoves, type PlayFrames } from '$lib/robot-arm/move-log';
 	import { summarizeTiming } from '$lib/robot-arm/ot2-move-log';
 	import type { ServoTrace } from '$lib/robot-arm/arrival';
@@ -58,6 +60,30 @@
 	let { data } = $props();
 
 	let logHidden = $state(false);
+
+	// The OT-2, GPIO and video reads run once the log shows (2026-12-10), so a
+	// slow bridge never holds up the page. New rows: the log is read again.
+	let dev = $state.raw<Omit<MoveLogSync, 'wrote'>>({ ot2: [], gpio: null, video: null });
+	let devReading = $state(true);
+	let devError = $state<string | null>(null);
+	onMount(() => {
+		let gone = false;
+		(async () => {
+			try {
+				const res = await fetch(`${BASE}/sync`, { method: 'POST' });
+				if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+				const body = (await res.json()) as MoveLogSync;
+				if (gone) return;
+				dev = { ot2: body.ot2, gpio: body.gpio, video: body.video };
+				if (body.wrote) await invalidateAll();
+			} catch (err) {
+				if (!gone) devError = err instanceof Error ? err.message : String(err);
+			} finally {
+				if (!gone) devReading = false;
+			}
+		})();
+		return () => (gone = true);
+	});
 
 	/** Opened plays: their frames, or the read's error. */
 	let openServos = $state<Record<string, boolean>>({});
@@ -341,20 +367,25 @@
 		</div>
 	</section>
 
-	{#each data.ot2 as r, i (i)}
+	{#if devReading}
+		<p class="text-xs" style="color: var(--color-tron-text-secondary)">Reading Devices…</p>
+	{:else if devError}
+		<p class="text-xs" style="color: var(--color-tron-text-secondary)">Devices Not Read: {devError}</p>
+	{/if}
+	{#each dev.ot2 as r, i (i)}
 		{#if r.error}
 			<div class="rounded border border-red-500/40 bg-red-900/10 p-2 text-xs text-red-300">Opentron {robotShort(r.robot)} Not Read: {r.error}</div>
 		{:else if r.pending && r.logged > 0}
 			<p class="text-xs" style="color: var(--color-tron-text-secondary)">More Opentron {robotShort(r.robot)} Commands Load On Refresh</p>
 		{/if}
 	{/each}
-	{#if data.video?.error && sel.devices?.length === 1 && sel.devices[0] === 'video'}
-		<p class="text-xs" style="color: var(--color-tron-text-secondary)">Video Log Not Read: {data.video.error}</p>
+	{#if dev.video?.error && sel.devices?.length === 1 && sel.devices[0] === 'video'}
+		<p class="text-xs" style="color: var(--color-tron-text-secondary)">Video Log Not Read: {dev.video.error}</p>
 	{/if}
-	{#if data.gpio?.error}
-		<p class="text-xs" style="color: var(--color-tron-text-secondary)">GPIO Not Read: {data.gpio.error}</p>
+	{#if dev.gpio?.error}
+		<p class="text-xs" style="color: var(--color-tron-text-secondary)">GPIO Not Read: {dev.gpio.error}</p>
 	{/if}
-	{#each data.gpio?.warnings ?? [] as w (w)}
+	{#each dev.gpio?.warnings ?? [] as w (w)}
 		<div class="rounded border border-yellow-500/40 bg-yellow-900/10 p-2 text-xs text-yellow-300">{w}</div>
 	{/each}
 
