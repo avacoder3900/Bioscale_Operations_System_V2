@@ -30174,4 +30174,9 @@ Tests: r2-range.test.ts (15 tests: range capping under 4.5 MB, seeks, suffix, 41
 boundaries, early cancel, short 206, 404). All 72 sonic unit tests pass. Live check against the real
 Worker: 4 ranges of 0212_r8 (start, open 0-, middle, last 1000 bytes) byte-identical to the laptop copy.
 npm run check: 14 errors, all in pre-existing files (baseline 14), none in the changed files.
+Follow-up: no Worker deploy is needed (Alejandro, 2026-12-10: functionality first, a 4 s seek is fine).
+The audio route gets maxDuration 60 so a piece cut from a whole-file Worker read near the end of a 30 MB
+file is never cut off. Headless Chrome test (local server running the branch's r2-range code against the
+live Worker, 0212_r8): duration 283.4 s read, played from 0 (first 4 MB in 0.6 s), seek to 140 s (1.3 s),
+seek to 280 s (3.5 s), playback continued. The Worker Range change stays in the repo as optional.
 Not merged; not deployed.

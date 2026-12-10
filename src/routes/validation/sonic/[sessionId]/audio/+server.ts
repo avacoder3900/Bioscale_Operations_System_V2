@@ -44,3 +44,6 @@ export const GET: RequestHandler = async ({ params, locals, request }) => {
 		}
 	});
 };
+
+/** A piece near the end of a 30 MB file is cut from a whole-file Worker read (a few seconds). */
+export const config = { maxDuration: 60 };
