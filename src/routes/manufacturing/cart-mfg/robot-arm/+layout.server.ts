@@ -25,7 +25,8 @@
  * in the codebase.
  *
  * Robot Arm Sets (2026-12-10): every read here is of the Set picked on the
- * page (SET_COOKIE), the default Set when none is picked.
+ * page (SET_COOKIE), the default Set when none is picked. The Set list for the
+ * Set picker on Teach, Calibrate and Maintenance is cached 5 min (listRobotArmSets).
  *
  * Failures are soft. An unreachable Pi must still render the tab strip and
  * the Runs tab, which reads Mongo and does not need the arm at all.
@@ -34,7 +35,8 @@ import { redirect } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';
 import { DeviceEvent } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
-import { selectedRobotArmSet, setKeys } from '$lib/server/robot-arm-set';
+import { listRobotArmSets, selectedRobotArmSet, setKeys } from '$lib/server/robot-arm-set';
+import { setMenu } from '$lib/server/robot-arm-set-picker';
 import {
 	armClientFor,
 	type ArmPreflight,
@@ -47,7 +49,7 @@ import type { LayoutServerLoad } from './$types';
 export const load: LayoutServerLoad = async ({ locals, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
-	const set = await selectedRobotArmSet(cookies);
+	const [set, sets] = await Promise.all([selectedRobotArmSet(cookies), listRobotArmSets()]);
 	const robotArm = armClientFor(set ?? undefined);
 
 	// runnerLink: during a step run, the arm link that matters is the runner's cable link
@@ -129,6 +131,7 @@ export const load: LayoutServerLoad = async ({ locals, cookies }) => {
 		},
 		cameras,
 		camerasError,
-		thermal
+		thermal,
+		setPicker: setMenu(sets, set)
 	};
 };

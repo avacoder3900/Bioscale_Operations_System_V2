@@ -26,12 +26,14 @@ export function setMenu(sets: RobotArmSetLike[], picked: RobotArmSetLike | null)
 	};
 }
 
-/** The switchSet action: remember the picked Set for this browser. */
-export async function pickSet(cookies: Cookies, rawSetId: unknown) {
+export type RememberSetResult = { ok: true; set: RobotArmSetLike } | { ok: false; status: 400 | 404; error: string };
+
+/** Remember the picked Set for this browser (SET_COOKIE). Shared by the switchSet actions and POST /api/robot-arm/set. */
+export async function rememberSet(cookies: Cookies, rawSetId: unknown): Promise<RememberSetResult> {
 	const setId = String(rawSetId ?? '').trim();
-	if (!setId) return fail(400, { error: 'Pick A Set' });
+	if (!setId) return { ok: false, status: 400, error: 'Pick A Set' };
 	const set = await getRobotArmSet({ setId });
-	if (!set) return fail(404, { error: 'Set Not Found' });
+	if (!set) return { ok: false, status: 404, error: 'Set Not Found' };
 	cookies.set(SET_COOKIE, set._id, {
 		path: '/',
 		httpOnly: true,
@@ -39,5 +41,12 @@ export async function pickSet(cookies: Cookies, rawSetId: unknown) {
 		secure: !import.meta.env.DEV,
 		maxAge: SET_COOKIE_MAX_AGE_S
 	});
-	return { success: `Set: ${set.name}.` };
+	return { ok: true, set };
+}
+
+/** The switchSet action: remember the picked Set for this browser. */
+export async function pickSet(cookies: Cookies, rawSetId: unknown) {
+	const r = await rememberSet(cookies, rawSetId);
+	if (!r.ok) return fail(r.status, { error: r.error });
+	return { success: `Set: ${r.set.name}.` };
 }
