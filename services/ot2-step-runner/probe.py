@@ -20,6 +20,18 @@ The motion goes through `ops`, which the executor supplies:
 """
 from calibrator import serial_write_with_retry
 
+# The wax p20 tip's sweep starts and exit, relative to the calibrator (types.ts WAX_PROBE_GEOMETRY).
+# 0.7.0: a probeTip step's `geometry` replaces it (the reagent p300 tip's X start is -1.4, -7.0).
+WAX_GEOMETRY = {'xStart': {'dx': -0.6, 'dy': -6.5}, 'yStart': {'dx': 8.829, 'dy': -7.5}, 'exit': {'dx': 2.0, 'dy': 1.0}}
+
+
+def geometry_of(step_or_geometry):
+    """A step's geometry (or a geometry), the wax one when absent."""
+    g = step_or_geometry
+    if isinstance(g, dict) and 'xStart' not in g:
+        g = g.get('geometry')
+    return g if isinstance(g, dict) and g.get('xStart') else WAX_GEOMETRY
+
 FINE_STEP_MM = 0.1        # the .py's step: the resolution of the result
 FINE_PER_COARSE = 10      # COARSE_STEP_MM = 1.0 mm = 10 fine steps
 COARSE_STEP_MM = FINE_STEP_MM * FINE_PER_COARSE
@@ -119,13 +131,14 @@ def sweep(ops, ser, byte, at, reenter):
     return _fine(ops, ser, byte, at, 0)
 
 
-def probe_once(ops, ser, cal_x, cal_y, z_cal, baseline, max_adjust):
+def probe_once(ops, ser, cal_x, cal_y, z_cal, baseline, max_adjust, geometry=None):
     """_probe_once: (adj, ok, why)."""
+    g = geometry_of(geometry)
     ops.lift()  # from the tip rack / the hover / the cart: XY at the top, then down onto the calibrator
     ops.move(cal_x, cal_y, z_cal, False, None)
 
-    x_pos = cal_x - 0.6
-    y_pos = cal_y - 6.5
+    x_pos = cal_x + float(g['xStart']['dx'])
+    y_pos = cal_y + float(g['xStart']['dy'])
     ops.move(x_pos, y_pos, z_cal, True, 20)
     try:
         _arm(ser, b'X')
@@ -142,8 +155,8 @@ def probe_once(ops, ser, cal_x, cal_y, z_cal, baseline, max_adjust):
     y_ok = False
     if x_ok:
         x_end = (x_pos - shift_at(x_hit), y_pos, z_cal, True, 20)  # where the X sweep ended
-        x_pos = cal_x + 8.829
-        y_pos = cal_y - 7.5
+        x_pos = cal_x + float(g['yStart']['dx'])
+        y_pos = cal_y + float(g['yStart']['dy'])
         ops.move(x_pos, y_pos, z_cal, True, 20)
         try:
             _arm(ser, b'Y')
@@ -155,7 +168,7 @@ def probe_once(ops, ser, cal_x, cal_y, z_cal, baseline, max_adjust):
         y_ok = y_hit is not None
         y_offset = round(baseline[1] - shift_at((y_hit if y_ok else LAST_READ + 1) + 1), 1)
 
-    ops.move(cal_x + 2.0, cal_y + 1.0, z_cal, True, 20)  # off the switches, over the calibrator's middle
+    ops.move(cal_x + float(g['exit']['dx']), cal_y + float(g['exit']['dy']), z_cal, True, 20)  # off the switches, over the calibrator's middle
     # One Z-only home, straight up from here. It must stay a full home: 'Signal Calibrated'
     # follows and lets the arm play, and only the top of travel is outside the calibrator zone
     # (liftedZ 150). The .py's rise to z_cal + 20 first is dropped: it is the same straight line.
@@ -178,13 +191,15 @@ class StandInSwitch(object):
     tripped at, so the run takes the same path and the same time and fills
     with that calibration. The executor reports each move with at(x, y).
 
-    X sweeps run from cal_x - 0.6 toward -x, Y sweeps from cal_y - 7.5 toward
-    -y (probe_once). Like the calibrator, it answers once per arming."""
+    X sweeps run from the geometry's X start (wax cal_x - 0.6) toward -x, Y
+    sweeps from its Y start (wax cal_y - 7.5) toward -y (probe_once). Like the
+    calibrator, it answers once per arming."""
 
-    def __init__(self, cal_x, cal_y, x_hit, y_hit):
+    def __init__(self, cal_x, cal_y, x_hit, y_hit, geometry=None):
+        g = geometry_of(geometry)
         self.x_hit, self.y_hit = x_hit, y_hit
-        self.trip_x = cal_x - 0.6 - shift_at(x_hit)
-        self.trip_y = cal_y - 7.5 - shift_at(y_hit)
+        self.trip_x = cal_x + float(g['xStart']['dx']) - shift_at(x_hit)
+        self.trip_y = cal_y + float(g['yStart']['dy']) - shift_at(y_hit)
         self.armed = None
         self.pos = None
         self.timeout = None
@@ -244,8 +259,10 @@ def calibrate_tip(ops, ser, step, baseline):
     cal_x, cal_y, z_cal = float(cal['x']), float(cal['y']), float(cal['z'])
     max_adjust = float(step['maxAdjust'])
 
+    geometry = geometry_of(step)
+
     def once():
-        return probe_once(ops, ser, cal_x, cal_y, z_cal, baseline, max_adjust)
+        return probe_once(ops, ser, cal_x, cal_y, z_cal, baseline, max_adjust, geometry)
 
     def until_tip(adj, ok, why, label):
         attempt = 1

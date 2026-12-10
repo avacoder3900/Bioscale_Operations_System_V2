@@ -328,6 +328,38 @@ class TestControl(unittest.TestCase):
         self.assertEqual(prog_after, [])
         self.assertEqual(h.robot_fake.deleted, ['mrun-1'])
 
+    def test_reagent_fields_drive_the_run(self):
+        """0.7.0: a clamped tube model, the reagent tracker file, a bottom blow-out and the
+        Safe Stop's 'held' tube resolved to the tube the tip drew from."""
+        p = programs.build(carts=1)
+        tm = dict(p['setup']['tubeModel'], lookup='clamped')
+        p['meta']['fluid'] = 'reagent'
+        p['setup']['tubeModel'] = tm
+        p['setup']['tubeModels'] = [tm]
+        p['setup']['sourceVolumes'] = {'A3': p['setup']['sourceVolume']}
+        p['setup']['tipTracker'] = 'reagent'
+        for st in p['safeStop']:
+            if st['type'] in ('moveToWell', 'blowOut'):
+                st['well'] = 'held'
+            if st['type'] == 'blowOut':
+                st.update(origin='bottom', offset={'x': 0, 'y': 0, 'z': 2.4})
+        self.h = h = Harness(p, barcodes=['C1'])
+        reached, release = h.robot_fake.gate('dispenseInPlace', 2)
+        h.start()
+        self.assertTrue(reached.wait(10))
+        h.executor.handle_control({'seq': 1, 'action': 'stop'})
+        release.set()
+        self.assertEqual(h.wait(), 'stopped')
+        cmds = h.commands()
+        asp = [c for c in cmds if c[2] == 'ot2.start.park1.aspirate'][0][1]
+        self.assertEqual(asp['wellLocation']['offset']['z'], -tube_model.clamped_depth(tm, p['setup']['sourceVolume'], asp['volume']))
+        safe = dict((c[2], c[1]) for c in cmds if c[2] in ('safe.tube', 'safe.blowout'))
+        self.assertEqual(safe['safe.tube']['wellName'], 'A3')
+        self.assertEqual(safe['safe.blowout']['wellName'], 'A3')
+        self.assertEqual(safe['safe.blowout']['wellLocation'], {'origin': 'bottom', 'offset': {'x': 0.0, 'y': 0.0, 'z': 2.4}})
+        self.assertTrue(os.path.exists(os.path.join(h.tmp, 'tip_tracker_reagent_testhost.json')))
+        self.assertFalse(os.path.exists(os.path.join(h.tmp, 'tip_tracker_testhost.json')))
+
     def test_stop_with_no_tip_skips_blowout_and_drop(self):
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
         # 0.3.4: the tip clear at setup sends one home first, so the program's 2nd home is the 3rd.

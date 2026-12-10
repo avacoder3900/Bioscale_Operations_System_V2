@@ -82,7 +82,7 @@ class Harness(object):
             self.assignment, self.robot, self.arm, self.journal, bims=self.bims,
             scanner=BridgeScanner(os.path.join(self.tmp, 'bridge.env'), http=self.router),
             calibrator=self.calibrator,
-            tracker_factory=lambda total: TipTracker(total, data_dir=self.tmp, hostname='testhost'),
+            tracker_factory=lambda total, kind=None: TipTracker(total, data_dir=self.tmp, hostname='testhost', kind=kind),
             watchdog_factory=lambda *a: self.watchdog_factory(*a) if self.watchdog_factory else None,
             config=cfg, state_path=state_path)
         self.result = None

@@ -9,6 +9,9 @@ The model is the program's setup.tubeModel:
   coverMm            aspirate_cover (2)
   maxDepthBelowRim   max_aspirate_depth (50 + .25)
   minTipClearance    the run's min_tip_clearance
+  lookup             0.7.0: 'clamped' = the reagent .py's liquid_height and
+                     aspirate_depth_below_rim (Reagent_Filling_GEN7_ArmStage.py):
+                     rimZ / bottomZ are its fixed TUBE_RIM_HEIGHT / TUBE_BOTTOM_HEIGHT
 """
 import bisect
 
@@ -56,8 +59,37 @@ def clamped(model, source_volume, aspirate_volume):
     return d is not None and abs(d - (rim - (float(model['bottomZ']) + float(model['minTipClearance'])))) < 1e-12
 
 
+def is_clamped(model):
+    return model.get('lookup') == 'clamped'
+
+
+def liquid_height(table, volume):
+    """The reagent .py's liquid_height: the table interpolated, clamped to its
+    ends (same operations in the same order, so the same doubles)."""
+    vols = [float(r[0]) for r in table]
+    hs = [float(r[1]) for r in table]
+    if volume <= vols[0]:
+        return hs[0]
+    if volume >= vols[-1]:
+        return hs[-1]
+    i = bisect.bisect_left(vols, volume)
+    f = (volume - vols[i - 1]) / (vols[i] - vols[i - 1])
+    return hs[i - 1] + (hs[i] - hs[i - 1]) * f
+
+
+def clamped_depth(model, source_volume, aspirate_volume):
+    """The reagent .py's aspirate_depth_below_rim: cover under the liquid left
+    after the aspirate, never closer than min_tip_clearance to the bottom."""
+    bottom = float(model['bottomZ'])
+    target = bottom + liquid_height(model['table'], source_volume - aspirate_volume) - float(model['coverMm'])
+    floor = bottom + float(model['minTipClearance'])
+    return float(model['rimZ']) - max(target, floor)
+
+
 def aspirate_depth(model, source_volume, aspirate_volume):
     """aspirate_batch: below_rim, or the .py's refusal when the tube is too low."""
+    if is_clamped(model):
+        return clamped_depth(model, source_volume, aspirate_volume)
     d = tube_depth_for(model, source_volume, aspirate_volume)
     if d is None:
         raise TubeModelError('Wax Tube Too Low')
@@ -67,6 +99,8 @@ def aspirate_depth(model, source_volume, aspirate_volume):
 def park_depth(model, source_volume, holding_volume, remainder):
     """park(): the aspirate height for what the tip holds (at least the
     remainder), falling back to the floor + min_tip_clearance."""
+    if is_clamped(model):
+        return clamped_depth(model, source_volume, max(holding_volume, remainder))
     d = tube_depth_for(model, source_volume, max(holding_volume, remainder))
     if d is None:
         d = float(model['rimZ']) - (float(model['bottomZ']) + float(model['minTipClearance']))
