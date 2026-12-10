@@ -30230,3 +30230,12 @@ Idle check before (no active step or wax runs). Service restarted clean; openapi
 78 routes; /ot2/* now link, link/discover, calls, api/{path}, stream, step-run.
 Rollback: for each file, mv <f>.bak-pre-cleanup-20261210 <f>; sudo systemctl restart robot-arm.
 Bridge 1.8.0 stays on B07 only; R04/B14 keep 1.7.3 (Robot Arm changes go on B07 only).
+
+Runner install (B07 only, ot2-b07-steprunner), 2026-12-10 18:55 UTC — ot2-step-runner 0.7.0:
+Source: branch feat/reagent-step-program @ commit 277e0d7b (services/ot2-step-runner)
+Files: executor.py, probe.py, program.py, robot_state.py, runner.py, tips.py, tube_model.py.
+Backups: *.bak-pre-0.7.0 in /data/ot2-step-runner. Idle check before (no active step runs,
+runner idle). Runner tests: 299, one timing-sensitive failure that passed on rerun.
+Restarted clean; BIMS sees state idle, version ot2-step-runner/0.7.0.
+Includes 0.6.8 (dry programs refused) and 0.7.0 (reagent programs). Wax programs unchanged.
+Rollback: for each file, mv <f>.bak-pre-0.7.0 <f>; systemctl restart ot2-step-runner.
