@@ -9,16 +9,23 @@
  *                      checks them (open, reagent lot active unless non-calibrated)
  *   writeBatchNote     the wizard's batch note write: one reagent_prep note per
  *                      cartridge and on the run, pull-then-push (idempotent)
+ *
+ * The arm half: Setup stores the choice with its (lab) day. A choice saved on
+ * an earlier day is not used: the page and Start fall back to today's default,
+ * as a fresh wizard run does (armFillLotChoice, resolveFillLotPick,
+ * armFillLotForStart).
  */
 import {
 	CartridgeRecord,
 	FillLot,
 	ReagentBatchRecord,
 	ReagentSetLot,
+	fillLotDay,
 	findOrOpenDayFillLot,
 	NON_CALIBRATED_LOT_LABEL,
 	NON_CALIBRATED_REAGENT_LOT
 } from '$lib/server/db';
+import { defaultReagentLotIdFor, findLastTodayDeckOnFillLot, findResearchReagentLots, findTodayOpenFillLots } from './reagent-choices';
 
 // ── shared with the wizard ────────────────────────────────────────────────
 
@@ -100,4 +107,137 @@ export async function writeBatchNote(runId: string, cartridgeIds: string[], note
 			{ $push: { notes: noteEntry } }
 		)
 	]);
+}
+
+/** The run's reagent_prep note (the batch note), or null. */
+export function runBatchNote(run: { notes?: any[] } | null | undefined): BatchNoteEntry | null {
+	const n = (run?.notes ?? []).find((x: any) => x?.phase === 'reagent_prep');
+	return n ? (n as BatchNoteEntry) : null;
+}
+
+// ── the Robot Arm Run page's Setup ────────────────────────────────────────
+
+/** A stored Batch Note as the run and cart note entry (its _id shared by the run and its carts). */
+export function batchNoteEntryFrom(n: { noteId: string; body: string; author: { _id: string; username: string }; savedAt: string | Date }): BatchNoteEntry {
+	return { _id: n.noteId, body: n.body, phase: 'reagent_prep', author: { _id: n.author._id, username: n.author.username }, createdAt: new Date(n.savedAt) };
+}
+
+/**
+ * Save Note while an arm reagent run is going: the wizard's write on the run and on the carts the runner
+ * has reported filled so far (the rest get it at the run's end). Returns how many carts it was written on.
+ */
+export async function applyBatchNoteToRun(reagentRunId: string, filledBarcodes: string[], entry: BatchNoteEntry): Promise<number> {
+	const rb = (await ReagentBatchRecord.findById(reagentRunId).select('cartridgesFilled').lean()) as any;
+	if (!rb) return 0;
+	const ids: string[] = (rb.cartridgesFilled ?? []).map((c: any) => String(c.cartridgeId)).filter((id: string) => filledBarcodes.includes(id));
+	await writeBatchNote(reagentRunId, ids, entry);
+	return ids.length;
+}
+
+/** The Fill Lot choice stored on a Setup (ArmWaxFillSettings). fillLotDay null = never chosen. */
+export interface StoredFillLotChoice {
+	/** The lab day (YYYYMMDD, America/Chicago) the choice was made on. */
+	fillLotDay: string | null;
+	fillLotId: string | null;
+	fillLotNumber: string | null;
+	reagentLotId: string | null;
+	reagentLotNumber: string | null;
+}
+
+/** The Setup's Batch Note: kept with the Setup, used on the day it was saved. */
+export interface StoredBatchNote {
+	/** The note entry's _id on the run and its carts. */
+	noteId: string;
+	body: string;
+	author: { _id: string; username: string };
+	savedAt: string;
+}
+
+export const NO_FILL_LOT: Omit<StoredFillLotChoice, 'fillLotDay'> = { fillLotId: null, fillLotNumber: null, reagentLotId: null, reagentLotNumber: null };
+
+/** The reagent lot select's value for a stored choice: '' (no fill lot), 'non-calibrated', or a reagent lot id. */
+export function choiceValue(c: Pick<StoredFillLotChoice, 'fillLotId' | 'reagentLotId'>): string {
+	if (!c.fillLotId) return '';
+	return c.reagentLotId || NON_CALIBRATED_REAGENT_LOT;
+}
+
+/** True when the stored choice was made today (the lab's day): only then is it used. */
+export function choiceIsToday(c: Pick<StoredFillLotChoice, 'fillLotDay'>, now = new Date()): boolean {
+	return !!c.fillLotDay && c.fillLotDay === fillLotDay(now);
+}
+
+/** The Batch Note when it was saved today (the lab's day), else null. */
+export function todaysBatchNote(n: StoredBatchNote | null | undefined, now = new Date()): StoredBatchNote | null {
+	if (!n?.body || !n.savedAt) return null;
+	return fillLotDay(new Date(n.savedAt)) === fillLotDay(now) ? n : null;
+}
+
+/** The wizard's default: today's last deck's reagent lot when its fill lot is still open, else '' (no fill lot). */
+export async function todaysDefaultReagentLotId(openFillLots: any[], now = new Date()): Promise<string> {
+	const last = (await findLastTodayDeckOnFillLot(now)) as any;
+	return defaultReagentLotIdFor(last?.fillLotId ?? '', openFillLots);
+}
+
+/** What the Run page shows for the Fill Lot step: the wizard's lists, default and the choice in effect. */
+export async function armFillLotChoice(saved: StoredFillLotChoice, now = new Date()) {
+	const [reagentLots, fillLots] = await Promise.all([findResearchReagentLots(), findTodayOpenFillLots(now)]);
+	const defaultReagentLotId = await todaysDefaultReagentLotId(fillLots as any[], now);
+	return {
+		reagentLots: JSON.parse(JSON.stringify(reagentLots)) as any[],
+		fillLots: JSON.parse(JSON.stringify(fillLots)) as any[],
+		defaultReagentLotId,
+		/** Today's stored choice, else today's default. */
+		reagentLotChoice: choiceIsToday(saved, now) ? choiceValue(saved) : defaultReagentLotId
+	};
+}
+
+/**
+ * Setup's reagent lot select, saved: the wizard's selectFillLot at pick time. A reagent lot (or
+ * non-calibrated, with the run's assay) opens or joins today's fill lot; '' is no fill lot. The pick
+ * is kept as saved when it is today's and unchanged (a non-calibrated lot is per assay, so a new
+ * assay re-joins). Left out (undefined): the saved choice stays.
+ */
+export async function resolveFillLotPick(
+	input: unknown,
+	saved: StoredFillLotChoice,
+	ctx: { assayTypeId: string | null; isResearch: boolean; assayChanged: boolean; actor: string; now?: Date }
+): Promise<{ choice: StoredFillLotChoice; changed: boolean } | { error: string }> {
+	if (input === undefined) return { choice: saved, changed: false };
+	const now = ctx.now ?? new Date();
+	const today = fillLotDay(now);
+	const pick = String(input ?? '').trim().slice(0, 100);
+	const nonCalibrated = pick === NON_CALIBRATED_REAGENT_LOT;
+	if (choiceIsToday(saved, now) && pick === choiceValue(saved) && !(nonCalibrated && ctx.assayChanged)) return { choice: saved, changed: false };
+	if (!pick) return { choice: { fillLotDay: today, ...NO_FILL_LOT }, changed: true };
+	// The wizard picks the assay before the fill lot; a non-calibrated lot is opened for the run's assay.
+	if (nonCalibrated && !ctx.isResearch && !ctx.assayTypeId) return { error: 'Choose An Assay' };
+	const opened = await openDayFillLot(pick, nonCalibrated ? (ctx.assayTypeId ?? '') : '', '', ctx.actor);
+	if ('error' in opened) return { error: opened.error };
+	const r = await fillLotRunFields(String(opened.fillLot._id));
+	if ('error' in r) return { error: r.error };
+	return { choice: { fillLotDay: today, ...r.fields }, changed: true };
+}
+
+/**
+ * The fill lot a reagent Start records: today's stored choice, else today's default (opened or joined
+ * as the wizard's confirm does), checked as selectFillLot checks it. No fill lot = the empty fields.
+ */
+export async function armFillLotForStart(
+	saved: StoredFillLotChoice,
+	ctx: { assayId: string; actor: string; now?: Date }
+): Promise<{ fields: FillLotRunFields } | { error: string }> {
+	const now = ctx.now ?? new Date();
+	let fillLotId: string | null;
+	if (choiceIsToday(saved, now)) fillLotId = saved.fillLotId || null;
+	else {
+		const def = await todaysDefaultReagentLotId((await findTodayOpenFillLots(now)) as any[], now);
+		if (def) {
+			const opened = await openDayFillLot(def, ctx.assayId, '', ctx.actor);
+			if ('error' in opened) return { error: opened.error };
+			fillLotId = String(opened.fillLot._id);
+		} else fillLotId = null;
+	}
+	if (!fillLotId) return { fields: { fillLotId: '', fillLotNumber: '', reagentLotId: '', reagentLotNumber: '' } };
+	const r = await fillLotRunFields(fillLotId);
+	return 'error' in r ? { error: r.error } : { fields: r.fields };
 }
