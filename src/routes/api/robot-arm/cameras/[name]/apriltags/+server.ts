@@ -15,9 +15,10 @@
 import { error, json } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
 import { detectTags } from '$lib/server/robot-arm-vision';
+import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
 import type { RequestHandler } from './$types';
 
-export const GET: RequestHandler = async ({ locals, params, url }) => {
+export const GET: RequestHandler = async ({ locals, params, url, cookies }) => {
 	if (!locals.user) error(401, 'Not authenticated');
 	requirePermission(locals.user, 'manufacturing:read');
 	const framesRaw = Number(url.searchParams.get('frames') ?? 1);
@@ -26,7 +27,8 @@ export const GET: RequestHandler = async ({ locals, params, url }) => {
 	const average = Number.isFinite(averageRaw) ? Math.max(1, Math.min(60, Math.round(averageRaw))) : 1;
 
 	try {
-		const r = await detectTags(params.name, { includeFrame: true, frames, average });
+		// The picked Robot Arm Set's camera and tag registry.
+		const r = await detectTags(params.name, { includeFrame: true, frames, average, set: await selectedRobotArmSet(cookies) });
 		return json(
 			{
 				available: r.available,
