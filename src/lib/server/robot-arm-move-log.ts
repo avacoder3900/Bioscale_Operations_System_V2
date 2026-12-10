@@ -32,7 +32,7 @@ import { ot2ActionOf } from '$lib/robot-arm/ot2-move-log';
 import type { ArrivalReport, PoseSaveReport, ServoRegisterState, ServoTrace } from '$lib/robot-arm/arrival';
 import { generateId } from './db/utils';
 import { setStamp } from './robot-arm-set';
-import { groupKindQuery, moveGroup } from '$lib/robot-arm/move-types';
+import { buildMoveQuery, legacyMoveSelection, type MoveSelection } from '$lib/robot-arm/move-types';
 
 interface ArmActor {
 	user: { _id: string; username: string } | null;
@@ -238,6 +238,8 @@ export async function recordOt2Action(o: {
 
 export interface ArmMoveFilter {
 	sinceMinutes?: number | null;
+	/** Devices, type groups and servos picked (2026-12-10, $lib/robot-arm/move-types); wins over the single ones below. */
+	selection?: MoveSelection | null;
 	servo?: number | null;
 	device?: 'arm' | 'ot2' | 'link' | 'gpio' | 'video' | null;
 	/** A Movement Log type group id ("ot2:liquid"); picks its device too. */
@@ -247,18 +249,9 @@ export interface ArmMoveFilter {
 }
 
 function moveQuery(o: ArmMoveFilter): Record<string, unknown> {
-	const q: Record<string, unknown> = {};
-	const g = moveGroup(o.group);
-	const device = o.servo ? 'arm' : (g?.device ?? o.device ?? null);
-	// Rows from before 2026-11-06 carry no device: they are the arm's. A servo means the arm.
-	if (device === 'ot2' || device === 'link' || device === 'gpio' || device === 'video') q.device = device;
-	else if (device === 'arm') q.device = { $nin: ['ot2', 'link', 'gpio', 'video'] };
-	if (o.kind) q.kind = o.kind;
-	else if (g) q.kind = groupKindQuery(g);
-	if (o.sinceMinutes && o.sinceMinutes > 0) q.at = { $gte: new Date(Date.now() - o.sinceMinutes * 60_000) };
+	const sel = o.selection ?? legacyMoveSelection({ device: o.device, group: o.group, servo: o.servo });
 	// Conveyor Belt and Trapdoor Solenoid rows drive no servo, so a servo filter leaves them out.
-	if (o.servo) q.$or = [{ servo: o.servo }, { [`goals.${o.servo}`]: { $exists: true } }, { servo: null, goals: null, kind: { $nin: [...FIRE_KINDS] } }];
-	return q;
+	return buildMoveQuery(sel, { sinceMinutes: o.sinceMinutes, kind: o.kind, fireKinds: FIRE_KINDS });
 }
 
 /**

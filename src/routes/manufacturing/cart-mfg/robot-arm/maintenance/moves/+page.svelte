@@ -18,6 +18,9 @@
 	 * Filters (2026-11-06): device, a broad type group or one exact type
 	 * ($lib/robot-arm/move-types), time, servo, and the newest N rows (100
 	 * unless changed; All for every row), with "Showing N Of Total".
+	 * Device, Type and Servo chips are sets (2026-12-10): click a chip to turn
+	 * it on or off; the row's All turns every chip on. A device turned off
+	 * hides its Type line. Kept in the URL (devices=, groups=, servos=).
 	 *
 	 * Servo readings (2026-11-06): a Reading Before and Reading After row
 	 * around each arm move; OT-2 home and rail lights outside a run.
@@ -45,7 +48,18 @@
 	import { goto } from '$app/navigation';
 	import { kindTitle, type PlayFrames } from '$lib/robot-arm/move-log';
 	import type { ServoTrace } from '$lib/robot-arm/arrival';
-	import { MOVE_GROUPS, groupOfKind, moveGroup } from '$lib/robot-arm/move-types';
+	import {
+		MOVE_DEVICES,
+		MOVE_GROUPS,
+		MOVE_SERVOS,
+		deviceOn,
+		groupOfKind,
+		groupOn,
+		moveSelectionQuery,
+		toggleChip,
+		type MoveDevice,
+		type MoveSelection
+	} from '$lib/robot-arm/move-types';
 
 	let { data } = $props();
 
@@ -116,66 +130,56 @@
 		{ minutes: 10080, title: 'Last 7 Days' },
 		{ minutes: 0, title: 'All Time' }
 	];
-	const devices: { device: 'arm' | 'ot2' | 'link' | 'gpio' | 'video' | null; title: string }[] = [
-		{ device: null, title: 'All' },
-		{ device: 'arm', title: 'Robot Arm' },
-		{ device: 'ot2', title: 'Opentron' },
-		{ device: 'link', title: 'Link' },
-		{ device: 'gpio', title: 'GPIO' },
-		{ device: 'video', title: 'Video' }
-	];
 	const DEVICE_TITLES = { arm: 'Robot Arm', ot2: 'Opentron', link: 'Link', gpio: 'GPIO', video: 'Video' } as const;
-	const servos = [1, 2, 3, 4, 5, 6];
+	const GROUP_IDS = MOVE_GROUPS.map((g) => g.id);
+	const servos = MOVE_SERVOS;
 
 	const jointTitle = (sid: number) =>
 		(DEFAULT_JOINT_NAMES[sid - 1] ?? '').split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
 
 	interface View {
 		minutes: number;
-		servo: number | null;
-		device: 'arm' | 'ot2' | 'link' | 'gpio' | 'video' | null;
-		group: string | null;
+		selection: MoveSelection;
 		kind: string | null;
 		count: number | 'all';
 	}
 
+	const sel = $derived(data.selection);
+	const armOn = $derived(deviceOn(sel, 'arm'));
+
+	/** Is the exact type still among the chips turned on? */
+	const kindFits = (s: MoveSelection, kind: string) => {
+		const ks = data.kinds.filter((k) => k.kind === kind);
+		return !ks.length || ks.some((k) => deviceOn(s, k.device) && (!groupOfKind(k.device, k.kind) || groupOn(s, groupOfKind(k.device, k.kind)!.id)));
+	};
+
 	function href(change: Partial<View>): string {
-		const v: View = { minutes: data.minutes, servo: data.servo, device: data.device, group: data.group, kind: data.kind, count: data.count, ...change };
-		const q = new URLSearchParams();
-		if (v.minutes) q.set('minutes', String(v.minutes));
-		if (v.servo) q.set('servo', String(v.servo));
-		else if (v.device) q.set('device', v.device);
-		if (v.group) q.set('group', v.group);
-		if (v.kind) q.set('kind', v.kind);
-		if (v.count !== 100) q.set('n', String(v.count));
-		const s = q.toString();
-		return s ? `${BASE}?${s}` : BASE;
+		const v: View = { minutes: data.minutes, selection: sel, kind: data.kind, count: data.count, ...change };
+		const q: string[] = [];
+		if (v.minutes) q.push(`minutes=${v.minutes}`);
+		q.push(...moveSelectionQuery(v.selection));
+		if (v.kind && kindFits(v.selection, v.kind)) q.push(`kind=${encodeURIComponent(v.kind)}`);
+		if (v.count !== 100) q.push(`n=${v.count}`);
+		return q.length ? `${BASE}?${q.join('&')}` : BASE;
 	}
 
-	/** A device keeps the type only when the type is that device's. */
-	function deviceHref(device: 'arm' | 'ot2' | 'link' | 'gpio' | 'video' | null): string {
-		const g = moveGroup(data.group);
-		const keepGroup = !!device && g?.device === device;
-		const keepKind = !!device && !!data.kind && data.kinds.some((k) => k.device === device && k.kind === data.kind);
-		return href({ device, servo: null, group: keepGroup ? data.group : null, kind: keepKind ? data.kind : null });
-	}
+	const pick = (change: Partial<MoveSelection>) => href({ selection: { ...sel, ...change } });
+	const deviceHref = (d: MoveDevice) => pick({ devices: toggleChip(sel.devices, MOVE_DEVICES, d) });
+	const groupHref = (id: string) => pick({ groups: toggleChip(sel.groups, GROUP_IDS, id) });
+	const servoHref = (s: number) => pick({ servos: toggleChip(sel.servos, MOVE_SERVOS, s) });
 
-	// Only groups the log has rows for (and the one picked).
+	// Only groups the log has rows for, of the devices turned on.
 	const groupsLogged = $derived(new Set(data.kinds.map((k) => groupOfKind(k.device, k.kind)?.id)));
-	const groupsShown = $derived(
-		MOVE_GROUPS.filter((g) => (!data.device || g.device === data.device) && (groupsLogged.has(g.id) || g.id === data.group))
-	);
+	const groupsShown = $derived(MOVE_GROUPS.filter((g) => deviceOn(sel, g.device) && groupsLogged.has(g.id)));
 	const kindsShown = $derived(
 		data.kinds
-			.filter((k) => (!data.device || k.device === data.device) && (!data.group || groupOfKind(k.device, k.kind)?.id === data.group))
+			.filter((k) => deviceOn(sel, k.device) && (!groupOfKind(k.device, k.kind) || groupOn(sel, groupOfKind(k.device, k.kind)!.id)))
 			.sort((a, b) => a.device.localeCompare(b.device) || kindTitle(a.kind).localeCompare(kindTitle(b.kind)))
 	);
 	const kindDevices = $derived([...new Set(kindsShown.map((k) => k.device))]);
 
 	function pickKind(e: Event) {
-		const kind = (e.currentTarget as HTMLSelectElement).value || null;
-		const k = data.kinds.find((x) => x.kind === kind);
-		goto(href({ kind, device: data.device ?? (k?.device || null) }));
+		goto(href({ kind: (e.currentTarget as HTMLSelectElement).value || null }));
 	}
 
 	let countDraft = $state('');
@@ -211,6 +215,8 @@
 	const pill = 'rounded border px-2 py-0.5 text-xs transition-colors';
 	const on = `${pill} border-[var(--color-tron-cyan)] text-[var(--color-tron-cyan)]`;
 	const off = `${pill} border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)] hover:border-[var(--color-tron-cyan)]`;
+	// A row's All is an action, not a category: a light blue fill.
+	const allBtn = `${pill} border-[var(--color-tron-cyan)]/40 bg-[var(--color-tron-cyan)]/15 text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/25`;
 	const label = 'w-20 shrink-0 font-semibold text-[var(--color-tron-text-secondary)]';
 	// One Type line per device, in the order the groups list them.
 	const typeDevices = $derived([...new Set(groupsShown.map((g) => g.device))]);
@@ -230,23 +236,24 @@
 	</div>
 
 	{#snippet typeChip(g: (typeof MOVE_GROUPS)[number])}
-		<a href={href({ group: g.id, kind: null, servo: g.device === 'ot2' ? null : data.servo })} class={data.group === g.id && !data.kind ? on : off}>{g.title}</a>
+		<a href={groupHref(g.id)} class={groupOn(sel, g.id) ? on : off}>{g.title}</a>
 	{/snippet}
 	<section class="space-y-2 rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3 text-xs">
 		<div class="flex flex-wrap items-center gap-2">
 			<span class={label}>Device</span>
-			{#each devices as d (d.title)}
-				<a href={deviceHref(d.device)} class={data.device === d.device ? on : off}>{d.title}</a>
+			<a href={pick({ devices: null })} class={allBtn}>All</a>
+			{#each MOVE_DEVICES as d (d)}
+				<a href={deviceHref(d)} class={deviceOn(sel, d) ? on : off}>{DEVICE_TITLES[d]}</a>
 			{/each}
 		</div>
 		<div class="flex flex-wrap items-center gap-2">
 			<span class={label}>Type</span>
-			<a href={href({ group: null, kind: null })} class={!data.group && !data.kind ? on : off}>All Types</a>
-			{#if data.device}
+			<a href={pick({ groups: null })} class={allBtn}>All Types</a>
+			{#if typeDevices.length === 1}
 				{#each groupsShown as g (g.id)}{@render typeChip(g)}{/each}
 			{/if}
 		</div>
-		{#if !data.device}
+		{#if typeDevices.length > 1}
 			{#each typeDevices as dev (dev)}
 				<div class="flex flex-wrap items-center gap-2">
 					<span class="w-20 shrink-0 pl-2 text-[var(--color-tron-text-secondary)]">{DEVICE_TITLES[dev]}</span>
@@ -278,12 +285,12 @@
 				<a href={href({ minutes: w.minutes })} class={data.minutes === w.minutes ? on : off}>{w.title}</a>
 			{/each}
 		</div>
-		{#if data.device !== 'ot2' && data.device !== 'gpio' && data.device !== 'video'}
+		{#if armOn}
 			<div class="flex flex-wrap items-center gap-2">
 				<span class={label}>Servo</span>
-				<a href={href({ servo: null })} class={!data.servo ? on : off}>All Servos</a>
-				{#each servos as s (s)}
-					<a href={href({ servo: s, device: 'arm' })} class={data.servo === s ? on : off}>Servo {s}</a>
+				<a href={pick({ servos: null })} class={allBtn}>All Servos</a>
+				{#each MOVE_SERVOS as s (s)}
+					<a href={servoHref(s)} class={!sel.servos || sel.servos.includes(s) ? on : off}>Servo {s}</a>
 				{/each}
 			</div>
 		{/if}
@@ -317,7 +324,7 @@
 			<p class="text-xs" style="color: var(--color-tron-text-secondary)">More Opentron {robotShort(r.robot)} Commands Load On Refresh</p>
 		{/if}
 	{/each}
-	{#if data.video?.error && data.device === 'video'}
+	{#if data.video?.error && sel.devices?.length === 1 && sel.devices[0] === 'video'}
 		<p class="text-xs" style="color: var(--color-tron-text-secondary)">Video Log Not Read: {data.video.error}</p>
 	{/if}
 	{#if data.gpio?.error}
@@ -366,7 +373,7 @@
 			</section>
 		{/if}
 
-		{#if data.device !== 'ot2' && data.device !== 'gpio' && data.device !== 'video'}
+		{#if armOn}
 			<section class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">
 				<table class="w-full text-left text-xs">
 					<thead style="color: var(--color-tron-text-secondary)">

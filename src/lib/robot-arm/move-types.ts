@@ -8,6 +8,8 @@
  */
 import type { MoveDevice } from './ot2-move-log';
 
+export type { MoveDevice };
+
 export interface MoveGroup {
 	id: string;
 	device: MoveDevice;
@@ -86,4 +88,144 @@ export function groupOfKind(device: string | null | undefined, kind: string): Mo
 export function groupKindQuery(g: MoveGroup): { $in: string[] } | { $nin: string[] } {
 	if (g.kinds.length) return { $in: g.kinds };
 	return { $nin: MOVE_GROUPS.filter((x) => x.device === g.device).flatMap((x) => x.kinds) };
+}
+
+/*
+ * Multi-select filters (2026-12-10). Device, Type and Servo are each a set of
+ * chips: null = every chip on (the default), [] = none on (no rows).
+ *
+ *   ?devices=arm,ot2&groups=ot2:liquid,arm:servo&servos=1,2
+ *
+ * A missing param means all; an empty one (devices=) means none. Old links
+ * with one device= / group= / servo= still read the same as before.
+ */
+export const MOVE_DEVICES: MoveDevice[] = ['arm', 'ot2', 'link', 'gpio', 'video'];
+export const MOVE_SERVOS = [1, 2, 3, 4, 5, 6];
+const NON_ARM = MOVE_DEVICES.filter((d) => d !== 'arm');
+const GROUP_IDS = MOVE_GROUPS.map((g) => g.id);
+
+export interface MoveSelection {
+	devices: MoveDevice[] | null;
+	groups: string[] | null;
+	servos: number[] | null;
+}
+
+export const ALL_SELECTED: MoveSelection = { devices: null, groups: null, servos: null };
+
+const isDevice = (d: string): d is MoveDevice => (MOVE_DEVICES as string[]).includes(d);
+const isServo = (n: number) => Number.isInteger(n) && n >= 1 && n <= 6;
+
+/** In `all`'s order, null when every item is in. */
+function normalize<T>(picked: T[], all: T[]): T[] | null {
+	const set = new Set(picked);
+	const out = all.filter((x) => set.has(x));
+	return out.length === all.length ? null : out;
+}
+
+/** A comma list param: absent = undefined; empty = []; all junk = null (treated as all). */
+function listParam<T>(p: URLSearchParams, key: string, read: (s: string) => T | null, all: T[]): T[] | null | undefined {
+	if (!p.has(key)) return undefined;
+	const raw = (p.get(key) ?? '').slice(0, 2000).trim();
+	if (!raw) return [];
+	const picked = raw
+		.split(',')
+		.map((s) => read(s.trim()))
+		.filter((x): x is T => x !== null);
+	return picked.length ? normalize(picked, all) : null;
+}
+
+/** The selection a URL asks for; never throws. */
+export function parseMoveSelection(p: URLSearchParams): MoveSelection {
+	const devices = listParam(p, 'devices', (s) => (isDevice(s) ? s : null), MOVE_DEVICES);
+	const groups = listParam(p, 'groups', (s) => (BY_ID.has(s) ? s : null), GROUP_IDS);
+	const servos = listParam(p, 'servos', (s) => (isServo(Number(s)) ? Number(s) : null), MOVE_SERVOS);
+	const legacy = legacyMoveSelection({ device: p.get('device'), group: p.get('group'), servo: p.get('servo') });
+	return {
+		devices: devices !== undefined ? devices : legacy.devices,
+		groups: groups !== undefined ? groups : legacy.groups,
+		servos: servos !== undefined ? servos : legacy.servos
+	};
+}
+
+/** One device / group / servo, as the log took them before 2026-12-10: a servo means the arm, a group its device. */
+export function legacyMoveSelection(o: { device?: string | null; group?: string | null; servo?: number | string | null }): MoveSelection {
+	const s = Number(o.servo);
+	const servo = o.servo != null && o.servo !== '' && isServo(s) ? s : null;
+	const g = moveGroup(o.group);
+	const device = servo ? 'arm' : (g?.device ?? (o.device && isDevice(o.device) ? o.device : null));
+	return { devices: device ? [device] : null, groups: g ? [g.id] : null, servos: servo ? [servo] : null };
+}
+
+/** Flip one chip. From all-on, the rest stay on; back to every chip = null. */
+export function toggleChip<T>(picked: T[] | null, all: T[], item: T): T[] | null {
+	const base = picked ?? all;
+	return normalize(base.includes(item) ? base.filter((x) => x !== item) : [...base, item], all);
+}
+
+/** The selection's query string parts, commas left readable ("devices=arm,ot2"). */
+export function moveSelectionQuery(sel: MoveSelection): string[] {
+	const out: string[] = [];
+	if (sel.devices) out.push(`devices=${sel.devices.join(',')}`);
+	if (sel.groups) out.push(`groups=${sel.groups.join(',')}`);
+	if (sel.servos) out.push(`servos=${sel.servos.join(',')}`);
+	return out;
+}
+
+/** Is a device's chip on, and is a group's (its device on too)? */
+export const deviceOn = (sel: MoveSelection, d: MoveDevice) => !sel.devices || sel.devices.includes(d);
+export const groupOn = (sel: MoveSelection, id: string) => !sel.groups || sel.groups.includes(id);
+
+/** Matches no row (every chip of a row turned off). */
+export const NO_ROWS = { _id: { $in: [] as string[] } };
+
+/**
+ * The Mongo query for a selection. One clause per device on: the arm's is
+ * "no device or not another's" (rows from before 2026-11-06 carry none);
+ * a device whose Type chips are all on adds no kind condition, otherwise
+ * its groups' kinds ($in), or with a catch-all group on ("ot2:other") every
+ * kind but the off groups' ($nin). Servos narrow only the arm's clause; a
+ * whole-arm row (no servo, no goals, not a Conveyor or Trapdoor fire)
+ * matches any servo. An exact kind wins over the groups.
+ */
+export function buildMoveQuery(
+	sel: MoveSelection,
+	o: { sinceMinutes?: number | null; kind?: string | null; now?: number; fireKinds?: Iterable<string> } = {}
+): Record<string, unknown> {
+	const q: Record<string, unknown> = {};
+	if (o.kind) q.kind = o.kind;
+	if (o.sinceMinutes && o.sinceMinutes > 0) q.at = { $gte: new Date((o.now ?? Date.now()) - o.sinceMinutes * 60_000) };
+	const clauses: Record<string, unknown>[] = [];
+	const free: MoveDevice[] = [];
+	for (const d of sel.devices ?? MOVE_DEVICES) {
+		const c: Record<string, unknown> = {};
+		if (!o.kind) {
+			const mine = MOVE_GROUPS.filter((g) => g.device === d);
+			const on = mine.filter((g) => groupOn(sel, g.id));
+			if (!on.length) continue;
+			if (on.length < mine.length) {
+				c.kind = on.some((g) => !g.kinds.length)
+					? { $nin: mine.filter((g) => !on.includes(g)).flatMap((g) => g.kinds) }
+					: { $in: on.flatMap((g) => g.kinds) };
+			}
+		}
+		if (d === 'arm' && sel.servos) {
+			if (!sel.servos.length) continue;
+			c.$or = [
+				{ servo: sel.servos.length === 1 ? sel.servos[0] : { $in: sel.servos } },
+				...sel.servos.map((s) => ({ [`goals.${s}`]: { $exists: true } })),
+				{ servo: null, goals: null, kind: { $nin: [...(o.fireKinds ?? [])] } }
+			];
+		}
+		if (!Object.keys(c).length) free.push(d);
+		else clauses.push({ device: d === 'arm' ? { $nin: NON_ARM } : d, ...c });
+	}
+	if (!free.length && !clauses.length) return { ...q, ...NO_ROWS };
+	if (free.length === MOVE_DEVICES.length) return q;
+	// Devices with nothing else to match share one clause.
+	const freeArm = free.includes('arm');
+	const freeOthers = free.filter((d) => d !== 'arm');
+	if (freeArm) clauses.unshift({ device: { $nin: NON_ARM.filter((d) => !freeOthers.includes(d)) } });
+	else if (freeOthers.length) clauses.unshift({ device: freeOthers.length === 1 ? freeOthers[0] : { $in: freeOthers } });
+	if (clauses.length === 1) return { ...q, ...clauses[0] };
+	return { ...q, $or: clauses };
 }
