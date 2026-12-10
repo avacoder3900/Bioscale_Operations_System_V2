@@ -10,11 +10,14 @@
 	 * Hide / Show, hidden by default (2026-12-04); a recording in progress
 	 * always shows its Stop. Since 2026-12-04 it is the one Teleop card: the
 	 * page's Follow Leader Arm posing (`posing`) sits above the recording and
-	 * shows while following even when hidden.
+	 * shows while following even when hidden. Teleop Sessions (the old arm
+	 * session log, moved off History 2026-12-10) sits under the card and is
+	 * mounted, so fetched, only while the card is shown.
 	 */
 	import { enhance } from '$app/forms';
 	import type { Snippet } from 'svelte';
 	import { HideToggle } from '$lib/robot-arm/hide-toggle.svelte';
+	import TeleopSessions from './TeleopSessions.svelte';
 
 	let {
 		active = null,
@@ -84,3 +87,7 @@
 		</form>
 	{/if}
 </section>
+
+{#if !panel.hidden}
+	<TeleopSessions />
+{/if}
