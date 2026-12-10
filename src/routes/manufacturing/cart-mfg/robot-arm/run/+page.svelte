@@ -20,6 +20,17 @@
 
 	let { data, form } = $props();
 
+	// The green success line: an X closes it, and it closes itself after 30 s.
+	// A new action result shows it again.
+	const SUCCESS_HIDE_MS = 30_000;
+	let successHidden = $state(false);
+	$effect(() => {
+		if (!form?.success) return;
+		successHidden = false;
+		const t = setTimeout(() => (successHidden = true), SUCCESS_HIDE_MS);
+		return () => clearTimeout(t);
+	});
+
 	// ── page state ───────────────────────────────────────────────────────
 	// The Run card's robot menu (2026-11-05).
 	let robotMenuOpen = $state(false);
@@ -470,7 +481,7 @@
 	<h2 class="text-[length:var(--page-title)] font-semibold" style="color: var(--color-tron-cyan)">Wax Fill</h2>
 
 	{#if form?.error}<div class="rounded border border-red-500/40 bg-red-900/20 p-2 text-[length:var(--page-message)] text-red-300">{form.error}</div>{/if}
-	{#if form?.success}<div class="rounded border border-green-500/30 bg-green-900/15 p-2 text-[length:var(--page-message)] text-green-300">{form.success}</div>{/if}
+	{#if form?.success && !successHidden}<div class="flex items-start justify-between gap-2 rounded border border-green-500/30 bg-green-900/15 p-2 text-[length:var(--page-message)] text-green-300"><span>{form.success}</span><button type="button" onclick={() => (successHidden = true)} class="shrink-0 px-1 leading-none text-green-300 hover:text-green-100" aria-label="Close" title="Close">×</button></div>{/if}
 	{#if pageError}<div class="rounded border border-red-500/40 bg-red-900/20 p-2 text-[length:var(--page-message)] text-red-300">{pageError}</div>{/if}
 
 	<!-- ── Run ───────────────────────────────────────────────────────── -->
