@@ -7,6 +7,8 @@ import { describe, expect, it } from 'vitest';
 import {
 	aspirateBelowRim,
 	bisectLeft,
+	clampedDepth,
+	clampedLiquidHeight,
 	floorBelowRim,
 	ledgerAfter,
 	liquidHeight,
@@ -14,6 +16,7 @@ import {
 	sourceHeight,
 	startLedger,
 	tubeDepthFor,
+	tubeModelFor,
 	TubeModelError
 } from './tube-model';
 import type { Step, TubeModel } from './types';
@@ -109,24 +112,60 @@ describe('the ledger (the .py bookkeeping every depth uses)', () => {
 	const asp: Step = { id: 'a', label: 'Aspirate', type: 'aspirate', volume: 17.9, flowRate: 7.56, well: 'A3', depth: 'tubeModel', draw: true };
 	const disp: Step = { id: 'd', label: 'Dispense', type: 'dispense', volume: 1.6, flowRate: 2.457, draw: true };
 	it('aspirate sets holding; dispense lowers the source; drip-back changes nothing', () => {
-		let l = startLedger(69.2);
-		l = ledgerAfter(asp, l);
-		expect(l).toEqual({ source: 69.2, holding: 17.9 });
-		l = ledgerAfter({ id: 'k', label: 'Drip', type: 'dispenseToWell', volume: 0.25, flowRate: 3.78, labware: 'tuberack', well: 'A3', origin: 'top', offset: { x: 0, y: 0, z: 0 }, draw: true }, l);
-		expect(l).toEqual({ source: 69.2, holding: 17.9 });
-		for (let i = 0; i < 4; i++) l = ledgerAfter(disp, l);
-		expect(l.source).toBeCloseTo(62.8, 10);
+		let l = startLedger({ sourceVolume: 69.2, tubeModel: model });
+		l = ledgerAfter(asp, l, 'A3');
+		expect(l).toEqual({ sources: { A3: 69.2 }, holding: 17.9 });
+		l = ledgerAfter({ id: 'k', label: 'Drip', type: 'dispenseToWell', volume: 0.25, flowRate: 3.78, labware: 'tuberack', well: 'A3', origin: 'top', offset: { x: 0, y: 0, z: 0 }, draw: true }, l, 'A3');
+		expect(l).toEqual({ sources: { A3: 69.2 }, holding: 17.9 });
+		for (let i = 0; i < 4; i++) l = ledgerAfter(disp, l, 'A3');
+		expect(l.sources.A3).toBeCloseTo(62.8, 10);
 		expect(l.holding).toBe(17.9);
 	});
 	it('cartOutcome filled resets holding (park_for(cart, source, 0)); skipped keeps it', () => {
-		const l = { source: 62.8, holding: 17.9 };
-		expect(ledgerAfter({ id: 'o', label: 'Skipped', type: 'cartOutcome', cart: 1, outcome: 'skipped' }, l)).toEqual(l);
-		expect(ledgerAfter({ id: 'o', label: 'Filled', type: 'cartOutcome', cart: 1, outcome: 'filled' }, l)).toEqual({ source: 62.8, holding: 0 });
-		expect(ledgerAfter({ id: 'b', label: 'Blow Out', type: 'blowOut', labware: 'tuberack', well: 'A3', flowRate: 7.56, draw: true }, l).holding).toBe(0);
-		expect(ledgerAfter({ id: 't', label: 'Drop', type: 'dropTip' }, l).holding).toBe(0);
+		const l = { sources: { A3: 62.8 }, holding: 17.9 };
+		expect(ledgerAfter({ id: 'o', label: 'Skipped', type: 'cartOutcome', cart: 1, outcome: 'skipped' }, l, 'A3')).toEqual(l);
+		expect(ledgerAfter({ id: 'o', label: 'Filled', type: 'cartOutcome', cart: 1, outcome: 'filled' }, l, 'A3')).toEqual({ sources: { A3: 62.8 }, holding: 0 });
+		expect(ledgerAfter({ id: 'b', label: 'Blow Out', type: 'blowOut', labware: 'tuberack', well: 'A3', flowRate: 7.56, draw: true }, l, 'A3').holding).toBe(0);
+		expect(ledgerAfter({ id: 't', label: 'Drop', type: 'dropTip' }, l, 'A3').holding).toBe(0);
 	});
 	it('aspirateBelowRim uses the ledger source, or a fixed depth', () => {
-		expect(aspirateBelowRim(model, { source: 56.4, holding: 0 }, 'tubeModel', 17.9)).toBeCloseTo(36.8805, 10);
-		expect(aspirateBelowRim(model, { source: 56.4, holding: 0 }, { belowTop: 12 }, 17.9)).toBe(12);
+		expect(aspirateBelowRim(model, { sources: { A3: 56.4 }, holding: 0 }, 'tubeModel', 17.9)).toBeCloseTo(36.8805, 10);
+		expect(aspirateBelowRim(model, { sources: { A3: 56.4 }, holding: 0 }, { belowTop: 12 }, 17.9)).toBe(12);
+	});
+});
+
+/**
+ * The reagent .py (Reagent_Filling_GEN7_ArmStage.py liquid_height +
+ * aspirate_depth_below_rim): rim 89.0, bottom 48.2, cover 2, clamped table.
+ * Values worked by hand from its table.
+ */
+describe('the reagent tubes (clamped lookup, a ledger per tube)', () => {
+	const RT: [number, number][] = [
+		[50, 0.01], [100, 0.02], [150, 0.03], [200, 1.27], [300, 2.41], [400, 4.6],
+		[500, 5.8], [750, 9.71], [1000, 13.82], [1500, 22.03], [2000, 28.3], [2250, 31.76]
+	];
+	const tube = (well: string): TubeModel => ({ well, rimZ: 89, bottomZ: 48.2, table: RT, coverMm: 2, maxDepthBelowRim: 40.8, minTipClearance: 1.5, deadVolume: 50, lookup: 'clamped' });
+	const setup = { sourceVolume: 2 * 278, tubeModel: tube('D3'), tubeModels: [tube('D3'), tube('D4')], sourceVolumes: { D3: 278, D4: 278 } };
+	it('interpolates and clamps to the table ends', () => {
+		expect(clampedLiquidHeight(RT, 10)).toBe(0.01);
+		expect(clampedLiquidHeight(RT, 9000)).toBe(31.76);
+		expect(clampedLiquidHeight(RT, 250)).toBeCloseTo(1.84, 12);
+	});
+	it('the depth is cover under the liquid left, floored at bottom + clearance, never refused', () => {
+		// 278 µL, 68.979 µL drawn: 209.021 µL left -> h 1.3728…, target 47.5728… < the floor 49.7
+		expect(clampedDepth(tube('D3'), 278, 68.979)).toBeCloseTo(89 - 49.7, 12);
+		// 2000 µL, nothing drawn: target 48.2 + 28.3 - 2 = 74.5 -> 14.5 below the rim
+		expect(clampedDepth(tube('D3'), 2000, 0)).toBeCloseTo(14.5, 12);
+		expect(tubeDepthFor(tube('D3'), 50, 200)).toBeCloseTo(89 - 49.7, 12);
+	});
+	it('each tube keeps its own source; a dispense drops its source tube', () => {
+		let l = startLedger(setup);
+		expect(l).toEqual({ sources: { D3: 278, D4: 278 }, holding: 0 });
+		l = ledgerAfter({ id: 'a', label: 'Aspirate', type: 'aspirate', volume: 68.979, flowRate: 92.86, well: 'D4', depth: 'tubeModel', draw: true }, l, 'D3');
+		l = ledgerAfter({ id: 'd', label: 'Dispense', type: 'dispense', volume: 19, flowRate: 30.1795, draw: true, source: 'D4' }, l, 'D3');
+		expect(l.sources).toEqual({ D3: 278, D4: 259 });
+		expect(aspirateBelowRim(tube('D4'), { sources: { D3: 2000, D4: 2000 }, holding: 0 }, 'tubeModel', 0)).toBeCloseTo(14.5, 12);
+		expect(tubeModelFor(setup, 'D4')?.well).toBe('D4');
+		expect(tubeModelFor(setup, 'A3')).toBeNull();
 	});
 });

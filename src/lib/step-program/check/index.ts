@@ -10,7 +10,8 @@
  *    speeds, tips, liquid, Safe Stop.
  * Rule ids are the spec's; messages are short plain English.
  */
-import { ARM_ONLY, OT2_ONLY, STEP_PROGRAM_SCHEMA } from '../types';
+import { ARM_ONLY, HELD_WELL, OT2_ONLY, STEP_PROGRAM_SCHEMA } from '../types';
+import { tubeModelsOf } from '../tube-model';
 import type { CheckIssue, CheckResult, Step, StepProgram, StepType } from '../types';
 import { buildHbGraph, concurrent, guardCovered, mayOverlap, type HbGraph } from './happens-before';
 import { initialState, Ot2Walker, type Report, type WalkState } from './walk';
@@ -157,7 +158,9 @@ function checkRest(program: StepProgram, I: Issues, summary: CheckResult['summar
 		else I.warn('tip.count', null, msg);
 	}
 	const waxOut = finals.reduce((m, s) => Math.max(m, s.waxOut), 0);
-	summary.waxNeededUl = waxOut > 0 ? Math.round((waxOut + su.tubeModel.deadVolume) * 1000) / 1000 : 0;
+	// Reagent: the liquid of every tube together, each with its dead volume.
+	const deadVolumes = tubeModelsOf(su).reduce((m, t) => m + t.deadVolume, 0);
+	summary.waxNeededUl = waxOut > 0 ? Math.round((waxOut + deadVolumes) * 1000) / 1000 : 0;
 	if (finals.some((s) => s.tip)) I.warn('tip.state', null, 'The run can end with a tip on');
 
 	// ── collision and Safe Travel Height ──────────────────────────────────
@@ -196,19 +199,27 @@ function checkLabware(program: StepProgram, I: Issues) {
 		const def = lw[0].definition as { wells?: unknown } | null;
 		if (!def || typeof def !== 'object' || !def.wells) I.err('structure.labware', null, `${role === 'tiprack' ? 'Tip rack' : 'Tube rack'} has no definition`);
 	}
-	const tm = su.tubeModel;
-	if (!hasWell(program, 'tuberack', tm?.well)) {
-		I.err('structure.labware', null, `No wax tube well ${tm?.well} in the tube rack`);
-	} else {
-		const top = wellPoint(program, 'tuberack', tm.well, 'top');
-		const bottom = wellPoint(program, 'tuberack', tm.well, 'bottom');
-		if (top && Math.abs(top.z - tm.rimZ) > 0.01) I.err('structure.labware', null, `Tube rim z ${tm.rimZ} does not match the rack (${top.z.toFixed(2)})`);
-		if (bottom && Math.abs(bottom.z - tm.bottomZ) > 0.01) I.err('structure.labware', null, `Tube bottom z ${tm.bottomZ} does not match the rack (${bottom.z.toFixed(2)})`);
+	for (const tm of su.tubeModel ? tubeModelsOf(su) : [su.tubeModel]) {
+		if (!hasWell(program, 'tuberack', tm?.well)) {
+			I.err('structure.labware', null, `No ${tm?.lookup === 'clamped' ? '' : 'wax '}tube well ${tm?.well} in the tube rack`);
+		} else if (tm.lookup !== 'clamped') {
+			// A 'clamped' (reagent) model carries the .py's own fixed rim / bottom, not the rack's.
+			const top = wellPoint(program, 'tuberack', tm.well, 'top');
+			const bottom = wellPoint(program, 'tuberack', tm.well, 'bottom');
+			if (top && Math.abs(top.z - tm.rimZ) > 0.01) I.err('structure.labware', null, `Tube rim z ${tm.rimZ} does not match the rack (${top.z.toFixed(2)})`);
+			if (bottom && Math.abs(bottom.z - tm.bottomZ) > 0.01) I.err('structure.labware', null, `Tube bottom z ${tm.bottomZ} does not match the rack (${bottom.z.toFixed(2)})`);
+		}
 	}
 	const wells = tipWells(program);
 	if (!(su.tipsInRack > 0) || su.tipsInRack > wells.length) I.err('structure.labware', null, `Tips in rack ${su.tipsInRack} does not fit the rack's ${wells.length} wells`);
+	const safeIds = new Set([...allSteps(program.safeStop)].map((s) => s?.id));
 	for (const s of [...allSteps(program.tracks.ot2), ...allSteps(program.safeStop)]) {
 		const check = (role: 'tiprack' | 'tuberack', well: string) => {
+			if (well === HELD_WELL && role === 'tuberack' && (s.type === 'moveToWell' || s.type === 'blowOut')) {
+				// The tube the tip last drew from: only the Safe Stop knows it.
+				if (!safeIds.has(s.id)) I.err('structure.labware', s.id, `Well ${HELD_WELL} only in the Safe Stop`);
+				return;
+			}
 			if (!hasWell(program, role, well)) I.err('structure.labware', s.id, `No well ${well} in the ${role === 'tiprack' ? 'tip rack' : 'tube rack'}`);
 		};
 		switch (s.type) {
@@ -240,19 +251,33 @@ function checkSetupValues(program: StepProgram, I: Issues) {
 	const b = program.bounds;
 	const fin = (...n: unknown[]) => n.every((x) => typeof x === 'number' && Number.isFinite(x));
 	if (!fin(su.maxPerAspiration, su.tipCapacity, su.sourceVolume, su.firstTipIndex, su.tipsInRack)) I.err('structure.values', null, 'Setup numbers must be numbers');
-	if (!tm || !fin(tm.rimZ, tm.bottomZ, tm.coverMm, tm.maxDepthBelowRim, tm.minTipClearance, tm.deadVolume) || !(tm.rimZ > tm.bottomZ)) {
-		I.err('structure.values', null, 'Tube model numbers are not valid');
+	for (const m of tm ? tubeModelsOf(su) : [tm]) {
+		if (!m || !fin(m.rimZ, m.bottomZ, m.coverMm, m.maxDepthBelowRim, m.minTipClearance, m.deadVolume) || !(m.rimZ > m.bottomZ)) {
+			I.err('structure.values', null, 'Tube model numbers are not valid');
+		}
+		const keys = m?.table?.map((r) => r[0]) ?? [];
+		if (keys.length < 2 || keys.some((k, i) => i > 0 && !(k > keys[i - 1])) || !m.table.every((r) => fin(r[0], r[1]))) {
+			I.err('structure.values', null, 'Tube table must have rising volumes');
+		}
+		if (m && m.lookup !== undefined && m.lookup !== 'clamped') I.err('structure.values', null, 'Tube lookup must be clamped when given');
 	}
-	const keys = tm?.table?.map((r) => r[0]) ?? [];
-	if (keys.length < 2 || keys.some((k, i) => i > 0 && !(k > keys[i - 1])) || !tm.table.every((r) => fin(r[0], r[1]))) {
-		I.err('structure.values', null, 'Tube table must have rising volumes');
-	}
+	if (su.tubeModels) {
+		const wells = su.tubeModels.map((m) => m?.well);
+		if (new Set(wells).size !== wells.length) I.err('structure.values', null, 'A tube is listed twice');
+		if (tm && !wells.includes(tm.well)) I.err('structure.values', null, 'The first tube must be one of the tubes');
+		const vols = su.sourceVolumes ?? {};
+		for (const m of su.tubeModels) {
+			const v = vols[m?.well];
+			if (!fin(v)) I.err('structure.values', null, `Tube ${m?.well} has no starting volume`);
+			else if (v < m.deadVolume) I.err('liquid.source', null, `Tube ${m.well} starts below its dead volume`);
+		}
+	} else if (su.sourceVolumes) I.err('structure.values', null, 'Tube volumes need the tube list');
 	if (!b || !fin(b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z) || !(b.min.x < b.max.x && b.min.y < b.max.y && b.min.z < b.max.z)) {
 		I.err('bounds', null, 'Bounds are not valid');
 	} else if (!(program.liftedZ <= b.max.z)) {
 		I.err('bounds', null, 'Lifted Z is above the deck bounds');
 	}
-	if (su.sourceVolume < (tm?.deadVolume ?? 0)) I.err('liquid.source', null, 'Wax tube starts below its dead volume');
+	if (!su.tubeModels && su.sourceVolume < (tm?.deadVolume ?? 0)) I.err('liquid.source', null, 'Wax tube starts below its dead volume');
 }
 
 function checkSignals(g: HbGraph, I: Issues) {

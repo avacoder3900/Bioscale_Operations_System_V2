@@ -20,7 +20,9 @@
  *    (top, z -below_rim), exactly what the protocol sends; the engine prepares
  *    the plunger itself (spec §14.2). Depths come from the tube ledger (§14.1).
  *  - park is a moveToWell to its ledger depth.
- *  - blowOut sends nothing when the tip holds nothing (the .py's `if holding`, §14.5).
+ *  - blowOut sends nothing when the tip holds nothing (the .py's `if holding`, §14.5);
+ *    it goes to its origin / offset (omitted = the tube top). The Safe Stop's
+ *    well 'held' is the tube the tip last aspirated from (else setup.tubeModel.well).
  *  - dropTip: moveToAddressableAreaForDropTip with the params the recordings
  *    show (§14.3), then dropTipInPlace with homeAfter false (no plunger home;
  *    the engine's aspirate prepares the plunger). touchTip: step radius / speed, else radius 1, speed 60 (§14.4).
@@ -33,8 +35,8 @@
  *    skipped without a tip.
  * Numbers are sent unrounded, computed in the same order as the .py.
  */
-import type { Point3, Step, StepProgram, TrackName } from '../types';
-import { aspirateBelowRim, ledgerAfter, parkBelowRim, startLedger, TubeModelError, type TubeLedger } from '../tube-model';
+import { HELD_WELL, type Point3, type Step, type StepProgram, type TrackName } from '../types';
+import { aspirateBelowRim, ledgerAfter, ledgerSource, parkBelowRim, startLedger, tubeModelFor, TubeModelError, type TubeLedger } from '../tube-model';
 import {
 	guardedZoneAt,
 	LABWARE_ID,
@@ -109,10 +111,22 @@ export const SIM_SPEED = {
 export function nominalScenario(program: StepProgram): SimScenario {
 	const decisions: Record<number, 'fill' | 'skip'> = {};
 	for (let i = 1; i <= program.meta.carts; i++) decisions[i] = 'fill';
+	// One outcome per probe step (a reagent run probes four tips a cart), at least 8 as before.
+	let probeSteps = 0;
+	const count = (steps: Step[]) => {
+		for (const s of steps) {
+			if (s.type === 'probeTip') probeSteps += 1;
+			if (s.type === 'ifDecision') {
+				count(s.fill ?? []);
+				count(s.skip ?? []);
+			}
+		}
+	};
+	count(program.tracks?.ot2 ?? []);
 	return {
 		decisions,
 		baseline: { x: 2.0, y: 2.0 },
-		probes: Array.from({ length: 8 }, () => ({ xSteps: 20, ySteps: 20 })),
+		probes: Array.from({ length: Math.max(8, probeSteps) }, () => ({ xSteps: 20, ySteps: 20 })),
 		trackerTipIndex: 0
 	};
 }
@@ -136,6 +150,8 @@ interface Ot2State {
 	holding: number;
 	sourceVolume: number;
 	ledger: TubeLedger;
+	/** The tube the tip last aspirated from (the Safe Stop's 'held'). */
+	heldWell: string | null;
 	adjust: { x: number; y: number } | null;
 	baselineRead: boolean;
 	baseline: { x: number; y: number };
@@ -171,6 +187,7 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 	const signals = new Map<string, number>();
 	const wells = tipWells(program);
 	const TOP = topZ(program);
+	const firstTube = program.setup.tubeModel?.well ?? '';
 
 	const st: Ot2State = {
 		pos: null,
@@ -179,7 +196,8 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 		tipIndex: startTipIndex(program, scenario.trackerTipIndex),
 		holding: 0,
 		sourceVolume: program.setup.sourceVolume,
-		ledger: startLedger(program.setup.sourceVolume),
+		ledger: startLedger(program.setup),
+		heldWell: null,
 		adjust: null,
 		baselineRead: false,
 		baseline: { x: 0, y: 0 },
@@ -262,7 +280,7 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 		setPos({ ...OT2_TRASH_POINT });
 		st.tip = false;
 		st.holding = 0;
-		st.ledger = { source: st.ledger.source, holding: 0 };
+		st.ledger = { sources: st.ledger.sources, holding: 0 };
 		syncLiquidVars();
 		return t;
 	}
@@ -296,6 +314,14 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 		for (const op of ops) t += op.kind === 'lift' ? doLift(stepId) : doMoveCoords(stepId, op.to, op.forceDirect, op.speed);
 		return t;
 	}
+	function tubeWell(well: string): string {
+		return well === HELD_WELL ? (st.heldWell ?? firstTube) : well;
+	}
+	function modelOf(well: string) {
+		const m = tubeModelFor(program.setup, well);
+		if (!m) throw new SimFailure(`No tube model for ${well}`, false);
+		return m;
+	}
 	function needTip(what: string) {
 		if (!st.tip) throw new SimFailure(`No Tip For ${what}`, true);
 	}
@@ -321,7 +347,7 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 			const outcome = scenario.probes[st.probeIdx];
 			if (!outcome) throw new SimFailure(`Scenario has no outcome for probe ${st.probeIdx + 1}`, false);
 			st.probeIdx += 1;
-			const r = probeOnce(step.calibrator, step.maxAdjust, st.baseline, outcome);
+			const r = probeOnce(step.calibrator, step.maxAdjust, st.baseline, outcome, step.geometry);
 			t += runProbeOps(stepId, r.ops);
 			return r;
 		};
@@ -376,7 +402,7 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 			case 'park': {
 				let below: number;
 				try {
-					below = parkBelowRim(program.setup.tubeModel, st.ledger.source, st.ledger.holding, step.remainder).belowRim;
+					below = parkBelowRim(modelOf(step.well), ledgerSource(st.ledger, step.well), st.ledger.holding, step.remainder).belowRim;
 				} catch (e) {
 					throw new SimFailure(e instanceof TubeModelError ? e.message : String(e), true);
 				}
@@ -391,7 +417,7 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 				return doMoveCoords(id, to, step.direct, step.speed);
 			}
 			case 'moveToWell':
-				return doMoveToWell(id, step.labware, step.well, step.origin, step.offset, step.speed);
+				return doMoveToWell(id, step.labware, step.labware === 'tuberack' ? tubeWell(step.well) : step.well, step.origin, step.offset, step.speed);
 			case 'pickUpTip':
 				return doPickUp(id, step.well);
 			case 'dropTip':
@@ -401,7 +427,7 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 				needTip('Aspirate');
 				let below: number | null;
 				try {
-					below = aspirateBelowRim(program.setup.tubeModel, st.ledger, step.depth, step.volume);
+					below = aspirateBelowRim(modelOf(step.well), st.ledger, step.depth, step.volume);
 				} catch (e) {
 					throw new SimFailure(e instanceof TubeModelError ? e.message : String(e), true);
 				}
@@ -423,7 +449,8 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 				setPos(to);
 				st.holding += step.volume;
 				st.sourceVolume -= step.volume;
-				st.ledger = ledgerAfter(step, st.ledger);
+				st.ledger = ledgerAfter(step, st.ledger, firstTube);
+				st.heldWell = step.well;
 				syncLiquidVars();
 				return t;
 			}
@@ -433,7 +460,7 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 				cmd(id, 'dispenseInPlace', { pipetteId: PIPETTE_ID, volume: step.volume, flowRate: step.flowRate });
 				const t = SIM_SPEED.commandOverheadS + step.volume / step.flowRate;
 				st.holding -= step.volume;
-				st.ledger = ledgerAfter(step, st.ledger);
+				st.ledger = ledgerAfter(step, st.ledger, firstTube);
 				syncLiquidVars();
 				return t;
 			}
@@ -459,20 +486,23 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 			case 'blowOut': {
 				let t = 0;
 				if (st.tip && st.holding > 1e-9) {
+					const well = tubeWell(step.well);
+					const origin = step.origin ?? 'top';
+					const off = step.offset ? { x: step.offset.x, y: step.offset.y, z: step.offset.z } : zero();
 					cmd(id, 'blowout', {
 						pipetteId: PIPETTE_ID,
 						labwareId: LABWARE_ID.tuberack,
-						wellName: step.well,
-						wellLocation: { origin: 'top', offset: zero() },
+						wellName: well,
+						wellLocation: { origin, offset: off },
 						flowRate: step.flowRate
 					});
-					const to = wellOr('tuberack', step.well, 'top', zero());
+					const to = wellOr('tuberack', well, origin, off);
 					t = plannedTime(to) + SIM_SPEED.blowOutS;
 					setPos(to);
 					st.sourceVolume += st.holding;
 					st.holding = 0;
 				}
-				st.ledger = ledgerAfter(step, st.ledger);
+				st.ledger = ledgerAfter(step, st.ledger, firstTube);
 				syncLiquidVars();
 				return t;
 			}
@@ -505,7 +535,7 @@ export function simulate(program: StepProgram, scenario: SimScenario): SimResult
 				return step.prefetch ? SIM_SPEED.prefetchedCheckCartS : SIM_SPEED.checkCartS;
 			}
 			case 'cartOutcome':
-				st.ledger = ledgerAfter(step, st.ledger);
+				st.ledger = ledgerAfter(step, st.ledger, firstTube);
 				return 0;
 			default:
 				return execCommon(step, 'ot2');

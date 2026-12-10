@@ -448,6 +448,29 @@ describe('safe-stop and runner', () => {
 		const r = expectError(p, 'runner');
 		expect(r.errors.filter((e) => e.rule === 'runner')).toHaveLength(3);
 	});
+	it('reagent fields: the held tube only in the Safe Stop, a bottom blow-out, a clamped model', () => {
+		const p = base();
+		for (const s of p.safeStop) {
+			if (s.type === 'moveToWell' || s.type === 'blowOut') s.well = 'held';
+			if (s.type === 'blowOut') Object.assign(s, { origin: 'bottom', offset: { x: 0, y: 0, z: 2.4 } });
+		}
+		expect(checkProgram(p, CTX).errors).toEqual([]);
+		const q = base();
+		get(q, 'ot2.end.tube', 'moveToWell').well = 'held';
+		expectError(q, 'structure.labware', 'ot2.end.tube', /only in the Safe Stop/);
+		// A clamped model carries the .py's own rim / bottom, not the rack's: no mismatch.
+		const c = base();
+		Object.assign(c.setup.tubeModel, { lookup: 'clamped', rimZ: c.setup.tubeModel.rimZ + 2 });
+		expect(checkProgram(c, CTX).errors.filter((e) => /does not match the rack/.test(e.message))).toEqual([]);
+	});
+	it('reagent fields: a dispense names a tube that is not one; a tube list without volumes', () => {
+		const p = base();
+		get(p, 'ot2.c1.fill.b1.h1.dispense', 'dispense').source = 'D9';
+		expectError(p, 'liquid.where', 'ot2.c1.fill.b1.h1.dispense', /not a tube/);
+		const q = base();
+		q.setup.tubeModels = [q.setup.tubeModel];
+		expectError(q, 'structure.values', null, /no starting volume/);
+	});
 	it('a malformed program is refused, not thrown', () => {
 		const p = base();
 		(p.setup as { tubeModel: unknown }).tubeModel = undefined;
