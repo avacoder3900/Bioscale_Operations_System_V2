@@ -2,7 +2,7 @@
  * Teach › Teleop Sessions (moved off History, 2026-12-10): the old arm
  * session log (RobotArmRun, collection robot_arm_runs — mostly teleop, plus
  * two old record/replay rows; plays no longer land there). Fetched by the
- * Teleop card only when it is shown, so a Teach page load costs no query.
+ * Teleop Sessions card only when it is shown, so a Teach page load costs no query.
  *
  * GET ?type=&status=&page=  → { runs, total, page, pageSize, filters }
  * Newest first, 50 per page. Unknown filter values are ignored.
