@@ -9,7 +9,7 @@
  * The Run page stores the choice on ArmWaxFillSettings as fillKind,
  * assayTypeId, isResearch and fillLotId (setupReagentFields below).
  */
-import { connectDB, AssayDefinition, FillLot, fillLotDay } from '$lib/server/db';
+import { connectDB, AssayDefinition, FillLot, ReagentBatchRecord, ReagentSetLot, fillLotDay, NON_CALIBRATED_REAGENT_LOT } from '$lib/server/db';
 
 export type FillKind = 'wax' | 'reagent';
 export const FILL_KINDS: readonly FillKind[] = ['wax', 'reagent'];
@@ -33,6 +33,26 @@ export function findTodayOpenFillLots(now = new Date()) {
 		.select('_id fillLotNumber name reagentLotId reagentLotNumber reagentLotSource runIds fillDate updatedAt')
 		.sort({ fillLotNumber: 1 })
 		.lean();
+}
+
+/** The wizard's reagent lot read (DOMAIN-32): active research reagent lots, newest first. */
+export function findResearchReagentLots() {
+	return ReagentSetLot.find({ status: 'active' }).select('_id lotNumber name assayId components createdAt').sort({ createdAt: -1 }).lean();
+}
+
+/** The wizard's read of today's last deck on a fill lot (the default's source). */
+export function findLastTodayDeckOnFillLot(now = new Date()) {
+	const todayPrefix = `FL-${fillLotDay(now)}-`;
+	return ReagentBatchRecord.findOne({ fillLotNumber: { $regex: `^${todayPrefix}` } }).select('fillLotId reagentLotId fillLotNumber').sort({ createdAt: -1 }).lean();
+}
+
+/**
+ * The wizard's default reagent lot choice: the reagent lot of the default fill lot when it is one of
+ * today's open lots ('non-calibrated' for a non-calibrated one), else '' (no fill lot).
+ */
+export function defaultReagentLotIdFor(defaultFillLotId: unknown, openFillLots: any[]): string {
+	const defaultLot = (openFillLots as any[]).find((f) => String(f._id) === String(defaultFillLotId));
+	return defaultLot ? (defaultLot.reagentLotId || (defaultLot.reagentLotSource === 'non-calibrated' ? NON_CALIBRATED_REAGENT_LOT : '')) : '';
 }
 
 export interface ReagentChoiceOption {
