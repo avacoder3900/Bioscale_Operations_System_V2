@@ -30202,3 +30202,31 @@ Deployment: production — https://vercel.com/brevitest/bioscale-operations-syst
 Source: branch master @ commit 78da0dc8
 Retrieve this exact code: git checkout master at commit 78da0dc8
 What this deployment is for: Sonic recordings stored in R2 only (no MongoDB copy); audio player streams from R2 in 4 MB ranges
+
+================================================================================
+2026-12-10 — feat/arm-next — Experimental-only cleanup, wax lot, Stage Fill Motion; arm-pi install
+================================================================================
+Integration branch feat/arm-next (not pushed, not merged to master) now carries:
+experimental-only (Protocol mode for the arm removed), runner 0.6.7 lookahead window,
+Jog Cartesian + Dry Fill removal, dry-run removal (runner 0.6.8 refuses dry programs),
+wax source lot on Experimental runs (shared src/lib/server/manufacturing/wax-lots.ts;
+Start refused without a usable lot), Stage page without the stage .py (Fill Motion
+plays the compiler's hole approach via src/step-program/compile/hole-approach.ts),
+the dead Protocol-loop lock on the Stage page, and leftover cleanup (~6,170 lines:
+May routes, older-Pi fallbacks, RobotArm/RobotArmServo models, 14 redirect pages,
+deck scripts/labware/runbook, NEXT_STEPS.md, repo app.py copy, src/arm, URDF,
+Mac-era scripts, Pi /ot2/loop/scanner-* routes).
+DB: 15 unused rows (arm deck labware, robot_arms, robot_arm_servos) moved to
+archived_records with audit_log 'archive' rows.
+Gates at 5ce5307d: npm run check 14 errors (baseline 14); unit tests 144 files pass;
+ot2-step-runner tests OK.
+
+Pi install (arm-pi, alejandrospi3), 2026-12-10 12:16 local — robot-arm service:
+Source: branch feat/arm-next @ commit 5ce5307d (services/robot-arm/src)
+Files: server/ot2_link.py (loop + scanner routes removed), server/gpio_events.py,
+server/video_log.py, server/recordings_admin.py, hardware/replay_settle.py
+(load_frames removed); server/loop_driver.py moved aside. Backups: *.bak-pre-cleanup-20261210.
+Idle check before (no active step or wax runs). Service restarted clean; openapi 200,
+78 routes; /ot2/* now link, link/discover, calls, api/{path}, stream, step-run.
+Rollback: for each file, mv <f>.bak-pre-cleanup-20261210 <f>; sudo systemctl restart robot-arm.
+Bridge 1.8.0 stays on B07 only; R04/B14 keep 1.7.3 (Robot Arm changes go on B07 only).
