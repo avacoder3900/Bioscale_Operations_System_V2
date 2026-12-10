@@ -160,7 +160,7 @@ Rules it follows:
 | `robot_arm_sets` | `{ 'opentron.robotId': 1 }` unique |
 | `robot_arm_sets` | `{ 'armPi.deviceId': 1 }` unique |
 | `robot_arm_sets` | `{ number: 1 }` unique |
-| `robot_arm_moves` | `{ setId: 1, at: -1 }`, `{ setId: 1, servo: 1, at: -1 }` |
+| `robot_arm_moves` | `{ setId: 1, at: -1 }`, `{ setId: 1, servo: 1, at: -1 }`, `{ setId: 1, device: 1, at: -1 }` (one Set's device page and sync cursors) |
 | `robot_arm_chute_scans`, `robot_arm_changes`, `robot_arm_test_runs` | `{ setId: 1, at: -1 }` |
 | `robot_arm_verified_runs` | `{ setId: 1, startedAt: -1 }` |
 | `robot_arm_runs` | `{ lineId: 1, status: 1, createdAt: -1 }` |
@@ -198,12 +198,12 @@ An old server instance and a new one both use `'arm'` for Line 1, so no two move
 | Pi client | `armClient(set)` returns the same method set with the Set's routes, key and caches. `robotArm` stays as `armClient(Set 1)` until every caller is moved; it resolves Set 1 per call (cached 5 min, 5 s after a failed lookup) and falls back to env with no row. |
 | Settings | One `arm_wax_fill_settings` document per Set (Step 3, done 2026-12-10): Set 1 keeps `'default'`, Set N's is keyed by its `_id`. `getSettings(set)`, `saveSetup(user, input, set)`, `getStepRunOptions(set)`. A Set's Setup before its first Save takes the Set's Opentron as its robot. |
 | Motion lease | `claimArmMotion({ set, ... })` (done 2026-12-10): Set 1 keeps `'arm'`, Set N uses `arm:<setId>`. Step Program runs claim their robot's Set's lease. A claim without `set` is the default Set's. |
-| Run holder | `deriveArmHolder(lineId)` filters `robot_arm_runs` by `lineId`. |
+| Run holder | `deriveArmHolder(set)` filters `robot_arm_runs` by `setId`; Set 1 = its id or missing (done 2026-12-10). The webhook does not stamp `setId` yet (Step 5), so every run is Set 1's. Stop (`stopArm(user, set)`) and `/api/robot-arm/session` use the picked Set. |
 | Home | `getHome(set)` / `saveHome(user, raw, set)` (done 2026-12-10): Set 1 keeps `'home'`, Set N's is keyed by its `_id`. Only Set 1 falls back to the newest tag calibration, since calibrations are not per Set yet. |
 | Poses, move sets, sequences | Stamped with `lineId`. A "Copy To Line" action makes a Line's own copy, since encoder steps differ per arm. |
 | Camera presets and calibrations | Stamped with `lineId`; camera names only need to be unique within a Line. |
 | Recordings and the R2 trash | Rows stamped with `lineId`; R2 keys get a `<lineId>/` prefix for new uploads. |
-| Logs (moves, changes, chute scans, GPIO events, video log, tests, verified runs) | Every write stamps `setId` (Step 4): Pi calls with the called Set, OT-2 rows with their OT-2's Set, the rest with the default Set. Reads filter by it from Step 7. A row without `setId` follows Rows Written Before Step 4. |
+| Logs (moves, changes, chute scans, GPIO events, video log, tests, verified runs) | Every write stamps `setId` (Step 4): Pi calls with the called Set, OT-2 rows with their OT-2's Set, the rest with the default Set. Reads filter by the picked Set (done 2026-12-10, `$lib/server/robot-arm-set-logs`): Movement Log page, Load More, sync and window counts; Change Log; Tests; the chute scan warning and Close; History; `activeVerifiedRun(set)`. `/api/robot-arm/moves?set=<id or number>`; left out, every row. A row without `setId` follows Rows Written Before Step 4. |
 | Inbound Pi calls | The Pi sends `x-arm-device: <deviceId>`. BIMS maps it to the Line. A missing header means Line 1. |
 | Runner link | `getRunnerArmLink(robotId)` filters runners by the picked Set's Opentron (done 2026-12-10). |
 | Quiet and Recover | Take the picked Set (done 2026-12-10): Quiet asks that Set's Pi; Recover stops that Set's arm (`recoverArm(user, set)`). |
@@ -221,7 +221,8 @@ Built 2026-12-10 (Step 7):
 - The pick is the `bims_arm_set` cookie (`switchSet`, `$lib/server/robot-arm-set-picker.ts`); a missing or stale cookie means the default Set.
 - Every load and action on those pages reads the Set through `selectedRobotArmSet(cookies)`.
 - The layout's Pi calls (`preflight`, `listCameras`, `getThermal`), its connection log and the `/api/robot-arm/arm-link`, `/quiet`, `/ot2-link` and `/cameras/stream-url` routes use the picked Set.
-- Teach, Calibrate (Home, Arm, racks) and Maintenance still use the default Set; they move when Step 6 makes their data per Set.
+- Maintenance (Control, Jog, Sync Zero, Tests, Change Log, Movement Log) uses the picked Set (2026-12-10). Jog and the tests that move the arm hold that Set's lease. The Home, tag calibration and camera preset tests run on the default Set only; Cleanup and the recording trash are not per Set yet.
+- Teach and Calibrate (Home, Arm, racks) still use the default Set; they move when Step 6 makes their data per Set.
 
 The cookie holds a choice of view, not a setting, so it does not conflict with "settings stored in BIMS with Save".
 The user may still prefer path segments (`/robot-arm/line-2/run`); that moves every arm route.
@@ -279,8 +280,8 @@ Decided 2026-12-10: no backfill, because the logs are immutable.
 | `robot_arm_moves`, `robot._id` = any other OT-2 | No Set |
 | `robot_arm_changes`, `robot_arm_chute_scans`, `robot_arm_test_runs`, `robot_arm_verified_runs` | Set 1 |
 
-A reader filtering by Set (Step 7) asks for `setId = <id>` or, for Set 1 only, `setId` missing plus the row rule above.
-No reader filters by `setId` yet.
+A reader filtering by Set (Step 7) asks for `setId = <id>` or, for Set 1 only, `setId` missing plus the row rule above (`setLogFilter`, `setMoveFilter` in `$lib/server/robot-arm-set-logs`).
+So Set 1's Movement Log no longer shows the commands of an OT-2 in no Set (R04, B14); `/api/robot-arm/moves` without `set` still does.
 
 ## Ordered Step Plan
 
