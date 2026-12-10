@@ -198,7 +198,7 @@ An old server instance and a new one both use `'arm'` for Line 1, so no two move
 | Poses, move sets, sequences | Stamped with `lineId`. A "Copy To Line" action makes a Line's own copy, since encoder steps differ per arm. |
 | Camera presets and calibrations | Stamped with `lineId`; camera names only need to be unique within a Line. |
 | Recordings and the R2 trash | Rows stamped with `lineId`; R2 keys get a `<lineId>/` prefix for new uploads. |
-| Logs (moves, changes, chute scans, GPIO events, video log, tests, verified runs) | Every write stamps `setupId` (Step 4): Pi calls with the called Setup, OT-2 rows with their OT-2's Setup, the rest with the default Setup. Reads filter by it later. A row without `setupId` counts as Setup 1. |
+| Logs (moves, changes, chute scans, GPIO events, video log, tests, verified runs) | Every write stamps `setupId` (Step 4): Pi calls with the called Setup, OT-2 rows with their OT-2's Setup, the rest with the default Setup. Reads filter by it from Step 7. A row without `setupId` follows Rows Written Before Step 4. |
 | Inbound Pi calls | The Pi sends `x-arm-device: <deviceId>`. BIMS maps it to the Line. A missing header means Line 1. |
 | Runner link | `getRunnerArmLink(line)` filters runners by `line.robotId`. |
 | Quiet and Recover | Take `lineId`; check that Line's runner and that Line's Pi. Quiet looks the robot up in `OpentronsRobot`. |
@@ -255,8 +255,21 @@ The floor server reaches each Pi directly, so LOCAL-FIRST Phase 5 (arm Pi to the
    - No key material: `armPi.keyHash` stays empty.
 2. The client reads Setup 1 with a fallback to today's env and `'tunnel'` row, and Setup 1 keeps both, so the script is safe to run at any time.
 3. Every later step reads "missing Line" as Line 1, so old rows and old Pi builds keep working.
-4. A backfill stamps `lineId = <Line 1>` on existing rows in batches of 1,000, collection by collection.
-5. Reads keep the "missing means Line 1" rule until every backfill reports zero unstamped rows.
+4. Old log rows are never rewritten: the log collections are immutable. Rows written before Step 4 keep no `setupId` for good, and every reader applies the rule below.
+
+### Rows Written Before Step 4
+
+Decided 2026-12-10: no backfill, because the logs are immutable.
+
+| Collection | A Row Without `setupId` Belongs To |
+| --- | --- |
+| `robot_arm_moves`, no `robot` (arm, GPIO, video, link rows) | Setup 1 |
+| `robot_arm_moves`, `robot._id` = Setup 1's OT-2 (B07) | Setup 1 |
+| `robot_arm_moves`, `robot._id` = any other OT-2 | No Setup |
+| `robot_arm_changes`, `robot_arm_chute_scans`, `robot_arm_test_runs`, `robot_arm_verified_runs` | Setup 1 |
+
+A reader filtering by Setup (Step 7) asks for `setupId = <id>` or, for Setup 1 only, `setupId` missing plus the row rule above.
+No reader filters by `setupId` yet.
 
 ## Ordered Step Plan
 
@@ -269,7 +282,7 @@ Line 1 keeps working after every step.
 | 1 | `RobotArmSetup` model, indexes, seed script for Setup 1 (done 2026-12-10) | None |
 | 2 | `getRobotArmSetup()` resolver and `armClient(setup)` factory; `robotArm` resolves Setup 1, falling back to env with no row; module caches keyed by setup id (done 2026-12-10) | None |
 | 3 | Keyed singletons with legacy ids: settings, Home, lease, endpoint, `DeviceEvent` id | None |
-| 4 | `setupId` on log collections (moves, changes, chute scans, test runs, verified runs); writes stamp it; `scripts/backfill-robot-arm-setup-ids.ts`; indexes (done 2026-12-10) | None |
+| 4 | `setupId` on log collections (moves, changes, chute scans, test runs, verified runs); writes stamp it; indexes; no backfill, old rows follow the rule in Rows Written Before Step 4 (done 2026-12-10) | None |
 | 5 | Pi identity: `ARM_DEVICE_ID` env and the `x-arm-device` header via an install script; BIMS maps it, missing means Line 1 | None |
 | 6 | `lineId` on poses, move sets, sequences, camera presets, calibrations, recordings; "Copy To Line" | None |
 | 7 | Robot Arm Line picker, hidden with one Line; Quiet, Recover, arm-link and stream-url take the Line | None |

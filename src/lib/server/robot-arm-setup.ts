@@ -87,7 +87,8 @@ export async function getRobotArmSetup(ref: RobotArmSetupRef = {}): Promise<Robo
  * The setupId a new log row gets (LINES-DESIGN Step 4): a row about one OT-2
  * gets that OT-2's Setup (none when the OT-2 has no arm); any other row gets
  * the default Setup. Null before the seed runs or when the lookup fails; a row
- * without setupId counts as Setup 1, and the backfill stamps it later.
+ * without setupId is read by the rule in LINES-DESIGN.md (Rows Written Before Step 4);
+ * old rows are never rewritten.
  */
 export async function logSetupId(robotId?: string | null): Promise<string | null> {
 	const setup = robotId ? await getRobotArmSetup({ robotId }) : await getRobotArmSetup();

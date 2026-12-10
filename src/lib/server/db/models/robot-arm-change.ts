@@ -17,7 +17,7 @@ const operatorRef = new Schema({ _id: { type: String }, username: { type: String
 const robotArmChangeSchema = new Schema(
 	{
 		_id: { type: String, default: () => generateId() },
-		/** RobotArmSetup._id (LINES-DESIGN Step 4). Missing on older rows: they count as Setup 1 until the backfill stamps them. */
+		/** RobotArmSetup._id (LINES-DESIGN Step 4). Missing on older rows, which are never rewritten (immutable logs): they belong to Setup 1. */
 		setupId: { type: String, default: undefined },
 		at: { type: Date, required: true, default: () => new Date() },
 		page: { type: String, required: true },

@@ -31,7 +31,7 @@ const robotRef = new Schema({ _id: { type: String }, name: { type: String } }, {
 const robotArmMoveSchema = new Schema(
 	{
 		_id: { type: String, default: () => generateId() },
-		/** RobotArmSetup._id (LINES-DESIGN Step 4). Missing on older rows: they count as Setup 1 until the backfill stamps them. */
+		/** RobotArmSetup._id (LINES-DESIGN Step 4). Missing on older rows, which are never rewritten (immutable log): an arm row (no robot) or a row of Setup 1's OT-2 belongs to Setup 1; a row of another OT-2 belongs to no Setup. */
 		setupId: { type: String, default: undefined },
 		/** 'arm' | 'ot2'; missing on rows from before 2026-11-06 (all arm). */
 		device: { type: String, default: 'arm' },

@@ -82,7 +82,7 @@ const resultSchema = new Schema(
 const robotArmVerifiedRunSchema = new Schema(
 	{
 		_id: { type: String, required: true },
-		/** RobotArmSetup._id (LINES-DESIGN Step 4). Missing on older rows: they count as Setup 1 until the backfill stamps them. */
+		/** RobotArmSetup._id (LINES-DESIGN Step 4). Missing on older rows, which are never rewritten: they belong to Setup 1. */
 		setupId: { type: String, default: undefined },
 		kind: { type: String, enum: ['move_set', 'sequence', 'pose'], required: true },
 		sourceId: { type: String, required: true },
