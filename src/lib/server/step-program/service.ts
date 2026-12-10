@@ -61,6 +61,7 @@ export interface StepProgramSummary {
 	_id: string;
 	name: string;
 	robot: { _id: string; name: string };
+	/** 'dry' only on records from before real fills only (2026-12-07). */
 	fluid: 'wax' | 'dry';
 	carts: number;
 	checkOk: boolean;
@@ -102,6 +103,7 @@ export interface StepRunView {
 	programName: string;
 	robot: { _id: string; name: string };
 	status: StepRunStatus;
+	/** 'dry' only on records from before real fills only (2026-12-07). */
 	fluid: 'wax' | 'dry';
 	carts: number;
 	/** Per cart: barcode, decision, outcome. */

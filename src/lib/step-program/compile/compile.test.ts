@@ -1,7 +1,7 @@
 /**
  * Unit tests of the Step Program compiler (STEP-PROGRAM-1 §6) on synthetic
  * inputs: batching, hole order with channels, safe-height lifts, the chained
- * grab, Dry fluid, the signals, ids and recording names.
+ * grab, wax only, the signals, ids and recording names.
  */
 import { describe, expect, it } from 'vitest';
 import { compileArmWaxLine, COMPILER_VERSION, type CompileInputs } from './index';
@@ -135,22 +135,20 @@ describe('every compiled program passes the safety check with zero errors', () =
 		{ c: false, b: false, a: false } // all three
 	];
 	for (const carts of [1, 2, 3, 24]) {
-		for (const fluid of ['wax', 'dry'] as const) {
-			for (const chainGrab of [true, false]) {
-				it(`${carts} carts, ${fluid}, chainGrab ${chainGrab ? 'on' : 'off'}`, () => {
-					compile({}, { carts, fluid, chainGrab });
-				});
-			}
+		for (const chainGrab of [true, false]) {
+			it(`${carts} carts, wax, chainGrab ${chainGrab ? 'on' : 'off'}`, () => {
+				compile({}, { carts, chainGrab });
+			});
 		}
 		it(`${carts} carts, safe height`, () => {
 			compile({}, { carts, liftMode: 'safeHeight', safeTravelZ: 140 });
-			compile({}, { carts, liftMode: 'safeHeight', safeTravelZ: 140, fluid: 'dry', chainGrab: false });
+			compile({}, { carts, liftMode: 'safeHeight', safeTravelZ: 140, chainGrab: false });
 		});
 	}
 	channelSets.forEach((channels) => {
-		it(`channels ${JSON.stringify(channels)}, wax and dry`, () => {
+		it(`channels ${JSON.stringify(channels)}`, () => {
 			compile({ channels, gateVolumes: { g1: 1.8, g2: 2.2, g3: 2.2, g4: 2.2 } }, { carts: 2 });
-			compile({ channels, gateVolumes: { g1: 3, g2: 3, g3: 3, g4: 3 } }, { carts: 2, fluid: 'dry', chainGrab: false });
+			compile({ channels, gateVolumes: { g1: 3, g2: 3, g3: 3, g4: 3 } }, { carts: 2, chainGrab: false });
 		});
 	});
 	it('arm-chute scanner, no final home, tip calibration off', () => {
@@ -310,15 +308,11 @@ describe('compileArmWaxLine', () => {
 		}
 	});
 
-	it('§14.6: the fill branch lifts from the scan position before the first settle (wax); dry needs no extra lift', () => {
+	it('§14.6: the fill branch lifts from the scan position before the first settle', () => {
 		const fill = (p: StepProgram) => (p.tracks.ot2.find((s) => s.id === 'ot2.c1.decide') as IfDecisionStep).fill;
 		expect(fill(compile()).slice(0, 2).map((s) => [s.id, s.type])).toEqual([
 			['ot2.c1.fill.b1.settle.lift', 'lift'],
 			['ot2.c1.fill.b1.settle.top', 'moveToWell']
-		]);
-		expect(fill(compile({}, { fluid: 'dry' })).slice(0, 2).map((s) => [s.id, s.type])).toEqual([
-			['ot2.c1.fill.b1.h9.lift', 'lift'],
-			['ot2.c1.fill.b1.h9.arrive', 'move']
 		]);
 	});
 
@@ -366,17 +360,9 @@ describe('compileArmWaxLine', () => {
 		expect(() => compile({}, { touchTipRadius: 0.05 })).toThrow('Touch Tip Radius Must Be 0.1 To 1');
 	});
 
-	it('Dry fluid: the same moves, draw:false everywhere, no settle ritual, delays or blow-outs (the .py wax=False)', () => {
-		const p = compile({}, { fluid: 'dry' });
-		const steps = all(p);
-		for (const s of steps) if ('draw' in s) expect(s.draw, s.id).toBe(false);
-		expect(steps.filter((s) => s.type === 'blowOut' || s.type === 'dispenseToWell' || s.type === 'touchTip')).toEqual([]);
-		expect(steps.filter((s) => s.type === 'delay').every((s) => s.id.endsWith('delay-arriveSettle'))).toBe(true);
-		// The aspirate points and every hole are still visited.
-		const wet = compile();
-		const moves = (q: StepProgram) => flat(q.tracks.ot2).filter((s) => s.type === 'move' || s.type === 'aspirate' || s.type === 'park').map((s) => s.id);
-		expect(moves(p)).toEqual(moves(wet));
-		expect(p.setup.pipette.name).toBe('p20_single_gen2');
+	it('real fills only: every liquid step draws, and a dry fluid is refused', () => {
+		for (const s of all(compile())) if ('draw' in s) expect(s.draw, s.id).toBe(true);
+		expect(() => compile({}, { fluid: 'dry' as unknown as 'wax' })).toThrow('Fluid Must Be Wax');
 	});
 
 	it('delays: defaults per §6.5, overridden by key, each its own step with the key in its id', () => {

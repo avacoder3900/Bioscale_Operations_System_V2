@@ -42,6 +42,13 @@ def _num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v not in (float('inf'), float('-inf'))
 
 
+def _need_draw(step, where):
+    """0.6.8: real fills only. A liquid step must say draw: true; draw false was the dry rehearsal."""
+    _need(step, 'draw', 'bool', where)
+    if step['draw'] is not True:
+        raise ProgramError('%s: Dry Steps Are Not Supported' % where)
+
+
 def _need(step, key, kind, where):
     if key not in step:
         raise ProgramError('%s: missing %s' % (where, key))
@@ -117,14 +124,14 @@ def _check_step(step, track, where, ids):
         _need(step, 'volume', 'num', where)
         _need(step, 'flowRate', 'num', where)
         _need(step, 'well', 'str', where)
-        _need(step, 'draw', 'bool', where)
+        _need_draw(step, where)
         d = step.get('depth')
         if d != 'tubeModel' and not (isinstance(d, dict) and _num(d.get('belowTop'))):
             raise ProgramError("%s: depth must be 'tubeModel' or {belowTop}" % where)
     elif t == 'dispense':
         _need(step, 'volume', 'num', where)
         _need(step, 'flowRate', 'num', where)
-        _need(step, 'draw', 'bool', where)
+        _need_draw(step, where)
         _opt(step, 'hole', 'str', where)
         _opt(step, 'cart', 'int', where)
     elif t == 'dispenseToWell':
@@ -133,14 +140,14 @@ def _check_step(step, track, where, ids):
         if _need(step, 'labware', 'str', where) != 'tuberack':
             raise ProgramError('%s: labware must be tuberack' % where)
         _need(step, 'well', 'str', where)
-        _need(step, 'draw', 'bool', where)
+        _need_draw(step, where)
         _point(_need(step, 'offset', 'dict', where), where, 'offset')
     elif t == 'blowOut':
         if _need(step, 'labware', 'str', where) != 'tuberack':
             raise ProgramError('%s: labware must be tuberack' % where)
         _need(step, 'well', 'str', where)
         _need(step, 'flowRate', 'num', where)
-        _need(step, 'draw', 'bool', where)
+        _need_draw(step, where)
     elif t == 'touchTip':
         _need(step, 'well', 'str', where)
         _need(step, 'vOffset', 'num', where)
@@ -216,6 +223,10 @@ def validate(program):
     for key in ('meta', 'robot', 'setup', 'tracks', 'runner'):
         if not isinstance(program.get(key), dict):
             raise ProgramError('Program has no %s' % key)
+    # 0.6.8: real fills only (2026-12-07). A program compiled for the old dry rehearsal is
+    # refused here, before preflight, so nothing moves.
+    if program['meta'].get('fluid') == 'dry':
+        raise ProgramError('Dry Runs Are Not Supported')
     setup = program['setup']
     pip = setup.get('pipette')
     if not isinstance(pip, dict) or pip.get('mount') not in ('left', 'right') or not isinstance(pip.get('name'), str):

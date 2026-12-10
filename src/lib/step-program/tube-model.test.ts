@@ -106,8 +106,8 @@ describe('parkBelowRim (park)', () => {
 });
 
 describe('the ledger (the .py bookkeeping every depth uses)', () => {
-	const asp: Step = { id: 'a', label: 'Aspirate', type: 'aspirate', volume: 17.9, flowRate: 7.56, well: 'A3', depth: 'tubeModel', draw: false };
-	const disp: Step = { id: 'd', label: 'Dispense', type: 'dispense', volume: 1.6, flowRate: 2.457, draw: false };
+	const asp: Step = { id: 'a', label: 'Aspirate', type: 'aspirate', volume: 17.9, flowRate: 7.56, well: 'A3', depth: 'tubeModel', draw: true };
+	const disp: Step = { id: 'd', label: 'Dispense', type: 'dispense', volume: 1.6, flowRate: 2.457, draw: true };
 	it('aspirate sets holding; dispense lowers the source; drip-back changes nothing', () => {
 		let l = startLedger(69.2);
 		l = ledgerAfter(asp, l);

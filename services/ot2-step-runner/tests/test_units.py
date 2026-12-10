@@ -33,7 +33,7 @@ from watchdog import ArmWatchdog  # noqa: E402
 
 class TestProgram(unittest.TestCase):
     def test_built_programs_parse(self):
-        for kw in ({}, {'carts': 3, 'chain': True}, {'fluid': 'dry', 'carts': 2}, {'lift_mode': 'safeHeight'},
+        for kw in ({}, {'carts': 3, 'chain': True}, {'carts': 2}, {'lift_mode': 'safeHeight'},
                    {'extras': True, 'scan_source': 'arm-chute'}):
             p = programs.build(**kw)
             self.assertEqual(prog.parse(json.dumps(p))['schema'], prog.SCHEMA)
@@ -62,6 +62,10 @@ class TestProgram(unittest.TestCase):
         refused(lambda p: p['safeStop'].append({'id': 'q', 'label': 'Q', 'type': 'aspirate', 'volume': 1, 'flowRate': 1,
                                                 'well': 'A3', 'depth': 'tubeModel', 'draw': True}))
         refused(lambda p: p['setup']['tubeModel'].__setitem__('table', [[100, 1], [50, 2]]))
+        # 0.6.8: real fills only. A dry program, or any liquid step with draw false, is refused.
+        refused(lambda p: p['meta'].__setitem__('fluid', 'dry'))
+        refused(lambda p: next(s for s in prog.walk(p['tracks']['ot2']) if s['type'] == 'aspirate').__setitem__('draw', False))
+        refused(lambda p: p['safeStop'][2].__setitem__('draw', False))
         with self.assertRaises(prog.ProgramError):
             prog.parse('{not json')
 

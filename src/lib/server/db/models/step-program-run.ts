@@ -101,6 +101,7 @@ const stepProgramRunSchema = new Schema(
 			enum: ['queued', 'preflight', 'running', 'paused', 'stopping', 'completed', 'stopped', 'failed'],
 			default: 'queued'
 		},
+		// Real fills only (2026-12-07): BIMS writes 'wax'. 'dry' stays readable for records made before then.
 		fluid: { type: String, enum: ['wax', 'dry'], required: true },
 		carts: { type: Number, required: true },
 		tiprackRefilled: { type: Boolean, default: false },

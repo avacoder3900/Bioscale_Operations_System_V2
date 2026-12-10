@@ -222,19 +222,11 @@ describe('simulate', () => {
 		expect(skipped.arm.some((a) => a.path === '/gpio/status')).toBe(true);
 	});
 
-	it('dry: aspirate is a moveToWell to the same location; no dispense, drip, touch-off or blow-out commands', () => {
-		const r = simulate(prog({ fluid: 'dry', scanSource: 'arm-chute' }), scen({ barcodes: { 1: 'abc' } }));
+	it('arm-chute: the barcode is read through the arm Pi', () => {
+		const r = simulate(prog({ scanSource: 'arm-chute' }), scen({ barcodes: { 1: 'abc' } }));
 		expect(r.error).toBeNull();
-		const kinds = new Set(r.ot2.map((c) => c.commandType));
-		for (const k of ['aspirate', 'dispenseInPlace', 'dispense', 'blowout', 'touchTip']) expect(kinds.has(k)).toBe(false);
-		const wet = simulate(prog(), scen()).ot2.find((c) => c.stepId === 'ot2.start.park.aspirate')!;
-		const dry = r.ot2.filter((c) => c.stepId === 'ot2.start.park.aspirate');
-		expect(dry).toEqual([
-			{ commandType: 'moveToWell', params: { pipetteId: 'pipette', labwareId: 'tuberack', wellName: 'A3', wellLocation: wet.params.wellLocation, forceDirect: false }, stepId: 'ot2.start.park.aspirate' }
-		]);
 		expect(r.arm.filter((a) => a.path === '/barcode/scan')).toEqual([{ method: 'POST', path: '/barcode/scan', body: { timeout_ms: 5000 }, stepId: 'ot2.c1.scan.read' }]);
 		expect(r.finalVars['cart.1.barcode']).toBe('abc');
-		expect(r.finalVars.sourceVolume).toBeCloseTo(50 + 8.4, 9);
 	});
 
 	it('playArm sends the pre-check, the replay start, the wait and the arrival check', () => {

@@ -719,7 +719,7 @@ export async function runnerHeartbeat(
 
 /**
  * May cart <cart> be filled? The Protocol mode's rules: an empty read skips;
- * dry / barcode-present-only fills any barcode and records nothing; otherwise
+ * barcode-present-only fills any barcode and records nothing; otherwise
  * cartScanProblem decides, and a fill puts the cart on the wax run right here
  * (as cycleDecide does before it lets the fill go), so a cart the bucket side
  * refuses is skipped instead of filled untracked. The first answer for a cart

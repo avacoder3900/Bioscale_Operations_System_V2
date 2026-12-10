@@ -149,7 +149,7 @@ describe('finalizeWaxRun', () => {
 		expect(h.advanced).toHaveLength(1);
 		expect(M.WaxFillingRun.get('w1')).toMatchObject({ status: 'aborted', abortReason: 'Stopped By Operator', opentronsRunFinalStatus: 'stopped' });
 	});
-	it('dry / presence-only: no cart is touched, the wax run still closes', async () => {
+	it('presence-only: no cart is touched, the wax run still closes', async () => {
 		M.WaxFillingRun.reset([{ _id: 'w1', status: 'Running', cartridgeIds: [] }]);
 		await finalizeWaxRun(RUNNER, { stepRunId: 'r1', waxRunId: 'w1', status: 'completed', recordsCarts: false, filledBarcodes: ['X'], reason: null });
 		expect(h.advanced).toEqual([]);

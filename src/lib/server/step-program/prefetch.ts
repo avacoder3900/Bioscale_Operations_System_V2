@@ -35,7 +35,7 @@ const recordsCartsOf = (run: RunDoc): boolean => run.fluid === 'wax' && !run.sca
  * Every cartridge at 'backing' now that attachCart would take, by barcode
  * (sorted, capped). A backed cart whose open bucket pass is past backing is left
  * out: attachCart refuses it, so the Pi must ask live (and gets the skip).
- * Dry / presence-only runs need none.
+ * Presence-only runs need none.
  */
 export async function buildCartSnapshot(run: RunDoc, now = new Date()): Promise<CartSnapshot> {
 	const recordsCarts = recordsCartsOf(run);

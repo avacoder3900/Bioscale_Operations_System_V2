@@ -2,7 +2,7 @@
  * The Step Program server (STEP-PROGRAM-1 §8, §9) against an in-memory
  * database: compile stamps, startStepRun refusals and what a
  * start creates, operator controls, runner events (dedupe, rows, effects,
- * dry / barcode-present-only), check-cart, the control long-poll and the
+ * barcode-present-only, old dry records), check-cart, the control long-poll and the
  * heartbeat. The compiler and checker are mocked (builders B / A).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -389,6 +389,10 @@ describe('startStepRun', () => {
 		expect(() => cleanCompileOptions({ carts: 2, fluid: 'dry' })).toThrow('Only Real Wax Runs');
 		expect(cleanCompileOptions({ carts: 2 })).toMatchObject({ fluid: 'wax' });
 	});
+	it('an old dry run from before real fills only still reads', async () => {
+		seedRun({ status: 'completed', fluid: 'dry' });
+		expect(await getStepRun('r1')).toMatchObject({ _id: 'r1', status: 'completed', fluid: 'dry' });
+	});
 });
 
 // ── controls ───────────────────────────────────────────────────────────────
@@ -623,16 +627,11 @@ describe('runnerEvents', () => {
 		expect(M.StepProgramRun.get('r1')!.cartOutcomes[0].attached).toBeFalsy();
 	});
 
-	it('dry fluid and barcode-present-only record no cart', async () => {
-		for (const over of [{ fluid: 'dry' }, { scanPresenceOnly: true }]) {
-			h.attach = [];
-			h.finalize = [];
-			M.RobotArmMove.reset();
-			seedRun({ status: 'running', ...over });
-			await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' }), ev(3, 'run_state', { state: 'completed' })] as any);
-			expect(h.attach).toEqual([]);
-			expect(h.finalize[0]).toMatchObject({ recordsCarts: false });
-		}
+	it('barcode-present-only records no cart', async () => {
+		seedRun({ status: 'running', scanPresenceOnly: true });
+		await runnerEvents(DEVICE, 'r1', [ev(1, 'cart', { cart: 1, barcode: 'CART-A', decision: 'fill' }), ev(2, 'cart', { cart: 1, outcome: 'filled' }), ev(3, 'run_state', { state: 'completed' })] as any);
+		expect(h.attach).toEqual([]);
+		expect(h.finalize[0]).toMatchObject({ recordsCarts: false });
 	});
 
 	it('failed: the reason is kept, the lease released, the control answer is the newest control', async () => {
@@ -673,13 +672,11 @@ describe('runnerCheckCart', () => {
 		expect(await runnerCheckCart(DEVICE, 'r1', 1, 'CART-A')).toEqual({ decision: 'skip', reason: 'Bucket B1 #2: pass closed' });
 		expect(await runnerCheckCart(DEVICE, 'r1', 1, 'OTHER')).toEqual({ decision: 'skip', reason: 'Barcode Changed Since The First Check' });
 	});
-	it('dry and barcode-present-only fill any barcode without a lookup', async () => {
-		for (const over of [{ fluid: 'dry' }, { scanPresenceOnly: true }]) {
-			seedRun({ status: 'running', ...over });
-			h.problem = 'would refuse';
-			expect(await runnerCheckCart(DEVICE, 'r1', 1, 'ANY')).toEqual({ decision: 'fill', reason: null });
-			expect(await runnerCheckCart(DEVICE, 'r1', 2, '')).toEqual({ decision: 'skip', reason: 'No Barcode Read' });
-		}
+	it('barcode-present-only fills any barcode without a lookup', async () => {
+		seedRun({ status: 'running', scanPresenceOnly: true });
+		h.problem = 'would refuse';
+		expect(await runnerCheckCart(DEVICE, 'r1', 1, 'ANY')).toEqual({ decision: 'fill', reason: null });
+		expect(await runnerCheckCart(DEVICE, 'r1', 2, '')).toEqual({ decision: 'skip', reason: 'No Barcode Read' });
 		expect(h.attach).toEqual([]);
 	});
 	it('refuses a run that is not active and a cart out of range', async () => {
@@ -1013,9 +1010,7 @@ describe('runnerHeartbeat: Pre-fetched cart list refresh', () => {
 		expect(r.cartRefresh!.eligible).toBeUndefined();
 		expect(M.StepProgramRun.get('r1')!.cartSnapshot.changes).toBeUndefined();
 	});
-	it('dry, barcode-present-only and hashless heartbeats get nothing', async () => {
-		seedRun({ status: 'running', fluid: 'dry', programJson: prefetchedProgramJson(900), cartSnapshot: old() });
-		expect((await runnerHeartbeat(DEVICE, { state: 'running', runId: 'r1', cartsHash: 'x' })).cartRefresh).toBeUndefined();
+	it('barcode-present-only and hashless heartbeats get nothing', async () => {
 		seedRun({ status: 'running', scanPresenceOnly: true, programJson: prefetchedProgramJson(900), cartSnapshot: old() });
 		expect((await runnerHeartbeat(DEVICE, { state: 'running', runId: 'r1', cartsHash: 'x' })).cartRefresh).toBeUndefined();
 		seedRun({ status: 'running', programJson: prefetchedProgramJson(900), cartSnapshot: old() });
@@ -1092,8 +1087,8 @@ describe('Cart Check Pre-fetched: the snapshot', () => {
 		expect(new Date(summary.lastTakenAt).toISOString()).toBe(again!.cartSnapshot!.takenAt);
 		expect(M.AuditLog.all().filter((r) => r.action === 'step_program.cart_snapshot')).toHaveLength(1);
 	});
-	it('a dry run gets a snapshot with no carts and no lookup', async () => {
-		seedRun({ programJson: prefetchedProgramJson(), fluid: 'dry' });
+	it('a barcode-present-only run gets a snapshot with no carts and no lookup', async () => {
+		seedRun({ programJson: prefetchedProgramJson(), scanPresenceOnly: true });
 		M.CartridgeRecord.reset([{ _id: 'CART-A', status: 'backing' }]);
 		const a = await runnerAssignment(DEVICE, 0);
 		expect(a!.cartSnapshot).toMatchObject({ recordsCarts: false, eligible: [] });

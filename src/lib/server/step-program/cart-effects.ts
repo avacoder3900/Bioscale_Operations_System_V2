@@ -11,7 +11,7 @@
  *   revertToBacked    = run-lifecycle-records.ts revertToBacked (private there; copied)
  *   advanceCartsToWaxFilled — exported, reused as is
  *
- * None of the originals is edited. Dry fluid and barcode-present-only runs
+ * None of the originals is edited. Barcode-present-only runs
  * never come here (the callers check): nothing is looked up or recorded.
  */
 import { connectDB, generateId, AuditLog, BucketCycle, CartridgeRecord, WaxFillingRun } from '$lib/server/db';
