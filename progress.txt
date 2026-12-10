@@ -30334,3 +30334,44 @@ env origins only for Set 1. Teach, Calibrate Home/Arm, Maintenance, animation an
 default Set. Tunnel registration still writes 'tunnel' only (needs per-Pi keys). Operator change with one
 Set: the robot menu lists "Robot 3 B07 Set" instead of every OT-2. Unit suite 156 files / 2238 passed.
 npm run check: 13 errors (baseline 14). Not pushed.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/7d7aSPoBxP31b3PZdGUM6qPTijcD
+Source: branch master @ commit d328b9bd (merge of feat/arm-next)
+Retrieve this exact code: git checkout master at commit d328b9bd
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Experimental as the Robot Arm mode (Protocol/dry/Dry Fill/Jog
+Cartesian/Test Mode removed), reagent Step Program + Run page fields, wax source lot on
+Experimental runs, Stage Fill Motion like a real run, untaught rack refusal with normal-fill
+fallback, reagent teach pipette, B07 Wi-Fi watchdog, leftover audit + Robot Arm Setup docs.
+Gates: npm run check 14 errors (baseline); unit 150 files / 2198 pass; runner tests OK.
+
+================================================================================
+2026-12-10 — feat/arm-signing — BIMS signs arm Pi calls with one Ed25519 key (ARM-SIGN-1)
+================================================================================
+BIMS proves itself to each arm Pi: BIMS holds one Ed25519 private key, each Pi holds only the public
+key, so BIMS stores no per-Pi secret and a stolen Pi cannot sign as BIMS. Not live anywhere yet.
+BIMS: src/lib/server/arm-signing.ts (signArmRequest -> x-bims-ts/nonce/key-id/sig over method,
+path+query, ts, nonce, key id, body sha256), model bims-signing-key.ts (bims_signing_keys/arm-pi,
+private key select:false, loaded once per instance), scripts/arm-signing-key.ts (report; --apply
+creates once). NOT wired into robot-arm-client.ts yet (goes in armRequest, signed per attempt).
+Pi: services/robot-arm/src/server/bims_auth.py, pure ASGI middleware; a valid signature gets the Pi's
+own ROBOT_ARM_API_KEY as x-api-key so require_api_key is unchanged. Modes either (default; shared key
+still works, B07 never cut off) / signed / off. Installer scripts/install_bims_auth.py (two
+# ARM-SIGN-1 lines; --check, --uninstall). Not installed on arm-pi.
+Measured: Node sign 42 us; Pi-side verify 85 us (cryptography), 75 us (PyNaCl), 583 us stdlib
+fallback, all on the workstation.
+npm run check: 14 errors (baseline). Unit: 151 files, 2220 pass. Python tests_local all OK.
+
+Install (2026-12-10 ~14:23 Pi local) — ARM-SIGN-1 live in mode "either":
+- BIMS signing key created: bims_signing_keys/arm-pi, key id 3d886a726f68ec3a (audit_log row). Only the
+  public key was printed: 8SCtcGXVoWN6ALdtOIThRK46lrvNgQKNOcoS2Xt5xm0=
+- arm-pi (Robot 3 B07 Robot Arm Pi): cryptography 51.0.1 (+cffi 2.1.1, pycparser 3.12) added to
+  ~/robot-arm via `uv add --no-sync` then `uv sync`; no other package version changed (lock diffed).
+  Backups pyproject.toml/uv.lock .bak-pre-cryptography-20261210.
+- Copied src/server/bims_auth.py (md5 08e618a6) and scripts/install_bims_auth.py (md5 05811420);
+  .env gained BIMS_SIGNING_PUBLIC_KEYS + BIMS_AUTH_MODE=either (backup .env.bak-pre-bims-auth-20261210).
+- install_bims_auth.py: app.py md5 793179cd -> 3e0d0a32, backup app.py.bak-bims-auth. Restart while idle
+  (no step runs, no arm session). Startup clean.
+- Verified: shared key 200, no key 401; BIMS-signed + wrong key 200; replay 401; tampered ts 401;
+  unsigned + wrong key 401. Pi log shows only the two expected rejection lines. Pi verify 138 us/call.
+- BIMS wiring (armRequest in robot-arm-client.ts) not done yet: waits for feat/robot-arm-setup.
+Rollback: BIMS_AUTH_MODE=off in ~/robot-arm/.env + restart; or install_bims_auth.py --uninstall + restart.
