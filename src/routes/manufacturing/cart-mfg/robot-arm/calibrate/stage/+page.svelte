@@ -55,6 +55,8 @@
 		type StageHole,
 		type StageLine
 	} from '$lib/robot-arm/stage-geometry';
+	import { reagentFillMotion, waxFillMotion, type FillOp } from '$lib/robot-arm/fill-motion';
+	import { GATE_VOLUME_DEFAULTS, type GateVolumes } from '$lib/robot-arm/gate-volumes';
 
 	let { data, form } = $props();
 
@@ -672,7 +674,7 @@
 			msg = `Captured offset from ${refWell}: dx=${dx} dy=${dy} dz=${dz}.`;
 		});
 
-	// ── Tour / Fill motion (as the Studio; the stage protocol's heights) ───────
+	// ── Tour / Fill motion (as the Studio; wax Fill Motion = the run's approach) ─
 	let touring = $state(false);
 	let tourIndex = $state(0);
 	let tourWells = $state<string[]>([]);
@@ -728,12 +730,11 @@
 	async function fillWaitIfPaused() {
 		while (fillPaused && !fillStop) await new Promise((r) => setTimeout(r, 150));
 	}
-	async function fillMoveAbs(name: string, aboveRimMm: number, o: { forceDirect: boolean; lift?: boolean }) {
-		const w = wellByName.get(name);
-		if (!w) throw new Error(`Unknown hole ${name}`);
-		const a = adj();
-		await moveAbs({ x: w.x + a.x, y: w.y + a.y, z: w.z + aboveRimMm }, { lift: !!o.lift, direct: o.forceDirect, ...(fillMatchProtocol ? {} : { speed: fillSpeed }) });
-	}
+	/**
+	 * Fill Motion: wax plays the Experimental run's approach (fill-motion.ts →
+	 * the compiler's holeApproach); reagent keeps the page's own until its
+	 * compiler lands. A stop part-way lifts the tip out before it ends.
+	 */
 	async function runFillMotion() {
 		if (!runId || !pipetteId) {
 			errMsg = 'Open a maintenance run first';
@@ -753,30 +754,42 @@
 		fillStop = false;
 		fillPaused = false;
 		busy = true;
-		const dispenseAbove = -(depthMm ?? spec.depthDefault);
+		const depth = depthMm ?? spec.depthDefault;
+		const holes = chosen.map((n) => wellByName.get(n)!);
+		const reagent = line === 'reagent';
+		const ops: FillOp[] = reagent
+			? reagentFillMotion(holes, depth, { dwellMs: fillDwellMs, ...(fillMatchProtocol ? {} : { speed: fillSpeed }) })
+			: waxFillMotion(holes, depth, (data.gateVolumes as GateVolumes | undefined) ?? GATE_VOLUME_DEFAULTS);
+		let done = 0;
+		let low = false;
 		try {
-			for (let i = 0; i < chosen.length; i++) {
-				await fillWaitIfPaused();
-				if (fillStop) {
-					msg = `Fill motion stopped — ${i}/${chosen.length} done`;
-					break;
+			for (const op of ops) {
+				if (op.kind === 'hole') {
+					await fillWaitIfPaused();
+					if (fillStop) break;
+					selection = new Set([op.hole]);
+					refWell = op.hole;
+					done = op.n - 1;
+					msg = `Fill motion ${op.n}/${op.of} — ${op.hole}${reagent ? (fillMatchProtocol ? ' (protocol speed)' : ` @ ${fillSpeed} mm/s`) : ''}`;
+				} else if (op.kind === 'lift') {
+					await lift();
+					low = false;
+				} else if (op.kind === 'move') {
+					if (fillStop) break;
+					const a = adj();
+					await moveAbs({ x: op.to.x + a.x, y: op.to.y + a.y, z: op.to.z }, { direct: op.direct, ...(op.speed ? { speed: op.speed } : {}) });
+					low = true;
+				} else if (op.kind === 'wait') {
+					await new Promise((r) => setTimeout(r, op.ms));
+					await fillWaitIfPaused();
+				} else {
+					await refreshPosition();
 				}
-				const name = chosen[i];
-				selection = new Set([name]);
-				refWell = name;
-				msg = `Fill motion ${i + 1}/${chosen.length} — ${name}${fillMatchProtocol ? ' (protocol speed)' : ` @ ${fillSpeed} mm/s`}`;
-				await fillMoveAbs(name, STAGE_PREJUMP_MM, { forceDirect: false, lift: true }); // all the way up, over, straight down to the pre-jump height
-				await fillWaitIfPaused();
-				if (fillStop) break;
-				await fillMoveAbs(name, dispenseAbove, { forceDirect: true }); // dispense height
-				await refreshPosition();
-				await new Promise((r) => setTimeout(r, Math.max(0, fillDwellMs)));
-				await fillWaitIfPaused();
-				if (fillStop) break;
-				await fillMoveAbs(name, STAGE_PREJUMP_MM, { forceDirect: true }); // retract to the pre-jump height
-				await lift(); // all the way up before leaving the hole
 			}
-			if (!fillStop) msg = `Fill motion complete — ${chosen.length} hole(s)${depthMm === null ? ' at the protocol\'s default depth' : ''}`;
+			if (fillStop) {
+				if (low) await lift();
+				msg = `Fill motion stopped — ${done}/${chosen.length} done`;
+			} else msg = `Fill motion complete — ${chosen.length} hole(s)${depthMm === null ? ' at the protocol\'s default depth' : ''}`;
 		} catch (e) {
 			errMsg = e instanceof Error ? e.message : String(e);
 		} finally {
@@ -1724,14 +1737,17 @@
 			{:else}
 				<div class="grid grid-cols-2 gap-1">
 					<button type="button" onclick={startTour} disabled={!pipetteId || busy || !taught} class="rounded border border-[var(--color-tron-cyan)]/40 px-2 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" >Run Through All {spec.wells}</button>
-					<button type="button" onclick={runFillMotion} disabled={!pipetteId || busy || selCount === 0 || !taught} class="rounded border border-[var(--color-tron-cyan)]/40 px-2 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title="The stage protocol's exact approach at the selected hole(s): all the way up → pre-jump → dispense depth → dwell → pre-jump → all the way up">▶ Fill Motion ({selCount} Selected)</button>
+					<button type="button" onclick={runFillMotion} disabled={!pipetteId || busy || selCount === 0 || !taught} class="rounded border border-[var(--color-tron-cyan)]/40 px-2 py-2 text-[length:var(--cal-stage-tour-fill-motion-button)] text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-40" title={line === 'reagent' ? "All the way up → pre-jump → dispense depth → dwell → pre-jump → all the way up" : "The Experimental run's approach: all the way up → pre-jump → dispense depth → dispense time → rise and hop → all the way up"}>▶ Fill Motion ({selCount} Selected)</button>
 				</div>
+				<!-- Speed and dwell for the reagent path only: wax moves as the Experimental run does. -->
+				{#if line === 'reagent'}
 				<div class="mt-2 flex flex-wrap items-center gap-2 text-[length:var(--cal-stage-tour-fill-motion-text)]" style="color: var(--color-tron-text-secondary)">
 					<span class="opacity-70">Fill:</span>
 					<label class="flex items-center gap-1"><input type="checkbox" bind:checked={fillMatchProtocol} /> Protocol Speed</label>
 					{#if !fillMatchProtocol}<label>Cap <input type="number" min="1" max="400" step="1" bind:value={fillSpeed} class="w-14 rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-0.5 font-mono" style="color: var(--color-tron-text)" /> mm/s</label>{/if}
 					<label>Dwell <input type="number" min="0" max="5000" step="50" bind:value={fillDwellMs} class="w-16 rounded border border-[var(--color-tron-border)] bg-black/30 px-1 py-0.5 font-mono" style="color: var(--color-tron-text)" /> ms</label>
 				</div>
+				{/if}
 			{/if}
 		</section>
 		<section class="mb-3 break-inside-avoid rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-3">

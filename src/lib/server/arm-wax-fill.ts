@@ -1173,6 +1173,8 @@ export async function loadStageCalibration() {
 		link,
 		robots: (robots as any[]).map((r) => ({ _id: String(r._id), name: r.name ?? String(r._id) })),
 		scannerDeviceId: scannerDeviceIdForRobot(robotName),
+		// Setup's wax per gate: Fill Motion holds each hole for the run's dispense time.
+		gateVolumes: settings.gateVolumes,
 		// The retired Protocol loop locked this page while it ran; nothing locks it now.
 		loopRunning: false,
 		lines: { wax, reagent } as Record<StageLine, StageLineView>
