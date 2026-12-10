@@ -9,7 +9,6 @@
 		mimeType: string | null; notes: string | null; recordedBy: string | null; at: string | null; url: string | null;
 		assay: string | null; analysis: Analysis; reference: boolean;
 		verdict: { passed: number; total: number; at: string | null } | null;
-		mongoCopy: { ok: true } | { ok: false; error: string } | null;
 		review: { status: 'verified' | 'unusable'; reason: string | null } | null;
 		anomalies: { total: number; ignored: number; high: number; medium: number } | null;
 	}
@@ -26,7 +25,7 @@
 			refCounts: Record<string, number>;
 			minReferences: number;
 		};
-		form: { error?: string; uploaded?: boolean; sessionId?: string; spuUdi?: string; fileName?: string; size?: number; mongoCopied?: boolean; mongoCopyError?: string | null } | null;
+		form: { error?: string; uploaded?: boolean; sessionId?: string; spuUdi?: string; fileName?: string; size?: number } | null;
 	}
 	let { data, form }: Props = $props();
 
@@ -47,7 +46,6 @@
 	const limitLabel = $derived(data.directUpload ? '80 MB' : '4.5 MB');
 	const shown = $derived(data.recent);
 	const selectedUdi = $derived(data.spus.find((s) => s.id === selectedSpuId)?.udi ?? null);
-	const missingCopies = $derived(data.recent.filter((r) => !r.mongoCopy?.ok).length);
 	const selectedIds = $derived(Object.keys(selected).filter((k) => selected[k]));
 	const pending = $derived(data.recent.filter((r) => r.analysis.state === 'pending'));
 
@@ -337,7 +335,7 @@
 				motion-only assay A78C7989 (modelled at 5:00; real units finish in about 3½ minutes). Record it
 				with a phone, upload it here, then open the recording to trim and verify the test window. The
 				verified window is mapped to the 48 steps and checked for anomalies (advisory — it does not gate
-				release). Every recording is kept in R2 and copied to MongoDB.
+				release). Every recording is kept in R2.
 			</p>
 		</div>
 		<a href="/validation/sonic/compare" class="rounded border border-[var(--color-tron-cyan)] px-4 py-2 text-sm text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10" style="min-height: 44px; display: inline-flex; align-items: center;">
@@ -350,14 +348,9 @@
 	{/if}
 	{#if form?.uploaded && !clientError}
 		<div class="rounded-lg bg-[var(--color-tron-green)]/10 p-4 text-sm text-[var(--color-tron-green)]">
-			Stored {form.fileName} ({mb(form.size ?? null)}) against {form.spuUdi}. It's in the unit's journal{form.mongoCopied === false ? '' : ', and copied to MongoDB'}.
+			Stored {form.fileName} ({mb(form.size ?? null)}) against {form.spuUdi}. It's in the unit's journal.
 			{#if form.sessionId}<a href="/validation/sonic/{form.sessionId}" class="ml-2 underline">Trim &amp; verify it →</a>{/if}
 		</div>
-		{#if form.mongoCopied === false}
-			<div class="rounded-lg bg-[var(--color-tron-orange)]/10 p-3 text-sm text-[var(--color-tron-orange)]">
-				The MongoDB copy failed ({form.mongoCopyError ?? 'unknown error'}). The recording is safe in R2 — use "Retry copy" on it below.
-			</div>
-		{/if}
 	{/if}
 	{#if notice}
 		<div class="rounded-lg bg-[var(--color-tron-cyan)]/10 p-3 text-sm text-[var(--color-tron-cyan)]">{notice}</div>
@@ -571,11 +564,6 @@
 						{rerunning ?? 'Re-run analysis on all verified'}
 					</button>
 				{/if}
-				{#if missingCopies}
-					<button type="button" onclick={() => simpleAction('archiveMissing', {}, 'Copied the missing recordings to MongoDB.')} class="rounded border border-[var(--color-tron-orange)] px-3 py-2 text-sm text-[var(--color-tron-orange)] hover:bg-[var(--color-tron-orange)]/10" style="min-height: 44px;">
-						Copy missing to MongoDB ({missingCopies})
-					</button>
-				{/if}
 				{#if pending.length}
 					<button type="button" onclick={analyzeAllPending} disabled={Object.keys(busy).length > 0} class="rounded border border-[var(--color-tron-orange)] px-3 py-2 text-sm text-[var(--color-tron-orange)] hover:bg-[var(--color-tron-orange)]/10 disabled:opacity-40" style="min-height: 44px;">
 						Analyze all pending ({pending.length})
@@ -632,12 +620,6 @@
 							<span class="rounded px-2 py-0.5 text-xs font-semibold {r.verdict.passed === r.verdict.total ? 'bg-[var(--color-tron-green)]/15 text-[var(--color-tron-green)]' : 'bg-[var(--color-tron-orange)]/15 text-[var(--color-tron-orange)]'}">
 								{r.verdict.passed === r.verdict.total ? 'PASS' : 'CHECK'} {r.verdict.passed}/{r.verdict.total}
 							</span>
-						{/if}
-						{#if r.mongoCopy?.ok}
-							<span class="rounded bg-[var(--color-tron-green)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-green)]" title="Kept in R2 and copied to MongoDB">R2 ✓ · MongoDB ✓</span>
-						{:else}
-							<span class="rounded bg-[var(--color-tron-orange)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-orange)]" title={r.mongoCopy && !r.mongoCopy.ok ? r.mongoCopy.error : 'Not copied yet'}>MongoDB copy missing</span>
-							<button type="button" class="text-xs text-[var(--color-tron-orange)] underline" style="min-height: 44px;" onclick={() => simpleAction('archive', { sessionId: r.id }, `${r.spuUdi}: copied to MongoDB.`)}>Retry copy</button>
 						{/if}
 						{#if r.review?.status === 'verified'}
 							<span class="rounded bg-[var(--color-tron-green)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-green)]">✓ verified</span>
