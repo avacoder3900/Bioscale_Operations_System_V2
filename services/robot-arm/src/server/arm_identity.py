@@ -1,4 +1,4 @@
-"""This Pi's identity on its calls to BIMS (LINES-DESIGN Step 5 + per-Pi keys, 2026-12-10).
+"""This Pi's identity on its calls to BIMS (ROBOT-ARM-SETS-DESIGN Step 5 + per-Pi keys, 2026-12-10).
 
 Each Robot Arm Set's Pi has its own Ed25519 key. The private half lives only
 in this Pi's key file; BIMS stores the public half on the Set row

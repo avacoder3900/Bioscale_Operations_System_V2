@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// The R2 trash per Robot Arm Set (LINES-DESIGN Step 6): a trash row carries its
+// The R2 trash per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): a trash row carries its
 // item's Set; a Set N item's copy goes under `<setId>/`, Set 1 and items from
 // before Sets keep today's keys.
 

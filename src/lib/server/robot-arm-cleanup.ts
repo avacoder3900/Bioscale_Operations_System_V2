@@ -20,7 +20,7 @@
  *      poses are goal poses (the recording's commanded goals), the same as
  *      poses set with Teach's sliders. The draft is not changed either.
  *
- * Per Robot Arm Set (LINES-DESIGN Step 6): a draft carries the Set of the Pi
+ * Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): a draft carries the Set of the Pi
  * its source recording is on, and the list shows the Set's drafts (Set 1 also
  * those from before Sets). createCleanup, insertCleanup, readSourceRecording
  * and listCleanups take the Set (left out = the default Set); the editing

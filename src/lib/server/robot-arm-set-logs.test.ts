@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { andFilter, ownsUnstampedRows, setIdStamp, setLogFilter, setMoveFilter } from './robot-arm-set-logs';
 
-// Reading the logs by Robot Arm Set (LINES-DESIGN "Rows Written Before Step 4").
+// Reading the logs by Robot Arm Set (ROBOT-ARM-SETS-DESIGN "Rows Written Before Step 4").
 
 const B07 = '2vIu0fzsbqzkZ7_Zjj3h2';
 const SET1 = { _id: 'zj2Gx2Sk2iIveOO2LpecV', number: 1, opentron: { robotId: B07 } };

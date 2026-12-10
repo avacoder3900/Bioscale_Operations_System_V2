@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 
-// The recording trash per Robot Arm Set (LINES-DESIGN Step 6): Set 1 keeps
+// The recording trash per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): Set 1 keeps
 // today's R2 keys and sees the rows from before Sets; Set N's new copies go
 // under its id and its Recover list shows only its own rows.
 

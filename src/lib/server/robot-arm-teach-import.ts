@@ -1,5 +1,5 @@
 /**
- * Import a move set from another Robot Arm Set (LINES-DESIGN Step 6,
+ * Import a move set from another Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6,
  * decided 2026-12-10: "a copy per arm. An arm can import another arm's move
  * set as a starting point, then it is edited for that arm").
  *

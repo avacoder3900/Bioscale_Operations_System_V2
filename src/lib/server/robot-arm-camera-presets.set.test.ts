@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Camera presets per Robot Arm Set (LINES-DESIGN Step 6): new presets carry the
+// Camera presets per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): new presets carry the
 // Set, Set 1 also lists the presets saved before Sets, Set N only its own, and
 // the camera read goes to that Set's Pi. No camera is written here.
 

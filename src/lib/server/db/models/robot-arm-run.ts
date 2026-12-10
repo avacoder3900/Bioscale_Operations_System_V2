@@ -16,7 +16,7 @@ const robotArmRunSchema = new Schema(
 	{
 		_id: { type: String, default: () => generateId() },
 		/**
-		 * RobotArmSet._id of the Pi that ran it (LINES-DESIGN "Run holder", 2026-12-10). Not written yet: the
+		 * RobotArmSet._id of the Pi that ran it (ROBOT-ARM-SETS-DESIGN "Run holder", 2026-12-10). Not written yet: the
 		 * webhook stamps it once the Pi names itself (Step 5). A run without it is Set 1's.
 		 */
 		setId: { type: String, default: undefined },

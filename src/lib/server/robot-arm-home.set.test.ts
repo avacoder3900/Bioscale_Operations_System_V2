@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Home's stand-in before the first Save is the newest active tag calibration
-// OF THAT SET (LINES-DESIGN Step 6): Set 1 also reads calibrations taken before
+// OF THAT SET (ROBOT-ARM-SETS-DESIGN Step 6): Set 1 also reads calibrations taken before
 // Sets, Set N only its own, and no Set row reads them all as before.
 
 const SET1 = vi.hoisted(() => ({

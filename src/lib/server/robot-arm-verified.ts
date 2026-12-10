@@ -334,7 +334,7 @@ export async function calibratePose(
 	const jointSteps: JointSteps = {};
 	for (const sid of HOME_SERVO_IDS) jointSteps[String(sid)] = servos.steps[String(sid)];
 
-	// A pose's camera reference belongs to the pose's Robot Arm Set (LINES-DESIGN Step 6); a pose
+	// A pose's camera reference belongs to the pose's Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6); a pose
 	// from before Sets is Set 1's, so its reference stays unstamped too and keeps today's R2 key.
 	const refSetId = typeof poseDoc.setId === 'string' && poseDoc.setId ? (poseDoc.setId as string) : null;
 	let referenceImageKey: string | null = null;

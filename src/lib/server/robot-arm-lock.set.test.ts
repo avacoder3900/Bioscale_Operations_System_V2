@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// The run holder per Robot Arm Set (LINES-DESIGN "Run holder"): Set 1 = its id or a run without one.
+// The run holder per Robot Arm Set (ROBOT-ARM-SETS-DESIGN "Run holder"): Set 1 = its id or a run without one.
 
 const filters: Record<string, unknown>[] = [];
 const OPEN = { _id: 'r1', runId: 'pi-r1', type: 'teleop', status: 'running', triggeredBy: { _id: 'u1', username: 'alex' }, startedAt: new Date() };

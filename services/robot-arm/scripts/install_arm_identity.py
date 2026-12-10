@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Give this arm Pi its identity and its own key for calls to BIMS
-(LINES-DESIGN Step 5 + per-Pi keys, 2026-12-10). See PI_IDENTITY.md.
+(ROBOT-ARM-SETS-DESIGN Step 5 + per-Pi keys, 2026-12-10). See PI_IDENTITY.md.
 
 Copy src/server/arm_identity.py (and the updated barcode.py, bims_changes.py,
 outbox.py, ot2_link.py) next to app.py first, then from the robot-arm project

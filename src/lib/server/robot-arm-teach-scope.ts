@@ -1,5 +1,5 @@
 /**
- * Teach data per Robot Arm Set (LINES-DESIGN Step 6, 2026-12-10).
+ * Teach data per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6, 2026-12-10).
  *
  * Poses, move sets and sequences carry `setId`: encoder steps differ from arm
  * to arm, so each Set has its own library. New rows get the Set they were made

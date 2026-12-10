@@ -7,7 +7,7 @@
  * a preset is applied (robot-arm-client setCameraControls → camera_controls.py
  * on the Pi); here we only keep and audit them.
  *
- * Per Robot Arm Set (LINES-DESIGN Step 6): a preset belongs to the Set whose
+ * Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): a preset belongs to the Set whose
  * camera it was taken on, so a camera name only needs to be unique within a
  * Set. Every function takes the Set (left out = the default Set); Set 1 also
  * sees the presets saved before Sets.

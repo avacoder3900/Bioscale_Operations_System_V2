@@ -1,5 +1,5 @@
 /**
- * Per-Pi keys (LINES-DESIGN Step 5, 2026-12-10): write a Pi's PUBLIC key to its Robot Arm Set,
+ * Per-Pi keys (ROBOT-ARM-SETS-DESIGN Step 5, 2026-12-10): write a Pi's PUBLIC key to its Robot Arm Set,
  * so BIMS knows which Pi is calling ($lib/server/arm-pi-auth.ts).
  *
  * The usual way: the Pi makes its own key (services/robot-arm/scripts/install_arm_identity.py),

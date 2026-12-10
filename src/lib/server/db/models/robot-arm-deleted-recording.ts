@@ -26,7 +26,7 @@ const robotArmDeletedRecordingSchema = new Schema(
 	{ timestamps: true }
 );
 
-// Per Robot Arm Set (LINES-DESIGN Step 6): the Recover list. Not built on boot: scripts/ensure-indexes.ts.
+// Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): the Recover list. Not built on boot: scripts/ensure-indexes.ts.
 robotArmDeletedRecordingSchema.index({ setId: 1, deletedAt: -1 });
 
 export const RobotArmDeletedRecording =

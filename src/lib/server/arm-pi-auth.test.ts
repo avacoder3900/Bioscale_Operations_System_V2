@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Which arm Pi is calling (per-Pi keys, LINES-DESIGN Step 5): signatures,
+// Which arm Pi is calling (per-Pi keys, ROBOT-ARM-SETS-DESIGN Step 5): signatures,
 // replays, wrong keys, the shared key's Set 1 rule, and the log limiter.
 
 vi.mock('$env/dynamic/private', () => ({ env: { ROBOT_ARM_API_KEY: 'shared-key-123' } }));

@@ -1,5 +1,5 @@
 /**
- * Which arm Pi is calling BIMS (LINES-DESIGN Step 5 + per-Pi keys, 2026-12-10).
+ * Which arm Pi is calling BIMS (ROBOT-ARM-SETS-DESIGN Step 5 + per-Pi keys, 2026-12-10).
  *
  * Each Robot Arm Set's Pi holds its own Ed25519 private key; BIMS stores only
  * the public half on the Set row (`armPi.publicKey`). The Pi signs every call it
@@ -32,7 +32,7 @@
  *      Set): a missing x-arm-device means Set 1 while one Set exists; naming
  *      Set 1's deviceId means Set 1; naming any other Set is refused (that Pi must
  *      sign); an unknown deviceId is refused. Once a second Set exists a missing
- *      header is refused too (LINES-DESIGN Risks). With no Set row at all the
+ *      header is refused too (ROBOT-ARM-SETS-DESIGN Risks). With no Set row at all the
  *      caller gets set null, which every caller reads as today's ids.
  *   ARM_PI_AUTH_MODE=signed (env) drops step 2: only signed calls get in.
  *

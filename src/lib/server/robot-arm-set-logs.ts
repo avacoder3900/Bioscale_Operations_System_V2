@@ -1,5 +1,5 @@
 /**
- * Reading the arm logs by Robot Arm Set (LINES-DESIGN Step 7, "Rows Written
+ * Reading the arm logs by Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 7, "Rows Written
  * Before Step 4", 2026-12-10).
  *
  * Every log write stamps `setId` since Step 4. Older rows were never

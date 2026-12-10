@@ -13,7 +13,7 @@
  * left out = all); these win over device / group / servo.
  * total: how many rows match, past the limit.
  * set: one Robot Arm Set's rows (its _id or its number, 2026-12-10): its own, plus for Set 1 the older rows
- * without a setId (LINES-DESIGN "Rows Written Before Step 4"); its Pi is the one read for gpio and video.
+ * without a setId (ROBOT-ARM-SETS-DESIGN "Rows Written Before Step 4"); its Pi is the one read for gpio and video.
  * Left out = every row and the default Set's Pi, as before. An unknown Set is a 404.
  *
  *   GET /api/robot-arm/moves?frames=<row id>   → { frames } — one play's frames (2026-11-06)

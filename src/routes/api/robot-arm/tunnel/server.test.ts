@@ -1,5 +1,5 @@
 /**
- * Tunnel registration per Robot Arm Set (LINES-DESIGN Step 5, per-Pi keys).
+ * Tunnel registration per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 5, per-Pi keys).
  *
  * The real arm-pi-auth and robot-arm-set run over a mocked database: a signed
  * call from Set 2's Pi writes 'tunnel:<setId>', the shared key writes Set 1's

@@ -167,7 +167,7 @@ const robotArmTagCalibrationSchema = new Schema(
 );
 
 robotArmTagCalibrationSchema.index({ cameraName: 1, status: 1 });
-// Per Robot Arm Set (LINES-DESIGN Step 6). Not built on boot: scripts/ensure-indexes.ts.
+// Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6). Not built on boot: scripts/ensure-indexes.ts.
 robotArmTagCalibrationSchema.index({ setId: 1, cameraName: 1, status: 1 });
 
 export const RobotArmTagCalibration =

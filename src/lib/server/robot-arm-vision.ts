@@ -17,7 +17,7 @@
  * a servo read on each side of the camera capture (and the two must agree),
  * and "home" needs the encoders and the arm tags to agree.
  *
- * Per Robot Arm Set (LINES-DESIGN Step 6): tags and calibrations belong to the
+ * Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): tags and calibrations belong to the
  * Set whose arm and camera they describe. Every exported function takes the
  * Set (left out = the default Set): its rows (Set 1 also those from before
  * Sets), its Pi and its motion lease. Camera names and tag IDs only need to be

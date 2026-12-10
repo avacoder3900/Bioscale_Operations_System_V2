@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Teach data per Robot Arm Set (LINES-DESIGN Step 6): poses, move sets and
+// Teach data per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): poses, move sets and
 // sequences are stamped with the picked Set, Set 1 also reads the rows from
 // before Step 6 (no setId), Set N reads only its own, plays drive the picked
 // Set's arm under its lease, and Import makes an independent copy.

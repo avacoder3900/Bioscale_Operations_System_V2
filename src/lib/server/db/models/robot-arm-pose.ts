@@ -14,7 +14,7 @@ const operatorRef = new Schema({ _id: { type: String }, username: { type: String
 const robotArmPoseSchema = new Schema(
 	{
 		_id: { type: String, required: true },
-		/** Robot Arm Set (LINES-DESIGN Step 6). Missing = written before Step 6, belongs to Set 1. */
+		/** Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6). Missing = written before Step 6, belongs to Set 1. */
 		setId: { type: String, default: undefined },
 		name: { type: String, required: true, trim: true },
 		/** Encoder steps, servo ids 1..6 at index 0..5. */

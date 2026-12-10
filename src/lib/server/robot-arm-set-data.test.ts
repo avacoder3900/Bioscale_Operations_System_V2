@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 
-// Calibrate data per Robot Arm Set (LINES-DESIGN Step 6): Set 1 reads its own
+// Calibrate data per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): Set 1 reads its own
 // rows and every row from before Sets; Set N reads only its own; no Set row
 // changes nothing. R2 keys get a prefix only for Set N's new uploads.
 

@@ -37,7 +37,7 @@ const robotArmTagSchema = new Schema(
 );
 
 robotArmTagSchema.index({ archivedAt: 1, tagId: 1 });
-// Per Robot Arm Set (LINES-DESIGN Step 6). Not built on boot: scripts/ensure-indexes.ts.
+// Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6). Not built on boot: scripts/ensure-indexes.ts.
 robotArmTagSchema.index({ setId: 1, archivedAt: 1, tagId: 1 });
 
 export const RobotArmTag = mongoose.models.RobotArmTag || mongoose.model('RobotArmTag', robotArmTagSchema, 'robot_arm_tags');

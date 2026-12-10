@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// AprilTags and tag calibrations per Robot Arm Set (LINES-DESIGN Step 6): new
+// AprilTags and tag calibrations per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): new
 // rows carry the Set, tag IDs only clash within a Set, reads are scoped to the
 // Set (Set 1 also reads rows from before Sets), and Return Home claims the
 // Set's own lease and talks to the Set's Pi.

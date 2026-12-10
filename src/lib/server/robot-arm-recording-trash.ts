@@ -1,5 +1,5 @@
 /**
- * The recording trash per Robot Arm Set (LINES-DESIGN Step 6, 2026-12-10).
+ * The recording trash per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6, 2026-12-10).
  *
  * A recording is a file on one arm Pi, so two Pis can hold recordings with
  * the same name. A trashed recording's row carries the Set of the Pi it came

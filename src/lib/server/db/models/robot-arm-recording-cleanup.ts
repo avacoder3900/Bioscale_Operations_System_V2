@@ -129,7 +129,7 @@ const robotArmRecordingCleanupSchema = new Schema(
 	{ timestamps: true, minimize: false }
 );
 
-// Per Robot Arm Set (LINES-DESIGN Step 6): the clean-up list. Not built on boot: scripts/ensure-indexes.ts.
+// Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): the clean-up list. Not built on boot: scripts/ensure-indexes.ts.
 robotArmRecordingCleanupSchema.index({ setId: 1, status: 1, updatedAt: -1 });
 
 export const RobotArmRecordingCleanup =

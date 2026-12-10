@@ -1,5 +1,5 @@
 /**
- * Calibrate data per Robot Arm Set (LINES-DESIGN Step 6, 2026-12-10).
+ * Calibrate data per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6, 2026-12-10).
  *
  * Camera presets, AprilTags, tag and pose calibrations, recording clean-ups
  * and the R2 trash rows belong to one Set's arm and camera. New rows carry

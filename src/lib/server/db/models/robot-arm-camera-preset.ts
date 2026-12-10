@@ -59,7 +59,7 @@ const robotArmCameraPresetSchema = new Schema(
 );
 
 robotArmCameraPresetSchema.index({ cameraName: 1, archivedAt: 1, createdAt: -1 });
-// Per Robot Arm Set (LINES-DESIGN Step 6). Not built on boot: scripts/ensure-indexes.ts.
+// Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6). Not built on boot: scripts/ensure-indexes.ts.
 robotArmCameraPresetSchema.index({ setId: 1, cameraName: 1, archivedAt: 1, createdAt: -1 });
 
 export const RobotArmCameraPreset =

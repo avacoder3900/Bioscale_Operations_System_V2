@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Recording clean-ups per Robot Arm Set (LINES-DESIGN Step 6): a new draft
+// Recording clean-ups per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): a new draft
 // carries the Set of the Pi its recording is on, and the list shows the Set's
 // drafts (Set 1 also those from before Sets).
 
