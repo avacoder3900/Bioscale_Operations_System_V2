@@ -7,7 +7,8 @@
  *   calibrator x/y/zCal, maxTipAdjust, minTipClearance         calibrationRtpValues (opentrons/calibration-rtps),
  *                                                              robot-keyed like an arm loop (no deck)
  *   rack load names / definitions / offsets                   rackLoadNamesFor + resolveLabwareForRobot +
- *                                                              rackOffsetRtpValues on the ARM line
+ *                                                              rackOffsetRtpValues on the ARM line (else the
+ *                                                              normal line's row; none = refused, see resolveRacks)
  *   first tip index, exact                                    bimsNextTipIndex (opentrons/run-lifecycle-records)
  *   aspirate remainder                                        the .py default (BIMS stores none)
  *
@@ -19,7 +20,7 @@
 import { getCalibration, getSettings, type AnimationRef } from '$lib/server/arm-wax-fill';
 import { calibrationRtpValues } from '$lib/server/opentrons/calibration-rtps';
 import { bimsNextTipIndex, rackLineForSchema, rackLoadNamesFor } from '$lib/server/opentrons/run-lifecycle-records';
-import { rackOffsetRtpValues, RACK_RTP } from '$lib/server/services/deck-calibration/rack-offsets';
+import { findRackOffset, rackOffsetRtpValues, RACK_RTP, type RackLine, type RackSlot } from '$lib/server/services/deck-calibration/rack-offsets';
 import { loadCalibratorFixture } from '$lib/server/services/deck-calibration/tip-calibrator';
 import { resolveLabwareForRobot } from '$lib/server/opentrons/maintenance-records';
 import { resolveMoveSet, resolveSequence } from '$lib/server/robot-arm-animation';
@@ -80,17 +81,26 @@ type RackInput = { loadName: string; definition: unknown; offset: Point3 };
  * The tube rack (slot 10) and tip rack (slot 11) a stage .py loads: its load
  * names, the definitions (this robot's arm-line pin, else the shared row) and
  * this robot's offsets on the rack line the .py reads (the ARM line for both stage .py files).
+ *
+ * Offset lookup per rack (2026-12-10), nothing written:
+ *   1. this robot's arm_line_labware_offsets row for the rack → that vector (as before);
+ *   2. else its robot_labware_offsets row (the normal fill's CALIB-5 offset, same
+ *      load name, definition URI and slot; the arm rows were first seeded as a copy of it) → that vector;
+ *   3. else refuse "Tube Rack Position Not Taught" / "Tip Rack Position Not Taught".
+ * Either vector is clamped to the .py's declared RTP range, as rackOffsetRtpValues does.
  */
-async function resolveRacks(robotId: string, kind: 'wax' | 'reagent', schema: PyParamDef[], declared: ReadonlySet<string>): Promise<{ tuberack: RackInput; tiprack: RackInput }> {
+async function resolveRacks(
+	robotId: string,
+	kind: 'wax' | 'reagent',
+	schema: PyParamDef[],
+	declared: ReadonlySet<string>
+): Promise<{ tuberack: RackInput; tiprack: RackInput; offsetSources: Record<RackSlot, string> }> {
 	const loadNames = rackLoadNamesFor(kind, {}, declared);
 	const tubeName = loadNames['10'];
 	const tipName = loadNames['11'];
 	if (!tubeName || !tipName) return refuse('Rack Load Names Unknown');
-	const rack = await rackOffsetRtpValues(robotId, schema, loadNames, rackLineForSchema(declared));
-	const offsetOf = (slotName: '10' | '11') => {
-		const n = RACK_RTP[slotName];
-		return { x: numOr(rack.rtp[n.x], 0), y: numOr(rack.rtp[n.y], 0), z: numOr(rack.rtp[n.z], 0) };
-	};
+	const line = rackLineForSchema(declared);
+	// Definitions first: a missing definition says so, rather than reading as an untaught rack.
 	const definitionOf = async (loadName: string): Promise<unknown> => {
 		try {
 			return (await resolveLabwareForRobot(loadName, { robotId, rackLine: 'arm' })).definition; // ARM-LINE-PIN: this robot's frozen copy when it has one
@@ -99,9 +109,37 @@ async function resolveRacks(robotId: string, kind: 'wax' | 'reagent', schema: Py
 		}
 	};
 	const [tubeDef, tipDef] = await Promise.all([definitionOf(tubeName), definitionOf(tipName)]);
+	const offsetLookup = async (slotName: RackSlot, loadName: string) => {
+		const own = await findRackOffset(robotId, loadName, line);
+		if (own) return { row: own, from: line };
+		const normal = line === 'arm' ? await findRackOffset(robotId, loadName, 'standard') : null;
+		if (normal) return { row: normal, from: 'standard' as const };
+		return refuse(`${slotName === '10' ? 'Tube' : 'Tip'} Rack Position Not Taught`);
+	};
+	const [tubeRow, tipRow] = [await offsetLookup('10', tubeName), await offsetLookup('11', tipName)];
+	const rack = await rackOffsetRtpValues(robotId, schema, loadNames, line);
+	const byName = new Map(schema.map((p) => [p.variableName, p]));
+	const clamp = (name: string, v: number) => {
+		const spec = byName.get(name);
+		if (!spec) return 0; // an undeclared RTP: the .py never applies it, rackOffsetRtpValues sends nothing
+		if (Number.isFinite(Number(spec.max))) v = Math.min(v, Number(spec.max));
+		if (Number.isFinite(Number(spec.min))) v = Math.max(v, Number(spec.min));
+		return v;
+	};
+	const offsetOf = (slotName: RackSlot, found: { row: { vector: Point3 }; from: RackLine }): Point3 => {
+		const n = RACK_RTP[slotName];
+		// This line's own row: exactly what rackOffsetRtpValues sends. The normal line's: its vector, clamped the same way.
+		if (found.from === line) return { x: numOr(rack.rtp[n.x], 0), y: numOr(rack.rtp[n.y], 0), z: numOr(rack.rtp[n.z], 0) };
+		return { x: clamp(n.x, found.row.vector.x), y: clamp(n.y, found.row.vector.y), z: clamp(n.z, found.row.vector.z) };
+	};
+	const sourceOf = (slotName: RackSlot, found: { from: RackLine }) =>
+		found.from === line
+			? `${line === 'arm' ? 'arm_line_labware_offsets' : 'robot_labware_offsets'} slot ${slotName}`
+			: `robot_labware_offsets slot ${slotName} (from the normal fill's offset; no arm-line row)`;
 	return {
-		tuberack: { loadName: tubeName, definition: tubeDef, offset: offsetOf('10') },
-		tiprack: { loadName: tipName, definition: tipDef, offset: offsetOf('11') }
+		tuberack: { loadName: tubeName, definition: tubeDef, offset: offsetOf('10', tubeRow) },
+		tiprack: { loadName: tipName, definition: tipDef, offset: offsetOf('11', tipRow) },
+		offsetSources: { '10': sourceOf('10', tubeRow), '11': sourceOf('11', tipRow) }
 	};
 }
 
@@ -151,7 +189,7 @@ export async function resolveCompileInputs(robot: { _id: string; name?: string; 
 	const useTipCalibration = cal['use_tip_calibration'] !== false;
 
 	// Racks: the stage .py's load names, the definitions (this robot's arm-line pin, else the shared row), this robot's ARM-line offsets.
-	const { tuberack, tiprack } = await resolveRacks(robotId, 'wax', STAGE_PY_SCHEMA, STAGE_PY_DECLARED);
+	const { tuberack, tiprack, offsetSources } = await resolveRacks(robotId, 'wax', STAGE_PY_SCHEMA, STAGE_PY_DECLARED);
 	const tubeName = tuberack.loadName;
 	const tipName = tiprack.loadName;
 
@@ -172,8 +210,8 @@ export async function resolveCompileInputs(robot: { _id: string; name?: string; 
 		calibrator: `tip_calibrator_fixtures (${fixture.source}) via calibrationRtpValues`,
 		useTipCalibration: 'calibrationRtpValues (always true)',
 		aspirateRemainder: 'Wax_Filling_GEN7_ArmStage.py aspirate_remainder default',
-		tiprack: `arm_line_labware_pins (else labware_definitions) ${tipName} + arm_line_labware_offsets slot 11`,
-		tuberack: `arm_line_labware_pins (else labware_definitions) ${tubeName} + arm_line_labware_offsets slot 10`,
+		tiprack: `arm_line_labware_pins (else labware_definitions) ${tipName} + ${offsetSources['11']}`,
+		tuberack: `arm_line_labware_pins (else labware_definitions) ${tubeName} + ${offsetSources['10']}`,
 		tip: 'bimsNextTipIndex (BIMS tip cursor)',
 		arm: 'arm_wax_fill_settings grab / withdraw / fail animations',
 		rateHz: rateSource
@@ -237,6 +275,8 @@ export async function resolveReagentCompileInputs(
 	if (!calibration || !cl) return refuse('First Reagent Well Not Taught');
 	if (calibration.cartLocationDerived) refuse('First Reagent Well Placed From The Wax Hole');
 	if (!cl.tipAdjust) refuse('First Reagent Well Taught Without A Probed Tip');
+	// reagent.pipetteName, saved since 2026-12-10; a teach saved before then has none and is not refused.
+	if (/p20(?!\d)/i.test(calibration.pipetteName ?? '')) refuse('Reagent Cart Location Taught With The p20');
 	if (!calibration.dispenseDepth) return refuse('Reagent Dispense Depth Not Taught');
 	if (!calibration.scanPosition) return refuse('Scan Position Not Taught');
 
@@ -252,7 +292,7 @@ export async function resolveReagentCompileInputs(
 	};
 	const useTipCalibration = cal['use_tip_calibration'] !== false;
 
-	const { tuberack, tiprack } = await resolveRacks(robotId, 'reagent', REAGENT_STAGE_PY_SCHEMA, REAGENT_STAGE_PY_DECLARED);
+	const { tuberack, tiprack, offsetSources } = await resolveRacks(robotId, 'reagent', REAGENT_STAGE_PY_SCHEMA, REAGENT_STAGE_PY_DECLARED);
 	const tip = await bimsNextTipIndex(robotId, tiprack.loadName, false);
 	const { grab, withdraw, fail, rateSource } = await resolveArmAnimations(settings);
 
@@ -266,8 +306,8 @@ export async function resolveReagentCompileInputs(
 		calibrator: `tip_calibrator_fixtures (${fixture.source}) zCalReagent via calibrationRtpValues`,
 		useTipCalibration: 'calibrationRtpValues (always true)',
 		minTipClearance: 'Reagent_Filling_GEN7_ArmStage.py min_tip_clearance default',
-		tiprack: `arm_line_labware_pins (else labware_definitions) ${tiprack.loadName} + arm_line_labware_offsets slot 11`,
-		tuberack: `arm_line_labware_pins (else labware_definitions) ${tuberack.loadName} + arm_line_labware_offsets slot 10`,
+		tiprack: `arm_line_labware_pins (else labware_definitions) ${tiprack.loadName} + ${offsetSources['11']}`,
+		tuberack: `arm_line_labware_pins (else labware_definitions) ${tuberack.loadName} + ${offsetSources['10']}`,
 		tip: 'bimsNextTipIndex (BIMS reagent tip cursor)',
 		arm: 'arm_wax_fill_settings grab / withdraw / fail animations',
 		rateHz: rateSource
