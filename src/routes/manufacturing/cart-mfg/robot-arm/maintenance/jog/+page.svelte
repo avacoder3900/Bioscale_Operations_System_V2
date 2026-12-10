@@ -2,48 +2,24 @@
 	import { enhance } from '$app/forms';
 	import { invalidate } from '$app/navigation';
 
-	// Must match ARM_POSE_DEP in ./+page.server.ts. Repeated as a literal
+	// Must match ARM_ACTIVE_DEP in ./+page.server.ts. Repeated as a literal
 	// because a +page.server.ts module cannot be imported into client code.
-	const ARM_POSE_DEP = 'arm:pose';
+	const ARM_ACTIVE_DEP = 'arm:active';
 
 	let { data, form } = $props();
 
-	// Step size the operator picks — applies to every directional button.
-	let stepMm = $state(5);
-	// Per-joint step delta cap for IK safety; rarely needs tweaking.
-	let maxStepDelta = $state(80);
 	// Step size for per-joint single-step jog. 1 step ≈ 0.088° ≈ 0.3 mm at the tip.
 	let jointStep = $state(1);
-	// Auto-refresh pose every 2 s so the operator sees live drift / movement.
-	let polling = $state(true);
-	let pollHandle: ReturnType<typeof setInterval> | null = null;
-
+	// Re-check every 2 s for a session started elsewhere, which disables the buttons.
 	$effect(() => {
-		if (polling) {
-			// Scoped, not invalidateAll(): this only re-runs the load that declared
-			// ARM_POSE_DEP, so the pose refreshes without dragging the arm layout's
-			// camera-list and preflight calls to the Pi along with it every 2s.
-			pollHandle = setInterval(() => invalidate(ARM_POSE_DEP), 2000);
-		} else if (pollHandle) {
-			clearInterval(pollHandle);
-			pollHandle = null;
-		}
-		return () => {
-			if (pollHandle) clearInterval(pollHandle);
-		};
+		// Scoped, not invalidateAll(): this only re-runs the load that declared
+		// ARM_ACTIVE_DEP, without dragging the arm layout's camera-list and
+		// preflight calls to the Pi along with it every 2s.
+		const handle = setInterval(() => invalidate(ARM_ACTIVE_DEP), 2000);
+		return () => clearInterval(handle);
 	});
 
-	const pose = $derived(data.pose);
 	const sessionActive = $derived(!!data.active);
-
-	function jogPayload(dx: number, dy: number, dz: number) {
-		return {
-			dx_mm: String(dx * stepMm),
-			dy_mm: String(dy * stepMm),
-			dz_mm: String(dz * stepMm),
-			max_step_delta: String(maxStepDelta)
-		};
-	}
 </script>
 
 <div class="mx-auto max-w-3xl space-y-5 p-4">
@@ -60,12 +36,7 @@
 		</a>
 	</div>
 
-	{#if data.poseError}
-		<div class="rounded border border-amber-500/40 bg-amber-900/10 p-3 text-sm">
-			<p class="font-medium text-amber-400">Cartesian Pose Unavailable</p>
-			<p class="mt-1 text-xs" style="color: var(--color-tron-text-secondary)">{data.poseError}</p>
-		</div>
-	{:else if sessionActive}
+	{#if sessionActive}
 		<div class="rounded border border-yellow-500/40 bg-yellow-900/10 p-3 text-sm">
 			<p style="color: var(--color-tron-text)">
 				<span class="font-medium text-yellow-400">{data.active?.kind}</span> session active —
@@ -84,102 +55,6 @@
 			{form.error}
 		</div>
 	{/if}
-
-	<!-- Live pose -->
-	{#if pose}
-		<section
-			class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-4"
-		>
-			<div class="mb-2 flex items-center justify-between">
-				<h2 class="text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">
-					End-Effector Pose
-				</h2>
-				<label class="flex items-center gap-2 text-xs" style="color: var(--color-tron-text-secondary)">
-					<input type="checkbox" bind:checked={polling} class="accent-cyan-400" />
-					Auto-Refresh (2 s)
-				</label>
-			</div>
-			<div class="grid grid-cols-3 gap-3 font-mono text-sm" style="color: var(--color-tron-text)">
-				<div><span class="text-cyan-400">X</span> {pose.x_mm.toFixed(2)} mm</div>
-				<div><span class="text-cyan-400">Y</span> {pose.y_mm.toFixed(2)} mm</div>
-				<div><span class="text-cyan-400">Z</span> {pose.z_mm.toFixed(2)} mm</div>
-			</div>
-			<div class="mt-3 grid grid-cols-5 gap-2 text-xs" style="color: var(--color-tron-text-secondary)">
-				{#each Object.entries(pose.joint_angles_deg) as [sid, deg] (sid)}
-					<div class="rounded bg-black/30 px-2 py-1">
-						<span class="text-cyan-400">J{sid}</span> {deg.toFixed(1)}°
-						<span class="ml-1 text-[10px] opacity-60">({pose.joint_steps[sid]})</span>
-					</div>
-				{/each}
-			</div>
-			<p class="mt-2 text-[11px]" style="color: var(--color-tron-text-secondary)">
-				Calibration: {pose.calibration_source}
-			</p>
-		</section>
-	{/if}
-
-	<!-- Jog controls -->
-	<section
-		class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-4"
-	>
-		<h2 class="mb-3 text-sm font-bold uppercase tracking-wider" style="color: var(--color-tron-text-secondary)">
-			Jog
-		</h2>
-
-		<div class="mb-3 grid grid-cols-2 gap-3 text-xs" style="color: var(--color-tron-text-secondary)">
-			<label class="block">
-				Step (mm)
-				<input
-					type="number"
-					bind:value={stepMm}
-					min="0.1"
-					max="50"
-					step="0.5"
-					class="mt-1 w-full rounded border border-[var(--color-tron-border)] bg-black/40 px-2 py-1 text-sm"
-					style="color: var(--color-tron-text)"
-				/>
-			</label>
-			<label class="block">
-				Max Joint Δ (steps)
-				<input
-					type="number"
-					bind:value={maxStepDelta}
-					min="1"
-					max="500"
-					class="mt-1 w-full rounded border border-[var(--color-tron-border)] bg-black/40 px-2 py-1 text-sm"
-					style="color: var(--color-tron-text)"
-				/>
-			</label>
-		</div>
-
-		<div class="grid grid-cols-3 gap-2 text-sm">
-			<!-- row 1: +Y forward / +Z up / +X right -->
-			{#each [
-				{ label: 'Y +', payload: jogPayload(0, 1, 0), help: 'Forward' },
-				{ label: 'Z +', payload: jogPayload(0, 0, 1), help: 'Up' },
-				{ label: 'X +', payload: jogPayload(1, 0, 0), help: 'Right' },
-				{ label: 'Y −', payload: jogPayload(0, -1, 0), help: 'Back' },
-				{ label: 'Z −', payload: jogPayload(0, 0, -1), help: 'Down' },
-				{ label: 'X −', payload: jogPayload(-1, 0, 0), help: 'Left' }
-			] as btn (btn.label)}
-				<form method="POST" action="?/jog" use:enhance>
-					<input type="hidden" name="dx_mm" value={btn.payload.dx_mm} />
-					<input type="hidden" name="dy_mm" value={btn.payload.dy_mm} />
-					<input type="hidden" name="dz_mm" value={btn.payload.dz_mm} />
-					<input type="hidden" name="max_step_delta" value={btn.payload.max_step_delta} />
-					<button
-						type="submit"
-						disabled={sessionActive || !pose}
-						class="w-full rounded border border-[var(--color-tron-cyan)]/50 bg-[var(--color-tron-cyan)]/10 px-3 py-3 font-mono font-medium transition-colors hover:bg-[var(--color-tron-cyan)]/20 disabled:cursor-not-allowed disabled:opacity-40"
-						style="color: var(--color-tron-cyan)"
-					>
-						{btn.label}
-						<span class="ml-1 text-[10px]" style="color: var(--color-tron-text-secondary)">({btn.help})</span>
-					</button>
-				</form>
-			{/each}
-		</div>
-	</section>
 
 	<!-- Per-joint single-step jog (precision fallback for the last 0.3 mm) -->
 	<section
@@ -233,7 +108,7 @@
 		</div>
 	</section>
 
-	<!-- Torque + calibration controls -->
+	<!-- Torque controls -->
 	<section class="grid grid-cols-2 gap-3 text-xs">
 		<form method="POST" action="?/torqueOn" use:enhance>
 			<button
@@ -254,25 +129,4 @@
 			</button>
 		</form>
 	</section>
-
-	<div class="grid grid-cols-2 gap-3">
-		<form method="POST" action="?/reloadCalibration" use:enhance>
-			<button
-				type="submit"
-				class="w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-3 py-2 text-xs transition-colors hover:bg-black/50"
-				style="color: var(--color-tron-text-secondary)"
-			>
-				Reload Calibration JSON
-			</button>
-		</form>
-		<form method="POST" action="?/resetBacklash" use:enhance>
-			<button
-				type="submit"
-				class="w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-3 py-2 text-xs transition-colors hover:bg-black/50"
-				style="color: var(--color-tron-text-secondary)"
-			>
-				Reset Backlash State
-			</button>
-		</form>
-	</div>
 </div>
