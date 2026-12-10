@@ -16,8 +16,10 @@
  *
  * Regenerate: UPDATE_VECTORS=1 npx vitest run --config tests/vitest.unit.config.ts src/lib/step-program/__vectors__
  */
-import type { ArmAnimationInput, CompileInputs } from '../compile';
-import { compileArmWaxLine } from '../compile';
+import type { ArmAnimationInput, CompileInputs, ReagentCompileInputs } from '../compile';
+import { compileArmReagentLine, compileArmWaxLine } from '../compile';
+import reagentLabware from '../__fixtures__/reagent-labware-2026-07-29.json';
+import { reagentOriginFromWax } from '$lib/robot-arm/stage-geometry';
 import { LOOKAHEAD_DEFAULT } from '../compile/constants';
 import { inputsFromFixture, recordedProbe, type GoldenFixture } from '../compile/test-support/golden';
 import newestFixture from '../__fixtures__/golden-2ed9b6e5-7500-4656-9559-baddd8f42c6a.json';
@@ -124,6 +126,65 @@ export function buildVectorProgram(o: VectorProgramOptions): StepProgram {
 	return compileArmWaxLine(vectorInputs(o), vectorOptions(o), { ...CTX, name: o.name });
 }
 
+// ── reagent programs ────────────────────────────────────────────────────────
+
+export interface ReagentVectorOptions {
+	name: string;
+	carts: number;
+	chainGrab: boolean;
+	finalHome: boolean;
+	scanSource: 'ot2-scanner' | 'arm-chute';
+	channels?: CompileInputs['channels'];
+	tip?: CompileInputs['tip'];
+	dispenseDepth?: number;
+	maxTipAdjust?: number;
+	cartCheck?: 'live' | 'prefetched';
+}
+
+/**
+ * Reagent compile inputs: the newest wax fixture's robot, scan, calibrator
+ * (x, y; z_cal the reagent .py's default 40.8 for the 200 µL tip) and tip
+ * cursor; the reagent cart location derived from its wax cart
+ * (reagentOriginFromWax, what the Stage page proposes); the real reagent racks
+ * (__fixtures__/reagent-labware-2026-07-29.json) with zero rack offsets.
+ */
+export function reagentVectorInputs(o: Partial<ReagentVectorOptions> = {}): ReagentCompileInputs {
+	const { inputs } = inputsFromFixture(NEWEST_FIXTURE);
+	const c = inputs.cart;
+	const origin = reagentOriginFromWax(c.x, c.y, c.z, c.rotationDeg);
+	return {
+		robot: inputs.robot,
+		cart: { x: origin.x, y: origin.y, z: origin.z, rotationDeg: c.rotationDeg, holeOffsets: Array.from({ length: 12 }, () => ({ dx: 0, dy: 0, dz: 0 })) },
+		scan: inputs.scan,
+		dispenseDepth: o.dispenseDepth ?? -2,
+		channels: o.channels ?? { c: true, b: true, a: true },
+		calibrator: { ...inputs.calibrator, zCal: 40.8, maxTipAdjust: o.maxTipAdjust ?? inputs.calibrator.maxTipAdjust },
+		useTipCalibration: true,
+		tiprack: { loadName: reagentLabware.tiprack.loadName, definition: reagentLabware.tiprack.definition, offset: { x: 0, y: 0, z: 0 } },
+		tuberack: { loadName: reagentLabware.tuberack.loadName, definition: reagentLabware.tuberack.definition, offset: { x: 0, y: 0, z: 0 } },
+		tip: o.tip ?? inputs.tip,
+		arm: VECTOR_ARM,
+		sources: { fixture: NEWEST_FIXTURE.runId, labware: 'src/lib/step-program/__fixtures__/reagent-labware-2026-07-29.json', arm: 'synthetic (src/lib/step-program/__vectors__/build.ts)' }
+	};
+}
+
+export function reagentVectorOptions(o: ReagentVectorOptions): CompileOptions {
+	return {
+		carts: o.carts,
+		fluid: 'reagent',
+		liftMode: 'home',
+		finalHome: o.finalHome,
+		chainGrab: o.chainGrab,
+		scanSource: o.scanSource,
+		lookahead: LOOKAHEAD_DEFAULT,
+		...(o.cartCheck ? { cartCheck: o.cartCheck } : {})
+	};
+}
+
+export function buildReagentVectorProgram(o: ReagentVectorOptions): StepProgram {
+	return compileArmReagentLine(reagentVectorInputs(o), reagentVectorOptions(o), { ...CTX, name: o.name });
+}
+
 // ── the vectors ─────────────────────────────────────────────────────────────
 
 export interface Vector {
@@ -136,6 +197,8 @@ export interface Vector {
 export interface VectorSpec {
 	about: string;
 	options: VectorProgramOptions;
+	/** A reagent program (compileArmReagentLine) instead of wax: options is then unused. */
+	reagent?: ReagentVectorOptions;
 	scenario: SimScenario;
 	/** The run fails (expected.error starts with this) and ends with the Safe Stop. */
 	fails?: string;
@@ -203,7 +266,7 @@ export const VECTOR_SPECS: Record<string, VectorSpec> = {
 
 export function buildVector(name: string): Vector {
 	const spec = VECTOR_SPECS[name];
-	const program = buildVectorProgram(spec.options);
+	const program = spec.reagent ? buildReagentVectorProgram(spec.reagent) : buildVectorProgram(spec.options);
 	return { about: spec.about, program, scenario: spec.scenario, expected: simulate(program, spec.scenario) };
 }
 
