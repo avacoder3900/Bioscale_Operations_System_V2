@@ -175,5 +175,158 @@ class BimsHeadersTests(unittest.TestCase):
             ai._sign = orig
 
 
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(SERVER, f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod._arm_identity = ai  # as when the module sits next to arm_identity.py on the Pi
+    return mod
+
+
+class SenderTests(unittest.TestCase):
+    """The senders add the identity at send time, over the exact bytes they send."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.key = Path(self.tmp.name) / ".arm_device_key"
+        self.seed_pub = ai.write_new_key(self.key)
+        self.seed = ai.parse_seed(self.key.read_text())
+        ai._key_cache.clear()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def assert_signed(self, headers, method, url, body, device):
+        self.assertEqual(headers["x-arm-device"], device)
+        again = ai.sign_headers(self.seed, device, method, url, body, now=int(headers["x-arm-ts"]), nonce=headers["x-arm-nonce"])
+        self.assertEqual(headers["x-arm-sig"], again["x-arm-sig"])
+        self.assertEqual(headers["x-arm-key-id"], ai.key_id_for(base64.b64decode(self.seed_pub)))
+
+    def test_outbox_signs_a_held_entry_when_it_sends_it(self):
+        ob = _load("outbox")
+        sent = []
+        env = {"AGENT_API_KEY": "k", "ARM_DEVICE_ID": "arm-pi-2", "ARM_DEVICE_KEY_FILE": str(self.key)}
+        box = ob.Outbox(Path(self.tmp.name) / "outbox", flag=None, sender=lambda m, u, h, b: (sent.append((m, u, h, b)) or (200, b"{}", "")), env=env)
+        box.hold("chute_scans", "https://bims.example.com/api/robot-arm/chute-scans", {"scans": [1]}, "x-api-key", "AGENT_API_KEY")
+        self.assertEqual(box.flush_once(), "sent")
+        method, url, headers, body = sent[0]
+        self.assertEqual(headers["x-api-key"], "k")
+        self.assert_signed(headers, method, url, body, "arm-pi-2")
+
+    def test_outbox_without_device_id_sends_as_before(self):
+        ob = _load("outbox")
+        sent = []
+        box = ob.Outbox(Path(self.tmp.name) / "outbox", flag=None, sender=lambda m, u, h, b: (sent.append(h) or (200, b"{}", "")), env={"AGENT_API_KEY": "k"})
+        box.hold("webhook", "https://bims.example.com/api/robot-arm/webhook", {}, "x-agent-api-key", "AGENT_API_KEY")
+        box.flush_once()
+        self.assertEqual(sent[0], {"content-type": "application/json", "x-agent-api-key": "k"})
+
+    def test_bims_changes_signs_each_attempt(self):
+        bc = _load("bims_changes")
+        seen = []
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b'{"written":1,"rejected":[],"failed":[]}'
+
+        def urlopen(req, timeout=None):
+            seen.append(req)
+            return Resp()
+
+        keep = {k: os.environ.get(k) for k in ("ARM_DEVICE_ID", "ARM_DEVICE_KEY_FILE", "BIMS_CHANGES_URL", "ROBOT_ARM_API_KEY")}
+        os.environ.update(ARM_DEVICE_ID="robot-arm-pi", ARM_DEVICE_KEY_FILE=str(self.key),
+                          BIMS_CHANGES_URL="https://bims.example.com/api/robot-arm/changes", ROBOT_ARM_API_KEY="shared")
+        orig = bc.urllib.request.urlopen
+        bc.urllib.request.urlopen = urlopen
+        try:
+            self.assertEqual(bc._post([{"key": "x"}])["written"], 1)
+        finally:
+            bc.urllib.request.urlopen = orig
+            for k, v in keep.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        req = seen[0]
+        headers = {k.lower(): v for k, v in req.header_items()}
+        self.assertEqual(headers["x-api-key"], "shared")
+        self.assert_signed(headers, "POST", req.full_url, req.data, "robot-arm-pi")
+
+
+class InstallerTests(unittest.TestCase):
+    """scripts/install_arm_identity.py on a throwaway copy of the project layout."""
+
+    def setUp(self):
+        import shutil
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "robot-arm"
+        (self.root / "scripts").mkdir(parents=True)
+        (self.root / "src" / "server").mkdir(parents=True)
+        shutil.copy(os.path.join(HERE, "..", "scripts", "install_arm_identity.py"), self.root / "scripts")
+        shutil.copy(os.path.join(SERVER, "arm_identity.py"), self.root / "src" / "server")
+        shutil.copy(os.path.join(SERVER, "outbox.py"), self.root / "src" / "server")
+        (self.root / "src" / "server" / "barcode.py").write_text("# an old copy\n")
+        self.env = self.root / ".env"
+        self.env.write_text("ROBOT_ARM_API_KEY=secret\nBIMS_URL=https://bims.example.com\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_it(self, *args):
+        import subprocess
+        r = subprocess.run([sys.executable, "-I", str(self.root / "scripts" / "install_arm_identity.py"), *args],
+                           capture_output=True, text=True, cwd=str(self.root))
+        return r.returncode, r.stdout + r.stderr
+
+    def test_check_writes_nothing(self):
+        code, out = self.run_it("--check", "--device", "robot-arm-pi")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("ARM_DEVICE_ID", self.env.read_text())
+        self.assertFalse((self.root / ".arm_device_key").exists())
+
+    def test_apply_is_idempotent_and_uninstall_restores(self):
+        before = self.env.read_text()
+        code, out = self.run_it("--device", "robot-arm-pi")
+        self.assertEqual(code, 0, out)
+        self.assertIn("barcode.py: OLD copy", out)
+        self.assertIn("outbox.py: calls arm_identity", out)
+        self.assertNotIn("secret", out)
+        text = self.env.read_text()
+        self.assertIn("ARM_DEVICE_ID=robot-arm-pi\n", text)
+        self.assertIn("ROBOT_ARM_API_KEY=secret", text)
+        key = (self.root / ".arm_device_key").read_text()
+        pub = ai.public_key_b64(ai.parse_seed(key))
+        self.assertIn(f"--device robot-arm-pi --public-key {pub} --apply", out)
+        self.assertTrue((self.root / ".env.bak-arm-identity").exists())
+
+        code, out = self.run_it("--device", "robot-arm-pi")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.env.read_text(), text)
+        self.assertEqual((self.root / ".arm_device_key").read_text(), key)
+        self.assertEqual(self.run_it("--check")[0], 0)
+
+        code, out = self.run_it("--print-public")
+        self.assertIn(pub, out)
+
+        code, out = self.run_it("--device", "arm-pi-2")
+        self.assertEqual(code, 2, out)
+        self.assertIn("BLOCKED", out)
+
+        code, out = self.run_it("--uninstall")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.env.read_text(), before)
+        self.assertEqual(self.run_it("--uninstall")[1].strip().splitlines()[-1], "nothing to remove")
+
+    def test_refuses_a_bad_device_id(self):
+        code, out = self.run_it("--device", "bad id")
+        self.assertEqual(code, 2, out)
+
+
 if __name__ == "__main__":
     unittest.main()

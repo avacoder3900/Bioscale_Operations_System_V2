@@ -204,11 +204,11 @@ An old server instance and a new one both use `'arm'` for Line 1, so no two move
 | Camera presets and calibrations | Stamped with `lineId`; camera names only need to be unique within a Line. |
 | Recordings and the R2 trash | Rows stamped with `lineId`; R2 keys get a `<lineId>/` prefix for new uploads. |
 | Logs (moves, changes, chute scans, GPIO events, video log, tests, verified runs) | Every write stamps `setId` (Step 4): Pi calls with the called Set, OT-2 rows with their OT-2's Set, the rest with the default Set. Reads filter by it from Step 7. A row without `setId` follows Rows Written Before Step 4. |
-| Inbound Pi calls | The Pi sends `x-arm-device: <deviceId>`. BIMS maps it to the Line. A missing header means Line 1. |
+| Inbound Pi calls | The Pi sends `x-arm-device: <deviceId>` and signs with its own key (`arm-pi-auth.ts`, `services/robot-arm/PI_IDENTITY.md`). BIMS takes the Set from the key that signed. The shared key can only be Set 1: a missing header means Set 1 while one Set exists. Built 2026-12-10, not installed on the Pi yet. |
 | Runner link | `getRunnerArmLink(robotId)` filters runners by the picked Set's Opentron (done 2026-12-10). |
 | Quiet and Recover | Take the picked Set (done 2026-12-10): Quiet asks that Set's Pi; Recover stops that Set's arm (`recoverArm(user, set)`). |
 | Cable link | `armLinkFor(robot)` goes through the Pi of the robot's Set, with one 20 s status cache per Pi; a robot in no Set keeps the default Set's Pi and the `'default'` Setup (done 2026-12-10). |
-| Endpoint and device id | `setKeys(set)`: Set 1 keeps `'tunnel'` and `'robot-arm-pi'`, Set N uses `tunnel:<setId>` and its `armPi.deviceId`. The tunnel registration route still writes `'tunnel'` only: it cannot tell Pis apart until per-Pi keys land. |
+| Endpoint and device id | `setKeys(set)`: Set 1 keeps `'tunnel'` and `'robot-arm-pi'`, Set N uses `tunnel:<setId>` and its `armPi.deviceId`. The tunnel registration route writes the calling Pi's row (2026-12-10). |
 | Step Program runs | Already per robot. They gain nothing but the per-Line lease. |
 
 ## How The Robot Arm Page Picks A Set
@@ -294,7 +294,7 @@ Line 1 keeps working after every step.
 | 2 | `getRobotArmSet()` resolver and `armClient(set)` factory; `robotArm` resolves Set 1, falling back to env with no row; module caches keyed by set id (done 2026-12-10) | None |
 | 3 | Keyed singletons with legacy ids: settings, Home, lease, endpoint, `DeviceEvent` id (done 2026-12-10) | None |
 | 4 | `setId` on log collections (moves, changes, chute scans, test runs, verified runs); writes stamp it; indexes; no backfill, old rows follow the rule in Rows Written Before Step 4 (done 2026-12-10) | None |
-| 5 | Pi identity: `ARM_DEVICE_ID` env and the `x-arm-device` header via an install script; BIMS maps it, missing means Line 1 | None |
+| 5 | Pi identity: `ARM_DEVICE_ID` env and the `x-arm-device` header via an install script; BIMS maps it, missing means Line 1; per-Pi keys (built 2026-12-10, Pi install pending) | None |
 | 6 | `lineId` on poses, move sets, sequences, camera presets, calibrations, recordings; "Copy To Line" | None |
 | 7 | Robot Arm Set picker in the Run and Stage robot menus; Quiet, Recover, arm-link and stream-url take the Set (done 2026-12-10) | The robot menu lists Set 1 instead of every OT-2 |
 | 8 | Bring up Line 2: build its Pi from the install recipe, register it, start its runner, calibrate, copy move sets | Line 1 untouched |
