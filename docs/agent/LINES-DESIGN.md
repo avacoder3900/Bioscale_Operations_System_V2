@@ -1,8 +1,8 @@
-# Running Several Arm Lines
+# Running Several Robot Arm Setups
 
 Written 2026-12-10 against `origin/master` at `5ffdf059`.
 
-A Line is one OT-2 plus one arm Pi.
+A Robot Arm Setup (called a Line below, written before the name was decided) is one OT-2 plus one arm Pi.
 The arm Pi brings its arm, camera, chute scanner, conveyor, solenoids and calibrations.
 Today there is one Line: B07 with `alejandrospi3`.
 The code assumes that one Line everywhere.
@@ -102,18 +102,19 @@ These need no change and anchor the design.
 
 Because each arm Pi is cabled to exactly one OT-2, the OT-2 robot id is a natural Line key.
 
-## The Line Data Model
+## The Robot Arm Setup Data Model
 
-A new collection, `arm_lines`, model `ArmLine` in `src/lib/server/db/models/arm-line.ts`.
+Built in Step 1 (2026-12-10): collection `robot_arm_setups`, model `RobotArmSetup` in `src/lib/server/db/models/robot-arm-setup.ts`.
 
 ```ts
 const armPiSchema = new Schema(
   {
-    deviceId: { type: String, required: true },   // e.g. 'robot-arm-pi' for Line 1, 'arm-pi-2' after
+    deviceId: { type: String, required: true },   // 'robot-arm-pi' for Setup 1
     hostname: String,                             // 'alejandrospi3'
     lanUrl: String,                               // http://10.42.0.11:8000 on the floor network
-    funnelUrl: String,                            // today's ROBOT_ARM_BASE_URL for Line 1
-    apiKeyRef: String                             // name of the env var holding this Pi's key
+    funnelUrl: String,                            // today's ROBOT_ARM_BASE_URL for Setup 1
+    keyHash: { type: String, select: false },     // hash of this Pi's own key, filled later
+    keySetAt: Date
   },
   { _id: false }
 );
@@ -123,16 +124,16 @@ const legacyIdsSchema = new Schema(
   { _id: false }
 );
 
-const armLineSchema = new Schema(
+const robotArmSetupSchema = new Schema(
   {
     _id: { type: String, default: () => generateId() },
-    number: { type: Number, required: true },      // 1, 2, 3: shown as "Line 1"
+    number: { type: Number, required: true },      // 1, 2, 3: shown as "Setup 1"
     name: { type: String, required: true },
     robotId: { type: String, required: true },     // OpentronsRobot._id this arm feeds
     runnerDeviceId: String,                        // ot2-<slot>-steprunner
     armPi: { type: armPiSchema, required: true },
     cameras: [{ type: String }],                   // camera names on this Pi
-    legacy: legacyIdsSchema,                       // Line 1 only
+    legacy: legacyIdsSchema,                       // Setup 1 only
     active: { type: Boolean, default: true },
     createdBy: { _id: String, username: String },
     updatedBy: { _id: String, username: String }
@@ -145,15 +146,15 @@ Rules it follows:
 - `_id` is a nanoid string; no ObjectId anywhere.
 - Every subdocument has `_id: false`.
 - Writes go through one service that audits each change.
-- The Pi's key is never stored in Mongo; `apiKeyRef` names the env var that holds it.
+- The Pi's key is never stored in plain text; `armPi.keyHash` holds its hash (Decision 2), `select: false`.
 
 ### Indexes
 
 | Collection | Index |
 | --- | --- |
-| `arm_lines` | `{ robotId: 1 }` unique |
-| `arm_lines` | `{ 'armPi.deviceId': 1 }` unique |
-| `arm_lines` | `{ number: 1 }` unique |
+| `robot_arm_setups` | `{ robotId: 1 }` unique |
+| `robot_arm_setups` | `{ 'armPi.deviceId': 1 }` unique |
+| `robot_arm_setups` | `{ number: 1 }` unique |
 | `robot_arm_moves` | `{ lineId: 1, at: -1 }`, `{ lineId: 1, servo: 1, at: -1 }` |
 | `robot_arm_chute_scans`, `robot_arm_changes` | `{ lineId: 1, at: -1 }` |
 | `robot_arm_runs` | `{ lineId: 1, status: 1, createdAt: -1 }` |
@@ -241,15 +242,17 @@ Route order per Line:
 Each Pi runs its own `arm_tunnel.py` and Funnel, and registers with its `deviceId`.
 The floor server reaches each Pi directly, so LOCAL-FIRST Phase 5 (arm Pi to the floor) needs no extra design.
 
-## Migration Of Today's Line Into Line 1
+## Migration Of Today's Setup Into Setup 1
 
-1. A script creates Line 1 from what exists today:
+1. `scripts/seed-robot-arm-setup.ts` creates Setup 1 from what exists today (report by default, `--apply` to write):
    - `robotId` from `arm_wax_fill_settings.default.robotId`.
    - `armPi.funnelUrl` from `ROBOT_ARM_BASE_URL`.
    - `armPi.deviceId = 'robot-arm-pi'`, `hostname = 'alejandrospi3'`.
    - `runnerDeviceId` from the B07 runner row.
    - `legacy` ids as in the table above.
-2. Nothing reads the Line yet, so the script is safe to run at any time.
+   - `cameras` from the camera names on presets and tag calibrations.
+   - No key material: `armPi.keyHash` stays empty.
+2. Nothing reads the Setup yet, so the script is safe to run at any time.
 3. Every later step reads "missing Line" as Line 1, so old rows and old Pi builds keep working.
 4. A backfill stamps `lineId = <Line 1>` on existing rows in batches of 1,000, collection by collection.
 5. Reads keep the "missing means Line 1" rule until every backfill reports zero unstamped rows.
@@ -262,8 +265,8 @@ Line 1 keeps working after every step.
 | Step | Change | Line 1 Effect |
 | --- | --- | --- |
 | 0 | Land the Protocol-mode removal and the audit's Low PRs | Less single-arm code to convert |
-| 1 | `ArmLine` model, indexes, seed script for Line 1 | None |
-| 2 | `getLine()` resolver and `armClient(line)` factory; `robotArm` becomes `armClient(line1)`; module caches keyed by Line | None |
+| 1 | `RobotArmSetup` model, indexes, seed script for Setup 1 (done 2026-12-10) | None |
+| 2 | `getRobotArmSetup()` resolver and `armClient(setup)` factory; `robotArm` resolves Setup 1, falling back to env with no row; module caches keyed by setup id | None |
 | 3 | Keyed singletons with legacy ids: settings, Home, lease, endpoint, `DeviceEvent` id | None |
 | 4 | `lineId` on log collections; writes stamp it; backfill script; indexes | None |
 | 5 | Pi identity: `ARM_DEVICE_ID` env and the `x-arm-device` header via an install script; BIMS maps it, missing means Line 1 | None |
