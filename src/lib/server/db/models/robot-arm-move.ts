@@ -110,8 +110,8 @@ robotArmMoveSchema.index({ device: 1, kind: 1, at: -1 });
 // so a quiet device of one Set does not walk another Set's rows on { device, at }.
 robotArmMoveSchema.index({ setId: 1, device: 1, at: -1 });
 
-// Every write this server attempts, so a read made while the Movement Log's syncs ran can tell
-// whether it is still current (readBesideSyncs). Counted before the write, so a failed one counts too.
+// Every write this server attempts, so the Movement Log's device sync can tell the page to read
+// again (syncMoveLogDevices' wrote). Counted before the write, so a failed one counts too.
 let writesAttempted = 0;
 robotArmMoveSchema.pre('save', function () {
 	writesAttempted++;

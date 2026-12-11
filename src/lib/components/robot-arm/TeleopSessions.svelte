@@ -9,6 +9,7 @@
 	 * runs no query for them.
 	 */
 	import { HideToggle } from '$lib/robot-arm/hide-toggle.svelte';
+	import { formatTime, statusColor } from '$lib/robot-arm/history-format';
 
 	const ENDPOINT = '/manufacturing/cart-mfg/robot-arm/teach/sessions';
 	const TYPES = ['teleop', 'record', 'replay', 'calibrate', 'task'];
@@ -70,25 +71,6 @@
 	function pickStatus(s: string) {
 		status = status === s ? null : s;
 		page = 1;
-	}
-
-	function statusColor(s: string): string {
-		if (s === 'running' || s === 'pending') return 'text-yellow-400';
-		if (s === 'completed') return 'text-green-400';
-		if (s === 'failed') return 'text-red-400';
-		if (s === 'cancelled' || s === 'stopped') return 'text-gray-400';
-		return 'text-[var(--color-tron-text-secondary)]';
-	}
-
-	function formatTime(iso: string | null | undefined): string {
-		if (!iso) return '—';
-		const d = new Date(iso);
-		const date = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-		const time = d
-			.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
-			.replace(' ', '')
-			.toLowerCase();
-		return `${date}, ${time}`;
 	}
 
 	const chip = 'rounded border px-2 py-1 transition-colors';

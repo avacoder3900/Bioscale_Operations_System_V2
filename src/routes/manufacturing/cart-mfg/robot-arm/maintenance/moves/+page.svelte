@@ -4,7 +4,7 @@
 	 * moved the arm, per servo, newest first, with how many times each servo
 	 * moved and turned back in the window (shapes in $lib/robot-arm/move-log).
 	 *
-	 * Opentrons rows (2026-11-06): every command the arm line's OT-2 ran, with
+	 * Opentrons rows (2026-11-06): every command the Set's OT-2 ran, with
 	 * the robot's own start, end and seconds, on the same timeline as the arm;
 	 * Link rows (2026-11-06): every BIMS → OT-2 hop, through the arm Pi's cable
 	 * or the queue, with the Pi's and the robot's ms.
@@ -54,7 +54,7 @@
 	import { kindTitle, summarizeServoMoves, type PlayFrames } from '$lib/robot-arm/move-log';
 	import { summarizeTiming } from '$lib/robot-arm/ot2-move-log';
 	import type { ServoTrace } from '$lib/robot-arm/arrival';
-	import { MOVE_DEVICES, MOVE_GROUPS, MOVE_SERVOS, deviceOn, groupOfKind, groupOn, toggleChip, type MoveSelection } from '$lib/robot-arm/move-types';
+	import { ALL_SELECTED, MOVE_DEVICES, MOVE_GROUPS, MOVE_SERVOS, deviceOn, groupOfKind, groupOn, toggleChip, type MoveSelection } from '$lib/robot-arm/move-types';
 	import { countMatching, devicesShowing, encodeCursors, kindCounts, mergeMoves, mergePages, moveMatches, shouldAutoLoad, visibleMoves, type DevicePage } from '$lib/robot-arm/move-pages';
 
 	let { data } = $props();
@@ -158,7 +158,7 @@
 		(DEFAULT_JOINT_NAMES[sid - 1] ?? '').split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
 
 	// Chips and Exact Type: page state only, all on when the page opens; a Time or Newest change keeps them.
-	let sel = $state<MoveSelection>({ devices: null, groups: null, servos: null });
+	let sel = $state<MoveSelection>({ ...ALL_SELECTED });
 	let kind = $state<string | null>(null);
 	const armOn = $derived(deviceOn(sel, 'arm'));
 

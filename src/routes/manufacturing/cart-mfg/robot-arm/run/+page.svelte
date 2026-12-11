@@ -15,6 +15,7 @@
 	// STEP-PROGRAM-1: the Step Program panel and its Setup options.
 	import StepRunPanel from '$lib/components/step-program/StepRunPanel.svelte';
 	import { FLOOR_PROBE_TIMEOUT_MS, floorUser, sendFloorControl } from '$lib/components/step-program/floor-path';
+	import { robotMenuItems } from '$lib/robot-arm/set-menu';
 	import { newRecoverWatch, stepRecoverWatch, bimsQuiet, recoverLabel, type QuietReading } from '$lib/robot-arm/recover-watch';
 
 	let { data, form } = $props();
@@ -72,11 +73,7 @@
 	const robotId = $derived(data.settings.robotId);
 	// Robot Arm Sets (2026-12-10): the robot menu picks a Set; with no Set row it is the robot list as before.
 	const bySet = $derived(data.sets.length > 0);
-	const robotMenu = $derived(
-		bySet
-			? data.sets.map((s) => ({ value: s._id, name: s.name, on: s._id === data.setId }))
-			: data.robots.map((r) => ({ value: r._id, name: r.name, on: r._id === robotId }))
-	);
+	const robotMenu = $derived(robotMenuItems(data.sets, data.setId, data.robots, robotId));
 	const anim = $derived(data.settings);
 	const animationOptions = $derived([
 		...data.moveSets.map((m: { _id: string; name: string; keyframes: number }) => ({ value: `move_set:${m._id}`, label: `${m.name} (Move Set, ${m.keyframes} Poses)` })),
@@ -438,8 +435,8 @@
 	const ctl = 'rounded border px-2.5 py-1 text-[length:var(--run-small-button)] font-medium transition-colors disabled:opacity-50';
 
 	// The calibration for this robot's wax fill (scan position, tip-neutral cart
-	// location, dispense depth, stage geometry) is taught on its own tab, the arm
-	// line's Stage calibration studio; this page only shows what is taught.
+	// location, dispense depth, stage geometry) is taught on its own tab, the
+	// Robot Arm's Stage calibration studio; this page only shows what is taught.
 	const STAGE_CALIBRATION_HREF = '/manufacturing/cart-mfg/robot-arm/calibrate/stage';
 
 	const fmt = (p: { x: number; y: number; z: number } | null) => (p ? `x ${p.x.toFixed(2)} · y ${p.y.toFixed(2)} · z ${p.z.toFixed(2)}` : 'Not Taught');

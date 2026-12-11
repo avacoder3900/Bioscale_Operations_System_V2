@@ -4,11 +4,9 @@ import {
 	MOVE_GROUPS,
 	NO_ROWS,
 	buildMoveQuery,
-	groupKindQuery,
 	groupOfKind,
 	legacyMoveSelection,
 	moveGroup,
-	moveSelectionQuery,
 	parseMoveSelection,
 	toggleChip,
 	type MoveSelection
@@ -27,8 +25,8 @@ describe('Movement Log type groups', () => {
 		expect(groupOfKind('arm', 'mystery')).toBeNull();
 	});
 	it('queries a group by its kinds, and Other by every kind no group names', () => {
-		expect(groupKindQuery(moveGroup('ot2:tips')!)).toEqual({ $in: ['pickUpTip', 'dropTip', 'dropTipInPlace'] });
-		const other = groupKindQuery(moveGroup('ot2:other')!) as { $nin: string[] };
+		expect(buildMoveQuery({ devices: ['ot2'], groups: ['ot2:tips'], servos: null }).kind).toEqual({ $in: ['pickUpTip', 'dropTip', 'dropTipInPlace'] });
+		const other = buildMoveQuery({ devices: ['ot2'], groups: ['ot2:other'], servos: null }).kind as { $nin: string[] };
 		expect(other.$nin).toContain('aspirate');
 		expect(other.$nin).not.toContain('jog');
 	});
@@ -72,12 +70,6 @@ describe('Movement Log chip sets in the URL', () => {
 		expect(parseMoveSelection(sp('device=bad&group=bad&servo=9'))).toEqual(ALL_SELECTED);
 		// The new lists win over the old single ones.
 		expect(parseMoveSelection(sp('device=ot2&devices=arm')).devices).toEqual(['arm']);
-	});
-	it('writes the lists back with readable commas', () => {
-		const sel = parseMoveSelection(sp('devices=arm,ot2&groups=ot2:liquid,arm:servo'));
-		expect(moveSelectionQuery(sel)).toEqual(['devices=arm,ot2', 'groups=arm:servo,ot2:liquid']);
-		expect(moveSelectionQuery({ devices: [], groups: null, servos: null })).toEqual(['devices=']);
-		expect(moveSelectionQuery(ALL_SELECTED)).toEqual([]);
 	});
 	it('toggles one chip, from all on and back', () => {
 		const all = [1, 2, 3];
@@ -147,9 +139,9 @@ describe('Movement Log query', () => {
 		expect(q({}, { kind: 'aspirate' })).toEqual({ kind: 'aspirate' });
 	});
 	it('reads old single params the same as before', () => {
-		expect(q(legacyMoveSelection({ group: 'ot2:liquid' }))).toEqual({ device: 'ot2', kind: groupKindQuery(moveGroup('ot2:liquid')!) });
+		expect(q(legacyMoveSelection({ group: 'ot2:liquid' }))).toEqual({ device: 'ot2', kind: { $in: moveGroup('ot2:liquid')!.kinds } });
 		expect(q(legacyMoveSelection({ device: 'link' }))).toEqual({ device: 'link' });
 		expect(q(legacyMoveSelection({ servo: 4 }))).toMatchObject({ device: { $nin: NON_ARM }, $or: [{ servo: 4 }, { 'goals.4': { $exists: true } }, {}] });
-		expect(q(legacyMoveSelection({ group: 'ot2:other' }))).toEqual({ device: 'ot2', kind: groupKindQuery(moveGroup('ot2:other')!) });
+		expect(q(legacyMoveSelection({ group: 'ot2:other' }))).toEqual({ device: 'ot2', kind: { $nin: MOVE_GROUPS.filter((g) => g.device === 'ot2').flatMap((g) => g.kinds) } });
 	});
 });
