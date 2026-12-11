@@ -26,6 +26,7 @@ import { requirePermission } from '$lib/server/permissions';
 import type { CameraControlsResponse } from '$lib/server/robot-arm-client';
 import { pickedArm } from '$lib/server/robot-arm-set-picker';
 import { logArmChange } from '$lib/server/robot-arm-change-log';
+import { floorAuditRow, onFloor } from '$lib/server/floor/api-write';
 import type { RequestHandler } from './$types';
 // Body parsing lives in ./body.ts: SvelteKit only allows request handlers
 // (and `_`-prefixed names) as exports from a +server.ts, and the production
@@ -84,7 +85,8 @@ export const POST: RequestHandler = async ({ locals, params, request, cookies })
 
 	try {
 		await connectDB();
-		await AuditLog.create({
+		// The floor (Floor Write API, 2026-12-11): logs.appendAudit, queued while offline.
+		await (onFloor() ? floorAuditRow : AuditLog.create.bind(AuditLog))({
 			_id: generateId(),
 			tableName: 'robot_arm_camera_controls',
 			recordId: name,

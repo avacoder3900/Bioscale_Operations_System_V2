@@ -49,6 +49,8 @@ import {
 	type ArmTestStatus
 } from '$lib/robot-arm/arm-tests';
 import { shouldRetryHome } from '$lib/robot-arm/home-calibration';
+import { floorWrite, onFloor } from './floor/api-write';
+import { generateId } from './db/utils';
 
 type User = { _id: string; username: string };
 
@@ -527,7 +529,10 @@ export async function runArmTest(user: User, key: string, set?: RobotArmSetLike 
 	const measured = out.measured === undefined ? null : JSON.parse(JSON.stringify(out.measured));
 	try {
 		await connectDB();
-		await RobotArmTestRun.create({ ...(set ? setIdStamp(set) : await setStamp()), at, key: def.key, title: def.title, hardware: def.hardware, status: out.status, message: out.message.slice(0, 1000), expected: def.expected, measured, durationMs, ranBy: { _id: user._id, username: user.username } });
+		const row = { ...(set ? setIdStamp(set) : await setStamp()), at, key: def.key, title: def.title, hardware: def.hardware, status: out.status, message: out.message.slice(0, 1000), expected: def.expected, measured, durationMs, ranBy: { _id: user._id, username: user.username } };
+		// The floor (Floor Write API, 2026-12-11): records.createTestRun, a record of a test that ran, queued while offline.
+		if (onFloor()) await floorWrite('records.createTestRun', { data: { id: generateId(), doc: row } }, { queue: true });
+		else await RobotArmTestRun.create(row);
 	} catch (err) {
 		console.warn('[arm-tests] run not logged:', err instanceof Error ? err.message : err);
 	}

@@ -19,6 +19,8 @@
  */
 import { connectDB, RobotLabwareOffset, ArmLineLabwareOffset, AuditLog, generateId } from '$lib/server/db';
 import { resolveLabwareDefinition } from './resolve';
+import { floorAudit, onFloor } from '$lib/server/floor/api-write';
+import { createRecord, updateRecord } from '$lib/server/floor/record-writes';
 
 export type RackSlot = '10' | '11';
 
@@ -36,6 +38,16 @@ function modelFor(line: RackLine): any {
 }
 function tableFor(line: RackLine): string {
 	return line === 'arm' ? 'arm_line_labware_offsets' : 'robot_labware_offsets';
+}
+/** The Floor Write API noun of each line's collection (settings.create<Noun> / settings.update<Noun>). */
+function nounFor(line: RackLine): string {
+	return line === 'arm' ? 'ArmLineLabwareOffset' : 'LabwareOffset';
+}
+
+/** One rack-offset AuditLog row; on the floor logs.appendAudit (2026-12-11). */
+async function auditOffset(row: { tableName: string; recordId: string; action: string; newData: Record<string, unknown>; changedAt: Date; changedBy?: string }): Promise<void> {
+	if (onFloor()) return floorAudit({ tableName: row.tableName, recordId: row.recordId, action: row.action, details: row.newData });
+	await AuditLog.create({ _id: generateId(), ...row });
 }
 export interface Vec3 {
 	x: number;
@@ -225,9 +237,14 @@ export async function saveRackOffset(input: SaveRackOffsetInput): Promise<SaveRa
 			}
 		};
 	}
-	await Model.updateOne(selector, update, { upsert: true });
-	await AuditLog.create({
-		_id: generateId(),
+	if (onFloor()) {
+		// Floor Write API (2026-12-11): one record by id, so the row found above is updated, or a new one created.
+		const noun = nounFor(line);
+		const push = update.$push ? { history: { each: update.$push.history.$each, position: 0 as const, slice: HISTORY_MAX } } : undefined;
+		if (prev) await updateRecord(`settings.update${noun}`, Model, String(prev._id), { set: update.$set, ...(push ? { push } : {}) });
+		else await createRecord(`settings.create${noun}`, Model, { _id: generateId(), ...selector, ...update.$set });
+	} else await Model.updateOne(selector, update, { upsert: true });
+	await auditOffset({
 		tableName: tableFor(line),
 		recordId: `${input.robotId}:${slotName}:${input.loadName}`,
 		action: 'save_rack_offset',
@@ -253,12 +270,16 @@ export async function revertRackOffset(input: { robotId: string; loadName: strin
 	const before = toVec(prev.vector);
 	const after = hist.length ? toVec(hist[0].vector) : { ...ZERO };
 	const now = new Date();
-	await Model.updateOne(selector, {
-		$set: { vector: after, taughtBy: { _id: input.user?._id, username: input.user?.username }, taughtAt: now, source: 'revert', note: hist.length ? hist[0].note ?? null : 'reverted to zero' },
-		...(hist.length ? { $pop: { history: -1 } } : {})
-	});
-	await AuditLog.create({
-		_id: generateId(),
+	const revertSet = { vector: after, taughtBy: { _id: input.user?._id, username: input.user?.username }, taughtAt: now, source: 'revert', note: hist.length ? hist[0].note ?? null : 'reverted to zero' };
+	// The floor (Floor Write API, 2026-12-11): no $pop, so the history goes back as the list without its first entry
+	// (the whole prior list is kept in floor_api_history).
+	if (onFloor()) await updateRecord(`settings.update${nounFor(line)}`, Model, String(prev._id), { set: { ...revertSet, ...(hist.length ? { history: hist.slice(1) } : {}) } });
+	else
+		await Model.updateOne(selector, {
+			$set: revertSet,
+			...(hist.length ? { $pop: { history: -1 } } : {})
+		});
+	await auditOffset({
 		tableName: tableFor(line),
 		recordId: `${input.robotId}:${slotName}:${input.loadName}`,
 		action: 'revert_rack_offset',

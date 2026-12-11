@@ -41,6 +41,7 @@ import { withPlayRecording } from './robot-arm-move-log';
 import { logPlayArrivalLater, logPoseSave } from './robot-arm-arrival';
 import { syncGpioEvents } from './robot-arm-gpio-events';
 import { archiveToR2, ArchiveError, listArchived, purgeNow, restoreFromR2, whoUses } from '$lib/server/robot-arm-archive';
+import { floorAudit, floorWrite, onFloor } from './floor/api-write';
 import { DEFAULT_JOINT_NAMES } from '$lib/robot-arm/recording-cleanup';
 import {
 	autoDurationS,
@@ -129,6 +130,8 @@ async function holdArmMotion(user: User, owner: string, label: string, ttlMs: nu
 }
 
 export async function audit(user: User, action: string, tableName: string, recordId: string, newData: Record<string, unknown>) {
+	// The floor (Floor Write API, 2026-12-11): logs.appendAudit, queued while offline.
+	if (onFloor()) return floorAudit({ tableName, recordId, action, details: { ...newData, userId: user._id } });
 	await AuditLog.create({
 		_id: generateId(),
 		tableName,
@@ -141,6 +144,36 @@ export async function audit(user: User, action: string, tableName: string, recor
 }
 
 const opRef = (u: User) => ({ _id: u._id, username: u.username });
+
+/* ── Teach library writes (Floor Write API, 2026-12-11) ─────────────────────
+ * On the floor each goes to the cloud as one call (settings.create<Kind> /
+ * settings.update<Kind>); edits need the internet. Off the floor: as before.
+ */
+type TeachKind = 'Pose' | 'MoveSet' | 'Sequence';
+const TEACH_MODEL = { Pose: RobotArmPose, MoveSet: RobotArmMoveSet, Sequence: RobotArmSequence } as const;
+
+async function insertTeach(kind: TeachKind, doc: { _id: string } & Record<string, unknown>): Promise<void> {
+	if (onFloor()) {
+		const { _id, ...rest } = doc;
+		await floorWrite(`settings.create${kind}`, { data: { id: _id, doc: rest } });
+		return;
+	}
+	await TEACH_MODEL[kind].create(doc);
+}
+
+async function updateTeach(kind: TeachKind, id: string, set: Record<string, unknown>, push?: Record<string, unknown>): Promise<void> {
+	if (onFloor()) {
+		await floorWrite(`settings.update${kind}`, { target: { id }, data: { ...(Object.keys(set).length ? { set } : {}), ...(push ? { push: Object.fromEntries(Object.entries(push).map(([k, v]) => [k, { each: [v] }])) } : {}) } });
+		return;
+	}
+	await TEACH_MODEL[kind].updateOne({ _id: id }, { ...(Object.keys(set).length ? { $set: set } : {}), ...(push ? { $push: push } : {}) });
+}
+
+/** Restoring a record archived in place (archivedAt cleared) has no Floor Write API permission yet. */
+function refuseRestoreOnFloor(): void {
+	if (onFloor()) throw new AnimateError('Restore Is Not Available On The Floor.', 409);
+}
+
 /** A trash entry's Set (meta.setId), so each Set's Deleted list shows its own; nothing for a row from before Step 6. */
 const setMeta = (doc: { setId?: unknown } | null | undefined): { setId?: string } => (doc?.setId ? { setId: String(doc.setId) } : {});
 /** A Duplicate stays on its source's Set; a caller without a Set keeps the source's (or gets the default's). */
@@ -431,7 +464,7 @@ export async function savePoseFromLeader(user: User, input: { name: unknown; not
 	await sleep(SETTLE_MS);
 	const now = await readArm(set);
 	const _id = generateId();
-	await RobotArmPose.create({ _id, ...scope.stamp, name, positions: now.positions, basis: 'reading', notes: cleanNotes(input.notes), createdBy: opRef(user) });
+	await insertTeach('Pose', { _id, ...scope.stamp, name, positions: now.positions, basis: 'reading', notes: cleanNotes(input.notes), createdBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.pose_save', 'robot_arm_poses', _id, {
 		name,
 		positions: now.positions,
@@ -560,7 +593,7 @@ export async function createPose(user: User, input: { name: unknown; notes?: unk
 		basis = 'reading';
 	}
 	const _id = generateId();
-	await RobotArmPose.create({ _id, ...scope.stamp, name, positions, basis, notes: cleanNotes(input.notes), createdBy: opRef(user) });
+	await insertTeach('Pose', { _id, ...scope.stamp, name, positions, basis, notes: cleanNotes(input.notes), createdBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.pose_save', 'robot_arm_poses', _id, { name, positions, basis, source: basis === 'goal' ? 'sliders' : 'arm', ...(temps ? { temps } : {}) });
 	logPoseSave({ user, action: 'save', poseId: _id, name, before: null, after: positions, basis, source: basis === 'goal' ? 'sliders' : 'arm', set });
 	return poseSummary(await RobotArmPose.findById(_id).lean());
@@ -578,7 +611,7 @@ export async function setPosePositions(user: User, id: string, raw: unknown, set
 	if (before.archivedAt) throw new AnimateError('That pose is archived — restore it first.');
 	const positions = positionsOrThrow(raw);
 	const old: number[] = (before.positions ?? []).map(Number);
-	await RobotArmPose.updateOne({ _id: id }, { $set: { positions, basis: 'goal' } });
+	await updateTeach('Pose', id, { positions, basis: 'goal' });
 	await audit(user, 'robot_arm.animate.pose_edit', 'robot_arm_poses', id, {
 		name: before.name,
 		before: old,
@@ -597,7 +630,7 @@ export async function updatePose(user: User, id: string, input: { name: unknown;
 	const name = cleanName(input.name, 'pose');
 	await assertPoseNameFree(name, scope, id);
 	const patch = { name, notes: cleanNotes(input.notes) };
-	await RobotArmPose.updateOne({ _id: id }, { $set: patch });
+	await updateTeach('Pose', id, patch);
 	await audit(user, 'robot_arm.animate.pose_update', 'robot_arm_poses', id, { before: { name: before.name, notes: before.notes }, after: patch });
 	return poseSummary(await RobotArmPose.findById(id).lean());
 }
@@ -617,7 +650,7 @@ export async function duplicatePose(user: User, id: string, set?: SetArg): Promi
 	if (src.archivedAt) throw new AnimateError('That pose is archived — restore it first.');
 	const name = await freeCopyName(RobotArmPose, String(src.name), scope);
 	const _id = generateId();
-	await RobotArmPose.create({
+	await insertTeach('Pose', {
 		_id,
 		...copyStamp(scope, src),
 		name,
@@ -661,6 +694,7 @@ export async function setPoseArchived(user: User, id: string, archived: boolean,
 		const legacy = (await RobotArmPose.findOne({ _id: id, ...scope.filter, archivedAt: { $ne: null } }).select('name').lean()) as any;
 		if (!legacy) throw new AnimateError('Pose not found in the archive.', 404);
 		await assertPoseNameFree(legacy.name, scope, id);
+		refuseRestoreOnFloor();
 		await RobotArmPose.updateOne({ _id: id }, { $set: { archivedAt: null } });
 		await audit(user, 'robot_arm.animate.pose_restore', 'robot_arm_poses', id, { name: legacy.name, legacy: true });
 		return;
@@ -866,6 +900,8 @@ let droopPurged = false;
 async function purgeDroopTrims(): Promise<void> {
 	if (droopPurged) return;
 	droopPurged = true;
+	// A one-time many-record clean-up, done by the cloud long ago; the floor never sends it (no permission writes many).
+	if (onFloor()) return;
 	try {
 		const r = await RobotArmPose.updateMany(
 			{ $or: [{ trim: { $exists: true } }, { trimMeasuredAt: { $exists: true } }, { trimMeasuredBy: { $exists: true } }] },
@@ -959,7 +995,7 @@ export async function createMoveSet(user: User, input: { name: unknown; notes?: 
 	const scope = await teachScope(set);
 	const name = cleanName(input.name, 'move set');
 	const _id = generateId();
-	await RobotArmMoveSet.create({ _id, ...scope.stamp, name, notes: cleanNotes(input.notes), keyframes: [], rateHz: DEFAULT_RATE_HZ, createdBy: opRef(user), updatedBy: opRef(user) });
+	await insertTeach('MoveSet', { _id, ...scope.stamp, name, notes: cleanNotes(input.notes), keyframes: [], rateHz: DEFAULT_RATE_HZ, createdBy: opRef(user), updatedBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.move_set_create', 'robot_arm_move_sets', _id, { name });
 	return moveSetSummary(await RobotArmMoveSet.findById(_id).lean());
 }
@@ -978,7 +1014,7 @@ export async function duplicateMoveSet(user: User, id: string, set?: SetArg): Pr
 	const { keyframes, rateHz } = moveSetSummary(src);
 	const name = await freeCopyName(RobotArmMoveSet, String(src.name), scope);
 	const _id = generateId();
-	await RobotArmMoveSet.create({ _id, ...copyStamp(scope, src), name, notes: src.notes ?? null, keyframes, rateHz, createdBy: opRef(user), updatedBy: opRef(user) });
+	await insertTeach('MoveSet', { _id, ...copyStamp(scope, src), name, notes: src.notes ?? null, keyframes, rateHz, createdBy: opRef(user), updatedBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.move_set_duplicate', 'robot_arm_move_sets', _id, { name, from: { _id: id, name: src.name }, keyframes: keyframes.length });
 	return moveSetSummary(await RobotArmMoveSet.findById(_id).lean());
 }
@@ -999,7 +1035,7 @@ export async function updateMoveSet(user: User, id: string, input: { name: unkno
 	// Only this Set's poses: another arm's encoder steps would put this arm somewhere else.
 	const found = await RobotArmPose.find({ _id: { $in: poseIds }, ...scope.filter }).select('_id').lean();
 	if (found.length !== poseIds.length) throw new AnimateError('A keyframe refers to a pose that no longer exists — reload the page.');
-	await RobotArmMoveSet.updateOne({ _id: id }, { $set: { name, notes: cleanNotes(input.notes), keyframes, updatedBy: opRef(user) } });
+	await updateTeach('MoveSet', id, { name, notes: cleanNotes(input.notes), keyframes, updatedBy: opRef(user) });
 	const fires = keyframes.filter((k) => k.fire).map((k) => ({ solenoid: k.fire!.solenoid, pulseMs: k.fire!.pulseMs, waitS: k.holdS }));
 	// Step PID (2026-11-19): which steps carry their own gains, before and after.
 	const gainsOf = (kfs: any[]) => (kfs ?? []).flatMap((k: any, i: number) => (k?.gains?.length ? [{ step: i + 1, poseId: String(k.poseId ?? ''), gains: k.gains.map((g: any) => ({ servo: g.servo, ...(g.p != null ? { p: g.p } : {}), ...(g.d != null ? { d: g.d } : {}), ...(g.i != null ? { i: g.i } : {}) })) }] : []));
@@ -1023,6 +1059,7 @@ export async function setMoveSetArchived(user: User, id: string, archived: boole
 		// Archived before the R2 trash (archivedAt in Mongo): restore in place.
 		const legacy = (await RobotArmMoveSet.findOne({ _id: id, ...scope.filter, archivedAt: { $ne: null } }).select('name').lean()) as any;
 		if (!legacy) throw new AnimateError('Move set not found.', 404);
+		refuseRestoreOnFloor();
 		await RobotArmMoveSet.updateOne({ _id: id }, { $set: { archivedAt: null } });
 		await audit(user, 'robot_arm.animate.move_set_restore', 'robot_arm_move_sets', id, { name: legacy.name, legacy: true });
 		return;
@@ -1174,7 +1211,7 @@ export async function createSequence(user: User, input: { name: unknown; notes?:
 	const scope = await teachScope(set);
 	const name = cleanName(input.name, 'sequence');
 	const _id = generateId();
-	await RobotArmSequence.create({ _id, ...scope.stamp, name, notes: cleanNotes(input.notes), items: [], createdBy: opRef(user), updatedBy: opRef(user) });
+	await insertTeach('Sequence', { _id, ...scope.stamp, name, notes: cleanNotes(input.notes), items: [], createdBy: opRef(user), updatedBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.sequence_create', 'robot_arm_sequences', _id, { name });
 	return sequenceSummary(await RobotArmSequence.findById(_id).lean());
 }
@@ -1193,7 +1230,7 @@ export async function duplicateSequence(user: User, id: string, set?: SetArg): P
 	const { items } = sequenceSummary(src);
 	const name = await freeCopyName(RobotArmSequence, String(src.name), scope);
 	const _id = generateId();
-	await RobotArmSequence.create({ _id, ...copyStamp(scope, src), name, notes: src.notes ?? null, items, createdBy: opRef(user), updatedBy: opRef(user) });
+	await insertTeach('Sequence', { _id, ...copyStamp(scope, src), name, notes: src.notes ?? null, items, createdBy: opRef(user), updatedBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.sequence_duplicate', 'robot_arm_sequences', _id, { name, from: { _id: id, name: src.name }, items: items.length });
 	return sequenceSummary(await RobotArmSequence.findById(_id).lean());
 }
@@ -1225,7 +1262,7 @@ export async function updateSequence(user: User, id: string, input: { name: unkn
 	const ids = [...new Set(items.map((i) => i.moveSetId))];
 	const found = await RobotArmMoveSet.find({ _id: { $in: ids }, ...scope.filter }).select('_id').lean();
 	if (found.length !== ids.length) throw new AnimateError('An item refers to a move set that no longer exists — reload the page.');
-	await RobotArmSequence.updateOne({ _id: id }, { $set: { name, notes: cleanNotes(input.notes), items, updatedBy: opRef(user) } });
+	await updateTeach('Sequence', id, { name, notes: cleanNotes(input.notes), items, updatedBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.sequence_update', 'robot_arm_sequences', id, { name, items: items.length, before: { name: before.name, items: before.items?.length ?? 0 } });
 	return sequenceSummary(await RobotArmSequence.findById(id).lean());
 }
@@ -1237,7 +1274,7 @@ export async function renameMoveSet(user: User, id: string, rawName: unknown, se
 	const before = (await RobotArmMoveSet.findOne({ _id: id, ...scope.filter }).select('name').lean()) as any;
 	if (!before) throw new AnimateError('Move set not found.', 404);
 	const name = cleanName(rawName, 'move set');
-	await RobotArmMoveSet.updateOne({ _id: id }, { $set: { name, updatedBy: opRef(user) } });
+	await updateTeach('MoveSet', id, { name, updatedBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.move_set_rename', 'robot_arm_move_sets', id, { before: before.name, after: name });
 	return moveSetSummary(await RobotArmMoveSet.findById(id).lean());
 }
@@ -1248,7 +1285,7 @@ export async function renameSequence(user: User, id: string, rawName: unknown, s
 	const before = (await RobotArmSequence.findOne({ _id: id, ...scope.filter }).select('name').lean()) as any;
 	if (!before) throw new AnimateError('Sequence not found.', 404);
 	const name = cleanName(rawName, 'sequence');
-	await RobotArmSequence.updateOne({ _id: id }, { $set: { name, updatedBy: opRef(user) } });
+	await updateTeach('Sequence', id, { name, updatedBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.sequence_rename', 'robot_arm_sequences', id, { before: before.name, after: name });
 	return sequenceSummary(await RobotArmSequence.findById(id).lean());
 }
@@ -1261,6 +1298,7 @@ export async function setSequenceArchived(user: User, id: string, archived: bool
 		// Archived before the R2 trash (archivedAt in Mongo): restore in place.
 		const legacy = (await RobotArmSequence.findOne({ _id: id, ...scope.filter, archivedAt: { $ne: null } }).select('name').lean()) as any;
 		if (!legacy) throw new AnimateError('Sequence not found.', 404);
+		refuseRestoreOnFloor();
 		await RobotArmSequence.updateOne({ _id: id }, { $set: { archivedAt: null } });
 		await audit(user, 'robot_arm.animate.sequence_restore', 'robot_arm_sequences', id, { name: legacy.name, legacy: true });
 		return;
@@ -1685,7 +1723,7 @@ export async function saveToPi(user: User, kind: 'move_set' | 'sequence', id: st
 		throw new AnimateError(`The Pi did not take the recording: ${msg}`, 502);
 	}
 	const entry = { name: `${name}.jsonl`, at: now, by: opRef(user), frames: out.frames, durationS: out.durationS };
-	if (kind === 'sequence') await RobotArmSequence.updateOne({ _id: id }, { $push: { savedAs: entry } });
+	if (kind === 'sequence') await updateTeach('Sequence', id, {}, { savedAs: entry });
 	await audit(user, `robot_arm.animate.save_to_pi`, kind === 'move_set' ? 'robot_arm_move_sets' : 'robot_arm_sequences', id, { ...entry, kind });
 	return { name: entry.name, frames: out.frames, durationS: out.durationS };
 }

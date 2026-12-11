@@ -40,6 +40,7 @@ import { getRobotArmSet, setStamp, type RobotArmSetLike } from '$lib/server/robo
 import { setR2KeyForId, type SetArg } from '$lib/server/robot-arm-set-data';
 import { setIdStamp, setRowFilter } from './robot-arm-set-logs';
 import { teachScope } from './robot-arm-teach-scope';
+import { floorAudit, floorWrite, onFloor } from './floor/api-write';
 import { armClientFor } from './robot-arm-client';
 import { detectTags, listTags, readServos, thumbnail, CALIBRATION_FRAMES, CHECK_FRAMES, CALIBRATION_AVERAGE, CHECK_AVERAGE, CALIBRATION_FRAMES_NO_STACK, CHECK_FRAMES_NO_STACK } from './robot-arm-vision';
 import {
@@ -95,6 +96,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const opRef = (u: User) => ({ _id: u._id, username: u.username });
 
 async function audit(user: User, action: string, tableName: string, recordId: string, newData: Record<string, unknown>) {
+	// The floor (Floor Write API, 2026-12-11): logs.appendAudit, queued while offline.
+	if (onFloor()) return floorAudit({ tableName, recordId, action, details: { ...newData, userId: user._id } });
 	await AuditLog.create({ _id: generateId(), tableName, recordId, action, newData: { ...newData, userId: user._id }, changedBy: user.username, changedAt: new Date() });
 }
 
@@ -359,7 +362,7 @@ export async function calibratePose(
 	const tolerances = previous[0] ? tolerancesOf(previous[0]) : { ...DEFAULT_STEP_TOLERANCES };
 	const _id = generateId();
 	const at = new Date();
-	await RobotArmPoseCalibration.create({
+	await insertPoseCalibration({
 		_id,
 		...(refSetId ? { setId: refSetId } : {}),
 		poseId: o.poseId,
@@ -385,7 +388,10 @@ export async function calibratePose(
 		captureDriftSteps
 	});
 	if (previous.length) {
-		await RobotArmPoseCalibration.updateMany({ _id: { $in: previous.map((p) => p._id) } }, { $set: { status: 'superseded', supersededAt: at, supersededBy: _id } });
+		if (onFloor()) {
+			// One record per call (Floor Write API, 2026-12-11).
+			for (const p of previous) await floorWrite('settings.updatePoseCalibration', { target: { id: String(p._id) }, data: { set: { status: 'superseded', supersededAt: at, supersededBy: _id } } });
+		} else await RobotArmPoseCalibration.updateMany({ _id: { $in: previous.map((p) => p._id) } }, { $set: { status: 'superseded', supersededAt: at, supersededBy: _id } });
 		await archiveSuperseded(user, 'pose_calibration', previous.map((p) => String(p._id)));
 	}
 	await audit(user, 'robot_arm.verified.pose_reference', 'robot_arm_pose_calibrations', _id, {
@@ -405,6 +411,16 @@ export async function calibratePose(
 	return { summary, warnings };
 }
 
+/** A new pose reference: on the floor one Floor Write API call (2026-12-11); off the floor as before. */
+async function insertPoseCalibration(doc: { _id: string } & Record<string, unknown>): Promise<void> {
+	if (!onFloor()) {
+		await RobotArmPoseCalibration.create(doc);
+		return;
+	}
+	const { _id, ...rest } = doc;
+	await floorWrite('settings.createPoseCalibration', { data: { id: _id, doc: rest } });
+}
+
 export async function setPoseTolerances(user: User, calibrationId: string, raw: unknown): Promise<StepTolerances> {
 	await connectDB();
 	const doc = (await RobotArmPoseCalibration.findOne({ _id: calibrationId, status: 'active' }).select('tolerances poseName').lean()) as any;
@@ -415,14 +431,21 @@ export async function setPoseTolerances(user: User, calibrationId: string, raw: 
 	} catch (e) {
 		throw new AnimateError((e as Error).message);
 	}
-	await RobotArmPoseCalibration.updateOne({ _id: calibrationId }, { $set: { tolerances: after } });
+	if (onFloor()) await floorWrite('settings.updatePoseCalibration', { target: { id: calibrationId }, data: { set: { tolerances: after } } });
+	else await RobotArmPoseCalibration.updateOne({ _id: calibrationId }, { $set: { tolerances: after } });
 	await audit(user, 'robot_arm.verified.pose_tolerances', 'robot_arm_pose_calibrations', calibrationId, { poseName: doc.poseName, before: tolerancesOf(doc), after });
 	return after;
 }
 
 export async function retirePoseCalibration(user: User, calibrationId: string): Promise<boolean> {
 	await connectDB();
-	const res = await RobotArmPoseCalibration.updateOne({ _id: calibrationId, status: 'active' }, { $set: { status: 'superseded', supersededAt: new Date(), supersededBy: null } });
+	let res: { modifiedCount: number };
+	if (onFloor()) {
+		// The cloud takes one record by id: check it is still active first.
+		const active = await RobotArmPoseCalibration.exists({ _id: calibrationId, status: 'active' });
+		if (active) await floorWrite('settings.updatePoseCalibration', { target: { id: calibrationId }, data: { set: { status: 'superseded', supersededAt: new Date(), supersededBy: null } } });
+		res = { modifiedCount: active ? 1 : 0 };
+	} else res = await RobotArmPoseCalibration.updateOne({ _id: calibrationId, status: 'active' }, { $set: { status: 'superseded', supersededAt: new Date(), supersededBy: null } });
 	if (res.modifiedCount) {
 		await audit(user, 'robot_arm.verified.pose_reference_retire', 'robot_arm_pose_calibrations', calibrationId, {});
 		await archiveSuperseded(user, 'pose_calibration', [calibrationId]);

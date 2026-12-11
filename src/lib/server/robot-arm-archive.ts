@@ -38,6 +38,7 @@ import {
 } from '$lib/server/db/models';
 import { deleteViaWorker, downloadViaWorker, uploadViaWorker } from '$lib/server/services/r2';
 import { setR2KeyForId } from './robot-arm-set-data';
+import { floorAudit, floorWrite, onFloor } from './floor/api-write';
 
 export const ARCHIVE_DAYS = 30;
 const R2_PREFIX = 'robot-arm/archive';
@@ -57,6 +58,27 @@ const MODEL: Record<ArchiveKind, any> = {
 };
 /** Documents that travel with an item (a pose's camera references), by name in the R2 copy. */
 const RELATED: Record<string, any> = { poseCalibrations: RobotArmPoseCalibration };
+
+/**
+ * The floor (Floor Write API, 2026-12-11): the item is archived in place by its kind's permission
+ * (never deleted), after the R2 copy and records.createArchiveEntry. `status`: what it is retired
+ * to first, so lists that read by status stop showing it.
+ */
+const FLOOR_ARCHIVE: Record<ArchiveKind, { permission: string; status?: string }> = {
+	pose: { permission: 'settings.archivePose' },
+	move_set: { permission: 'settings.archiveMoveSet' },
+	sequence: { permission: 'settings.archiveSequence' },
+	pose_calibration: { permission: 'settings.archivePoseCalibration', status: 'superseded' },
+	tag_calibration: { permission: 'settings.archiveTagCalibration', status: 'superseded' },
+	camera_preset: { permission: 'settings.archiveCameraPreset' },
+	cleanup: { permission: 'records.archiveCleanup', status: 'archived' }
+};
+const FLOOR_RELATED: Record<string, ArchiveKind> = { poseCalibrations: 'pose_calibration' };
+
+/** Restore and Delete For Good put back or remove what the floor only archives: not available there yet. */
+function refuseOnFloor(what: string): void {
+	if (onFloor()) throw new ArchiveError(`${what} Is Not Available On The Floor.`, 409);
+}
 
 type User = { _id: string; username: string };
 const opRef = (u: User) => ({ _id: u._id, username: u.username });
@@ -108,12 +130,14 @@ const RUN_SLOTS = [
 export async function whoUses(kind: ArchiveKind, id: string): Promise<string[]> {
 	await connectDB();
 	const out: string[] = [];
+	// The floor archives in place (2026-12-11): an archived user no longer counts.
+	const live = onFloor() ? { archivedAt: null } : {};
 	if (kind === 'pose') {
-		const sets = (await RobotArmMoveSet.find({ 'keyframes.poseId': id }).select('name').lean()) as any[];
+		const sets = (await RobotArmMoveSet.find({ 'keyframes.poseId': id, ...live }).select('name').lean()) as any[];
 		for (const s of sets) out.push(`move set "${s.name}"`);
 	}
 	if (kind === 'move_set') {
-		const seqs = (await RobotArmSequence.find({ 'items.moveSetId': id }).select('name').lean()) as any[];
+		const seqs = (await RobotArmSequence.find({ 'items.moveSetId': id, ...live }).select('name').lean()) as any[];
 		for (const s of seqs) out.push(`sequence "${s.name}"`);
 	}
 	if (kind === 'move_set' || kind === 'sequence') {
@@ -139,12 +163,13 @@ export async function archiveToR2(
 	const doc = (await MODEL[kind].findById(id).lean()) as any;
 	if (!doc) throw new ArchiveError('Not found.', 404);
 	const name = o.name ?? String(doc.name ?? doc.cameraName ?? id);
+	if (onFloor() && doc.archivedAt) throw new ArchiveError(`"${name}" is already deleted.`, 409);
 	if (!o.skipInUse) {
 		const users = await whoUses(kind, id);
 		if (users.length) throw new ArchiveInUseError(name, users);
 	}
 	const related: Record<string, any[]> = {};
-	for (const [key, filter] of Object.entries(o.related ?? {})) related[key] = await RELATED[key].find(filter).lean();
+	for (const [key, filter] of Object.entries(o.related ?? {})) related[key] = await RELATED[key].find(onFloor() ? { ...filter, archivedAt: null } : filter).lean();
 
 	const entryId = generateId();
 	const archivedAt = o.archivedAt ?? new Date();
@@ -158,6 +183,7 @@ export async function archiveToR2(
 		throw new ArchiveError(`Could not save "${name}" to R2, so it was not archived: ${(err as Error).message}`, 502);
 	}
 	const meta = typeof o.meta === 'function' ? o.meta(doc) : (o.meta ?? {});
+	if (onFloor()) return archiveOnFloor(user, { kind, id, entryId, setId, name, r2Key, body, meta, related });
 	await RobotArmArchiveEntry.create({ _id: entryId, kind, itemId: id, ...(setId ? { setId } : {}), name, r2Key, sizeBytes: body.length, meta, archivedAt, archivedBy: opRef(user), expiresAt });
 	let removed = 0;
 	try {
@@ -185,6 +211,41 @@ export async function archiveToR2(
 		changedBy: user.username
 	});
 	return { entryId, expiresAt };
+}
+
+/**
+ * archiveToR2's database part on the floor (Floor Write API, 2026-12-11), after the verified R2 copy:
+ * the trash row (records.createArchiveEntry, stamped and dated by the cloud), then each related
+ * record and the item archived in place, one call each. Nothing is deleted from Mongo.
+ */
+async function archiveOnFloor(
+	user: User,
+	a: { kind: ArchiveKind; id: string; entryId: string; setId: string | null; name: string; r2Key: string; body: Buffer; meta: Record<string, unknown>; related: Record<string, any[]> }
+): Promise<{ entryId: string; expiresAt: Date }> {
+	let expiresAt: Date;
+	try {
+		const r = await floorWrite<{ expiresAt: string }>('records.createArchiveEntry', {
+			data: { id: a.entryId, doc: { kind: a.kind, itemId: a.id, ...(a.setId ? { setId: a.setId } : {}), name: a.name, r2Key: a.r2Key, sizeBytes: a.body.length, meta: JSON.parse(JSON.stringify(a.meta)) } }
+		});
+		expiresAt = r?.expiresAt ? new Date(r.expiresAt) : new Date(Date.now() + ARCHIVE_DAYS * DAY_MS);
+	} catch (err) {
+		await deleteViaWorker(a.r2Key).catch(() => {});
+		throw new ArchiveError(`"${a.name}" was not archived: ${(err as Error).message}`, 503);
+	}
+	for (const [key, docs] of Object.entries(a.related)) {
+		const f = FLOOR_ARCHIVE[FLOOR_RELATED[key]];
+		for (const d of docs) await floorWrite(f.permission, { target: { id: String(d._id) }, data: f.status ? { status: f.status } : {} });
+	}
+	const f = FLOOR_ARCHIVE[a.kind];
+	const r = await floorWrite<{ archived: boolean }>(f.permission, { target: { id: a.id }, data: f.status ? { status: f.status } : {} });
+	if (r && r.archived === false) throw new ArchiveError(`"${a.name}" is already deleted.`, 409);
+	await floorAudit({
+		tableName: 'robot_arm_archive_entries',
+		recordId: a.entryId,
+		action: 'robot_arm.archive.to_r2',
+		details: { kind: a.kind, itemId: a.id, setId: a.setId, name: a.name, r2Key: a.r2Key, expiresAt: expiresAt.toISOString(), related: Object.fromEntries(Object.entries(a.related).map(([k, v]) => [k, v.length])), archivedInPlace: true, userId: user._id }
+	});
+	return { entryId: a.entryId, expiresAt };
 }
 
 /**
@@ -232,6 +293,7 @@ export async function listArchived(kind: ArchiveKind, filter: Record<string, unk
 
 /** Put an archived item back from R2, under its old id. */
 export async function restoreFromR2(user: User, kind: ArchiveKind, itemId: string): Promise<{ name: string }> {
+	refuseOnFloor('Restore');
 	await connectDB();
 	const entry = (await RobotArmArchiveEntry.findOne({ kind, itemId, restoredAt: null, purgedAt: null }).sort({ archivedAt: -1 }).lean()) as any;
 	if (!entry) throw new ArchiveError('That item is no longer in the archive.', 404);
@@ -265,6 +327,7 @@ export async function restoreFromR2(user: User, kind: ArchiveKind, itemId: strin
 
 /** Delete an archived item from R2 now (Delete For Good); the row is marked purged. */
 export async function purgeNow(user: User, kind: ArchiveKind, itemId: string): Promise<{ name: string } | null> {
+	refuseOnFloor('Delete For Good');
 	await connectDB();
 	const open = (await RobotArmArchiveEntry.find({ kind, itemId, restoredAt: null, purgedAt: null }).sort({ archivedAt: -1 }).lean()) as any[];
 	const entry = open[0];

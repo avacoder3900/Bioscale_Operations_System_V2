@@ -71,6 +71,8 @@ import {
 import { CAL_Z_LIMITS } from '$lib/server/services/deck-calibration/tip-calibrator';
 import { GATES, MAX_PER_ASPIRATION_UL, gateVolumesFrom, parseGateVolumes, type GateKey, type GateVolumes } from '$lib/robot-arm/gate-volumes';
 import { logChangesFromAudit } from '$lib/server/robot-arm-change-log';
+import { floorAudit, onFloor } from '$lib/server/floor/api-write';
+import { createRecord, saveRecord, updateRecord } from '$lib/server/floor/record-writes';
 import { AUDIT_CHANGE_ACTIONS } from '$lib/robot-arm/change-from-audit';
 import {
 	recordRunFinishedQueue,
@@ -136,15 +138,18 @@ const opRef = (u: User) => ({ _id: u._id, username: u.username });
 
 async function audit(user: User, action: string, tableName: string, recordId: string, newData: Record<string, unknown>) {
 	const _id = generateId();
-	await AuditLog.create({
-		_id,
-		tableName,
-		recordId,
-		action,
-		newData: { ...newData, userId: user._id },
-		changedAt: new Date(),
-		changedBy: user.username
-	});
+	// The floor (Floor Write API, 2026-12-11): logs.appendAudit, queued while offline.
+	if (onFloor()) await floorAudit({ tableName, recordId, action, details: { ...newData, userId: user._id } });
+	else
+		await AuditLog.create({
+			_id,
+			tableName,
+			recordId,
+			action,
+			newData: { ...newData, userId: user._id },
+			changedAt: new Date(),
+			changedBy: user.username
+		});
 	// Setup, Stage Calibration and protocol deploys are arm changes too (2026-11-06): the Change Log gets them.
 	if (AUDIT_CHANGE_ACTIONS.has(action)) await logChangesFromAudit({ _id: user._id, username: user.username }, { _id, action, tableName, recordId, newData });
 }
@@ -373,17 +378,13 @@ export async function saveSetup(
 	const assayShow = (id: string | null, doc: any) => (id ? (doc ? assayLabel(doc) : id) : null);
 	// The reagent lot as the select names it, and the fill lot number.
 	const reagentLotShow = (c: Pick<StoredFillLotChoice, 'fillLotId' | 'reagentLotNumber'>) => (c.fillLotId ? c.reagentLotNumber || null : null);
-	await ArmWaxFillSettings.updateOne(
-		{ _id: settingsId },
-		{
-			$set: {
-				robotId, cartPosition, waxSourceLot, fillKind, assayTypeId, isResearch,
-				fillLotDay: lot.fillLotDay, fillLotId: lot.fillLotId, fillLotNumber: lot.fillLotNumber, reagentLotId: lot.reagentLotId, reagentLotNumber: lot.reagentLotNumber,
-				channels, gateVolumes, chainGrab, useArmLink, scanPresenceOnly: presenceOnly, skipTipCalError, armPiDrives, updatedBy: opRef(user)
-			}
-		},
-		{ upsert: true }
-	);
+	await saveRecord('settings.saveWaxFillSettings', ArmWaxFillSettings, settingsId, {
+		set: {
+			robotId, cartPosition, waxSourceLot, fillKind, assayTypeId, isResearch,
+			fillLotDay: lot.fillLotDay, fillLotId: lot.fillLotId, fillLotNumber: lot.fillLotNumber, reagentLotId: lot.reagentLotId, reagentLotNumber: lot.reagentLotNumber,
+			channels, gateVolumes, chainGrab, useArmLink, scanPresenceOnly: presenceOnly, skipTipCalError, armPiDrives, updatedBy: opRef(user)
+		}
+	});
 	await audit(user, 'arm_wax_fill.setup', 'arm_wax_fill_settings', settingsId, {
 		robotId,
 		robotName: robot.name,
@@ -442,7 +443,7 @@ export async function saveBatchNote(user: User, rawBody: unknown, set?: RobotArm
 	const { set: s, id: settingsId } = await setupDoc(set);
 	const savedAt = new Date();
 	const note: StoredBatchNote = { noteId: generateId(), body, author: opRef(user), savedAt: savedAt.toISOString() };
-	await ArmWaxFillSettings.updateOne({ _id: settingsId }, { $set: { batchNote: { ...note, savedAt }, updatedBy: opRef(user) } }, { upsert: true });
+	await saveRecord('settings.saveWaxFillSettings', ArmWaxFillSettings, settingsId, { set: { batchNote: { ...note, savedAt }, updatedBy: opRef(user) } });
 	await audit(user, 'arm_wax_fill.batch_note', 'arm_wax_fill_settings', settingsId, { noteId: note.noteId, body });
 	return { note, settings: viewFor(await ArmWaxFillSettings.findById(settingsId).lean(), s) };
 }
@@ -461,7 +462,7 @@ export async function switchRobot(user: User, rawRobotId: unknown): Promise<Sett
 	if (!robot || robot.isActive === false) throw new ArmWaxFillError('That robot is not active.', 404);
 	const before = settingsView(await ArmWaxFillSettings.findById('default').lean());
 	if (before.robotId === robotId) return before;
-	await ArmWaxFillSettings.updateOne({ _id: 'default' }, { $set: { robotId, updatedBy: opRef(user) } }, { upsert: true });
+	await saveRecord('settings.saveWaxFillSettings', ArmWaxFillSettings, 'default', { set: { robotId, updatedBy: opRef(user) } });
 	await audit(user, 'arm_wax_fill.switch_robot', 'arm_wax_fill_settings', 'default', {
 		robotId,
 		robotName: robot.name,
@@ -480,11 +481,9 @@ export async function saveAnimations(user: User, input: { grab: unknown; withdra
 	const failAnim = await resolveAnimation(input.fail, 'fail', s);
 	const before = viewFor(await ArmWaxFillSettings.findById(settingsId).lean(), s);
 	const now = new Date();
-	await ArmWaxFillSettings.updateOne(
-		{ _id: settingsId },
-		{ $set: { grabAnimation: grab, withdrawAnimation: withdraw, failAnimation: failAnim, animationsChangedAt: now, animationsChangedBy: opRef(user), updatedBy: opRef(user) } },
-		{ upsert: true }
-	);
+	await saveRecord('settings.saveWaxFillSettings', ArmWaxFillSettings, settingsId, {
+		set: { grabAnimation: grab, withdrawAnimation: withdraw, failAnimation: failAnim, animationsChangedAt: now, animationsChangedBy: opRef(user), updatedBy: opRef(user) }
+	});
 	await audit(user, 'arm_wax_fill.animations', 'arm_wax_fill_settings', settingsId, {
 		grab,
 		withdraw,
@@ -680,7 +679,7 @@ async function upsertScanSet(
 	const slot = { slotIndex: 0, x: p.x, y: p.y, z: p.z, ...(testScanBarcode ? { testScanBarcode, testScannedAt: now } : {}) };
 	if (!set) {
 		const _id = generateId();
-		await OpentronsScannerPositionSet.create({
+		await createRecord('settings.createScannerPositionSet', OpentronsScannerPositionSet, {
 			_id,
 			robotId,
 			title: SCAN_SET_TITLE,
@@ -696,10 +695,9 @@ async function upsertScanSet(
 		});
 		return _id;
 	}
-	await OpentronsScannerPositionSet.updateOne(
-		{ _id: set._id },
-		{ $set: { positions: [slot], positionCount: 1, pipetteMount: mount, pipetteName: pipetteName ?? undefined, updatedBy: opRef(user) } }
-	);
+	await updateRecord('settings.updateScannerPositionSet', OpentronsScannerPositionSet, String(set._id), {
+		set: { positions: [slot], positionCount: 1, pipetteMount: mount, pipetteName: pipetteName ?? undefined, updatedBy: opRef(user) }
+	});
 	return String(set._id);
 }
 
@@ -713,19 +711,15 @@ export async function saveScanPosition(user: User, robotId: string, input: Point
 	const testScanBarcode = String(input.testScanBarcode ?? '').trim() || null;
 	const setId = await upsertScanSet(user, robotId, prev?.scanPositionSetId ?? null, p, mount, pipetteName, testScanBarcode);
 	const now = new Date();
-	await ArmWaxFillCalibration.updateOne(
-		{ _id: robotId },
-		{
-			$set: {
-				scanPosition: { ...p, taughtAt: now, taughtBy: opRef(user), ...(testScanBarcode ? { testScanBarcode, testScannedAt: now } : {}) },
-				scanPositionSetId: setId,
-				pipetteMount: mount,
-				pipetteName,
-				updatedBy: opRef(user)
-			}
-		},
-		{ upsert: true }
-	);
+	await saveRecord('settings.saveWaxFillCalibration', ArmWaxFillCalibration, robotId, {
+		set: {
+			scanPosition: { ...p, taughtAt: now, taughtBy: opRef(user), ...(testScanBarcode ? { testScanBarcode, testScannedAt: now } : {}) },
+			scanPositionSetId: setId,
+			pipetteMount: mount,
+			pipetteName,
+			updatedBy: opRef(user)
+		}
+	});
 	await audit(user, 'arm_wax_fill.scan_position', 'arm_wax_fill_calibrations', robotId, { ...p, testScanBarcode, scanPositionSetId: setId, before: point(prev?.scanPosition) });
 	return calibrationView(robotId, await ArmWaxFillCalibration.findById(robotId).lean(), line);
 }
@@ -763,18 +757,14 @@ export async function saveCartLocation(user: User, robotId: string, input: CartL
 	const now = new Date();
 	// The pipette each line's cart location was last taught with, on that line (pipetteName / reagent.pipetteName):
 	// the teach aid reads it, and a Step Program start refuses a teach made with the other fill's pipette.
-	await ArmWaxFillCalibration.updateOne(
-		{ _id: robotId },
-		{
-			$set: {
-				[linePath(line, 'cartLocation')]: { ...p, live, tipAdjust: { x: ax, y: ay }, tipWell, taughtAt: now, taughtBy: opRef(user) },
-				[linePath(line, 'pipetteMount')]: mount,
-				[linePath(line, 'pipetteName')]: pipetteName,
-				updatedBy: opRef(user)
-			}
-		},
-		{ upsert: true }
-	);
+	await saveRecord('settings.saveWaxFillCalibration', ArmWaxFillCalibration, robotId, {
+		set: {
+			[linePath(line, 'cartLocation')]: { ...p, live, tipAdjust: { x: ax, y: ay }, tipWell, taughtAt: now, taughtBy: opRef(user) },
+			[linePath(line, 'pipetteMount')]: mount,
+			[linePath(line, 'pipetteName')]: pipetteName,
+			updatedBy: opRef(user)
+		}
+	});
 	await audit(user, line === 'reagent' ? 'arm_wax_fill.reagent_cart_location' : 'arm_wax_fill.cart_location', 'arm_wax_fill_calibrations', robotId, {
 		line,
 		...p,
@@ -816,11 +806,7 @@ export async function saveDispenseDepth(user: User, robotId: string, input: { z:
 		);
 	}
 	const now = new Date();
-	await ArmWaxFillCalibration.updateOne(
-		{ _id: robotId },
-		{ $set: { [linePath(line, 'dispenseDepth')]: { mm, liveZ, taughtAt: now, taughtBy: opRef(user) }, updatedBy: opRef(user) } },
-		{ upsert: true }
-	);
+	await saveRecord('settings.saveWaxFillCalibration', ArmWaxFillCalibration, robotId, { set: { [linePath(line, 'dispenseDepth')]: { mm, liveZ, taughtAt: now, taughtBy: opRef(user) }, updatedBy: opRef(user) } });
 	await audit(user, line === 'reagent' ? 'arm_wax_fill.reagent_dispense_depth' : 'arm_wax_fill.dispense_depth', 'arm_wax_fill_calibrations', robotId, {
 		line,
 		mm,
@@ -937,7 +923,9 @@ export async function applyStageEdits(
 	};
 	// A reagent first well still placed from the wax hole becomes its own taught point on a whole-cart shift.
 	if (whole) $set[linePath(line, 'cartLocation')] = { ...(lineDoc(prev, line)?.cartLocation ?? rim), x: cart.x, y: cart.y, z: cart.z };
-	await ArmWaxFillCalibration.updateOne({ _id: robotId }, { $set, $push: { [linePath(line, 'edits')]: { $each: history, $slice: -200 } } });
+	// The floor (Floor Write API, 2026-12-11): the same $set and $push in one settings.saveWaxFillCalibration call.
+	if (onFloor()) await saveRecord('settings.saveWaxFillCalibration', ArmWaxFillCalibration, robotId, { set: $set, push: { [linePath(line, 'edits')]: { each: history, slice: -200 } } });
+	else await ArmWaxFillCalibration.updateOne({ _id: robotId }, { $set, $push: { [linePath(line, 'edits')]: { $each: history, $slice: -200 } } });
 	await audit(user, line === 'reagent' ? 'arm_wax_fill.reagent_stage_edit' : 'arm_wax_fill.stage_edit', 'arm_wax_fill_calibrations', robotId, {
 		line,
 		mode: whole ? 'translate' : 'offsets',
@@ -995,14 +983,20 @@ export async function saveStageCalibrator(
 		maxTipAdjust = v;
 	}
 	const now = new Date();
-	await TipCalibratorFixture.updateOne(
-		{ robotId, deckKey: null },
-		{
-			$set: { position: { x, y, z }, [spec.zCalKey]: probeZ, maxTipAdjust, capturedBy: opRef(user), capturedAt: now, deckLoadName: null },
-			$setOnInsert: { _id: generateId(), robotId, deckKey: null, [other.zCalKey]: other.defaultZ }
-		},
-		{ upsert: true }
-	);
+	const fixtureSet = { position: { x, y, z }, [spec.zCalKey]: probeZ, maxTipAdjust, capturedBy: opRef(user), capturedAt: now, deckLoadName: null };
+	if (onFloor()) {
+		// Floor Write API (2026-12-11): one record by id, so the row found above is updated, or a new one created.
+		if (prev) await updateRecord('settings.updateTipCalibratorFixture', TipCalibratorFixture, String(prev._id), { set: fixtureSet });
+		else await createRecord('settings.createTipCalibratorFixture', TipCalibratorFixture, { _id: generateId(), robotId, deckKey: null, [other.zCalKey]: other.defaultZ, ...fixtureSet });
+	} else
+		await TipCalibratorFixture.updateOne(
+			{ robotId, deckKey: null },
+			{
+				$set: fixtureSet,
+				$setOnInsert: { _id: generateId(), robotId, deckKey: null, [other.zCalKey]: other.defaultZ }
+			},
+			{ upsert: true }
+		);
 	await audit(user, 'arm_wax_fill.calibrator', 'tip_calibrator_fixtures', robotId, {
 		position: { x, y, z },
 		tipProfile,
@@ -1023,11 +1017,14 @@ export async function saveStageGeometry(user: User, robotId: string, input: { ro
 	const rotationDeg = input.rotationDeg === null || String(input.rotationDeg).trim() === '' ? STAGE_ROTATION_DEFAULT_DEG : num(input.rotationDeg, 'Cart rotation');
 	if (rotationDeg < -360 || rotationDeg > 360) throw new ArmWaxFillError('Cart rotation must be between −360° and 360°.');
 	const prev = (await ArmWaxFillCalibration.findById(robotId).lean()) as any;
-	await ArmWaxFillCalibration.updateOne(
-		{ _id: robotId },
-		{ $set: { stageRotationDeg: rotationDeg, updatedBy: opRef(user) }, $unset: { stageJumpHeightMm: '' } },
-		{ upsert: true }
-	);
+	// The floor (Floor Write API, 2026-12-11) leaves the retired stageJumpHeightMm alone: nothing reads it, and no permission unsets.
+	if (onFloor()) await saveRecord('settings.saveWaxFillCalibration', ArmWaxFillCalibration, robotId, { set: { stageRotationDeg: rotationDeg, updatedBy: opRef(user) } });
+	else
+		await ArmWaxFillCalibration.updateOne(
+			{ _id: robotId },
+			{ $set: { stageRotationDeg: rotationDeg, updatedBy: opRef(user) }, $unset: { stageJumpHeightMm: '' } },
+			{ upsert: true }
+		);
 	await audit(user, 'arm_wax_fill.stage_geometry', 'arm_wax_fill_calibrations', robotId, {
 		rotationDeg,
 		before: { rotationDeg: prev?.stageRotationDeg ?? null }

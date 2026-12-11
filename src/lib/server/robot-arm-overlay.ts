@@ -30,6 +30,7 @@ import {
 } from '$lib/server/robot-arm-cleanup';
 import { cleanRecordingName } from '$lib/robot-arm/recording-cleanup';
 import { SMOOTHING_OFF } from '$lib/robot-arm/recording-smooth';
+import { floorAuditRow, onFloor } from '$lib/server/floor/api-write';
 import {
 	alignWith,
 	applyOverlay,
@@ -221,7 +222,8 @@ export async function saveOverlayToPi(
 		if (msg.includes('robot-arm 409')) throw new CleanupError(`"${name}" already exists on the Pi. Pick another name.`, 409);
 		throw new CleanupError(`The Pi did not take the recording: ${msg}`, 502);
 	}
-	await AuditLog.create({
+	// The floor (Floor Write API, 2026-12-11): logs.appendAudit, queued while offline.
+	await (onFloor() ? floorAuditRow : AuditLog.create.bind(AuditLog))({
 		_id: generateId(),
 		tableName: 'robot_arm_recordings',
 		recordId: `${name}.jsonl`,

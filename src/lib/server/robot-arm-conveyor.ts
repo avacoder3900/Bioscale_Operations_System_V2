@@ -22,6 +22,8 @@ import { logArmChange } from '$lib/server/robot-arm-change-log';
 import { selectedRobotArmSet, setKeysFor } from '$lib/server/robot-arm-set';
 import type { SetArg } from '$lib/server/robot-arm-set-data';
 import { pickedArm } from '$lib/server/robot-arm-set-picker';
+import { floorAudit, onFloor } from '$lib/server/floor/api-write';
+import { saveRecord } from '$lib/server/floor/record-writes';
 
 // Mirrors conveyor.py; the Pi is the enforcement point.
 const PULSE_MIN_MS = 10;
@@ -61,10 +63,12 @@ async function audit(
 	set: SetArg
 ) {
 	await connectDB();
+	const recordId = (await setKeysFor(set)).deviceEventId;
+	if (onFloor()) return floorAudit({ tableName: 'robot_arm_gpio', recordId, action, details: { ...details, userId: user._id } });
 	await AuditLog.create({
 		_id: generateId(),
 		tableName: 'robot_arm_gpio',
-		recordId: (await setKeysFor(set)).deviceEventId,
+		recordId,
 		action,
 		newData: { ...details, userId: user._id },
 		changedBy: user.username
@@ -165,25 +169,30 @@ export const conveyorActions = {
 		const before = (await ArmWaxFillSettings.findById(settingsId).select('conveyorPulseMs').lean()) as {
 			conveyorPulseMs?: number;
 		} | null;
-		await ArmWaxFillSettings.updateOne(
-			{ _id: settingsId },
-			{
-				$set: {
+		try {
+			// On the floor: settings.saveWaxFillSettings (Floor Write API, 2026-12-11); edits need the internet.
+			await saveRecord('settings.saveWaxFillSettings', ArmWaxFillSettings, settingsId, {
+				set: {
 					conveyorPulseMs: ms,
 					conveyorPulseChangedBy: { _id: user._id, username: user.username }
 				}
-			},
-			{ upsert: true }
-		);
-		await AuditLog.create({
-			_id: generateId(),
-			tableName: 'arm_wax_fill_settings',
-			recordId: settingsId,
-			action: 'robot_arm.conveyor.default',
-			oldData: { conveyorPulseMs: before?.conveyorPulseMs ?? DEFAULT_PULSE_MS },
-			newData: { conveyorPulseMs: ms, userId: user._id },
-			changedBy: user.username
-		});
+			});
+		} catch (err) {
+			if (!onFloor()) throw err;
+			return fail(503, { error: err instanceof Error ? err.message : 'Not Saved' });
+		}
+		const oldData = { conveyorPulseMs: before?.conveyorPulseMs ?? DEFAULT_PULSE_MS };
+		if (onFloor()) await floorAudit({ tableName: 'arm_wax_fill_settings', recordId: settingsId, action: 'robot_arm.conveyor.default', details: { before: oldData, conveyorPulseMs: ms, userId: user._id } });
+		else
+			await AuditLog.create({
+				_id: generateId(),
+				tableName: 'arm_wax_fill_settings',
+				recordId: settingsId,
+				action: 'robot_arm.conveyor.default',
+				oldData,
+				newData: { conveyorPulseMs: ms, userId: user._id },
+				changedBy: user.username
+			});
 		await logArmChange(user, { page: 'teach', hardware: 'conveyor', key: 'conveyor.default_ms', oldValue: before?.conveyorPulseMs ?? DEFAULT_PULSE_MS, newValue: ms, unit: 'ms', source: 'ui' }, { set });
 		return { savedDefaultMs: ms };
 	},

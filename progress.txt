@@ -30805,3 +30805,59 @@ npm run check: 14 errors (13 baseline + env-dependent research-proxy.ts), 448 wa
 - npm run check: 14 errors (baseline), none in changed or new files.
 - Docs: "Floor Write API (2026-12-11)" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
 - Not pushed, not deployed, no database writes, no indexes created.
+
+================================================================================
+2026-12-11 — feat/floor-api-settings — Floor Write API wave 2: settings + records permissions, floor call sites switched
+================================================================================
+- Built on feat/floor-api 8d377bf8. The floor (BIMS_ROLE=floor + FLOOR_MONGODB_URI) now sends every Teach,
+  calibration, settings, clean-up, recording-trash, test-run and R2-trash write through the signed Floor Write
+  API; off the floor every call site keeps its old Mongo write in the else branch.
+- Permissions (39): settings.{create,update,archive}{Pose,MoveSet,Sequence,Tag,CameraPreset},
+  settings.{create,update,archive}{TagCalibration,PoseCalibration} (archive retires to 'superseded' first),
+  settings.save{Home,WaxFillCalibration,WaxFillSettings} (fixed-id upsert: update when there, else one insert),
+  settings.{create,update}{ScannerPositionSet,TipCalibratorFixture,LabwareOffset,ArmLineLabwareOffset},
+  records.{create,update,archive}Cleanup (archive sets status 'archived' first), records.{create,update}
+  DeletedRecording, records.createTestRun, records.createArchiveEntry. Queueable only createTestRun and
+  createDeletedRecording (records of something done). Play/check stamps (lastPlay, lastCheck, homeStopRunId)
+  are left out of every schema: the motion group owns them.
+- How: floor-api/mongoose-zod.ts reads strict zod schemas off the Mongoose models (every depth strict, model
+  types, dates as ISO strings, maps with plain keys, set by dotted path, push = {each, position?: 0, slice?});
+  floor-api/record-permissions.ts builds create/update/save/archive per kind, writing only through
+  ctx.helpers. records.createArchiveEntry inserts the trash row then archiveById stamps archivedAt/archivedBy
+  (cloud clock, signed-in user), expiresAt +30 days.
+- Model fields added: archivedBy on robot_arm_poses / move_sets / sequences; archivedAt + archivedBy on
+  robot_arm_pose_calibrations, robot_arm_tag_calibrations, robot_arm_recording_cleanups.
+  robot_arm_archive_entries.archivedAt is no longer schema-required (BIMS still always sets it). No indexes.
+- Floor side: floor/api-write.ts (onFloor, floorWrite as the request's user, floorAudit / floorAuditRow =
+  logs.appendAudit queued, never throws); hooks.server.ts wraps floor requests in withFloorActor({sessionId:
+  locals.session._id, userId, username}); floor/record-writes.ts (createRecord / updateRecord / saveRecord).
+- Call sites switched: robot-arm-animation (pose/move set/sequence create, duplicate, edit, rename, savedAs,
+  audit), robot-arm-teach-import (one call per pose + move set; a half import is archived, not deleted),
+  robot-arm-archive (Teach/calibration/preset/clean-up Delete: R2 copy as before, then createArchiveEntry +
+  archive<Kind> for each related reference and the item, archived in place), robot-arm-home, robot-arm-vision
+  (tags, tag calibration save/supersede/homing/retire, audit), robot-arm-verified (pose references, tolerances,
+  retire, audit), arm-wax-fill (Setup, batch note, switch robot, Run animations, scan position + scanner set,
+  cart location, dispense depth, stage edits, stage calibrator fixture, stage geometry, audit),
+  robot-arm-conveyor (default pulse, gpio audits), step-program/service saveStepRunOptions, robot-arm-camera-
+  presets, robot-arm-cleanup (create, save, resplit, savedAs, Send To Animate = one call per pose, the move
+  set, then the clean-up link), robot-arm-overlay audit, robot-arm-tests (createTestRun queued),
+  rack-offsets save/revert, maintenance/control recording trash + recover, api/robot-arm cameras controls and
+  depth config audits.
+- Behaviour differences on the floor: Delete archives in place instead of removing the record (deleteOne/
+  deleteMany in archiveToR2); readers that do not filter archivedAt still see those rows (lists dedupe them
+  against the trash row; references/clean-ups are retired by status first). Teach import rollback archives.
+  Recording delete writes the trash row only after the Pi deleted the file (no deleteOne rollback). Rack
+  revert sets history without its first entry (no $pop). Stage geometry leaves the dead stageJumpHeightMm.
+  Restore (R2 and legacy in place), Delete For Good, tag/preset un-archive: refused "... Is Not Available On
+  The Floor." (no un-archive helper). purgeDroopTrims (updateMany $unset) skipped on the floor.
+- Tests: floor-api/settings-records.test.ts (22), floor/record-writes.test.ts (9), robot-arm-archive.floor
+  .test.ts (5), robot-arm-home.floor.test.ts (3).
+- Unit tests: full run 207 files / 2831 passed (first run had only the known load timeouts: robot-arm-client*,
+  sonic; the rerun is all green). Permission-file lint (forbidden-calls) passes; record-permissions.ts and
+  mongoose-zod.ts are scanned too.
+- npm run check: 14 errors (baseline), none in changed or new files.
+- Not switched (other groups or out of scope): lastPlay/settledAt, lastCheck, homeStopRunId, verified runs
+  (motion); robot_arm_moves / robot_arm_changes / DeviceEvent and step-program audits (logs/runs);
+  api/scanner-position-sets/** and deck-calibration pages (scanner sets incl. deleteOne, tip fixtures),
+  opentrons/lpc-offsets.ts (opentron); sync-zero page audits; cron purges (Vercel only).
+- Not pushed, not deployed, no database writes, no indexes created.

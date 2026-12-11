@@ -97,3 +97,10 @@ export async function floorAudit(row: { tableName: string; recordId?: string; ac
 		console.warn(`[floor] audit ${action} not sent:`, e instanceof Error ? e.message : e);
 	}
 }
+
+/** floorAudit for a row shaped like an AuditLog document (newData / oldData; _id, changedBy, changedAt are the cloud's), so a call site swaps only the writer. */
+export async function floorAuditRow(row: { tableName: string; recordId?: string; action: string; newData?: unknown; oldData?: unknown; reason?: string; [other: string]: unknown }): Promise<void> {
+	const obj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : v === undefined ? {} : { value: v });
+	const details = { ...obj(row.newData), ...(row.oldData !== undefined ? { before: row.oldData } : {}) };
+	await floorAudit({ tableName: row.tableName, recordId: row.recordId, action: row.action, details, reason: row.reason });
+}

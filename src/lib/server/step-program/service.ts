@@ -48,6 +48,7 @@ import { reagentStartRecord } from './reagent-effects';
 import { batchNoteEntryFrom, todaysBatchNote } from '$lib/server/manufacturing/fill-lot-choice';
 // LOCAL-FIRST-1-C Phase 3: a run the floor server holds (run.floorHeld) is controlled on the floor.
 import { HELD_BY_THE_FLOOR, floorHeldControl } from '$lib/server/floor/cloud-leases';
+import { saveRecord } from '$lib/server/floor/record-writes';
 
 export class StepProgramError extends Error {
 	constructor(
@@ -627,7 +628,8 @@ export async function saveStepRunOptions(user: User, raw: StepRunOptionsInput, s
 		rowsPerTrip: raw.rowsPerTrip === undefined ? before.rowsPerTrip : raw.rowsPerTrip
 	});
 	if ((Object.keys(next) as (keyof StepRunOptions)[]).some((k) => before[k] !== next[k])) {
-		await ArmWaxFillSettings.updateOne({ _id: settingsId }, { $set: { stepRunOptions: next, updatedBy: opRef(user) } }, { upsert: true });
+		// On the floor: settings.saveWaxFillSettings (Floor Write API, 2026-12-11).
+		await saveRecord('settings.saveWaxFillSettings', ArmWaxFillSettings, settingsId, { set: { stepRunOptions: next, updatedBy: opRef(user) } });
 		await audit(user, 'step_program.run_options', 'arm_wax_fill_settings', settingsId, { from: before, to: next });
 	}
 	return next;
