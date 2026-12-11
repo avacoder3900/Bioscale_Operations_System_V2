@@ -30614,3 +30614,118 @@ No visible text, layout or UI field changed.
   longer calls (out of scope here); the Run / Stage robot menus and SetPicker repeat the same dropdown markup.
 npm run check: 14 errors (13 baseline + env-dependent research-proxy.ts), 448 warnings, none new. Unit tests:
 2548 pass; robot-arm-client.routes and sonic leave-one-out time out at 5 s under load (files not touched).
+2026-12-11 — feat/floor-local-db — Floor local database: mirror + outbox for B07 step runs (Phase 2)
+================================================================================
+- LOCAL-FIRST-1-C parts 1 and 2, built for the iMac floor BIMS (not a mini PC). All code in
+  src/lib/server/floor/: config.ts (switch: BIMS_ROLE=floor via isFloorServer AND FLOOR_MONGODB_URI; never on
+  Vercel), db.ts (local + Atlas source handles; writes to mirrored collections refused in code), mirror-spec.ts,
+  mirror.ts (one Atlas change stream per collection, resume token in floor_sync_state, full compare by updatedAt
+  at start-up and hourly, filtered copies), outbox.ts + forward.ts + cloud.ts (floor_outbox, seq from a counter
+  in the same transaction, forwarded in seq order to the cloud's unchanged step-runner routes, backoff, a 4xx
+  parks the entry and stops its run's scope only), heartbeat.ts, handlers.ts, route-gate.ts, runtime.ts
+  (single instance on globalThis, started from hooks.server.ts init, stopped on hot reload).
+- Routes: the 5 step-runner +server.ts files ask route-gate first and fall through to today's code on null.
+  New GET /api/agent/floor/status (agent key, read only). hooks.server.ts gains an init that starts the floor
+  only when switched on.
+- Mirror list fixed from what the routes read: step_program_runs (active only, no programJson), cartridge_records
+  (backing), bucket_cycles (open). Dropped: step_programs, arm_wax_fill_*, tip_calibrator_fixtures,
+  labware_definitions, *_labware_offsets, robot_arm_move_sets (compile/Start only, cloud until Phase 3),
+  production_buckets (skip wording only; those skips go to the cloud), step_program_runners (written, not read).
+- Check Cart on the floor answers fill / repeat / empty read / Accept Any Barcode from the mirror, records it in
+  floor_cart_checks and queues a cart_check entry that replays it on the cloud's check-cart (attach as today);
+  every other skip and reagent runs go to the cloud. Heartbeat summary: 45 s idle, 20 s during a run, at once on
+  a state change (one a minute would trip Start's 60 s and the arm page's 30 s freshness checks).
+- Checked read-only against Atlas: the change stream pipelines ($match filter, $unset programJson) are accepted
+  and resume from a saved token. Nothing written to Atlas; no indexes created.
+- Env: FLOOR_MONGODB_URI, FLOOR_MIRROR_URI (optional, falls back to MONGODB_URI read only), FLOOR_CLOUD_URL
+  (default production). Not switched on anywhere yet: MongoDB is not installed on the iMac.
+- Tests: src/lib/server/floor/*.test.ts (68 new). Unit suite: 193 files, 2600 passed, 1 skipped (one run had a
+  timing flake in robot-arm-client.routes.test.ts that passes alone). npm run check: 14 errors (13 baseline +
+  the env-dependent research-proxy one), none new.
+
+================================================================================
+2026-12-11 — feat/floor-local-db — Local database switched on for the iMac floor BIMS
+================================================================================
+- MongoDB 8.0.5 on the iMac (newest that runs on macOS 13; brew's 8.0.40 needs macOS 15 and was removed).
+  Official tarball, sha256 checked, ~/bims-floor/mongo, bound to 127.0.0.1, replica set "floor" (host 127.0.0.1),
+  LaunchAgent com.brevitest.bims-floor-mongo. Installed by the Mac's Claude session with Alejandro's OK.
+- Floor BIMS code: git bundle of feat/floor-local-db @ 8c18d82c served over the Pi cable (not pushed to GitHub);
+  FLOOR_MONGODB_URI added to its .env; restarted while the arm and B07 were idle (Alejandro's OK).
+- Mirror ready in about 2-3 min: step_program_runs 0, cartridge_records 32 (backing), bucket_cycles 4 (open).
+  Outbox empty. Mirror reads through MONGODB_URI until Jacob makes the read-only Atlas login.
+- Cloud sees B07's heartbeat every ~45 s while idle, as designed.
+- Rollback: remove FLOOR_MONGODB_URI, git checkout 6fee53a5 in ~/bims-floor/app, kickstart com.brevitest.bims-floor.
+
+================================================================================
+2026-12-11 — feat/floor-owned-runs — LOCAL-FIRST-1-C Phase 3: B07 step runs made and controlled on the floor
+================================================================================
+- With FLOOR_OWNS_RUNS=1 (on top of BIMS_ROLE=floor + FLOOR_MONGODB_URI) the iMac's floor BIMS makes wax step
+  runs itself: Start, Pause, Resume, Stop, Recover, the runner's assignment, control, heartbeat and events are
+  answered from the local floor_runs copy, with the internet up or down. Effects go up through the outbox
+  (run_created, run_assigned, run_control, run_end, release, request_done) to POST /api/agent/floor/sync.
+- Leases: cloud floor_leases {_id scope, owner, epoch, releaseSeq}. Online Start takes the lease first
+  (POST /api/agent/floor/lease); offline Start is provisional and run_created makes it real at epoch 1. Every
+  floor entry passes the epoch check; a mismatch is parked in floor_parked_entries, never applied. The run carries
+  step_program_runs.floorHeld so the cloud's own actions refuse it ("Held By The Floor"); the office's Stop becomes
+  a floor_requests row the floor polls every 5 s (GET /api/agent/floor/requests). Reclaim From Floor:
+  reclaimFromFloor() + scripts/floor/reclaim-from-floor.ts (report unless --apply; no button built).
+- Offline Start compiles from a Start Snapshot (resolveCompileInputs' answer + settings + options, taken with the
+  cloud's own helpers while online, refreshed every 5 min and on Run page loads) with the same compiler/checker.
+  Offline it skips the robot conflict and wax remaining checks; reagent Start needs the internet.
+- Sessions (Option B): floor_sessions keeps sessions the cloud confirmed (user without password fields); offline
+  the kept session is accepted until it expires. No offline logins. Option A (user mirror) noted as later.
+- Run page, robot-arm layouts and step panel keep their last answer in floor_page_cache for offline use.
+- Status route gains runs {leasesHeld, provisionalLeases, leasesLost, parked, snapshots, ...}.
+- New schemas (indexes declared, not created; run scripts/ensure-indexes.ts): FloorLease {owner}, FloorParkedEntry
+  {floorId, parkedAt}, FloorRequest {floorId, status, createdAt}, FloorSyncState. Nothing written to Atlas.
+- Tests: phase3.test.ts (21) + cloud-floor.test.ts (12) + 4 Held By The Floor tests in service.test.ts; floor and
+  Run page suites pass. Full unit run: the only failures are timing ones (robot-arm-client*, sonic, url-invariant,
+  compile 24 carts) that fail the same way on the base branch on this workstation.
+- npm run check: 14 errors (13 baseline + the env-dependent research-proxy one), none new.
+- Not merged, not pushed, not deployed; not switched on at the iMac.
+2026-12-11 — feat/arm-pi-signed-only — Every arm Pi call to BIMS signed; signed-only mode per Set
+================================================================================
+- Pi to BIMS call paths: tunnel (arm_tunnel.py), changes (bims_changes.py), chute scans (barcode.py),
+  OT-2 commands (ot2_link.py), held messages (outbox.py) already signed through arm_identity.bims_headers.
+  Two were not: the session webhook (bims_client.py, vendored on the Pi; repo copy now in
+  services/robot-arm/src/server/bims_client.py, signs each attempt, sends content= bytes) and Change Log
+  rows sent by scripts/bims_report.py and install_*.py (bims_changes loaded on its own could not import
+  arm_identity; bims_report.py now loads it from next to bims_changes.py). Shared/agent keys still sent.
+- BIMS: arm-pi-auth.ts takes a per-Set mode: env ARM_PI_AUTH_MODE when set, else robot_arm_sets
+  armPi.authMode ('either' default | 'signed'), judged by Set 1 (the only Set the shared key can be).
+  In 'signed' anything without a valid signature is 401 with "[arm-pi-auth] signature refused". A failed
+  Set read keeps the last Set 1 seen, so it cannot fall open. Webhook now verifies signatures too
+  ({ sharedKey: false, agentKey: true }: agent key as before, never the shared arm key); changes and
+  chute-scans take the agent key through the same call, so 'signed' refuses it there too.
+- scripts/arm-pi-auth-mode.ts --set 1 --mode signed [--apply]: report first, AuditLog row, refuses
+  'signed' on a Set with no public key. Not run (no database writes).
+- Not done: target deviceId in the BIMS to Pi signature. It changes the signed text and needs a per-Set
+  switch so BIMS only sends the new form to Pis that take it; left for a decision.
+- Tests: src/routes/api/robot-arm/pi-routes-auth.test.ts (5 routes x signed ok, tampered, replay,
+  either/signed, Set 2 key as Set 1, env wins), arm-pi-auth.test.ts (per-Set mode, agent key option);
+  Python test_arm_identity (bims_client signs each attempt, unsigned without ARM_DEVICE_ID,
+  bims_report loads the signer), test_outbox (signed bims_client md5 is known to install_outbox.py).
+- npm run check: 14 errors (13 baseline + the env-dependent research-proxy.ts one), none in changed files.
+  Unit tests: 189 files pass (one timing flake in robot-arm-client.routes.test.ts passes alone).
+  Python tests_local: 136 run; the failures are the same Windows timing/lock ones master shows.
+- Pi install pending review: bims_client.py, scripts/bims_report.py (+ install_outbox.py), backups
+  *.bak-pre-signed-only-20261211, sudo systemctl restart robot-arm. arm-tunnel files unchanged.
+================================================================================
+2026-12-11 — chore/audit-floor-python — Floor + arm signing cleanup, no behaviour change
+================================================================================
+- Audit of src/lib/server/floor/, the cloud floor routes, the step runner floor gates, the floorHeld
+  guards, scripts/floor/, arm-pi-auth/arm-signing/arm-pi-keys and the Pi Python changed since d328b9bd.
+- 68d854f6 floor helpers: FLOOR_ID_RE and run scopes once (scope.ts); sync key fallback is floorSyncKey;
+  within() once (cloud.ts, used by sessions and page-gate); isOk/isPermanent reused; owned.ts uses
+  STEP_RUNNER_USER and the shared str(); dead OwnedLease type and cloud-leases re-exports removed;
+  lease/control/sync audit rows through step-program audit(); one isDuplicateKey.
+- 53cb2083 handlers.ts: Phase 2 and Phase 3 check-cart and heartbeat share standingAnswer, recordCheck,
+  storeHeartbeat, mirrorControl, heartbeatAnswer. Same reads, writes, answers, epochs.
+- 1e720d6f service.ts exports waxStepRunCompileOptions + checkFailedMessage; floor/start.ts used copies.
+- d2560e10 arm-signing.ts: one Ed25519 key helper set (publicKeyObject, rawPublicKey, NONCE_RE, TS_RE)
+  for both signed schemes; one quiet-sign path. Signed text, headers and checks unchanged.
+- Python: no change (each file is a standalone md5-matched Pi copy; the repeated arm_identity import
+  block is by design). PI_IDENTITY.md md5s still valid.
+- npm run check: 14 errors (13 baseline + env research-proxy.ts), none new. Unit tests: 191/196 files
+  in the full run; the 5 failing files (robot-arm-client x3, url-invariant, sonic) pass alone (load).
+- Not pushed, not merged, not deployed.

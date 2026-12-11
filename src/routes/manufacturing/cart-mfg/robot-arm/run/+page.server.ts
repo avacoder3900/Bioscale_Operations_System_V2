@@ -14,6 +14,8 @@ import { requirePermission } from '$lib/server/permissions';
 import { ArmWaxFillError, getSettings, loadArmWaxFill, recoverArm, saveAnimations, saveBatchNote, saveSetup, setNextTip, switchRobot } from '$lib/server/arm-wax-fill';
 import { applyBatchNoteToRun, batchNoteEntryFrom } from '$lib/server/manufacturing/fill-lot-choice';
 import { listRobotArmSets, selectedRobotArmSet, type RobotArmSetLike } from '$lib/server/robot-arm-set';
+// LOCAL-FIRST-1-C Phase 3: on the floor (FLOOR_OWNS_RUNS=1) step runs are made and controlled on the floor; no-ops elsewhere.
+import { floorCached, setCacheKey, floorCloudDown, floorControl, floorRecover, floorStart, floorStepPanel } from '$lib/server/floor/page-gate';
 import { pickSet, setMenu } from '$lib/server/robot-arm-set-picker';
 import type { Actions, PageServerLoad } from './$types';
 import { reagentStartProblem } from '$lib/server/manufacturing/reagent-choices';
@@ -36,9 +38,12 @@ export const config = { maxDuration: 120 };
 export const load: PageServerLoad = async ({ locals, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
-	const [set, sets] = await Promise.all([selectedRobotArmSet(cookies), listRobotArmSets()]);
+	const [set, sets] = await floorCached(setCacheKey('arm-sets', cookies), () => Promise.all([selectedRobotArmSet(cookies), listRobotArmSets()]));
 	// The Step Program reads run alongside the page's own load, not after it (2026-12-07).
-	const [page, stepProgram] = await Promise.all([loadArmWaxFill(set), getSettings(set).then((s) => loadStepProgramPanel(s.robotId, set))]);
+	const [page, stepProgram] = await Promise.all([
+		floorCached(`arm-wax-fill:${set?._id ?? 'default'}`, () => loadArmWaxFill(set)),
+		robotOf(set).then((robotId) => loadStepProgramPanel(robotId, set))
+	]);
 	return {
 		...(JSON.parse(JSON.stringify(page)) as typeof page),
 		...setMenu(sets, set),
@@ -51,15 +56,20 @@ export const load: PageServerLoad = async ({ locals, cookies }) => {
 const notImplemented = (err: unknown) => err instanceof StepProgramError && err.status === 501;
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
+/** Setup's robot (kept on the floor, so it reads with the internet down). */
+const robotOf = (set: RobotArmSetLike | null) => floorCached(`arm-robot:${set?._id ?? 'default'}`, async () => (await getSettings(set)).robotId);
+
 async function loadStepProgramPanel(robotId: string | null, set: RobotArmSetLike | null): Promise<StepProgramPanelData> {
 	const empty: StepProgramPanelData = { available: false, error: null, options: { ...STEP_RUN_OPTIONS_DEFAULT }, activeRun: null };
 	if (!robotId) return { ...empty, available: true };
 	// One settings read (Step Program settings) and the active run, in parallel (2026-12-07).
+	// On the floor: a run the floor holds is read from the floor; with the internet down nothing else is read.
 	let options: Awaited<ReturnType<typeof getStepRunOptions>>;
-	const activeRead = getActiveStepRun(robotId);
+	const floorRun = await floorStepPanel(robotId);
+	const activeRead = floorRun || (await floorCloudDown()) ? Promise.resolve(floorRun) : getActiveStepRun(robotId);
 	activeRead.catch(() => null);
 	try {
-		options = await getStepRunOptions(set);
+		options = await floorCached(`step-options:${set?._id ?? 'default'}`, () => getStepRunOptions(set));
 	} catch (err) {
 		if (notImplemented(err)) return empty;
 		console.error('[step-program] settings', err);
@@ -102,6 +112,8 @@ async function controlStep(ev: Ev, action: RunnerControlAction) {
 	const runId = field(d, 'runId');
 	if (!runId) return fail(400, { error: 'runId missing.' });
 	try {
+		const local = await floorControl(user, runId, action);
+		if (local) return { stepRun: json(local) };
 		return { stepRun: json(await controlStepRun(user, runId, action)) };
 	} catch (err) {
 		return stepFail(err);
@@ -130,7 +142,7 @@ async function writer({ request, locals, cookies }: Ev, wax = false) {
 	requirePermission(locals.user, 'manufacturing:write');
 	if (wax) requirePermission(locals.user, 'waxFilling:write');
 	// The Robot Arm Set picked on the page: every action below is that Set's.
-	return { d: await request.formData(), user: who(locals), set: await selectedRobotArmSet(cookies) };
+	return { d: await request.formData(), user: who(locals), set: await floorCached(setCacheKey('arm-set', cookies), () => selectedRobotArmSet(cookies)) };
 }
 
 const json = (v: unknown) => JSON.parse(JSON.stringify(v));
@@ -235,6 +247,14 @@ export const actions: Actions = {
 	startStepRun: async (ev) => {
 		const { d, user, set } = await writer(ev);
 		try {
+			// On the floor: a wax run is made there (with or without the internet); null = the cloud's Start below.
+			const floorRun = await floorStart(
+				user,
+				set,
+				{ carts: Number(field(d, 'runs')), tiprackRefilled: checked(d, 'tiprackRefilled') },
+				{ liveRobotId: async () => (await getSettings(set)).robotId, requireWax: () => requirePermission(ev.locals.user!, 'waxFilling:write') }
+			);
+			if (floorRun) return { stepRun: json(floorRun) };
 			const settings = await getSettings(set);
 			// Fill = Reagent (2026-12-10) creates a reagent run: reagentFilling:write; a wax Start keeps waxFilling:write.
 			requirePermission(ev.locals.user!, settings.fillKind === 'reagent' ? 'reagentFilling:write' : 'waxFilling:write');
@@ -254,8 +274,11 @@ export const actions: Actions = {
 	recoverStepRun: async (ev) => {
 		const { user, set } = await writer(ev);
 		try {
-			const robotId = (await getSettings(set)).robotId;
+			const robotId = await robotOf(set);
 			if (!robotId) return fail(400, { error: 'No Robot Chosen' });
+			// On the floor: the runs it holds are ended there; none held = the cloud's Recover.
+			const local = await floorRecover(user, robotId);
+			if (local) return { stepRun: json(local) };
 			return { stepRun: json(await recoverStepRun(user, robotId)) };
 		} catch (err) {
 			return stepFail(err);

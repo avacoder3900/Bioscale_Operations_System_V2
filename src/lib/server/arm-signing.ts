@@ -60,8 +60,23 @@ export interface ArmSigningKey {
 
 export type ArmSignatureHeaders = Record<(typeof ARM_SIG_HEADERS)[keyof typeof ARM_SIG_HEADERS], string>;
 
-// DER prefixes around a raw 32-byte Ed25519 key (RFC 8410).
+// DER prefix around a raw 32-byte Ed25519 public key (RFC 8410).
 const SPKI_ED25519_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+
+/** x-*-nonce and x-*-ts as both signed schemes send them (this one and the Pi's, arm-pi-keys.ts). */
+export const NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
+export const TS_RE = /^\d{1,12}$/;
+
+/** A KeyObject for a raw 32-byte Ed25519 public key. */
+export function publicKeyObject(raw: Uint8Array): KeyObject {
+	return createPublicKey({ key: Buffer.concat([SPKI_ED25519_PREFIX, Buffer.from(raw)]), format: 'der', type: 'spki' });
+}
+
+/** The raw 32-byte public key of an Ed25519 key (public, or private: its public half). */
+export function rawPublicKey(key: KeyObject): Buffer {
+	const pub = key.type === 'private' ? createPublicKey(key) : key;
+	return Buffer.from(pub.export({ format: 'der', type: 'spki' }).subarray(SPKI_ED25519_PREFIX.length));
+}
 
 /** First 16 hex of sha256(raw public key). */
 export function armKeyIdFor(publicKeyRaw: Uint8Array): string {
@@ -125,16 +140,15 @@ export function verifyArmRequest(
 	const keyId = headers[ARM_SIG_HEADERS.keyId];
 	const sig = headers[ARM_SIG_HEADERS.sig];
 	if (!ts || !nonce || !keyId || !sig) return { ok: false, reason: 'missing header' };
-	if (!/^\d{1,12}$/.test(ts)) return { ok: false, reason: 'bad ts' };
-	if (!/^[A-Za-z0-9_-]{16,64}$/.test(nonce)) return { ok: false, reason: 'bad nonce' };
+	if (!TS_RE.test(ts)) return { ok: false, reason: 'bad ts' };
+	if (!NONCE_RE.test(nonce)) return { ok: false, reason: 'bad nonce' };
 	if (keyId !== armKeyIdFor(publicKeyRaw)) return { ok: false, reason: 'unknown key' };
 	const skew = Math.abs(Math.floor((opts.nowMs ?? Date.now()) / 1000) - Number(ts));
 	if (skew > (opts.maxSkewS ?? ARM_SIGNATURE_MAX_SKEW_S)) return { ok: false, reason: 'clock skew' };
 	const msg = armCanonicalString({ method: req.method, path: armSignedPath(req.url), ts, nonce, keyId, bodySha256: armBodyHash(req.body) });
-	const pub = createPublicKey({ key: Buffer.concat([SPKI_ED25519_PREFIX, Buffer.from(publicKeyRaw)]), format: 'der', type: 'spki' });
 	let good = false;
 	try {
-		good = verify(null, Buffer.from(msg, 'utf8'), pub, Buffer.from(sig, 'base64'));
+		good = verify(null, Buffer.from(msg, 'utf8'), publicKeyObject(publicKeyRaw), Buffer.from(sig, 'base64'));
 	} catch {
 		good = false;
 	}
@@ -146,10 +160,10 @@ export function verifyArmRequest(
 /** A fresh key pair, as the one-time script stores it. */
 export function generateArmSigningKeyPair(): { keyId: string; publicKey: string; privateKeyPkcs8: string } {
 	const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-	const raw = publicKey.export({ format: 'der', type: 'spki' }).subarray(SPKI_ED25519_PREFIX.length);
+	const raw = rawPublicKey(publicKey);
 	return {
 		keyId: armKeyIdFor(raw),
-		publicKey: Buffer.from(raw).toString('base64'),
+		publicKey: raw.toString('base64'),
 		privateKeyPkcs8: privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64')
 	};
 }
@@ -158,8 +172,7 @@ export function generateArmSigningKeyPair(): { keyId: string; publicKey: string;
 export function armSigningKeyFrom(doc: { keyId: string; publicKey: string; privateKeyPkcs8: string }): ArmSigningKey {
 	const privateKey = createPrivateKey({ key: Buffer.from(doc.privateKeyPkcs8, 'base64'), format: 'der', type: 'pkcs8' });
 	if (privateKey.asymmetricKeyType !== 'ed25519') throw new Error('arm signing key is not Ed25519');
-	const raw = createPublicKey(privateKey).export({ format: 'der', type: 'spki' }).subarray(SPKI_ED25519_PREFIX.length);
-	const publicKeyRaw = Buffer.from(raw);
+	const publicKeyRaw = rawPublicKey(privateKey);
 	if (publicKeyRaw.toString('base64') !== doc.publicKey || armKeyIdFor(publicKeyRaw) !== doc.keyId) {
 		throw new Error('arm signing key record is inconsistent (public key or key id does not match the private key)');
 	}
@@ -211,14 +224,8 @@ export async function getArmSigningKey(): Promise<ArmSigningKey | null> {
 	return loading;
 }
 
-/**
- * Headers proving this call comes from BIMS. Merge them into the Pi request's
- * headers next to x-api-key. Returns {} when no key is stored (the call then
- * relies on x-api-key alone, as before). Never throws.
- */
-export async function signArmRequest(req: ArmRequestParts): Promise<Partial<ArmSignatureHeaders>> {
-	const key = await getArmSigningKey();
-	if (!key) return {};
+/** signArmRequestWith, or {} (logged at most every 5 minutes) when signing fails. */
+function signQuietly(key: ArmSigningKey, req: ArmRequestParts): Partial<ArmSignatureHeaders> {
 	try {
 		return signArmRequestWith(key, req);
 	} catch (err) {
@@ -228,6 +235,16 @@ export async function signArmRequest(req: ArmRequestParts): Promise<Partial<ArmS
 		}
 		return {};
 	}
+}
+
+/**
+ * Headers proving this call comes from BIMS. Merge them into the Pi request's
+ * headers next to x-api-key. Returns {} when no key is stored (the call then
+ * relies on x-api-key alone, as before). Never throws.
+ */
+export async function signArmRequest(req: ArmRequestParts): Promise<Partial<ArmSignatureHeaders>> {
+	const key = await getArmSigningKey();
+	return key ? signQuietly(key, req) : {};
 }
 
 /**
@@ -241,15 +258,7 @@ export function signArmRequestNow(req: ArmRequestParts): Partial<ArmSignatureHea
 		void getArmSigningKey();
 		return {};
 	}
-	try {
-		return signArmRequestWith(cached, req);
-	} catch (err) {
-		if (Date.now() - lastLoadErrorLog > MISSING_RECHECK_MS) {
-			lastLoadErrorLog = Date.now();
-			console.warn('[arm-signing] sign failed, call goes unsigned:', err instanceof Error ? err.message : String(err));
-		}
-		return {};
-	}
+	return signQuietly(cached, req);
 }
 
 /** Tests only: forget the cached key. */

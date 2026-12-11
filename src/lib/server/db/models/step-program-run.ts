@@ -167,6 +167,12 @@ const stepProgramRunSchema = new Schema(
 		finalizeError: { type: String, default: null },
 		/** Ended by Recover: the end effects close the wax run but leave its carts as they are. */
 		leaveCarts: { type: Boolean, default: false },
+		/**
+		 * LOCAL-FIRST-1-C Phase 3: set while the floor server holds this run (floor_leases run:<id>);
+		 * the cloud then refuses Pause, Resume, Recover and its own ends ("Held By The Floor") and sends
+		 * Stop down to the floor. null = the cloud owns it (every run before Phase 3).
+		 */
+		floorHeld: { type: new Schema({ owner: String, floorId: String, epoch: Number, at: Date }, { _id: false }), default: null },
 		startedBy: { type: userRef, default: null },
 		startedAt: { type: Date, required: true },
 		endedAt: { type: Date, default: null }

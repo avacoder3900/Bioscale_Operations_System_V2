@@ -1,6 +1,7 @@
 import { redirect } from '@sveltejs/kit';
 import { hasPermission } from '$lib/server/permissions';
 import { connectDB, Integration } from '$lib/server/db';
+import { floorCloudDown } from '$lib/server/floor/page-gate';
 import type { LayoutServerLoad } from './$types';
 
 // Public routes that don't require authentication
@@ -56,8 +57,10 @@ export const load: LayoutServerLoad = async ({ locals, url, untrack }) => {
 		redirect(302, '/login');
 	}
 
-	await connectDB();
-	const { isBoxConnected, particleStatus } = await integrationStatus();
+	// LOCAL-FIRST-1-C Phase 3: on the floor with the internet down, no Atlas wait (the header dots show not connected).
+	const cloudDown = await floorCloudDown();
+	if (!cloudDown) await connectDB();
+	const { isBoxConnected, particleStatus } = cloudDown ? { isBoxConnected: false, particleStatus: 'disconnected' as const } : await integrationStatus();
 
 	const user = locals.user;
 	const canAccessDocuments = hasPermission(user, 'document:read');

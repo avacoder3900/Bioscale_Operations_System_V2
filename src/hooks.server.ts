@@ -1,4 +1,4 @@
-import type { Handle } from '@sveltejs/kit';
+import type { Handle, ServerInit } from '@sveltejs/kit';
 import { redirect } from '@sveltejs/kit';
 import { sequence } from '@sveltejs/kit/hooks';
 import * as auth from '$lib/server/auth';
@@ -6,8 +6,20 @@ import { applyRoutePolicy } from '$lib/server/route-policy';
 import { uploadFile } from '$lib/server/box';
 import { env } from '$env/dynamic/private';
 import { withArmActor } from '$lib/server/robot-arm-move-log';
+import { floorEnabled, floorRunsEnabled } from '$lib/server/floor/config';
 
 const PUBLIC_PATHS = ['/login', '/invite/accept'];
+
+/**
+ * The floor server's local database (LOCAL-FIRST-1-C): its mirror and outbox start
+ * with the process, only with BIMS_ROLE=floor and FLOOR_MONGODB_URI (never on Vercel).
+ */
+export const init: ServerInit = () => {
+	if (!floorEnabled()) return;
+	void import('$lib/server/floor/runtime')
+		.then((m) => m.floorRuntime())
+		.catch((e) => console.warn('[floor] start failed:', e instanceof Error ? e.message : e));
+};
 
 const handleAuth: Handle = async ({ event, resolve }) => {
 	const sessionToken = event.cookies.get(auth.sessionCookieName);
@@ -16,7 +28,10 @@ const handleAuth: Handle = async ({ event, resolve }) => {
 		event.locals.user = null;
 		event.locals.session = null;
 	} else {
-		const { session, user } = await auth.validateSessionToken(sessionToken);
+		// LOCAL-FIRST-1-C Phase 3 (floor only, FLOOR_OWNS_RUNS=1): a session the floor saw stays valid while the internet is down.
+		const { session, user } = floorRunsEnabled()
+			? ((await (await import('$lib/server/floor/sessions')).floorValidateSession(sessionToken, auth.validateSessionToken)) as auth.SessionValidationResult)
+			: await auth.validateSessionToken(sessionToken);
 
 		if (session) {
 			auth.setSessionTokenCookie(event, sessionToken, session.expiresAt);

@@ -501,6 +501,14 @@ class Installer(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("nothing to do", out)
 
+    def test_signed_bims_client_is_known(self):
+        """The repo's signed bims_client.py (2026-12-11) installed over the live copy does not block the outbox."""
+        import shutil
+        shutil.copy2(Path(SERVER, "bims_client.py"), self.server / "bims_client.py")
+        rc, out = self.run_installer()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("[bims_client.py] = known version", out)
+
     def test_unknown_bims_client_is_blocked(self):
         with open(self.server / "bims_client.py", "a", encoding="utf-8") as f:
             f.write("# changed on the Pi\n")
