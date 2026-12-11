@@ -30640,3 +30640,22 @@ What this deployment is for: Robot Arm Sets (pickers, per-Set data, Pi identity)
   Python tests_local: 136 run; the failures are the same Windows timing/lock ones master shows.
 - Pi install pending review: bims_client.py, scripts/bims_report.py (+ install_outbox.py), backups
   *.bak-pre-signed-only-20261211, sudo systemctl restart robot-arm. arm-tunnel files unchanged.
+================================================================================
+2026-12-11 — chore/audit-floor-python — Floor + arm signing cleanup, no behaviour change
+================================================================================
+- Audit of src/lib/server/floor/, the cloud floor routes, the step runner floor gates, the floorHeld
+  guards, scripts/floor/, arm-pi-auth/arm-signing/arm-pi-keys and the Pi Python changed since d328b9bd.
+- 68d854f6 floor helpers: FLOOR_ID_RE and run scopes once (scope.ts); sync key fallback is floorSyncKey;
+  within() once (cloud.ts, used by sessions and page-gate); isOk/isPermanent reused; owned.ts uses
+  STEP_RUNNER_USER and the shared str(); dead OwnedLease type and cloud-leases re-exports removed;
+  lease/control/sync audit rows through step-program audit(); one isDuplicateKey.
+- 53cb2083 handlers.ts: Phase 2 and Phase 3 check-cart and heartbeat share standingAnswer, recordCheck,
+  storeHeartbeat, mirrorControl, heartbeatAnswer. Same reads, writes, answers, epochs.
+- 1e720d6f service.ts exports waxStepRunCompileOptions + checkFailedMessage; floor/start.ts used copies.
+- d2560e10 arm-signing.ts: one Ed25519 key helper set (publicKeyObject, rawPublicKey, NONCE_RE, TS_RE)
+  for both signed schemes; one quiet-sign path. Signed text, headers and checks unchanged.
+- Python: no change (each file is a standalone md5-matched Pi copy; the repeated arm_identity import
+  block is by design). PI_IDENTITY.md md5s still valid.
+- npm run check: 14 errors (13 baseline + env research-proxy.ts), none new. Unit tests: 191/196 files
+  in the full run; the 5 failing files (robot-arm-client x3, url-invariant, sonic) pass alone (load).
+- Not pushed, not merged, not deployed.
