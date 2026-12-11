@@ -30805,3 +30805,52 @@ npm run check: 14 errors (13 baseline + env-dependent research-proxy.ts), 448 wa
 - npm run check: 14 errors (baseline), none in changed or new files.
 - Docs: "Floor Write API (2026-12-11)" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
 - Not pushed, not deployed, no database writes, no indexes created.
+================================================================================
+2026-12-11 — feat/floor-api-motion — Floor Write API wave 2: motion + opentron permissions, floor-local motion lease, floor-only robot control with a liveness fallback
+================================================================================
+Wave 2 of the Floor Write API (branch from feat/floor-api 8d377bf8). Nothing changes until a Set is
+switched to robotControl 'floor' and the floor server runs with BIMS_ROLE=floor.
+- Permissions (floor-api/permissions/motion.ts, opentron.ts): motion.lastPlayed (queueable),
+  motion.homeCheck (queueable), motion.poseCheck (queueable), motion.verifiedRun (NOT queueable: it
+  gates the next chunk), motion.verifiedRunEnd (queueable), motion.floorHeartbeat (NOT queueable),
+  opentron.maintenanceRecord (queueable), opentron.studioTipPickup (queueable), opentron.scannerTrigger,
+  opentron.deckScan, opentron.sweepRun (NOT queueable: each one starts robot work). Strict zod to the
+  bottom, ids only, history kept by updateById, writes only through ctx.helpers.
+- Motion lease (robot-arm-motion.ts): on the floor, claimArmMotion / release use the floor's LOCAL
+  robot_arm_motion collection (same keys 'arm' / 'arm:<setId>', same expiry), never Atlas. A stale
+  step-program:<runId> holder is taken over when that run is no longer active on the floor. Off the
+  floor unchanged.
+- Floor-only robot control (robot-control.ts, model robot_arm_sets.robotControl 'anywhere'|'floor',
+  default 'anywhere', no UI field; scripts/robot-control-mode.ts report then --apply + AuditLog). Gated
+  in one place per device: robot-arm-client.ts armFetch/armFetchRaw and opentrons/proxy.ts robotPost/
+  Patch/Put/Delete/PostMultipart; plus step runs (Start/Pause/Resume/Grab Tip), verified run start,
+  scanner trigger, sweep, deck scan, calibrate tip and tailnet bridge tokens. Only user requests are
+  gated; device calls never. Stop always passes with no read: arm stop, playback/teleop/verified/Return
+  Home stop (withStop), fires stop, conveyor stop + Force Off, Torque Off, OT-2 run stop, step-run Stop.
+- Fallback (user, 2026-12-11): the refusal holds only while the floor is alive. The floor sends
+  motion.floorHeartbeat every 30 s (floor/liveness.ts, started in hooks.server.ts init); the cloud
+  inserts one floor_liveness row per 30 s slot (insert only so floor_api_history gets no row per beat;
+  TTL 1 h). Off the floor a heartbeat under 90 s old = alive = refuse; older/none/unreadable = allow and
+  log one line. Answer cached 10 s. A refusal re-reads the Set's robotControl (10 s), so
+  --mode anywhere takes effect at once instead of after the 5-minute Set cache. Every Floor Write API
+  call needs a live session, so the heartbeat signs with the newest session kept in floor_sessions;
+  with none, no heartbeat, the floor reads silent and control works from anywhere.
+- Floor call sites switched to floorApi (floor/motion-writes.ts: auditRow -> logs.appendAudit in the
+  background, floorRecordLater queued, floorWriteNow for gating writes): animation lastPlay + settle,
+  vision home checks + Return Home stop flag, verified runs, pose checks, stop/conveyor/torque/sync-zero/
+  maintenance control audits, maintenance records + studio tip pickups, scanner trigger, deck scan,
+  sweep. Off the floor every one is unchanged.
+- Indexes declared, NOT created: floor_liveness {at:-1}, {expiresAt:1} TTL 0. Run
+  scripts/ensure-indexes.ts (report) then --apply.
+- Files: robot-control.ts (+test), floor/liveness.ts (+test), floor/motion-writes.ts (+test),
+  floor/motion-limits.ts, db/models/floor-liveness.ts (+ models index), db/models/robot-arm-set.ts,
+  robot-arm-set.ts, robot-arm-client.ts (+control test), robot-arm-motion.ts (+floor test),
+  robot-arm-animation.ts, robot-arm-vision.ts, robot-arm-verified.ts, robot-arm-stop.ts,
+  robot-arm-conveyor.ts, robot-arm-move-log.ts (ArmActor.sessionId), hooks.server.ts (sessionId on the
+  arm actor; heartbeat start), opentrons/proxy.ts, opentrons/maintenance-records.ts,
+  step-program/service.ts, api/scanner/{trigger,sweep,deck-scan,calibrate-tip}, opentrons-lab bridge-token,
+  api/robot-arm/torque, robot-arm maintenance control + sync-zero pages, scripts/robot-control-mode.ts,
+  floor-api/motion-opentron.test.ts.
+- npm run check: 14 errors (baseline), none in changed or new files. Full unit run: 9 failures, all in
+  the known load-timeout files (robot-arm-client.floor/routes/set, sonic); each passes alone.
+- Not pushed, not deployed, no database writes, no indexes created.

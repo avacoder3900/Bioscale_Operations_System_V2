@@ -34,7 +34,9 @@
  * Left out, `set` is the default Set (today's behaviour).
  */
 import { archiveSuperseded } from '$lib/server/robot-arm-archive';
-import { connectDB, AuditLog, generateId } from '$lib/server/db';
+import { connectDB, generateId } from '$lib/server/db';
+import { MAX_SNAPSHOT_CHARS, auditRow, floorRecordLater, floorWriteNow, floorWritesOn } from '$lib/server/floor/motion-writes';
+import { ROBOT_CONTROL_STATUS, robotControlRefusal, withStop } from '$lib/server/robot-control';
 import { RobotArmPose, RobotArmPoseCalibration, RobotArmVerifiedRun } from '$lib/server/db/models';
 import { getRobotArmSet, setStamp, type RobotArmSetLike } from '$lib/server/robot-arm-set';
 import { setR2KeyForId, type SetArg } from '$lib/server/robot-arm-set-data';
@@ -95,7 +97,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const opRef = (u: User) => ({ _id: u._id, username: u.username });
 
 async function audit(user: User, action: string, tableName: string, recordId: string, newData: Record<string, unknown>) {
-	await AuditLog.create({ _id: generateId(), tableName, recordId, action, newData: { ...newData, userId: user._id }, changedBy: user.username, changedAt: new Date() });
+	await auditRow({ tableName, recordId, action, newData: { ...newData, userId: user._id }, changedBy: user.username, changedAt: new Date() });
 }
 
 function numOrNull(v: unknown): number | null {
@@ -486,6 +488,22 @@ function markersOf(vision: VisionAssessment | null) {
 
 async function recordPoseCheck(ref: any, user: User, kind: 'check' | 'run', c: CheckOutcome, runId: string | null) {
 	const shift = c.vision?.cameraShift;
+	if (floorWritesOn()) {
+		// The check already happened: its record goes up in the background (motion.poseCheck). Pose calibrations keep no marker role.
+		const lastCheck = {
+			at: new Date().toISOString(),
+			kind,
+			verdict: c.assessment.verdict,
+			visionVerdict: c.vision?.verdict ?? null,
+			residualMax: c.assessment.residualMax != null && Number.isFinite(c.assessment.residualMax) ? c.assessment.residualMax : null,
+			residuals: c.residuals?.perJoint ?? undefined,
+			cameraShiftMm: shift?.compensated ? shift.mm : null,
+			markers: markersOf(c.vision).map(({ role: _role, ...m }) => m),
+			runId
+		};
+		floorRecordLater('motion.poseCheck', { target: { id: String(ref._id) }, data: { lastCheck: plain(lastCheck) } });
+		return;
+	}
 	await RobotArmPoseCalibration.updateOne(
 		{ _id: ref._id },
 		{
@@ -669,7 +687,33 @@ async function loadRun(id: string, set?: SetArg): Promise<any> {
 	await connectDB();
 	const doc = (await RobotArmVerifiedRun.findOne({ _id: id, ...setRowFilter(set) }).lean()) as any;
 	if (!doc) throw new AnimateError('Verified run not found.', 404);
-	return doc;
+	// On the floor a run this process ended reads as ended at once, while its record goes up.
+	const ended = endedHere.get(id);
+	return ended && doc.status === 'running' ? { ...doc, ...ended, cursor: { ...(doc.cursor ?? {}), phase: 'done' } } : doc;
+}
+
+// ── The floor (Floor Write API, 2026-12-11) ─────────────────────────────────
+//
+// On the floor every write to a verified run goes through motion.verifiedRun (sent now,
+// never queued: the next chunk depends on it) or motion.verifiedRunEnd (the end, sent in
+// the background so Stop never waits on the cloud). Off the floor: Atlas, as before.
+
+/** Runs this process ended, until their end record is read back (floor only). */
+const endedHere = new Map<string, { status: RunStatus; endedAt: Date; error?: string | null; failure?: unknown }>();
+
+const plain = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+/** One change to a running run: on the floor motion.verifiedRun, else the {status:'running'} update. */
+async function runWrite(id: string, floorData: Record<string, unknown>, atlas: Record<string, unknown>): Promise<void> {
+	if (floorWritesOn()) await floorWriteNow('motion.verifiedRun', { target: { id }, data: plain(floorData) });
+	else await RobotArmVerifiedRun.updateOne({ _id: id, status: 'running' }, atlas);
+}
+
+/** A check result as motion.verifiedRun takes it: a snapshot too large for the call is left out. */
+function floorResult(r: Record<string, any>): Record<string, unknown> {
+	const big = typeof r.snapshotDataUrl === 'string' && r.snapshotDataUrl.length > MAX_SNAPSHOT_CHARS;
+	const warnings = [...(r.warnings ?? []), ...(big ? ['Snapshot Not Kept: Too Large To Send From The Floor'] : [])].map((w: unknown) => String(w).slice(0, 500)).slice(0, 30);
+	return plain({ ...r, message: String(r.message ?? '').slice(0, 2000), snapshotDataUrl: big ? null : (r.snapshotDataUrl ?? null), warnings });
 }
 
 /**
@@ -721,6 +765,9 @@ async function resolveSource(kind: PlayKind, id: string, set?: SetArg): Promise<
 export async function startVerifiedRun(user: User, o: { kind: PlayKind; id: string; cameraName: string; set?: SetArg }): Promise<VerifiedRunSummary> {
 	await connectDB();
 	if (!o.cameraName) throw new AnimateError('No camera selected.');
+	// Floor-only robot control: refused before the run is made (Stop always works).
+	const controlRefusal = await robotControlRefusal(o.set === undefined ? await getRobotArmSet() : o.set);
+	if (controlRefusal) throw new AnimateError(controlRefusal, ROBOT_CONTROL_STATUS);
 	// One run at a time per arm: the Set's own runs (every run when no Set is given).
 	const running = await RobotArmVerifiedRun.findOne({ status: 'running', ...setRowFilter(o.set) }).select('_id name').lean();
 	if (running) throw new AnimateError(`A verified run ("${(running as any).name}") is still marked running — stop it first.`, 409);
@@ -763,10 +810,24 @@ export async function startVerifiedRun(user: User, o: { kind: PlayKind; id: stri
 	const chunks = planChunks(steps.map((s) => s.verify));
 	const _id = generateId();
 	const now = new Date();
-	await RobotArmVerifiedRun.create({
+	const setOfRun = o.set === undefined ? await setStamp() : setIdStamp(o.set);
+	if (floorWritesOn()) {
+		const create = {
+			...setOfRun,
+			kind: o.kind,
+			sourceId: o.id,
+			name: src.name,
+			cameraName: o.cameraName,
+			startedAt: now.toISOString(),
+			rateHz: src.rateHz,
+			steps: steps.map((st) => ({ ...st, fire: st.fire ? { solenoid: st.fire.solenoid, pulseMs: st.fire.pulseMs, ...(st.fire.scan === true ? { scan: true, scanDelayMs: Number(st.fire.scanDelayMs ?? 0) } : {}) } : undefined })),
+			chunks
+		};
+		await floorWriteNow('motion.verifiedRun', { target: { id: _id }, data: { create: plain(create) } });
+	} else await RobotArmVerifiedRun.create({
 		_id,
 		// The Set it plays on; Next and Stop follow this, not the picker.
-		...(o.set === undefined ? await setStamp() : setIdStamp(o.set)),
+		...setOfRun,
 		kind: o.kind,
 		sourceId: o.id,
 		name: src.name,
@@ -794,7 +855,16 @@ export async function startVerifiedRun(user: User, o: { kind: PlayKind; id: stri
 	return runSummary(await loadRun(_id));
 }
 
-async function endRun(doc: any, status: RunStatus, extra: Record<string, unknown> = {}) {
+async function endRun(doc: any, status: RunStatus, extra: { error?: string | null; failure?: { step: number; verdict: string; message: string } } = {}, result?: Record<string, unknown>) {
+	if (floorWritesOn()) {
+		const at = new Date();
+		const id = String(doc._id);
+		endedHere.set(id, { status, endedAt: at, ...extra });
+		if (endedHere.size > 100) endedHere.delete(endedHere.keys().next().value as string);
+		floorRecordLater('motion.verifiedRunEnd', { target: { id }, data: plain({ status, at: at.toISOString(), ...extra, ...(result ? { result: floorResult(result) } : {}) }) });
+		return;
+	}
+	if (result) await RobotArmVerifiedRun.updateOne({ _id: doc._id, status: 'running' }, { $push: { results: result } });
 	await RobotArmVerifiedRun.updateOne({ _id: doc._id, status: 'running' }, { $set: { status, endedAt: new Date(), 'cursor.phase': 'done', ...extra } });
 }
 
@@ -857,12 +927,14 @@ export async function verifiedRunNext(user: User, id: string, picked?: SetArg): 
 				auditExtra: { verifiedRunId: id, chunk: cursor.chunk, from: chunk.from, to: chunk.to, verifyStep: chunk.verifyStep },
 				set
 			});
-			await RobotArmVerifiedRun.updateOne(
-				{ _id: id, status: 'running' },
+			const started = { chunk: cursor.chunk, runId: play.runId, startedAt: new Date(), durationS: play.durationS, leadInS: play.leadInS, frames: play.frames };
+			await runWrite(
+				id,
+				{ playStarted: { ...started, warnings: [...warnings, ...play.warnings].map((w) => String(w).slice(0, 500)).slice(0, 30) } },
 				{
 					$set: { 'cursor.phase': 'playing' },
 					$push: {
-						plays: { chunk: cursor.chunk, runId: play.runId, startedAt: new Date(), durationS: play.durationS, leadInS: play.leadInS, frames: play.frames },
+						plays: started,
 						...(warnings.length || play.warnings.length ? { warnings: { $each: [...warnings, ...play.warnings] } } : {})
 					}
 				}
@@ -880,16 +952,19 @@ export async function verifiedRunNext(user: User, id: string, picked?: SetArg): 
 				if (over < PLAY_GRACE_S) return runSummary(doc);
 				throw new AnimateError(`The Pi still reports the replay ${Math.round(over)} s after it should have ended — stopped. Check the Control tab.`, 502);
 			}
-			if (live) await RobotArmVerifiedRun.updateOne({ _id: id, 'plays.runId': live.runId }, { $set: { 'plays.$.endedAt': new Date() } });
+			if (live) {
+				if (floorWritesOn()) await floorWriteNow('motion.verifiedRun', { target: { id }, data: { playEnded: { runId: String(live.runId), at: new Date().toISOString() } } });
+				else await RobotArmVerifiedRun.updateOne({ _id: id, 'plays.runId': live.runId }, { $set: { 'plays.$.endedAt': new Date() } });
+			}
 			if (chunk.verifyStep == null) {
 				const next = advanceCursor(cursor, chunks.length);
 				if (next.phase === 'done') {
 					await endRun(doc, 'passed');
 					await audit(user, 'robot_arm.verified.run_passed', 'robot_arm_verified_runs', id, { name: doc.name, steps: doc.steps.length });
-				} else await RobotArmVerifiedRun.updateOne({ _id: id, status: 'running' }, { $set: { cursor: next } });
+				} else await runWrite(id, { cursor: next }, { $set: { cursor: next } });
 				return runSummary(await loadRun(id));
 			}
-			await RobotArmVerifiedRun.updateOne({ _id: id, status: 'running' }, { $set: { 'cursor.phase': 'verify' } });
+			await runWrite(id, { phase: 'verify' }, { $set: { 'cursor.phase': 'verify' } });
 			cursor.phase = 'verify';
 			doc = await loadRun(id);
 		}
@@ -941,14 +1016,12 @@ export async function verifiedRunNext(user: User, id: string, picked?: SetArg): 
 		if (c.assessment.passed) {
 			const next = advanceCursor(cursor, chunks.length);
 			if (next.phase === 'done') {
-				await RobotArmVerifiedRun.updateOne({ _id: id, status: 'running' }, { $push: { results: result } });
-				await endRun(doc, 'passed');
+				await endRun(doc, 'passed', {}, result);
 				await audit(user, 'robot_arm.verified.run_passed', 'robot_arm_verified_runs', id, { name: doc.name, steps: doc.steps.length });
-			} else await RobotArmVerifiedRun.updateOne({ _id: id, status: 'running' }, { $set: { cursor: next }, $push: { results: result } });
+			} else await runWrite(id, { cursor: next, result: floorResult(result) }, { $set: { cursor: next }, $push: { results: result } });
 		} else {
 			// Stop here. Torque is on (checked above), so the arm holds this pose; no retry by design.
-			await RobotArmVerifiedRun.updateOne({ _id: id, status: 'running' }, { $push: { results: result } });
-			await endRun(doc, 'failed', { failure: { step: step.index, verdict: c.assessment.verdict, message: c.message } });
+			await endRun(doc, 'failed', { failure: { step: step.index, verdict: c.assessment.verdict, message: c.message } }, result);
 			await audit(user, 'robot_arm.verified.run_failed', 'robot_arm_verified_runs', id, { name: doc.name, step: step.index, verdict: c.assessment.verdict, message: c.message });
 		}
 		return runSummary(await loadRun(id));
@@ -964,7 +1037,11 @@ export async function verifiedRunNext(user: User, id: string, picked?: SetArg): 
  * Stop a run: stop whatever the Pi is playing, torque back on, mark it stopped.
  * The stop goes to the run's own Set; if that Set cannot be read, to the picked one.
  */
-export async function stopVerifiedRun(user: User, id: string, picked?: SetArg): Promise<{ run: VerifiedRunSummary; torqueOn: boolean; error: string | null }> {
+export function stopVerifiedRun(user: User, id: string, picked?: SetArg): Promise<{ run: VerifiedRunSummary; torqueOn: boolean; error: string | null }> {
+	return withStop(() => stopVerifiedRunNow(user, id, picked));
+}
+
+async function stopVerifiedRunNow(user: User, id: string, picked?: SetArg): Promise<{ run: VerifiedRunSummary; torqueOn: boolean; error: string | null }> {
 	const doc = await loadRun(id);
 	const set: SetArg = (await setOfVerifiedRun(doc, picked)) ?? picked;
 	let stoppedRunId: string | null = null;

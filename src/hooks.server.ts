@@ -23,6 +23,10 @@ export const init: ServerInit = () => {
 	void import('$lib/server/floor/runtime')
 		.then((m) => m.floorRuntime())
 		.catch((e) => console.warn('[floor] start failed:', e instanceof Error ? e.message : e));
+	// motion.floorHeartbeat every 30 s: off the floor, robotControl 'floor' refuses moves only while it is fresh.
+	void import('$lib/server/floor/liveness')
+		.then((m) => m.startFloorHeartbeat())
+		.catch((e) => console.warn('[floor] heartbeat not started:', e instanceof Error ? e.message : e));
 };
 
 const handleAuth: Handle = async ({ event, resolve }) => {
@@ -121,7 +125,10 @@ const handleFormActionJson: Handle = async ({ event, resolve }) => {
 // The robot arm Movement Log reads who moved the arm, and from which page, from here.
 const handleArmActor: Handle = ({ event, resolve }) => {
 	const u = event.locals.user;
-	return withArmActor({ user: u ? { _id: u._id, username: u.username } : null, from: event.url.pathname }, () => resolve(event));
+	// sessionId: the floor's Floor Write API calls name the acting session (the id, never the token).
+	return withArmActor({ user: u ? { _id: u._id, username: u.username } : null, from: event.url.pathname, sessionId: u ? (event.locals.session?._id ?? null) : null }, () =>
+		resolve(event)
+	);
 };
 
 export const handle: Handle = sequence(handleAuth, handleArmActor, handleFormActionJson);

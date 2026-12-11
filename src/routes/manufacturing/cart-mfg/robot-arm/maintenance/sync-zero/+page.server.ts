@@ -13,7 +13,8 @@
  * Per Robot Arm Set (2026-12-10): the picked Set's Pi (its leader and follower).
  */
 import { fail, redirect } from '@sveltejs/kit';
-import { connectDB, AuditLog, generateId } from '$lib/server/db';
+import { connectDB } from '$lib/server/db';
+import { auditRow } from '$lib/server/floor/motion-writes';
 import { requirePermission } from '$lib/server/permissions';
 import type { ArmClient } from '$lib/server/robot-arm-client';
 import { pickedArm } from '$lib/server/robot-arm-set-picker';
@@ -81,8 +82,7 @@ export const actions: Actions = {
 			const record = await robotArm.captureCalibration({
 				triggered_by: { _id: locals.user._id, username: locals.user.username }
 			});
-			await AuditLog.create({
-				_id: generateId(),
+			await auditRow({
 				tableName: 'robot_arm_calibration',
 				recordId: 'sync_zero',
 				action: 'robot_arm.calibrate.capture',
@@ -106,8 +106,7 @@ export const actions: Actions = {
 		await connectDB();
 		try {
 			const res = await robotArm.clearCalibration();
-			await AuditLog.create({
-				_id: generateId(),
+			await auditRow({
 				tableName: 'robot_arm_calibration',
 				recordId: 'sync_zero',
 				action: 'robot_arm.calibrate.clear',
@@ -138,8 +137,7 @@ export const actions: Actions = {
 			// DROPS unknown paths on create, so a resourceType/userId/details
 			// shape persists as {_id, action, changedAt} — an audit row that
 			// looks written but records nothing.
-			await AuditLog.create({
-				_id: generateId(),
+			await auditRow({
 				tableName: 'robot_arm_calibration',
 				recordId: 'joint_map',
 				action: 'robot_arm.calibrate.capture_pose',
@@ -176,8 +174,7 @@ export const actions: Actions = {
 
 		try {
 			const map = await robotArm.deletePose(index);
-			await AuditLog.create({
-				_id: generateId(),
+			await auditRow({
 				tableName: 'robot_arm_calibration',
 				recordId: 'joint_map',
 				action: 'robot_arm.calibrate.delete_pose',
@@ -202,8 +199,7 @@ export const actions: Actions = {
 		await connectDB();
 		try {
 			const res = await robotArm.clearJointMap();
-			await AuditLog.create({
-				_id: generateId(),
+			await auditRow({
 				tableName: 'robot_arm_calibration',
 				recordId: 'joint_map',
 				action: 'robot_arm.calibrate.clear_map',

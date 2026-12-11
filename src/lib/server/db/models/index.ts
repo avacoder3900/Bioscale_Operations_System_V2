@@ -245,3 +245,5 @@ export { FloorLease } from './floor-lease.js';
 export { FloorSyncState } from './floor-sync-state.js';
 export { FloorParkedEntry } from './floor-parked-entry.js';
 export { FloorRequest } from './floor-request.js';
+// The floor server's heartbeat, read by robot control off the floor (2026-12-11).
+export { FloorLiveness } from './floor-liveness.js';

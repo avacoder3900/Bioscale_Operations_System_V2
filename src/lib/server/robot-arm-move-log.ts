@@ -38,6 +38,11 @@ import { buildMoveQuery, legacyMoveSelection, type MoveSelection } from '$lib/ro
 interface ArmActor {
 	user: { _id: string; username: string } | null;
 	from: string | null;
+	/**
+	 * The request's session id (SHA-256 hex of the cookie token, locals.session._id), for the
+	 * floor's Floor Write API calls (floor/motion-writes.ts). Never the token itself.
+	 */
+	sessionId?: string | null;
 	/** The recording a Play inside withPlayRecording() is starting. */
 	play?: { title: string; jsonl: string } | null;
 }
@@ -52,7 +57,7 @@ export function withArmActor<T>(actor: ArmActor, fn: () => T): T {
 /** Start a Play with the JSONL it plays on hand, so its Movement Log row keeps every frame. */
 export function withPlayRecording<T>(play: { title: string; jsonl: string }, fn: () => T): T {
 	const cur = actorStore.getStore();
-	return actorStore.run({ user: cur?.user ?? null, from: cur?.from ?? null, play }, fn);
+	return actorStore.run({ user: cur?.user ?? null, from: cur?.from ?? null, sessionId: cur?.sessionId ?? null, play }, fn);
 }
 
 /** The user and page of the request being handled, when there is one. */

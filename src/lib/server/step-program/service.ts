@@ -39,6 +39,7 @@ import { findRobotConflict } from '$lib/server/manufacturing/resource-locks';
 import { waxLotProblem } from '$lib/server/manufacturing/wax-lots';
 import { nextStudioTipWell, profileForTiprack } from '$lib/server/opentrons/tip-cursor';
 import { ArmMotionBusy, releaseArmMotion } from '$lib/server/robot-arm-motion';
+import { ROBOT_CONTROL_STATUS, robotControlRefusal } from '$lib/server/robot-control';
 import { ACTIVE_STATUSES, audit, iso, isTerminal, opRef, stampOf } from './common';
 import { compileWithoutSaving } from './preview';
 import { robotSlot, runnerDeviceIdForRobot } from './devices';
@@ -349,10 +350,22 @@ export function runnerAtLeast(version: unknown, min: [number, number, number]): 
 }
 
 /** Queue a run of a checked program; the robot's runner picks it up. */
+/**
+ * Floor-only robot control ($lib/server/robot-control.ts): a run commands the robot and its arm,
+ * so Start, Pause, Resume and Grab Tip From are refused off the floor for a Set with
+ * robotControl 'floor'. Stop and Recover always work.
+ */
+async function requireRobotControl(robotId: string): Promise<void> {
+	if (!robotId) return;
+	const refusal = await robotControlRefusal(await setForRobot(robotId));
+	if (refusal) throw new StepProgramError(ROBOT_CONTROL_STATUS, refusal);
+}
+
 export async function startStepRun(user: User, input: { programId: string; tiprackRefilled: boolean }): Promise<StepRunView> {
 	await connectDB();
 	const tiprackRefilled = input?.tiprackRefilled === true;
 	const d = await loadProgram(String(input?.programId ?? ''));
+	await requireRobotControl(String(d.robot?._id ?? ''));
 	if (d.archived) throw new StepProgramError(409, 'Program Archived');
 	if ((d.check as Partial<CheckResult> | null)?.ok !== true) throw new StepProgramError(409, 'Program Check Not Ok');
 	if (stampOf(String(d.programJson)) !== d.stamp) throw new StepProgramError(409, 'Program Stamp Mismatch');
@@ -666,6 +679,7 @@ export async function startStepRunFromSetup(user: User, input: { robotId: string
 	await connectDB();
 	const robotId = String(input?.robotId ?? '');
 	if (!ROBOT_ID_RE.test(robotId)) throw new StepProgramError(400, 'No Robot Chosen');
+	await requireRobotControl(robotId);
 	if (await stepRunActiveOn(robotId)) throw new StepProgramError(409, 'Step Program Run Active');
 	// The Setup of the robot's Set ('default' for Set 1 and for a robot in no Set).
 	const set = await setForRobot(robotId);
@@ -740,6 +754,7 @@ export async function controlStepRun(user: User, runId: string, action: RunnerCo
 		await floorHeldControl(user, run, action);
 		return (await getStepRun(runId))!;
 	}
+	if (action !== 'stop') await requireRobotControl(String(run.robot?._id ?? ''));
 	if (action === 'stop' && !isTerminal(String(run.status)) && run.status !== 'queued') {
 		// A runner silent for minutes cannot act on a stop: end the run here so the robot is not held forever.
 		// Checked before the refusals: a runner that died after a first Stop still lets a second Stop end the run.

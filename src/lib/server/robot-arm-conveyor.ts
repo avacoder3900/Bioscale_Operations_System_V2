@@ -15,6 +15,7 @@
 import { error, fail, type RequestEvent } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';
 import { AuditLog, generateId } from '$lib/server/db';
+import { auditRow } from '$lib/server/floor/motion-writes';
 import { ArmWaxFillSettings } from '$lib/server/db/models';
 import { requirePermission } from '$lib/server/permissions';
 import { armClientFor, type ArmClient, type ConveyorStatus } from '$lib/server/robot-arm-client';
@@ -61,8 +62,7 @@ async function audit(
 	set: SetArg
 ) {
 	await connectDB();
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName: 'robot_arm_gpio',
 		recordId: (await setKeysFor(set)).deviceEventId,
 		action,

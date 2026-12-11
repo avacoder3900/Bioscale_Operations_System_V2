@@ -25,7 +25,8 @@
  */
 import sharp from 'sharp';
 import { archiveSuperseded, listArchived, tagCalibrationMeta } from '$lib/server/robot-arm-archive';
-import { connectDB, AuditLog, generateId } from '$lib/server/db';
+import { connectDB, generateId } from '$lib/server/db';
+import { auditRow, floorRecordLater, floorWritesOn } from '$lib/server/floor/motion-writes';
 import { RobotArmTag, RobotArmTagCalibration } from '$lib/server/db/models';
 import { armClientFor, type AprilTagDetectResponse } from './robot-arm-client';
 import { resolveSet } from './robot-arm-set';
@@ -133,8 +134,7 @@ export async function listTags(set?: SetArg): Promise<TagSummary[]> {
 }
 
 async function audit(action: string, tableName: string, recordId: string, user: User, newData: Record<string, unknown>) {
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName,
 		recordId,
 		action,
@@ -897,7 +897,29 @@ function homeMessage(home: HomeAssessment, vision: VisionAssessment | null, r: R
 async function recordCheck(doc: any, user: User, kind: 'check' | 'return' | 'agent', result: Omit<HomeCheckResult, 'message' | 'snapshotDataUrl'>, extra: Record<string, unknown>) {
 	const now = new Date();
 	const shift = result.vision?.cameraShift;
-	await RobotArmTagCalibration.updateOne(
+	const lastCheck = {
+		at: now,
+		kind,
+		verdict: result.home.verdict,
+		visionVerdict: result.vision?.verdict ?? null,
+		residualMax: result.home.residualMax != null && Number.isFinite(result.home.residualMax) ? result.home.residualMax : null,
+		cameraShiftMm: shift?.compensated ? shift.mm : null,
+		markers: (result.vision?.markers ?? []).map((m) => ({
+			markerId: m.markerId,
+			tagId: m.tagId,
+			name: m.name,
+			status: m.status,
+			offMm: m.offMm,
+			offDeg: m.offDeg,
+			offTiltDeg: m.offTiltDeg,
+			ambiguous: m.ambiguous
+		})),
+		strained: result.home.strained
+	};
+	if (floorWritesOn()) {
+		// The check already happened: its record goes up in the background (motion.homeCheck).
+		floorRecordLater('motion.homeCheck', { target: { id: String(doc._id) }, data: { lastCheck: { ...JSON.parse(JSON.stringify(lastCheck)), at: now.toISOString() } } });
+	} else await RobotArmTagCalibration.updateOne(
 		{ _id: doc._id },
 		{
 			$set: {
@@ -1077,6 +1099,8 @@ async function returnToHomeAttempt(
 	const stopRequested = async () => {
 		if (stopped) return true;
 		if (!o.runId) return false;
+		// On the floor a Stop pressed here is seen at once, without a cloud round trip (homeStopsHere).
+		if (homeStopsHere.has(o.runId)) return (stopped = true);
 		const s = (await RobotArmTagCalibration.findById(doc._id).select('homeStopRunId').lean()) as any;
 		stopped = s?.homeStopRunId === o.runId;
 		return stopped;
@@ -1172,6 +1196,9 @@ async function returnToHomeAttempt(
 	};
 }
 
+/** Return Home loops stopped from this process (the floor), by run id; the newest 200. */
+const homeStopsHere = new Set<string>();
+
 /**
  * Stop returning: mark this loop (runId) as stopped on the camera's active
  * calibration. The attempt in progress sees it before its next jog and ends;
@@ -1180,7 +1207,12 @@ async function returnToHomeAttempt(
 export async function requestHomeStop(user: User, o: { cameraName?: string | null; runId: string; set?: SetArg }): Promise<void> {
 	if (!o.runId || o.runId.length > 64) throw new Error('Stop request is missing its run id.');
 	const doc = await loadActive(o.cameraName, o.set);
-	await RobotArmTagCalibration.updateOne({ _id: doc._id }, { $set: { homeStopRunId: o.runId } });
+	if (floorWritesOn()) {
+		// Stop never waits on the cloud: the loop in this process sees it here at once; the flag goes up for the record.
+		homeStopsHere.add(o.runId);
+		if (homeStopsHere.size > 200) homeStopsHere.delete(homeStopsHere.values().next().value as string);
+		floorRecordLater('motion.homeCheck', { target: { id: String(doc._id) }, data: { stopRunId: o.runId } });
+	} else await RobotArmTagCalibration.updateOne({ _id: doc._id }, { $set: { homeStopRunId: o.runId } });
 	await audit('robot_arm.vision.return_stop', 'robot_arm_tag_calibrations', String(doc._id), user, { runId: o.runId });
 }
 
