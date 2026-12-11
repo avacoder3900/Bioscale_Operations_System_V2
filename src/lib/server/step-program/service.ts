@@ -633,6 +633,34 @@ export async function saveStepRunOptions(user: User, raw: StepRunOptionsInput, s
 	return next;
 }
 
+/**
+ * A wax run's CompileOptions from Setup's step run options. Cart Check is always Pre-fetched with a
+ * 30 min Snapshot Max Age (Alejandro, 2026-12-10). The floor's Start builds the same (LOCAL-FIRST-1-C).
+ */
+export function waxStepRunCompileOptions(carts: number, o: StepRunOptions): CompileOptions {
+	return {
+		carts,
+		fluid: 'wax',
+		liftMode: o.liftMode,
+		...(o.liftMode === 'safeHeight' ? { safeTravelZ: o.safeTravelZ } : {}),
+		rowsPerTrip: o.rowsPerTrip,
+		finalHome: false,
+		chainGrab: true,
+		scanSource: 'ot2-scanner',
+		lookahead: LOOKAHEAD_DEFAULT,
+		cartCheck: 'prefetched',
+		cartCheckMaxAgeS: CART_CHECK_MAX_AGE_DEFAULT_S,
+		touchTipSpeed: o.touchTipSpeed,
+		touchTipRadius: o.touchTipRadius
+	};
+}
+
+/** Start's refusal for a program whose check failed: the first three messages. */
+export function checkFailedMessage(check: Pick<CheckResult, 'errors'>): string {
+	const msgs = (check.errors ?? []).map((e) => e.message).filter(Boolean);
+	return msgs.length ? `Check Failed: ${msgs.slice(0, 3).join(' · ')}${msgs.length > 3 ? ` (+${msgs.length - 3})` : ''}` : 'Check Failed';
+}
+
 /** The Run card's Start in Step Program mode: compile from Setup, check, start. */
 export async function startStepRunFromSetup(user: User, input: { robotId: string; carts: number; tiprackRefilled: boolean }): Promise<StepRunView> {
 	await connectDB();
@@ -653,20 +681,7 @@ export async function startStepRunFromSetup(user: User, input: { robotId: string
 	const cartCheck = { cartCheck: 'prefetched' as const, cartCheckMaxAgeS: CART_CHECK_MAX_AGE_DEFAULT_S };
 	const options: CompileOptions = reagent
 		? { carts, fluid: 'reagent', liftMode: 'home', finalHome: false, chainGrab: true, scanSource: 'ot2-scanner', lookahead: LOOKAHEAD_DEFAULT, ...cartCheck }
-		: {
-				carts,
-				fluid: 'wax',
-				liftMode: o.liftMode,
-				...(o.liftMode === 'safeHeight' ? { safeTravelZ: o.safeTravelZ } : {}),
-				rowsPerTrip: o.rowsPerTrip,
-				finalHome: false,
-				chainGrab: true,
-				scanSource: 'ot2-scanner',
-				lookahead: LOOKAHEAD_DEFAULT,
-				...cartCheck,
-				touchTipSpeed: o.touchTipSpeed,
-				touchTipRadius: o.touchTipRadius
-			};
+		: waxStepRunCompileOptions(carts, o);
 	const name = `${reagent ? 'Reagent ' : ''}${carts} Cart${carts === 1 ? '' : 's'}`;
 	// 2026-12-09: a Next Tip that moved (or could not be read) between the build and the start is
 	// never the operator's to fix: the program is built again from the cursor and started.
@@ -674,8 +689,7 @@ export async function startStepRunFromSetup(user: User, input: { robotId: string
 		const program = await compileStepProgram(user, { robotId, name, options });
 		if (!program.check.ok) {
 			await setStepProgramArchived(user, program._id, true);
-			const msgs = (program.check.errors ?? []).map((e) => e.message).filter(Boolean);
-			throw new StepProgramError(409, msgs.length ? `Check Failed: ${msgs.slice(0, 3).join(' · ')}${msgs.length > 3 ? ` (+${msgs.length - 3})` : ''}` : 'Check Failed');
+			throw new StepProgramError(409, checkFailedMessage(program.check));
 		}
 		try {
 			return await startStepRun(user, { programId: program._id, tiprackRefilled: input?.tiprackRefilled === true });

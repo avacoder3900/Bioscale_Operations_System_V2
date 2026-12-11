@@ -38,18 +38,16 @@
  * Start refuses them.
  */
 import { generateId } from '$lib/server/db';
-import { STEP_PROGRAM_SCHEMA, type CompileOptions, type StepProgram } from '$lib/step-program/types';
-import { CART_CHECK_MAX_AGE_DEFAULT_S } from '$lib/step-program/cart-check';
-import { LOOKAHEAD_DEFAULT } from '$lib/step-program/compile/constants';
+import { STEP_PROGRAM_SCHEMA, type StepProgram } from '$lib/step-program/types';
 import type { CompileInputs } from '$lib/step-program/compile';
 import { ACTIVE_STATUSES, opRef, runChecker, runCompiler, stampOf, type User } from '$lib/server/step-program/common';
 import { RUNNER_FRESH_MS } from '$lib/server/step-program/runs';
-import { StepProgramError, TIP_UNREAD, type StepRunOptions, type StepRunView } from '$lib/server/step-program/service';
+import { StepProgramError, TIP_UNREAD, checkFailedMessage, waxStepRunCompileOptions, type StepRunOptions, type StepRunView } from '$lib/server/step-program/service';
 import { readOnly, writable, type Doc, type FloorDb } from './db';
 import { addEntry, runScope } from './outbox';
 import { HEARTBEATS } from './heartbeat';
 import { OWNED, TIP_CURSOR, activeOwnedForRobot, getOwned, ownedView, type OwnedCtx } from './owned';
-import type { CloudClient } from './cloud';
+import { isPermanent, type CloudClient } from './cloud';
 
 export const SNAPSHOTS = 'floor_start_snapshots';
 /** A snapshot newer than this is not taken again when the Run page loads. */
@@ -102,7 +100,7 @@ export const liveDeps: StartDeps = {
 		let error: string | null = null;
 		if (fillKind === 'wax') {
 			try {
-				inputs = await resolveCompileInputs(robot as { _id: string; name?: string; bridgeDeviceId?: string }, compileOptions(1, options));
+				inputs = await resolveCompileInputs(robot as { _id: string; name?: string; bridgeDeviceId?: string }, waxStepRunCompileOptions(1, options));
 			} catch (e) {
 				if (!(e instanceof StepProgramError)) throw e;
 				error = e.message;
@@ -133,25 +131,6 @@ export const liveDeps: StartDeps = {
 		return waxLotProblem(lot, carts);
 	}
 };
-
-/** The CompileOptions startStepRunFromSetup builds for a wax run (Cart Check always Pre-fetched, 30 min). */
-export function compileOptions(carts: number, o: StepRunOptions): CompileOptions {
-	return {
-		carts,
-		fluid: 'wax',
-		liftMode: o.liftMode,
-		...(o.liftMode === 'safeHeight' ? { safeTravelZ: o.safeTravelZ } : {}),
-		rowsPerTrip: o.rowsPerTrip,
-		finalHome: false,
-		chainGrab: true,
-		scanSource: 'ot2-scanner',
-		lookahead: LOOKAHEAD_DEFAULT,
-		cartCheck: 'prefetched',
-		cartCheckMaxAgeS: CART_CHECK_MAX_AGE_DEFAULT_S,
-		touchTipSpeed: o.touchTipSpeed,
-		touchTipRadius: o.touchTipRadius
-	};
-}
 
 export async function readSnapshot(db: FloorDb, robotId: string): Promise<StartSnapshot | null> {
 	return (await writable(db, SNAPSHOTS).findOne({ _id: robotId })) as StartSnapshot | null;
@@ -248,7 +227,7 @@ export async function floorStartStepRun(env: FloorStartEnv, user: User, input: {
 	}
 
 	// Compile and check: the pure compiler and checker the cloud runs.
-	const options = compileOptions(carts, snap.options);
+	const options = waxStepRunCompileOptions(carts, snap.options);
 	const inputs: CompileInputs = { ...snap.inputs, tip: await firstTip(db, snap) };
 	const name = `${carts} Cart${carts === 1 ? '' : 's'}`;
 	const now = new Date();
@@ -258,8 +237,7 @@ export async function floorStartStepRun(env: FloorStartEnv, user: User, input: {
 	const stamp = stampOf(programJson);
 	const check = runChecker(program, now.toISOString());
 	if (!check.ok) {
-		const msgs = (check.errors ?? []).map((e) => e.message).filter(Boolean);
-		throw new StepProgramError(409, msgs.length ? `Check Failed: ${msgs.slice(0, 3).join(' · ')}${msgs.length > 3 ? ` (+${msgs.length - 3})` : ''}` : 'Check Failed');
+		throw new StepProgramError(409, checkFailedMessage(check));
 	}
 	// The tip BIMS shows is the tip the run takes (2026-12-09): an unread cursor is refused unless the rack is new.
 	if (!tiprackRefilled && !(program as StepProgram).setup.tipIndexExact) throw new StepProgramError(409, TIP_UNREAD);
@@ -271,7 +249,7 @@ export async function floorStartStepRun(env: FloorStartEnv, user: User, input: {
 	if (env.online) {
 		const ans = await env.cloud.floorPost('lease', { floorId: ctx.floorId, scope });
 		if (ans.status === 200) provisional = false;
-		else if (ans.status !== null && ans.status >= 400 && ans.status < 500 && ans.status !== 401 && ans.status !== 408 && ans.status !== 429) {
+		else if (isPermanent(ans.status)) {
 			throw new StepProgramError(409, `Lease Refused: ${ans.error ?? ans.status}`);
 		}
 	}
