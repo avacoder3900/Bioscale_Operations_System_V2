@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Maintenance Tests per Robot Arm Set (2026-12-10): the picked Set's Pi, its motion lease while a test
-// moves the arm, its setId on the logged run; tests on data not yet kept per Set run on the default Set only.
+// moves the arm, its setId on the logged run. Home, tag calibrations and camera presets are the Set's
+// own (2026-12-11), so those tests run on every Set too.
 
 const h = vi.hoisted(() => {
 	const SET1 = { _id: 's1', number: 1, name: 'Robot 3 B07 Set', opentron: { robotId: 'b07' }, armPi: { deviceId: 'robot-arm-pi' }, legacy: { settingsId: 'default', leaseId: 'arm' } };
@@ -29,7 +30,10 @@ const h = vi.hoisted(() => {
 		releases: [] as { owner: string; set?: unknown }[],
 		created: [] as Record<string, unknown>[],
 		changes: [] as { opts: unknown }[],
-		returnToHome: vi.fn(async () => ({ home: { verdict: 'home', residualMax: 3 }, residuals: [], clawClosed: true, message: '' }))
+		calQueries: [] as Record<string, unknown>[],
+		presetQueries: [] as Record<string, unknown>[],
+		returnToHome: vi.fn(async () => ({ home: { verdict: 'home', residualMax: 3 }, residuals: [], clawClosed: true, message: '' })),
+		checkHome: vi.fn(async () => ({ home: { verdict: 'home', residualMax: 3 }, residuals: [], vision: null, warnings: [], message: '' }))
 	};
 });
 
@@ -38,9 +42,26 @@ vi.mock('./db/models', () => ({
 	RobotArmTestRun: { create: async (doc: Record<string, unknown>) => h.created.push(doc) },
 	RobotArmUnitRun: {},
 	ArmWaxFillSettings: {},
-	RobotArmCameraPreset: {},
+	RobotArmCameraPreset: {
+		findOne: (f: Record<string, unknown>) => {
+			h.presetQueries.push(f);
+			return { sort: () => ({ lean: async () => null }) };
+		}
+	},
 	RobotArmEndpoint: {},
-	RobotArmTagCalibration: {}
+	RobotArmTagCalibration: {
+		findOne: (f: Record<string, unknown>) => {
+			h.calQueries.push(f);
+			return { sort: () => ({ select: () => ({ lean: async () => null }) }) };
+		}
+	}
+}));
+vi.mock('./robot-arm-set-data', () => ({
+	setDataFilterFor: async (set?: { _id: string; number: number } | null) => {
+		const s = set === undefined ? h.SET1 : set;
+		if (!s) return {};
+		return s.number === 1 ? { setId: { $in: [s._id, null] } } : { setId: s._id };
+	}
 }));
 vi.mock('./robot-arm-set', () => ({
 	getRobotArmSet: async () => h.SET1,
@@ -63,7 +84,7 @@ vi.mock('./robot-arm-animation', () => ({
 		return { positions: list.map((s) => s.position), temps: list.map((s) => s.temperature), torqueOn: true, servos: list };
 	}
 }));
-vi.mock('./robot-arm-vision', () => ({ returnToHome: h.returnToHome, checkHome: vi.fn() }));
+vi.mock('./robot-arm-vision', () => ({ returnToHome: h.returnToHome, checkHome: h.checkHome }));
 vi.mock('./robot-arm-change-log', () => ({
 	logArmChange: async (_u: unknown, _e: unknown, opts: unknown) => h.changes.push({ opts }),
 	lastLoggedValue: async () => null
@@ -80,7 +101,10 @@ describe('runArmTest per Set', () => {
 		h.releases.length = 0;
 		h.created.length = 0;
 		h.changes.length = 0;
+		h.calQueries.length = 0;
+		h.presetQueries.length = 0;
 		h.returnToHome.mockClear();
+		h.checkHome.mockClear();
 	});
 
 	it("moves Set 2's arm under Set 2's lease and logs the run as Set 2's", async () => {
@@ -100,17 +124,36 @@ describe('runArmTest per Set', () => {
 		expect(h.claims).toEqual([]);
 	});
 
-	it('Return Home is skipped on Set 2: Home is not kept per Set yet, so nothing moves', async () => {
+	it("Return Home runs on Set 2: Set 2's arm moves off home and Set 2's Return Home brings it back", async () => {
 		const r = await runArmTest(user, 'test.return_to_home', h.SET2);
-		expect(r.status).toBe('skipped');
-		expect(h.returnToHome).not.toHaveBeenCalled();
-		expect(h.moved).toEqual([]);
+		expect(r.status).toBe('pass');
+		expect(h.moved.every((m) => m.client === 's2')).toBe(true);
+		expect(h.returnToHome).toHaveBeenCalledWith(user, expect.objectContaining({ set: h.SET2 }));
 	});
 
-	it('Return Home runs on the default Set, picked or left out', async () => {
+	it('Return Home on Set 1, picked or left out', async () => {
 		await runArmTest(user, 'test.return_to_home', h.SET1);
 		await runArmTest(user, 'test.return_to_home');
-		expect(h.returnToHome).toHaveBeenCalledTimes(2);
+		expect(h.returnToHome.mock.calls.map((c) => (c as unknown as [unknown, { set?: unknown }])[1].set)).toEqual([h.SET1, undefined]);
+	});
+
+	it("Home Check is the Set's own", async () => {
+		await runArmTest(user, 'test.home_check', h.SET2);
+		expect(h.checkHome).toHaveBeenCalledWith(user, { kind: 'check', set: h.SET2 });
+	});
+
+	it("depth and camera preset tests read the Set's own rows; Set 1 also those without setId", async () => {
+		await runArmTest(user, 'test.depth_sanity', h.SET2);
+		await runArmTest(user, 'test.depth_sanity', h.SET1);
+		await runArmTest(user, 'test.camera_preset_readback', h.SET2);
+		await runArmTest(user, 'test.camera_preset_readback', h.SET1);
+		expect(h.calQueries).toEqual([
+			{ status: 'active', setId: 's2' },
+			{ status: 'active', setId: { $in: ['s1', null] } }
+		]);
+		expect(h.presetQueries.map((q) => q.setId)).toEqual(['s2', { $in: ['s1', null] }]);
+		// Nothing calibrated or applied yet on either: skipped, not "Not Kept Per Set".
+		expect(h.created.map((c) => c.status)).toEqual(['skipped', 'skipped', 'skipped', 'skipped']);
 	});
 
 	it('left out: the default client, the default lease, the default stamp', async () => {
