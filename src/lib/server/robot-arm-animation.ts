@@ -128,7 +128,7 @@ async function holdArmMotion(user: User, owner: string, label: string, ttlMs: nu
 	}
 }
 
-async function audit(user: User, action: string, tableName: string, recordId: string, newData: Record<string, unknown>) {
+export async function audit(user: User, action: string, tableName: string, recordId: string, newData: Record<string, unknown>) {
 	await AuditLog.create({
 		_id: generateId(),
 		tableName,
@@ -181,8 +181,10 @@ function armOf(on?: SetArg | ArmClient): ArmClient {
 	return on && typeof (on as ArmClient).getActive === 'function' ? (on as ArmClient) : armClientFor(on as SetArg);
 }
 
-/** Follower positions (servo 1..6), temperatures and torque state. Read-only, no session needed. */
-/** `on`: the Robot Arm Set whose arm to read, or that Set's Pi client (left out: the default Set). */
+/**
+ * Follower positions (servo 1..6), temperatures and torque state. Read-only, no session needed.
+ * `on`: the Robot Arm Set whose arm to read, or that Set's Pi client (left out: the default Set).
+ */
 export async function readArm(on?: SetArg | ArmClient): Promise<ArmNow> {
 	let servos: ServoState[];
 	try {
@@ -1592,8 +1594,10 @@ export interface StopResult {
 	firesOnly?: boolean;
 }
 
-/** Stop whatever is playing and leave the arm holding where it is (torque on, one retry). */
-/** Stop what plays on the arm; `arm` is the Set's client (left out: the default Set). */
+/**
+ * Stop whatever is playing and leave the arm holding where it is (torque on, one retry).
+ * `arm` is the Set's client (left out: the default Set).
+ */
 export async function stopPlayback(user: User, arm: ArmClient = robotArm): Promise<StopResult> {
 	await connectDB();
 	// Fires-only runs (no arm): stop those first; with no arm session as well, there is no torque to restore.

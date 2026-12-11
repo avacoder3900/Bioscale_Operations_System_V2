@@ -9,9 +9,9 @@
  * references and play history stay with the source. Nothing plays: the
  * operator checks the copy on the new arm before using it.
  */
-import { connectDB, AuditLog, generateId } from '$lib/server/db';
+import { connectDB, generateId } from '$lib/server/db';
 import { RobotArmMoveSet, RobotArmPose } from '$lib/server/db/models';
-import { AnimateError, getMoveSet, listMoveSets } from './robot-arm-animation';
+import { AnimateError, audit, getMoveSet, listMoveSets } from './robot-arm-animation';
 import { getRobotArmSet, type RobotArmSetLike } from './robot-arm-set';
 import { setLabel } from './robot-arm-set-picker';
 import { teachScope } from './robot-arm-teach-scope';
@@ -54,18 +54,6 @@ export async function importChoices(picked: RobotArmSetLike | null, sets: RobotA
 		out.push({ setId: String(s._id), setName: setLabel(s), moveSets });
 	}
 	return out;
-}
-
-async function audit(user: User, action: string, tableName: string, recordId: string, newData: Record<string, unknown>) {
-	await AuditLog.create({
-		_id: generateId(),
-		tableName,
-		recordId,
-		action,
-		newData: { ...newData, userId: user._id },
-		changedBy: user.username,
-		changedAt: new Date()
-	});
 }
 
 /** Copy move set `moveSetId` of Set `fromSetId` into `into`, with its own copy of each pose it uses. */
