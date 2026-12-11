@@ -4,7 +4,7 @@
  * fill lot at pick time (reuse vs new, non-calibrated with the run's assay),
  * clearing, and the Batch Note written the wizard's way. In-memory database.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('$lib/server/db', async () => {
 	const { fakeModels } = await import('../step-program/__tests__/fake-db');
@@ -45,6 +45,13 @@ const ctx = (over: Partial<{ assayTypeId: string | null; isResearch: boolean; as
 	now: NOW,
 	...over
 });
+
+// The shared fill lot opener reads the clock itself: pin it to NOW so the tests do not depend on the day they run.
+beforeEach(() => {
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime(NOW);
+});
+afterEach(() => vi.useRealTimers());
 
 beforeEach(() => {
 	for (const m of Object.values(M)) if (m && typeof (m as FakeModel).reset === 'function') (m as FakeModel).reset();

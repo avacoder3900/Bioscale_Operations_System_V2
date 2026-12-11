@@ -5,7 +5,7 @@
  * and the Setup checks at Start. finalizeReagentRun itself is mocked: it is
  * the wizard's, unchanged, and has its own tests.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const h = vi.hoisted(() => ({ finalized: [] as string[], labels: new Map<string, string>() }));
 
@@ -170,6 +170,12 @@ describe('reagentStartRecord: Setup checked at Start', () => {
 	const NONE = { fillLotDay: null, fillLotId: null, fillLotNumber: null, reagentLotId: null, reagentLotNumber: null };
 	const TODAY = (fillLotId: string | null) => ({ ...NONE, fillLotDay: '20261210', fillLotId });
 	const start = (s: Record<string, unknown>) => reagentStartRecord({ ...NONE, ...s } as any, { actor: 'alejandro', now: NOW });
+	// The shared fill lot opener reads the clock itself: pin it to NOW.
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(NOW);
+	});
+	afterEach(() => vi.useRealTimers());
 	beforeEach(() => {
 		M.AssayDefinition.reset([{ _id: 'a1', name: 'Cortisol', skuCode: 'CRT' }]);
 		M.FillLot.reset([
