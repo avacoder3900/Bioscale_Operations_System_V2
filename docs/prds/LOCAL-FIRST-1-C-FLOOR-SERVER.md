@@ -458,6 +458,112 @@ In Phase 2 the cloud still applies every run effect. The floor only stores, forw
 
 So there is still one writer for every changing record.
 
+## Built On The iMac (2026-12-11)
+
+The first two parts are built: the mirror and the outbox.
+
+They run on the lab iMac's floor BIMS, not on a mini PC. The iMac already serves B07's step runner.
+
+Branch `feat/floor-local-db`. Not merged, not deployed.
+
+### What Runs
+
+The floor BIMS process runs everything. There are no separate services.
+
+The mirror and the outbox start inside it when `BIMS_ROLE=floor` and `FLOOR_MONGODB_URI` are both set.
+
+Vercel never runs them. With either setting missing, every route works exactly as before.
+
+### What It Mirrors
+
+| Collection | Copy | Why |
+| --- | --- | --- |
+| `step_program_runs` | Active runs, without the program text | Assignment, control, Check Cart and the heartbeat read the run |
+| `cartridge_records` | Status `backing` only | Check Cart reads the cart's status |
+| `bucket_cycles` | Status `open` only | Check Cart refuses a cart on a pass past backing |
+
+The other Phase 1 rows are left out. Compile and Start read them, and those stay in the cloud until Phase 3.
+
+`production_buckets` is left out. The floor sends a skip it cannot word exactly to the cloud.
+
+`step_program_runners` is left out. No runner route reads it. The floor keeps its own heartbeats.
+
+A cart that leaves `backing` and a run that ends are deleted from the copy.
+
+The program text is left out of the run copy. It is about 330 KB a run, and only the hand-out reads it.
+
+Writes to a mirrored collection are refused in code.
+
+### What Each Runner Call Does
+
+| Call | On The Floor |
+| --- | --- |
+| `GET assignment` | Waits on the mirror; when a run is queued, the cloud hands it out |
+| `GET control` | Answers from the mirror |
+| `POST check-cart` | Answers fills, repeats and empty reads from the mirror; sends the decision to the cloud through the outbox |
+| `POST heartbeat` | Stores it and answers at once; forwards a summary to the cloud |
+| `POST events` | Stores the batch in the outbox and answers at once; forwards it in seq order |
+
+Check Cart sends every skip it cannot word exactly to the cloud, as today.
+
+A reagent run's Check Cart goes to the cloud. Its carts are past `backing`.
+
+### Heartbeat Timing
+
+The summary goes up every 45 s while idle and every 20 s during a run.
+
+A change of state, run or acknowledged control goes up at once.
+
+Once a minute was too slow. Start refuses a runner silent for 60 s. The Robot Arm page trusts the runner's arm link for 30 s.
+
+### When It Falls Back
+
+The floor answers only when its local database is up and every mirrored collection is caught up.
+
+Otherwise each call goes straight to Atlas, as today.
+
+Events need only the local database. They go into the outbox even while the mirror catches up.
+
+One exception: events of a run with entries still in the outbox. Those wait (503), so the cloud never applies a later event first.
+
+### Settings
+
+| Setting | Meaning |
+| --- | --- |
+| `FLOOR_MONGODB_URI` | The local MongoDB, `mongodb://127.0.0.1:27017/?replicaSet=floor`. Unset turns it all off |
+| `FLOOR_MIRROR_URI` | A read-only Atlas login for the mirror. Unset uses `MONGODB_URI`, for reads only |
+| `FLOOR_CLOUD_URL` | Where forwards go. Default the production BIMS |
+
+The local database is named `bims_floor`.
+
+### Turning It On
+
+1. Install MongoDB Community 8.0 on the iMac. Atlas runs 8.0.
+2. Start it as a one-node replica set: `mongod --replSet floor --bind_ip 127.0.0.1 --dbpath <dir>`.
+3. Once: `mongosh --eval 'rs.initiate({_id:"floor",members:[{_id:0,host:"127.0.0.1:27017"}]})'`.
+4. Add `FLOOR_MONGODB_URI` to the floor BIMS `.env` and restart its LaunchAgent.
+5. Check `GET /api/agent/floor/status` until `mirror.ready` is true.
+
+### Turning It Off
+
+Remove `FLOOR_MONGODB_URI` from `.env` and restart the LaunchAgent.
+
+Wait first until the status shows an outbox depth of 0.
+
+### Status
+
+`GET /api/agent/floor/status` with the agent key.
+
+It shows each copy's lag and readiness, the outbox depth, the oldest unsent entry, parked entries, the last forward error and Check Cart disagreements.
+
+### Still To Do
+
+A MongoDB LaunchAgent on the iMac.
+
+The read-only Atlas login.
+
+Indexes on the floor database. Its collections are small for now.
+
 ## What It Saves
 
 Using B's numbers.

@@ -30542,3 +30542,33 @@ Source: branch master @ commit 2716a903 (merge 10311495 of feat/arm-run-tweaks 8
 Retrieve this exact code: git checkout master at commit 2716a903
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: Robot Arm Sets (pickers, per-Set data, Pi identity), Sonic fixes, Movement Log, Teleop.
+
+================================================================================
+2026-12-11 — feat/floor-local-db — Floor local database: mirror + outbox for B07 step runs (Phase 2)
+================================================================================
+- LOCAL-FIRST-1-C parts 1 and 2, built for the iMac floor BIMS (not a mini PC). All code in
+  src/lib/server/floor/: config.ts (switch: BIMS_ROLE=floor via isFloorServer AND FLOOR_MONGODB_URI; never on
+  Vercel), db.ts (local + Atlas source handles; writes to mirrored collections refused in code), mirror-spec.ts,
+  mirror.ts (one Atlas change stream per collection, resume token in floor_sync_state, full compare by updatedAt
+  at start-up and hourly, filtered copies), outbox.ts + forward.ts + cloud.ts (floor_outbox, seq from a counter
+  in the same transaction, forwarded in seq order to the cloud's unchanged step-runner routes, backoff, a 4xx
+  parks the entry and stops its run's scope only), heartbeat.ts, handlers.ts, route-gate.ts, runtime.ts
+  (single instance on globalThis, started from hooks.server.ts init, stopped on hot reload).
+- Routes: the 5 step-runner +server.ts files ask route-gate first and fall through to today's code on null.
+  New GET /api/agent/floor/status (agent key, read only). hooks.server.ts gains an init that starts the floor
+  only when switched on.
+- Mirror list fixed from what the routes read: step_program_runs (active only, no programJson), cartridge_records
+  (backing), bucket_cycles (open). Dropped: step_programs, arm_wax_fill_*, tip_calibrator_fixtures,
+  labware_definitions, *_labware_offsets, robot_arm_move_sets (compile/Start only, cloud until Phase 3),
+  production_buckets (skip wording only; those skips go to the cloud), step_program_runners (written, not read).
+- Check Cart on the floor answers fill / repeat / empty read / Accept Any Barcode from the mirror, records it in
+  floor_cart_checks and queues a cart_check entry that replays it on the cloud's check-cart (attach as today);
+  every other skip and reagent runs go to the cloud. Heartbeat summary: 45 s idle, 20 s during a run, at once on
+  a state change (one a minute would trip Start's 60 s and the arm page's 30 s freshness checks).
+- Checked read-only against Atlas: the change stream pipelines ($match filter, $unset programJson) are accepted
+  and resume from a saved token. Nothing written to Atlas; no indexes created.
+- Env: FLOOR_MONGODB_URI, FLOOR_MIRROR_URI (optional, falls back to MONGODB_URI read only), FLOOR_CLOUD_URL
+  (default production). Not switched on anywhere yet: MongoDB is not installed on the iMac.
+- Tests: src/lib/server/floor/*.test.ts (68 new). Unit suite: 193 files, 2600 passed, 1 skipped (one run had a
+  timing flake in robot-arm-client.routes.test.ts that passes alone). npm run check: 14 errors (13 baseline +
+  the env-dependent research-proxy one), none new.
