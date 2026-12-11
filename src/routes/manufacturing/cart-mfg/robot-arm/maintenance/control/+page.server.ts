@@ -7,8 +7,8 @@
  *
  * Per Robot Arm Set (2026-12-10): every Pi call, the run holder and the
  * connection log are of the Set picked on the arm pages (SET_COOKIE), the
- * default Set when none is picked. The recording trash and datasets are not
- * kept per Set yet.
+ * default Set when none is picked, and so is the recording trash
+ * (robot-arm-recording-trash). Datasets are not kept per Set yet.
  */
 import { fail, redirect } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';
@@ -16,12 +16,12 @@ import { AuditLog, DeviceEvent, generateId } from '$lib/server/db';
 import { RobotArmDataset, RobotArmDeletedRecording } from '$lib/server/db/models';
 import { requirePermission } from '$lib/server/permissions';
 import {
-	armClientFor,
 	recordingStem,
 	type ArmClient,
 	type RecordingExport
 } from '$lib/server/robot-arm-client';
-import { selectedRobotArmSet, setKeys, type RobotArmSetLike } from '$lib/server/robot-arm-set';
+import { setKeys } from '$lib/server/robot-arm-set';
+import { pickedArm } from '$lib/server/robot-arm-set-picker';
 // Via the Worker, not the S3 client: production's direct R2 credentials are
 // not valid, and the Worker is the path the rest of the app uploads through.
 import { downloadViaWorker } from '$lib/server/services/r2';
@@ -54,12 +54,6 @@ const RECORDING_TRASH_DAYS = 30;
 
 // Normalized to {value, error} rather than a union, so the page doesn't need
 // hand-written type guards to tell a session from an outage.
-/** The picked Set and its Pi client; null Set (no Set row) = the default client, as before. */
-async function pickedArm(cookies: { get(name: string): string | undefined }): Promise<{ set: RobotArmSetLike | null; robotArm: ArmClient }> {
-	const set = await selectedRobotArmSet(cookies);
-	return { set, robotArm: armClientFor(set ?? undefined) };
-}
-
 async function safeActive(robotArm: ArmClient) {
 	try {
 		const res = await robotArm.getActive();
@@ -160,7 +154,7 @@ export const load: PageServerLoad = async ({ locals, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
 	await connectDB();
-	const { set, robotArm } = await pickedArm(cookies);
+	const { set, arm: robotArm } = await pickedArm(cookies);
 	const deviceId = setKeys(set).deviceEventId;
 	const trashSet = await recordingTrashFor(set);
 
@@ -262,7 +256,7 @@ export const actions: Actions = {
 	deleteRecording: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
-		const { set, robotArm } = await pickedArm(cookies);
+		const { set, arm: robotArm } = await pickedArm(cookies);
 		const data = await request.formData();
 		const name = data.get('name')?.toString();
 		if (!name) return fail(400, { error: 'recording name is required' });
@@ -342,7 +336,7 @@ export const actions: Actions = {
 	recoverRecording: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
-		const { set, robotArm } = await pickedArm(cookies);
+		const { set, arm: robotArm } = await pickedArm(cookies);
 		const data = await request.formData();
 		const id = data.get('id')?.toString();
 		if (!id) return fail(400, { error: 'trash id is required' });
@@ -415,7 +409,7 @@ export const actions: Actions = {
 	startTeleop: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
-		const { robotArm } = await pickedArm(cookies);
+		const { arm: robotArm } = await pickedArm(cookies);
 		const data = await request.formData();
 		const rate = parseInt(data.get('rate_hz')?.toString() || '30', 10);
 		const dur = data.get('duration_s')?.toString();
@@ -435,7 +429,7 @@ export const actions: Actions = {
 	startRecord: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
-		const { robotArm } = await pickedArm(cookies);
+		const { arm: robotArm } = await pickedArm(cookies);
 		const data = await request.formData();
 		const name = data.get('name')?.toString().trim();
 		if (!name) return fail(400, { error: 'name is required' });
@@ -458,7 +452,7 @@ export const actions: Actions = {
 	startReplay: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
-		const { robotArm } = await pickedArm(cookies);
+		const { arm: robotArm } = await pickedArm(cookies);
 		const data = await request.formData();
 		const source = data.get('source')?.toString().trim();
 		if (!source) return fail(400, { error: 'source recording is required' });

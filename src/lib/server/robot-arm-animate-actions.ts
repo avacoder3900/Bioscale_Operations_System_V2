@@ -31,7 +31,7 @@ import {
 } from '$lib/server/robot-arm-animation';
 import { friendlyName, isFireTarget, solenoidLabel } from '$lib/robot-arm/animation';
 import { armClientFor } from '$lib/server/robot-arm-client';
-import { selectedRobotArmSet, type RobotArmSetLike } from '$lib/server/robot-arm-set';
+import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
 import {
 	calibratePose,
 	checkPose,
@@ -67,11 +67,6 @@ function positionsField(d: FormData): unknown {
 
 type Ev = RequestEvent<any, any>;
 
-/** The Robot Arm Set this browser picked; null when no Set row exists (today's behaviour). */
-export function pickedSet(ev: { cookies: { get(name: string): string | undefined } }): Promise<RobotArmSetLike | null> {
-	return selectedRobotArmSet(ev.cookies);
-}
-
 function writer(locals: App.Locals) {
 	if (!locals.user) return false;
 	requirePermission(locals.user, 'manufacturing:write');
@@ -84,7 +79,7 @@ export const sharedAnimateActions = {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const d = await request.formData();
 		try {
-			const p = await createPose(who(locals), { name: field(d, 'name'), notes: field(d, 'notes'), positions: positionsField(d) ?? undefined }, await pickedSet({ cookies }));
+			const p = await createPose(who(locals), { name: field(d, 'name'), notes: field(d, 'notes'), positions: positionsField(d) ?? undefined }, await selectedRobotArmSet(cookies));
 			return { success: `Pose "${friendlyName(p.name)}" saved.`, createdPoseId: p._id };
 		} catch (err) {
 			return failFrom(err);
@@ -98,7 +93,7 @@ export const sharedAnimateActions = {
 		const id = field(d, 'id');
 		if (!id) return fail(400, { error: 'Pose id missing.' });
 		try {
-			const r = await setPosePositions(who(locals), id, positionsField(d), await pickedSet({ cookies }));
+			const r = await setPosePositions(who(locals), id, positionsField(d), await selectedRobotArmSet(cookies));
 			return { success: `Pose "${friendlyName(r.pose.name)}" saved.` };
 		} catch (err) {
 			return failFrom(err);
@@ -109,7 +104,7 @@ export const sharedAnimateActions = {
 	holdArm: async ({ locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		try {
-			const r = await holdArm(who(locals), await pickedSet({ cookies }));
+			const r = await holdArm(who(locals), await selectedRobotArmSet(cookies));
 			return r.held ? { success: 'Torque is on.' } : fail(502, { error: r.error ?? 'Torque is still off.' });
 		} catch (err) {
 			return failFrom(err);
@@ -122,7 +117,7 @@ export const sharedAnimateActions = {
 		const id = field(await request.formData(), 'id');
 		if (!id) return fail(400, { error: 'Pose id missing.' });
 		try {
-			return { play: await goToPose(who(locals), id, await pickedSet({ cookies })) };
+			return { play: await goToPose(who(locals), id, await selectedRobotArmSet(cookies)) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -131,7 +126,7 @@ export const sharedAnimateActions = {
 	stop: async ({ locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		try {
-			return { stop: await stopPlayback(who(locals), armClientFor(await pickedSet({ cookies }))) };
+			return { stop: await stopPlayback(who(locals), armClientFor(await selectedRobotArmSet(cookies))) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -145,7 +140,7 @@ export const sharedAnimateActions = {
 		const runId = field(d, 'runId');
 		if (!runId) return fail(400, { error: 'No run.' });
 		try {
-			return { settle: JSON.parse(JSON.stringify(await afterPlay(who(locals), runId, {}, await pickedSet({ cookies })))) };
+			return { settle: JSON.parse(JSON.stringify(await afterPlay(who(locals), runId, {}, await selectedRobotArmSet(cookies)))) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -162,7 +157,7 @@ export const sharedAnimateActions = {
 			runId = null;
 		}
 		try {
-			return { active: await playbackActive(runId, armClientFor(await pickedSet({ cookies }))) };
+			return { active: await playbackActive(runId, armClientFor(await selectedRobotArmSet(cookies))) };
 		} catch (err) {
 			return fail(502, { error: (err as Error).message });
 		}
@@ -178,7 +173,7 @@ export const sharedAnimateActions = {
 		if (!isFireTarget(solenoid)) return fail(400, { error: 'Pick the bottom solenoid, the top solenoid or the conveyor belt.' });
 		const pulseMs = Number(field(d, 'pulseMs'));
 		try {
-			const r = await testFire(who(locals), solenoid, pulseMs, await pickedSet({ cookies }));
+			const r = await testFire(who(locals), solenoid, pulseMs, await selectedRobotArmSet(cookies));
 			return { fired: { solenoid, pulseMs, simulated: r.simulated }, success: `${solenoidLabel(solenoid)} ${solenoid === 'conveyor' ? 'started' : 'fired'} for ${pulseMs} ms${r.simulated ? ' (simulated — the Pi has no GPIO right now)' : ''}.` };
 		} catch (err) {
 			return failFrom(err);
@@ -189,7 +184,7 @@ export const sharedAnimateActions = {
 	solenoids: async ({ locals, cookies }: Ev) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:read');
-		return { solenoids: await solenoidStatus(await pickedSet({ cookies })) };
+		return { solenoids: await solenoidStatus(await selectedRobotArmSet(cookies)) };
 	},
 
 	// ── ARM-09: a pose's camera reference ──────────────────────────────────
@@ -217,7 +212,7 @@ export const sharedAnimateActions = {
 		if (!poseId) return fail(400, { error: 'Pose id missing.' });
 		if (!camera) return fail(400, { error: 'Pick a camera first.' });
 		try {
-			const r = await calibratePose(who(locals), { poseId, cameraName: camera, note: field(d, 'note'), set: await pickedSet({ cookies }) });
+			const r = await calibratePose(who(locals), { poseId, cameraName: camera, note: field(d, 'note'), set: await selectedRobotArmSet(cookies) });
 			return { success: `Reference captured for "${friendlyName(r.summary.poseName)}" (${r.summary.armTags} arm tag(s), ${r.summary.fixedTags} fixed).`, warning: r.warnings.length ? r.warnings.join(' ') : null, poseCalibration: JSON.parse(JSON.stringify(r.summary)) };
 		} catch (err) {
 			return failFrom(err);
@@ -232,7 +227,7 @@ export const sharedAnimateActions = {
 		const camera = field(d, 'camera');
 		if (!poseId || !camera) return fail(400, { error: 'Pose and camera are needed.' });
 		try {
-			return { poseCheck: JSON.parse(JSON.stringify(await checkPose(who(locals), { poseId, cameraName: camera, set: await pickedSet({ cookies }) }))) };
+			return { poseCheck: JSON.parse(JSON.stringify(await checkPose(who(locals), { poseId, cameraName: camera, set: await selectedRobotArmSet(cookies) }))) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -274,7 +269,7 @@ export const sharedAnimateActions = {
 		if (!id) return fail(400, { error: 'Id missing.' });
 		if (!camera) return fail(400, { error: 'Pick a camera first.' });
 		try {
-			return { run: JSON.parse(JSON.stringify(await startVerifiedRun(who(locals), { kind, id, cameraName: camera, set: await pickedSet({ cookies }) }))) };
+			return { run: JSON.parse(JSON.stringify(await startVerifiedRun(who(locals), { kind, id, cameraName: camera, set: await selectedRobotArmSet(cookies) }))) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -286,7 +281,7 @@ export const sharedAnimateActions = {
 		const id = field(await request.formData(), 'runId');
 		if (!id) return fail(400, { error: 'No run.' });
 		try {
-			return { run: JSON.parse(JSON.stringify(await verifiedRunNext(who(locals), id, await pickedSet({ cookies })))) };
+			return { run: JSON.parse(JSON.stringify(await verifiedRunNext(who(locals), id, await selectedRobotArmSet(cookies)))) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -297,7 +292,7 @@ export const sharedAnimateActions = {
 		const id = field(await request.formData(), 'runId');
 		if (!id) return fail(400, { error: 'No run.' });
 		try {
-			const r = await stopVerifiedRun(who(locals), id, await pickedSet({ cookies }));
+			const r = await stopVerifiedRun(who(locals), id, await selectedRobotArmSet(cookies));
 			return { run: JSON.parse(JSON.stringify(r.run)), stop: { torqueOn: r.torqueOn, error: r.error } };
 		} catch (err) {
 			return failFrom(err);
@@ -310,7 +305,7 @@ export const sharedAnimateActions = {
 		const id = field(await request.formData(), 'runId');
 		if (!id) return fail(400, { error: 'No run.' });
 		try {
-			return { run: JSON.parse(JSON.stringify(await getVerifiedRun(id, 'all', await pickedSet({ cookies })))) };
+			return { run: JSON.parse(JSON.stringify(await getVerifiedRun(id, 'all', await selectedRobotArmSet(cookies)))) };
 		} catch (err) {
 			return failFrom(err);
 		}

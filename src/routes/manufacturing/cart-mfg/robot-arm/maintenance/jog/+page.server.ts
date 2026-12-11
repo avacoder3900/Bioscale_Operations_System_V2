@@ -11,18 +11,13 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';
 import { requirePermission } from '$lib/server/permissions';
-import { armClientFor, type ArmClient } from '$lib/server/robot-arm-client';
-import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
+import type { ArmClient } from '$lib/server/robot-arm-client';
+import { pickedArm } from '$lib/server/robot-arm-set-picker';
 import { ArmMotionBusy, claimArmMotion, releaseArmMotion } from '$lib/server/robot-arm-motion';
 import type { Actions, PageServerLoad } from './$types';
 
 /** The jog lease: one jog request, released as soon as the Pi answers. */
 const JOG_LEASE_MS = 15_000;
-
-async function pickedArm(cookies: { get(name: string): string | undefined }) {
-	const set = await selectedRobotArmSet(cookies);
-	return { set, robotArm: armClientFor(set ?? undefined) };
-}
 
 async function safeActive(robotArm: ArmClient) {
 	try {
@@ -55,14 +50,14 @@ export const load: PageServerLoad = async ({ locals, depends, cookies }) => {
 
 	depends(ARM_ACTIVE_DEP);
 
-	return { active: await safeActive((await pickedArm(cookies)).robotArm) };
+	return { active: await safeActive((await pickedArm(cookies)).arm) };
 };
 
 export const actions: Actions = {
 	torqueOn: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
-		const { robotArm } = await pickedArm(cookies);
+		const { arm: robotArm } = await pickedArm(cookies);
 		try {
 			await robotArm.setTorque(true);
 			return { success: 'torque enabled' };
@@ -74,7 +69,7 @@ export const actions: Actions = {
 	torqueOff: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
-		const { robotArm } = await pickedArm(cookies);
+		const { arm: robotArm } = await pickedArm(cookies);
 		try {
 			await robotArm.setTorque(false);
 			return { success: 'torque disabled (arm will sag under gravity)' };
@@ -95,7 +90,7 @@ export const actions: Actions = {
 		if (!Number.isFinite(delta) || delta === 0) {
 			return fail(400, { error: 'delta_steps must be a non-zero integer' });
 		}
-		const { set, robotArm } = await pickedArm(cookies);
+		const { set, arm: robotArm } = await pickedArm(cookies);
 		const owner = `jog:${crypto.randomUUID()}`;
 		const lease = set ? { set } : {};
 		try {

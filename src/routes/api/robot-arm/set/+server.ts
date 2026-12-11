@@ -9,7 +9,7 @@
 import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { requirePermission } from '$lib/server/permissions';
-import { rememberSet } from '$lib/server/robot-arm-set-picker';
+import { rememberSet, setLabel } from '$lib/server/robot-arm-set-picker';
 
 export const POST: RequestHandler = async ({ request, locals, cookies }) => {
 	if (!locals.user) error(401, 'Unauthorized');
@@ -22,5 +22,5 @@ export const POST: RequestHandler = async ({ request, locals, cookies }) => {
 	}
 	const r = await rememberSet(cookies, body?.setId);
 	if (!r.ok) return json({ error: r.error }, { status: r.status });
-	return json({ set: { _id: String(r.set._id), name: r.set.name || `Set ${r.set.number}` } });
+	return json({ set: { _id: String(r.set._id), name: setLabel(r.set) } });
 };

@@ -18,6 +18,7 @@ import { requirePermission } from '$lib/server/permissions';
 import { armClientFor, type ArmClient } from '$lib/server/robot-arm-client';
 import { logArmChange } from '$lib/server/robot-arm-change-log';
 import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
+import { pickedArm } from '$lib/server/robot-arm-set-picker';
 import type { RequestHandler } from './$types';
 
 async function readTorque(robotArm: ArmClient): Promise<{ torqueOn: boolean | null; servos: { id: number; torque: boolean | null }[] }> {
@@ -32,7 +33,7 @@ async function readTorque(robotArm: ArmClient): Promise<{ torqueOn: boolean | nu
 export const GET: RequestHandler = async ({ locals, cookies }) => {
 	if (!locals.user) error(401, 'Not authenticated');
 	requirePermission(locals.user, 'manufacturing:read');
-	const robotArm = armClientFor((await selectedRobotArmSet(cookies)) ?? undefined);
+	const robotArm = (await pickedArm(cookies)).arm;
 	try {
 		return json(await readTorque(robotArm), { headers: { 'Cache-Control': 'no-store' } });
 	} catch (err) {

@@ -42,7 +42,7 @@ import {
 	type PoseBulkResult
 } from '$lib/server/robot-arm-animation';
 import type { MoveSetArchiveResult } from '$lib/server/robot-arm-animation';
-import { failFrom, field, pickedSet, sharedAnimateActions, who } from '$lib/server/robot-arm-animate-actions';
+import { failFrom, field, sharedAnimateActions, who } from '$lib/server/robot-arm-animate-actions';
 import { armClientFor } from '$lib/server/robot-arm-client';
 import { listRobotArmSets, selectedRobotArmSet } from '$lib/server/robot-arm-set';
 import { importChoices, importMoveSet } from '$lib/server/robot-arm-teach-import';
@@ -127,7 +127,7 @@ export const actions: Actions = {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		try {
-			await startLeaderPosing(who(locals), await pickedSet({ cookies }));
+			await startLeaderPosing(who(locals), await selectedRobotArmSet(cookies));
 			return { success: 'Following the control arm. Move it into a pose, name it and press Save; Done when finished.' };
 		} catch (err) {
 			return failFrom(err);
@@ -140,7 +140,7 @@ export const actions: Actions = {
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		try {
-			const r = await savePoseFromLeader(who(locals), { name: field(d, 'name'), notes: field(d, 'notes'), resume: field(d, 'resume') !== '0' }, await pickedSet({ cookies }));
+			const r = await savePoseFromLeader(who(locals), { name: field(d, 'name'), notes: field(d, 'notes'), resume: field(d, 'resume') !== '0' }, await selectedRobotArmSet(cookies));
 			return { success: `Pose "${friendlyName(r.pose.name)}" saved.`, warning: r.warning };
 		} catch (err) {
 			return failFrom(err);
@@ -152,7 +152,7 @@ export const actions: Actions = {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		try {
-			const r = await stopLeaderPosing(who(locals), await pickedSet({ cookies }));
+			const r = await stopLeaderPosing(who(locals), await selectedRobotArmSet(cookies));
 			if (!r.torqueOn) return { warning: `Stopped following, but torque could not be turned back on (${r.error}). The arm may be limp — press Torque on.` };
 			return { success: 'Done. The follower is holding its last pose.' };
 		} catch (err) {
@@ -167,7 +167,7 @@ export const actions: Actions = {
 		const id = field(d, 'id');
 		if (!id) return fail(400, { error: 'Pose id missing.' });
 		try {
-			const p = await updatePose(who(locals), id, { name: field(d, 'name'), notes: field(d, 'notes') }, await pickedSet({ cookies }));
+			const p = await updatePose(who(locals), id, { name: field(d, 'name'), notes: field(d, 'notes') }, await selectedRobotArmSet(cookies));
 			return { success: `Renamed to "${p.name}".` };
 		} catch (err) {
 			return failFrom(err);
@@ -181,7 +181,7 @@ export const actions: Actions = {
 		const id = field(d, 'id');
 		if (!id) return fail(400, { error: 'Pose id missing.' });
 		try {
-			await setPoseArchived(who(locals), id, field(d, 'restore') !== '1', await pickedSet({ cookies }));
+			await setPoseArchived(who(locals), id, field(d, 'restore') !== '1', await selectedRobotArmSet(cookies));
 			return { success: field(d, 'restore') === '1' ? 'Pose Restored.' : 'Pose Archived.' };
 		} catch (err) {
 			return failFrom(err);
@@ -195,7 +195,7 @@ export const actions: Actions = {
 		const d = await request.formData();
 		const restore = field(d, 'restore') === '1';
 		try {
-			return bulkFlash(restore ? 'Restored' : 'Deleted', await setPosesArchived(who(locals), d.getAll('id'), !restore, await pickedSet({ cookies })));
+			return bulkFlash(restore ? 'Restored' : 'Deleted', await setPosesArchived(who(locals), d.getAll('id'), !restore, await selectedRobotArmSet(cookies)));
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -207,7 +207,7 @@ export const actions: Actions = {
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		try {
-			return bulkFlash('Deleted', await deleteArchivedPoses(who(locals), d.getAll('id'), await pickedSet({ cookies })));
+			return bulkFlash('Deleted', await deleteArchivedPoses(who(locals), d.getAll('id'), await selectedRobotArmSet(cookies)));
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -219,7 +219,7 @@ export const actions: Actions = {
 		const d = await request.formData();
 		let id: string;
 		try {
-			id = (await createMoveSet(who(locals), { name: field(d, 'name') }, await pickedSet({ cookies })))._id;
+			id = (await createMoveSet(who(locals), { name: field(d, 'name') }, await selectedRobotArmSet(cookies)))._id;
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -232,7 +232,7 @@ export const actions: Actions = {
 		const d = await request.formData();
 		let id: string;
 		try {
-			id = (await createSequence(who(locals), { name: field(d, 'name') }, await pickedSet({ cookies })))._id;
+			id = (await createSequence(who(locals), { name: field(d, 'name') }, await selectedRobotArmSet(cookies)))._id;
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -247,7 +247,7 @@ export const actions: Actions = {
 		const id = field(await request.formData(), 'id');
 		if (!id) return fail(400, { error: 'Pose id missing.' });
 		try {
-			return { success: `Duplicated as "${friendlyName((await duplicatePose(who(locals), id, await pickedSet({ cookies }))).name)}".` };
+			return { success: `Duplicated as "${friendlyName((await duplicatePose(who(locals), id, await selectedRobotArmSet(cookies))).name)}".` };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -260,7 +260,7 @@ export const actions: Actions = {
 		const id = field(d, 'id');
 		if (!id) return fail(400, { error: 'Move set id missing.' });
 		try {
-			return { success: `Renamed to "${friendlyName((await renameMoveSet(who(locals), id, field(d, 'name'), await pickedSet({ cookies }))).name)}".` };
+			return { success: `Renamed to "${friendlyName((await renameMoveSet(who(locals), id, field(d, 'name'), await selectedRobotArmSet(cookies))).name)}".` };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -273,7 +273,7 @@ export const actions: Actions = {
 		const id = field(d, 'id');
 		if (!id) return fail(400, { error: 'Sequence id missing.' });
 		try {
-			return { success: `Renamed to "${friendlyName((await renameSequence(who(locals), id, field(d, 'name'), await pickedSet({ cookies }))).name)}".` };
+			return { success: `Renamed to "${friendlyName((await renameSequence(who(locals), id, field(d, 'name'), await selectedRobotArmSet(cookies))).name)}".` };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -285,7 +285,7 @@ export const actions: Actions = {
 		const id = field(await request.formData(), 'id');
 		if (!id) return fail(400, { error: 'Move set id missing.' });
 		try {
-			return { success: `Duplicated as "${friendlyName((await duplicateMoveSet(who(locals), id, await pickedSet({ cookies }))).name)}".` };
+			return { success: `Duplicated as "${friendlyName((await duplicateMoveSet(who(locals), id, await selectedRobotArmSet(cookies))).name)}".` };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -297,7 +297,7 @@ export const actions: Actions = {
 		const id = field(await request.formData(), 'id');
 		if (!id) return fail(400, { error: 'Sequence id missing.' });
 		try {
-			return { success: `Duplicated as "${friendlyName((await duplicateSequence(who(locals), id, await pickedSet({ cookies }))).name)}".` };
+			return { success: `Duplicated as "${friendlyName((await duplicateSequence(who(locals), id, await selectedRobotArmSet(cookies))).name)}".` };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -313,7 +313,7 @@ export const actions: Actions = {
 		if (!id) return fail(400, { error: 'Move set id missing.' });
 		try {
 			const restore = field(d, 'restore') === '1';
-			return moveSetFlash(await setMoveSetArchivedWithPoses(who(locals), id, !restore, field(d, 'poses') === '1', await pickedSet({ cookies })), restore);
+			return moveSetFlash(await setMoveSetArchivedWithPoses(who(locals), id, !restore, field(d, 'poses') === '1', await selectedRobotArmSet(cookies)), restore);
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -327,7 +327,7 @@ export const actions: Actions = {
 		const id = field(d, 'id');
 		if (!id) return fail(400, { error: 'Sequence id missing.' });
 		try {
-			await setSequenceArchived(who(locals), id, field(d, 'restore') !== '1', await pickedSet({ cookies }));
+			await setSequenceArchived(who(locals), id, field(d, 'restore') !== '1', await selectedRobotArmSet(cookies));
 			return { success: field(d, 'restore') === '1' ? 'Sequence restored.' : 'Sequence deleted.' };
 		} catch (err) {
 			return failFrom(err);
@@ -341,7 +341,7 @@ export const actions: Actions = {
 		// One menu value: "<setId>:<moveSetId>".
 		const [fromSetId, moveSetId] = (field(await request.formData(), 'source') ?? '').split(':');
 		try {
-			const r = await importMoveSet(who(locals), { fromSetId, moveSetId }, await pickedSet({ cookies }));
+			const r = await importMoveSet(who(locals), { fromSetId, moveSetId }, await selectedRobotArmSet(cookies));
 			return { success: `Imported "${friendlyName(r.moveSet.name)}" from ${r.from.setName}.` };
 		} catch (err) {
 			return failFrom(err);
@@ -355,7 +355,7 @@ export const actions: Actions = {
 		const id = field(await request.formData(), 'id');
 		if (!id) return fail(400, { error: 'Move set id missing.' });
 		try {
-			return { play: await playMoveSet(who(locals), id, await pickedSet({ cookies })) };
+			return { play: await playMoveSet(who(locals), id, await selectedRobotArmSet(cookies)) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -367,7 +367,7 @@ export const actions: Actions = {
 		const id = field(await request.formData(), 'id');
 		if (!id) return fail(400, { error: 'Sequence id missing.' });
 		try {
-			return { play: await playSequence(who(locals), id, await pickedSet({ cookies })) };
+			return { play: await playSequence(who(locals), id, await selectedRobotArmSet(cookies)) };
 		} catch (err) {
 			return failFrom(err);
 		}

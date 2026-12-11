@@ -23,8 +23,8 @@
 import { error, json } from '@sveltejs/kit';
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
-import { armClientFor, type CameraControlsResponse } from '$lib/server/robot-arm-client';
-import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
+import type { CameraControlsResponse } from '$lib/server/robot-arm-client';
+import { pickedArm } from '$lib/server/robot-arm-set-picker';
 import { logArmChange } from '$lib/server/robot-arm-change-log';
 import type { RequestHandler } from './$types';
 // Body parsing lives in ./body.ts: SvelteKit only allows request handlers
@@ -44,7 +44,7 @@ export const GET: RequestHandler = async ({ locals, params, cookies }) => {
 	const headers = { 'Cache-Control': 'no-store' };
 	try {
 		// The camera of the Robot Arm Set picked on the Robot Arm pages.
-		const robotArm = armClientFor((await selectedRobotArmSet(cookies)) ?? undefined);
+		const robotArm = (await pickedArm(cookies)).arm;
 		const r = await robotArm.getCameraControls(name);
 		return json({ ...r, installed: true }, { headers });
 	} catch (err) {
@@ -71,7 +71,7 @@ export const POST: RequestHandler = async ({ locals, params, request, cookies })
 
 	let r: CameraControlsResponse;
 	try {
-		const robotArm = armClientFor((await selectedRobotArmSet(cookies)) ?? undefined);
+		const robotArm = (await pickedArm(cookies)).arm;
 		r = body.reset ? await robotArm.resetCameraControls(name, body.persist) : await robotArm.setCameraControls(name, body.set!, body.persist);
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);

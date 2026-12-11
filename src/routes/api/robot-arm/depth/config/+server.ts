@@ -21,9 +21,8 @@
 import { error, json } from '@sveltejs/kit';
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
-import { armClientFor } from '$lib/server/robot-arm-client';
 import { logArmChange } from '$lib/server/robot-arm-change-log';
-import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
+import { pickedArm } from '$lib/server/robot-arm-set-picker';
 import type { RequestHandler } from './$types';
 // Body parsing and the mode/fps tables live in ./body.ts: SvelteKit only
 // allows request handlers (and `_`-prefixed names) as exports from a
@@ -37,7 +36,7 @@ export const GET: RequestHandler = async ({ locals, cookies }) => {
 	requirePermission(locals.user, 'manufacturing:read');
 	const headers = { 'Cache-Control': 'no-store' };
 	try {
-		const r = await armClientFor((await selectedRobotArmSet(cookies)) ?? undefined).getDepthConfig();
+		const r = await (await pickedArm(cookies)).arm.getDepthConfig();
 		return json({ ...r, installed: true }, { headers });
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
@@ -52,10 +51,10 @@ export const POST: RequestHandler = async ({ locals, request, cookies }) => {
 	requirePermission(locals.user, 'manufacturing:write');
 	const body = parseDepthConfigBody(await request.json().catch(() => null));
 	const headers = { 'Cache-Control': 'no-store' };
-	const set = await selectedRobotArmSet(cookies);
+	const { set, arm } = await pickedArm(cookies);
 	let r;
 	try {
-		r = await armClientFor(set ?? undefined).setDepthConfig(body);
+		r = await arm.setDepthConfig(body);
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
 		if (/robot-arm 404/.test(msg)) return json({ installed: false, reason: NOT_INSTALLED }, { headers });

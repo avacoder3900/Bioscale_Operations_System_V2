@@ -3,7 +3,7 @@ import { error, fail, redirect } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
 import { deriveArmHolder } from '$lib/server/robot-arm-lock';
 import { getSequence, listMoveSets, listPoses, playSequence, playbackActive, afterPlay, saveToPi, stopPlayback, updateSequence, AnimateError } from '$lib/server/robot-arm-animation';
-import { pickedSet, sharedAnimateActions } from '$lib/server/robot-arm-animate-actions';
+import { sharedAnimateActions } from '$lib/server/robot-arm-animate-actions';
 import { armClientFor } from '$lib/server/robot-arm-client';
 import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
 import { activeVerifiedRun, listPoseCalibrations } from '$lib/server/robot-arm-verified';
@@ -60,7 +60,7 @@ export const actions: Actions = {
 			return fail(400, { error: 'Items could not be read.' });
 		}
 		try {
-			const s = await updateSequence(who(locals), params.id, { name: field(d, 'name'), notes: field(d, 'notes'), items }, await pickedSet({ cookies }));
+			const s = await updateSequence(who(locals), params.id, { name: field(d, 'name'), notes: field(d, 'notes'), items }, await selectedRobotArmSet(cookies));
 			return { success: `"${s.name}" saved with ${s.items.length} move set(s).` };
 		} catch (err) {
 			return failFrom(err);
@@ -72,7 +72,7 @@ export const actions: Actions = {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		try {
-			return { play: await playSequence(who(locals), params.id, await pickedSet({ cookies })) };
+			return { play: await playSequence(who(locals), params.id, await selectedRobotArmSet(cookies)) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -82,7 +82,7 @@ export const actions: Actions = {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		try {
-			return { stop: await stopPlayback(who(locals), armClientFor(await pickedSet({ cookies }))) };
+			return { stop: await stopPlayback(who(locals), armClientFor(await selectedRobotArmSet(cookies))) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -95,7 +95,7 @@ export const actions: Actions = {
 		const runId = (await request.formData()).get('runId')?.toString();
 		if (!runId) return fail(400, { error: 'No run.' });
 		try {
-			return { settle: JSON.parse(JSON.stringify(await afterPlay(who(locals), runId, {}, await pickedSet({ cookies })))) };
+			return { settle: JSON.parse(JSON.stringify(await afterPlay(who(locals), runId, {}, await selectedRobotArmSet(cookies)))) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -105,7 +105,7 @@ export const actions: Actions = {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:read');
 		try {
-			return { active: await playbackActive(null, armClientFor(await pickedSet({ cookies }))) };
+			return { active: await playbackActive(null, armClientFor(await selectedRobotArmSet(cookies))) };
 		} catch (err) {
 			return fail(502, { error: (err as Error).message });
 		}
@@ -116,7 +116,7 @@ export const actions: Actions = {
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		try {
-			const r = await saveToPi(who(locals), 'sequence', params.id, field(d, 'recordingName'), await pickedSet({ cookies }));
+			const r = await saveToPi(who(locals), 'sequence', params.id, field(d, 'recordingName'), await selectedRobotArmSet(cookies));
 			return { success: `Saved on the Pi as "${r.name}" (${r.frames} frames, ${r.durationS} s). Replay it from the Control tab or use it in a task.` };
 		} catch (err) {
 			return failFrom(err);

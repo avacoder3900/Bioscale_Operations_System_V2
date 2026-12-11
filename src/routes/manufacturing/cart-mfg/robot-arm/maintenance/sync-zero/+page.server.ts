@@ -15,13 +15,9 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
-import { armClientFor, type ArmClient } from '$lib/server/robot-arm-client';
-import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
+import type { ArmClient } from '$lib/server/robot-arm-client';
+import { pickedArm } from '$lib/server/robot-arm-set-picker';
 import type { Actions, PageServerLoad } from './$types';
-
-async function pickedArm(cookies: { get(name: string): string | undefined }): Promise<ArmClient> {
-	return armClientFor((await selectedRobotArmSet(cookies)) ?? undefined);
-}
 
 async function safeCalibration(robotArm: ArmClient, live: boolean) {
 	try {
@@ -58,7 +54,7 @@ export const load: PageServerLoad = async ({ locals, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
 
-	const robotArm = await pickedArm(cookies);
+	const robotArm = (await pickedArm(cookies)).arm;
 	const { active, reachable } = await safeActive(robotArm);
 	// Skip live reads if a session is active — bus is single-owner and the
 	// host will return live_error anyway — and also if the host never
@@ -79,7 +75,7 @@ export const actions: Actions = {
 	capture: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
-		const robotArm = await pickedArm(cookies);
+		const robotArm = (await pickedArm(cookies)).arm;
 		await connectDB();
 		try {
 			const record = await robotArm.captureCalibration({
@@ -106,7 +102,7 @@ export const actions: Actions = {
 	clear: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
-		const robotArm = await pickedArm(cookies);
+		const robotArm = (await pickedArm(cookies)).arm;
 		await connectDB();
 		try {
 			const res = await robotArm.clearCalibration();
@@ -131,7 +127,7 @@ export const actions: Actions = {
 	capturePose: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
-		const robotArm = await pickedArm(cookies);
+		const robotArm = (await pickedArm(cookies)).arm;
 		await connectDB();
 		try {
 			const map = await robotArm.capturePose({
@@ -166,7 +162,7 @@ export const actions: Actions = {
 	deletePose: async ({ locals, request, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
-		const robotArm = await pickedArm(cookies);
+		const robotArm = (await pickedArm(cookies)).arm;
 		await connectDB();
 
 		const data = await request.formData();
@@ -202,7 +198,7 @@ export const actions: Actions = {
 	clearMap: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
-		const robotArm = await pickedArm(cookies);
+		const robotArm = (await pickedArm(cookies)).arm;
 		await connectDB();
 		try {
 			const res = await robotArm.clearJointMap();
