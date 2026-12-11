@@ -32,9 +32,10 @@
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmMoveSet, RobotArmPose, RobotArmPoseCalibration, RobotArmRun, RobotArmSequence } from '$lib/server/db/models';
 import { armClientFor, recordingStem, robotArm, type ArmClient, type RecordingSidecar, type ServoState } from './robot-arm-client';
-import { ownsUnstampedRows, teachScope, type TeachScope, type TeachSetArg } from './robot-arm-teach-scope';
+import { teachScope, type TeachScope, type TeachSetArg } from './robot-arm-teach-scope';
 import { PreviewWriteError, writePreviewRecording } from './robot-arm-preview';
 import { ArmMotionBusy, claimArmMotion, releaseArmMotion } from './robot-arm-motion';
+import { setKeysFor } from './robot-arm-set';
 import { withPlayRecording } from './robot-arm-move-log';
 import { logPlayArrivalLater, logPoseSave } from './robot-arm-arrival';
 import { syncGpioEvents } from './robot-arm-gpio-events';
@@ -438,7 +439,7 @@ export async function savePoseFromLeader(user: User, input: { name: unknown; not
 		source: 'leader',
 		pausedRunId: posing.runId
 	});
-	logPoseSave({ user, action: 'save', poseId: _id, name, before: null, after: now.positions, basis: 'reading', source: 'leader' });
+	logPoseSave({ user, action: 'save', poseId: _id, name, before: null, after: now.positions, basis: 'reading', source: 'leader', set });
 	let warning: string | null = !stop.torque.ok || now.torqueOn === false ? `Torque could not be turned back on (${stop.torque.error ?? 'the servos report it off'}), so the pose may be low — check it.` : null;
 	let resumed = false;
 	let runId: string | null = null;
@@ -558,7 +559,7 @@ export async function createPose(user: User, input: { name: unknown; notes?: unk
 	const _id = generateId();
 	await RobotArmPose.create({ _id, ...scope.stamp, name, positions, basis, notes: cleanNotes(input.notes), createdBy: opRef(user) });
 	await audit(user, 'robot_arm.animate.pose_save', 'robot_arm_poses', _id, { name, positions, basis, source: basis === 'goal' ? 'sliders' : 'arm', ...(temps ? { temps } : {}) });
-	logPoseSave({ user, action: 'save', poseId: _id, name, before: null, after: positions, basis, source: basis === 'goal' ? 'sliders' : 'arm' });
+	logPoseSave({ user, action: 'save', poseId: _id, name, before: null, after: positions, basis, source: basis === 'goal' ? 'sliders' : 'arm', set });
 	return poseSummary(await RobotArmPose.findById(_id).lean());
 }
 
@@ -581,7 +582,7 @@ export async function setPosePositions(user: User, id: string, raw: unknown, set
 		after: positions,
 		beforeBasis: before.basis ?? 'reading'
 	});
-	logPoseSave({ user, action: 'edit', poseId: id, name: String(before.name), before: old, after: positions, basis: 'goal', source: 'sliders' });
+	logPoseSave({ user, action: 'edit', poseId: id, name: String(before.name), before: old, after: positions, basis: 'goal', source: 'sliders', set });
 	return { pose: poseSummary(await RobotArmPose.findById(id).lean()), moved: positions.map((p, i) => p - (old[i] ?? p)) };
 }
 
@@ -623,7 +624,7 @@ export async function duplicatePose(user: User, id: string, set?: TeachSetArg): 
 		createdBy: opRef(user)
 	});
 	await audit(user, 'robot_arm.animate.pose_duplicate', 'robot_arm_poses', _id, { name, from: { _id: id, name: src.name }, positions: src.positions, basis: src.basis ?? 'reading' });
-	logPoseSave({ user, action: 'duplicate', poseId: _id, name, before: null, after: (src.positions ?? []).map(Number), basis: src.basis ?? 'reading', source: 'duplicate', fromPose: String(src.name) });
+	logPoseSave({ user, action: 'duplicate', poseId: _id, name, before: null, after: (src.positions ?? []).map(Number), basis: src.basis ?? 'reading', source: 'duplicate', fromPose: String(src.name), set });
 	return poseSummary(await RobotArmPose.findById(_id).lean());
 }
 
@@ -784,7 +785,7 @@ export async function afterPlay(user: User, runId: string, _opts: { droop?: bool
 	// A fires-only run never moved the arm (and may have played with it unpowered).
 	if (runId.startsWith(FIRES_RUN_PREFIX)) return { ...base, skipped: 'fires only' };
 	// Where the play left the arm, as a Movement Log Arrival row (2026-11-10; once per run, after the response).
-	logPlayArrivalLater(runId, 'after_play');
+	logPlayArrivalLater(runId, 'after_play', set);
 	// Torque first, whatever else happens: a limp arm is the worst end state.
 	try {
 		await requireIdle(set);
@@ -1509,8 +1510,8 @@ export async function solenoidStatus(set?: TeachSetArg): Promise<SolenoidStatus 
 		const pins: SolenoidStatus['pins'] = {};
 		for (const [k, v] of Object.entries(s.pins ?? {})) pins[k] = { state: v.state, last: v.last ?? null, lastOn: v.last_on ?? null };
 		// The Pi's pin changes into the Movement Log while the card is open (2026-11-24); a Pi without them costs nothing.
-		// syncGpioEvents reads the default Set's Pi, so another Set's card does not sync it.
-		const sync = s.events && (!set || ownsUnstampedRows(set)) ? await syncGpioEvents({ timeoutMs: 3000 }) : null;
+		// The Set's own Pi, cursor and rows (left out: the default Set).
+		const sync = s.events ? await syncGpioEvents({ timeoutMs: 3000, ...(set !== undefined ? { set } : {}) }) : null;
 		return { pins, simulated: !!s.simulated, busy: !!s.busy, replayFire: !!s.replay_fire, readAt: new Date().toISOString(), warnings: sync?.warnings ?? [] };
 	} catch {
 		return null;
@@ -1542,7 +1543,7 @@ export async function testFire(user: User, solenoid: FireTarget, pulseMs: number
 		await AuditLog.create({
 			_id: generateId(),
 			tableName: 'robot_arm_gpio',
-			recordId: 'robot-arm-pi',
+			recordId: (await setKeysFor(set)).deviceEventId,
 			action: 'robot_arm.conveyor.pulse',
 			newData: { pin, ms: Math.round(pulseMs), delay_ms: 0, simulated: st.simulated, from: 'animate', userId: user._id },
 			changedBy: user.username
@@ -1562,7 +1563,7 @@ export async function testFire(user: User, solenoid: FireTarget, pulseMs: number
 	await AuditLog.create({
 		_id: generateId(),
 		tableName: 'robot_arm_gpio',
-		recordId: 'robot-arm-pi',
+		recordId: (await setKeysFor(set)).deviceEventId,
 		action: 'robot_arm.gpio.pulse',
 		newData: { pin, solenoid, ms: Math.round(pulseMs), simulated: r.simulated, from: 'animate', userId: user._id },
 		changedBy: user.username
