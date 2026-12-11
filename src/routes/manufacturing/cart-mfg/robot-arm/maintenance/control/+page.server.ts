@@ -12,7 +12,8 @@
  */
 import { fail, redirect } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';
-import { AuditLog, DeviceEvent, generateId } from '$lib/server/db';
+import { DeviceEvent, generateId } from '$lib/server/db';
+import { auditRow } from '$lib/server/floor/motion-writes';
 import { RobotArmDataset, RobotArmDeletedRecording } from '$lib/server/db/models';
 import { requirePermission } from '$lib/server/permissions';
 import {
@@ -241,9 +242,7 @@ async function auditRecording(
 	resourceId: string,
 	details: Record<string, unknown>
 ) {
-	if (onFloor()) return floorAudit({ tableName: 'robot_arm_deleted_recordings', recordId: resourceId, action, details: { ...details, userId: user._id } });
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName: 'robot_arm_deleted_recordings',
 		recordId: resourceId,
 		action,

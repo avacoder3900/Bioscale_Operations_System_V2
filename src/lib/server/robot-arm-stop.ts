@@ -14,7 +14,8 @@
  * Per Robot Arm Set (2026-12-10): `set` is the Set whose arm stops (its Pi,
  * its run holder); left out, the default Set.
  */
-import { AuditLog, generateId } from '$lib/server/db';
+import { auditRow } from '$lib/server/floor/motion-writes';
+import { withStop } from '$lib/server/robot-control';
 import { armClientFor } from '$lib/server/robot-arm-client';
 import type { RobotArmSetLike } from '$lib/server/robot-arm-set';
 import { deriveArmHolder } from '$lib/server/robot-arm-lock';
@@ -27,7 +28,12 @@ export interface StopArmResult {
 	message: string;
 }
 
-export async function stopArm(user: { _id: string; username: string }, set?: RobotArmSetLike | null): Promise<StopArmResult> {
+/** Stop always works, from anywhere (robot-control.ts withStop): the torque hold after it is part of the Stop. */
+export function stopArm(user: { _id: string; username: string }, set?: RobotArmSetLike | null): Promise<StopArmResult> {
+	return withStop(() => stopArmNow(user, set));
+}
+
+async function stopArmNow(user: { _id: string; username: string }, set?: RobotArmSetLike | null): Promise<StopArmResult> {
 	const robotArm = armClientFor(set);
 	// Read the holder before stopping so the audit trail names both parties.
 	let heldBy: string | null = null;
@@ -52,8 +58,7 @@ export async function stopArm(user: { _id: string; username: string }, set?: Rob
 			torqueError = (e as Error).message;
 		}
 	}
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName: 'robot_arm_runs',
 		recordId: result.stopped_run_id ?? heldRunId ?? 'none',
 		action: 'robot_arm.session.stop',

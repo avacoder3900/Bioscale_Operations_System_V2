@@ -29,7 +29,9 @@
  *   GET  /gpio/status            before a path with fire steps: can this Pi's replay fire?
  *   POST /gpio/pulse             Test fire from the editor
  */
-import { connectDB, AuditLog, generateId } from '$lib/server/db';
+import { connectDB, generateId } from '$lib/server/db';
+import { withStop } from '$lib/server/robot-control';
+import { auditRow, floorRecordLater, floorWritesOn } from '$lib/server/floor/motion-writes';
 import { RobotArmMoveSet, RobotArmPose, RobotArmPoseCalibration, RobotArmRun, RobotArmSequence } from '$lib/server/db/models';
 import { armClientFor, recordingStem, robotArm, type ArmClient, type RecordingSidecar, type ServoState } from './robot-arm-client';
 import { teachScope, type TeachScope } from './robot-arm-teach-scope';
@@ -130,10 +132,7 @@ async function holdArmMotion(user: User, owner: string, label: string, ttlMs: nu
 }
 
 export async function audit(user: User, action: string, tableName: string, recordId: string, newData: Record<string, unknown>) {
-	// The floor (Floor Write API, 2026-12-11): logs.appendAudit, queued while offline.
-	if (onFloor()) return floorAudit({ tableName, recordId, action, details: { ...newData, userId: user._id } });
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName,
 		recordId,
 		action,
@@ -427,7 +426,11 @@ export async function startLeaderPosing(user: User, set?: SetArg): Promise<Leade
  * for 400 ms). The last goal is still the leader's position, so torque-on
  * brings the follower back up onto it.
  */
-async function stopTeleopHolding(set?: SetArg): Promise<{ stoppedRunId: string | null; torque: { ok: boolean; error: string | null } }> {
+function stopTeleopHolding(set?: SetArg): Promise<{ stoppedRunId: string | null; torque: { ok: boolean; error: string | null } }> {
+	return withStop(() => stopTeleopHoldingNow(set));
+}
+
+async function stopTeleopHoldingNow(set?: SetArg): Promise<{ stoppedRunId: string | null; torque: { ok: boolean; error: string | null } }> {
 	let stoppedRunId: string | null;
 	try {
 		stoppedRunId = (await armClientFor(set).stop()).stopped_run_id ?? null;
@@ -839,6 +842,7 @@ export async function afterPlay(user: User, runId: string, _opts: { droop?: bool
 		base.torqueError = (err as Error).message;
 	}
 	// Claim the play so a double call (two tabs, a retry) reports once.
+	if (floorWritesOn()) return (await settleOnFloor(runId)) ? { ...base, skipped: null } : { ...base, skipped: 'already done' };
 	const q = { 'lastPlay.runId': runId, 'lastPlay.settledAt': null };
 	for (const m of [RobotArmMoveSet, RobotArmSequence, RobotArmPose] as (typeof RobotArmMoveSet)[]) {
 		const r = await m.updateOne(q, { $set: { 'lastPlay.settledAt': new Date() } });
@@ -1438,7 +1442,11 @@ export async function writeAndPlay(
 		// on): the last pose — fire steps after it do not move the arm.
 		const last = [...o.keyframes].reverse().find((k) => !k.fire);
 		const end = last ? { poseId: last.poseId, target: last.positions } : { poseId: '', target: [] as number[] };
-		if (o.lastPlay !== false) await PLAY_MODEL[o.kind].updateOne({ _id: o.id }, { $set: { lastPlay: { at: new Date(), by: opRef(user), runId, durationS: path.durationS, end, settledAt: null } } });
+		if (o.lastPlay !== false) {
+			const lastPlay = { at: new Date(), by: opRef(user), runId, durationS: path.durationS, end, settledAt: null };
+			if (floorWritesOn()) playedOnFloor(o.kind, o.id, lastPlay);
+			else await PLAY_MODEL[o.kind].updateOne({ _id: o.id }, { $set: { lastPlay } });
+		}
 		await audit(user, o.auditAction ?? (o.kind === 'pose' ? 'robot_arm.animate.go_to_pose' : `robot_arm.animate.play_${o.kind}`), PLAY_TABLE[o.kind], o.id, {
 			...(o.auditExtra ?? {}),
 			runId,
@@ -1455,6 +1463,41 @@ export async function writeAndPlay(
 	} finally {
 		await releaseArmMotion(owner, 0, o.set);
 	}
+}
+
+/**
+ * lastPlay on the floor (Floor Write API, motion.lastPlayed): the stamp goes up in the
+ * background, and this process remembers which record each play belongs to, so the
+ * settle claim (afterPlay) is answered here, once, without waiting for the cloud.
+ */
+const floorPlays = new Map<string, { kind: PlayKind; id: string; settled: boolean; at: number }>();
+const FLOOR_PLAYS_KEEP_MS = 6 * 3600_000;
+
+function playedOnFloor(kind: PlayKind, id: string, p: { at: Date; runId: string; durationS: number; end: { poseId: string; target: number[] } }): void {
+	const now = Date.now();
+	for (const [k, v] of floorPlays) if (now - v.at > FLOOR_PLAYS_KEEP_MS) floorPlays.delete(k);
+	floorPlays.set(p.runId, { kind, id, settled: false, at: now });
+	floorRecordLater('motion.lastPlayed', { target: { id }, data: { kind, played: { at: p.at.toISOString(), runId: p.runId, durationS: p.durationS, end: { poseId: p.end.poseId ?? '', target: p.end.target ?? [] } } } });
+}
+
+/** True when this call claims the settle of `runId` (the first one does). */
+async function settleOnFloor(runId: string): Promise<boolean> {
+	let play = floorPlays.get(runId);
+	if (!play) {
+		// Played before this process started: find its record (a read), then claim it.
+		for (const kind of ['move_set', 'sequence', 'pose'] as PlayKind[]) {
+			const doc = (await PLAY_MODEL[kind].findOne({ 'lastPlay.runId': runId }).select('_id lastPlay.settledAt').lean()) as { _id: string; lastPlay?: { settledAt?: unknown } } | null;
+			if (!doc) continue;
+			if (doc.lastPlay?.settledAt) return false;
+			play = { kind, id: String(doc._id), settled: false, at: Date.now() };
+			floorPlays.set(runId, play);
+			break;
+		}
+	}
+	if (!play || play.settled) return false;
+	play.settled = true;
+	floorRecordLater('motion.lastPlayed', { target: { id: play.id }, data: { kind: play.kind, settled: { runId, at: new Date().toISOString() } } });
+	return true;
 }
 
 /** Fires-only runs from playFiresOnly carry this run-id prefix (the Pi's fires.py makes them). */
@@ -1581,8 +1624,7 @@ export async function testFire(user: User, solenoid: FireTarget, pulseMs: number
 			throw new AnimateError(`Conveyor pulse failed: ${msg}`, 502);
 		}
 		await connectDB();
-		await AuditLog.create({
-			_id: generateId(),
+		await auditRow({
 			tableName: 'robot_arm_gpio',
 			recordId: (await setKeysFor(set)).deviceEventId,
 			action: 'robot_arm.conveyor.pulse',
@@ -1601,8 +1643,7 @@ export async function testFire(user: User, solenoid: FireTarget, pulseMs: number
 		throw new AnimateError(`Fire failed: ${msg}`, 502);
 	}
 	await connectDB();
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName: 'robot_arm_gpio',
 		recordId: (await setKeysFor(set)).deviceEventId,
 		action: 'robot_arm.gpio.pulse',
@@ -1636,7 +1677,11 @@ export interface StopResult {
  * Stop whatever is playing and leave the arm holding where it is (torque on, one retry).
  * `arm` is the Set's client (left out: the default Set).
  */
-export async function stopPlayback(user: User, arm: ArmClient = robotArm): Promise<StopResult> {
+export function stopPlayback(user: User, arm: ArmClient = robotArm): Promise<StopResult> {
+	return withStop(() => stopPlaybackNow(user, arm));
+}
+
+async function stopPlaybackNow(user: User, arm: ArmClient): Promise<StopResult> {
 	await connectDB();
 	// Fires-only runs (no arm): stop those first; with no arm session as well, there is no torque to restore.
 	let firesRunId: string | null = null;
