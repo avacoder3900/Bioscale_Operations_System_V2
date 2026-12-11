@@ -30504,3 +30504,21 @@ Five parallel branches merged into feat/robot-arm-setup (then into feat/arm-run-
   (up in 2 s, no errors). A Pi-signed request verifies against the key in Mongo; a tampered body does not.
 - Shared key is still sent, so production BIMS (no verifier yet) is unaffected.
 - arm-tunnel not updated: its install.sh needs a sudo password; new files staged in ~/arm-tunnel (old ones backed up).
+
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Floor BIMS on the iMac; B07 runner pointed at it
+================================================================================
+- Wi-Fi to the cloud measured on the arm Pi (63% signal, 0/40 loss, ~50 ms, one reconnect in 30 h, no BIMS
+  connection failures in 7 days): not a weak spot, so the floor network is the switch only (no router).
+- Pi identity: arm-tunnel installed with sudo (password was in memory notes); registered with BIMS first try.
+- Floor BIMS on the lab iMac (via its Claude session): code = git bundle of feat/arm-run-tweaks 6fee53a5 served
+  over the Pi cable (no GitHub push); ~/bims-floor/app, Node 20, npm ci; .env 600 with the Mac's existing
+  MONGODB_URI + AGENT_API_KEY, the Pi's ROBOT_ARM_API_KEY (one-time transfer over the cable, Alejandro's OK;
+  temp file deleted), ROBOT_ARM_BASE_URL = Funnel, BIMS_ROLE=floor. Set 1 armPi.lanUrl = http://10.77.0.1:8000
+  (audited). Confirmed: ~310 arm calls from 10.77.0.81 over the cable while Alejandro clicked around.
+- Vite rebound to 10.77.0.81:5190 (cable only). install_floor_forward.sh now takes FLOOR_PORTS; Pi forward
+  carries 8790 (helper, still 403 = reachable) and 5190. B07 runner BIMS_BASE_URL -> http://169.254.42.1:5190
+  (backup .env.bak-pre-floor-bims-20261210), restarted while idle; heartbeat reaches BIMS (first one 3.2 s while
+  the dev server compiled, then normal).
+- No Mac autostart yet (tomorrow, a user LaunchAgent). If the Mac is off, B07 step runs cannot reach BIMS.
