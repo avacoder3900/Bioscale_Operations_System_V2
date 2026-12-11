@@ -46,6 +46,8 @@ import {
 } from '$lib/server/db';
 import { getRobot, bridgeDeviceIdForRobot } from '$lib/server/opentrons/proxy';
 import { bridgeJobGate, isTailnetLineRequest } from '$lib/server/opentrons/bridge-token';
+// Wave 3: ids the Floor Write API accepts (RECORD_ID_RE refuses a leading '-' or '_').
+import { floorRecordId } from '$lib/server/services/deck-calibration/scanner-sets-floor';
 
 const VALID_SOURCES = new Set(['wax_filling', 'reagent_filling', 'manual', 'test']);
 // The daemon must claim the sweep command within this window; after that the
@@ -145,7 +147,8 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		? await OpentronsScannerPositionSet.findById(positionSetId).lean()
 		: await OpentronsScannerPositionSet.findOne({ robotId: opentronsRobotId, isDefault: true }).lean();
 
-	if (!set) error(404, positionSetId ? 'Position set not found' : 'No default position set for this robot — teach one first');
+	// An archived set (the floor's Delete, Floor Write API wave 3) is never swept.
+	if (!set || set.archivedAt) error(404, positionSetId ? 'Position set not found' : 'No default position set for this robot — teach one first');
 	if (set.robotId !== opentronsRobotId) error(400, 'Position set does not belong to this robot');
 	const liftBeforeMove = liftRequested || set.title === ARM_SCAN_SET_TITLE;
 
@@ -249,11 +252,11 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 
 	// Tailnet line: the job id the browser will submit under, known up front so
 	// the daemon's reports (keyed by job id) can find this SweepRun.
-	const bridgeJobId = tailnet ? generateId() : null;
+	const bridgeJobId = tailnet ? (onFloor ? floorRecordId() : generateId()) : null;
 
 	const firstLog = `Sweep queued: ${slotsToWalk} slot(s), set="${set.title}", robot=${robot.name}${liftBeforeMove ? ' — pipette lifted all the way up before every move (robot-arm line)' : ''}`;
 	const sweepRun = onFloor
-		? await floorSweepCreate(generateId(), {
+		? await floorSweepCreate(floorRecordId(), {
 				robotId: opentronsRobotId,
 				robotName: (robot.name as string | undefined) ?? null,
 				positionSetId: String(set._id),
@@ -354,7 +357,7 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 	let command: any;
 	try {
 		command = onFloor
-			? await floorSweepCommand(generateId(), { robotId: opentronsRobotId, deviceId: bridgeDeviceId, payload: JSON.parse(JSON.stringify(sweepPayload)) })
+			? await floorSweepCommand(floorRecordId(), { robotId: opentronsRobotId, deviceId: bridgeDeviceId, payload: JSON.parse(JSON.stringify(sweepPayload)) })
 			: await Ot2BridgeCommand.create({
 			_id: generateId(),
 			robotId: opentronsRobotId,

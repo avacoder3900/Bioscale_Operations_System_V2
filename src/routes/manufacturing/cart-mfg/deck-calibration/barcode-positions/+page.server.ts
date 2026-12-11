@@ -7,6 +7,8 @@ import {
 	generateId
 } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
+import { floorAuditRow, onFloor } from '$lib/server/floor/api-write';
+import { createSetOnFloor, floorErrorOf, floorRecordId } from '$lib/server/services/deck-calibration/scanner-sets-floor';
 import type { PageServerLoad, Actions } from './$types';
 
 export const config = { maxDuration: 60 };
@@ -26,7 +28,8 @@ export const load: PageServerLoad = async ({ locals }) => {
 			.select('_id name ip port robotSide robotModel')
 			.sort({ name: 1 })
 			.lean(),
-		OpentronsScannerPositionSet.find({})
+		// Archived sets (the floor's Delete, Floor Write API wave 3) are not listed.
+		OpentronsScannerPositionSet.find({ archivedAt: null })
 			.sort({ robotId: 1, isDefault: -1, title: 1 })
 			.lean()
 	]);
@@ -63,8 +66,20 @@ export const actions: Actions = {
 		const dupe = await OpentronsScannerPositionSet.findOne({ robotId, title }).lean();
 		if (dupe) return fail(409, { error: `A set named "${title}" already exists for this robot` });
 
-		const _id = generateId();
+		const _id = onFloor() ? floorRecordId() : generateId();
 		const now = new Date();
+		// The floor (Floor Write API wave 3): settings.createScannerPositionSet.
+		if (onFloor()) {
+			const who = { _id: locals.user._id, username: locals.user.username };
+			try {
+				await createSetOnFloor({ _id, robotId, title, positionCount, positions: [], isDefault: false, pipetteMount, ...(pipetteName ? { pipetteName } : {}), calibratedBy: who, calibratedAt: now, updatedBy: who });
+			} catch (e) {
+				const [status, error] = floorErrorOf(e);
+				return fail(status, { error });
+			}
+			await floorAuditRow({ tableName: 'opentrons_scanner_position_sets', recordId: _id, action: 'create', newData: { robotId, title, positionCount, pipetteMount, pipetteName } });
+			throw redirect(303, `/manufacturing/cart-mfg/deck-calibration/scanner-positions/${_id}`);
+		}
 		await OpentronsScannerPositionSet.create({
 			_id,
 			robotId,

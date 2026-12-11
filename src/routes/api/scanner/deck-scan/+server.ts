@@ -35,6 +35,8 @@ import {
 } from '$lib/server/db';
 import { getRobot, bridgeDeviceIdForRobot } from '$lib/server/opentrons/proxy';
 import { bridgeJobGate, isTailnetLineRequest } from '$lib/server/opentrons/bridge-token';
+// Wave 3: ids the Floor Write API accepts (RECORD_ID_RE refuses a leading '-' or '_').
+import { floorRecordId } from '$lib/server/services/deck-calibration/scanner-sets-floor';
 
 export const config = { maxDuration: 60 };
 
@@ -166,7 +168,7 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 	// The floor (Floor Write API): the job goes up as opentron.deckScan, sent now (it moves the gantry).
 	const onFloor = floorWritesOn();
 	const cmd = onFloor
-		? await enqueueOnFloor(generateId(), String(robot._id), deviceId, deckScanPayload)
+		? await enqueueOnFloor(floorRecordId(), String(robot._id), deviceId, deckScanPayload)
 		: await Ot2BridgeCommand.create({
 				_id: generateId(),
 				robotId: String(robot._id),
