@@ -122,7 +122,7 @@ function unguardedWrites(src: string): string[] {
 
 describe('direct Mongoose writes in the wave 3 areas sit behind the floor switch', () => {
 	const files = areaFiles();
-	const found = Object.fromEntries(files.map((f) => [f, unguardedWrites(readFileSync(join(ROOT, f), 'utf8'))]).filter(([, w]) => w.length));
+	const found: Record<string, string[]> = Object.fromEntries(files.map((f) => [f, unguardedWrites(readFileSync(join(ROOT, f), 'utf8'))]).filter(([, w]) => w.length));
 
 	it('the scan sees the areas and catches each kind of write', () => {
 		expect(files.length).toBeGreaterThan(50);
