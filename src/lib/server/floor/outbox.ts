@@ -18,6 +18,7 @@
  */
 import { writable, type Doc, type FloorDb } from './db';
 import { SYNC_STATE } from './mirror';
+import { runScopeOf } from './scope';
 
 export const OUTBOX = 'floor_outbox';
 export const EVENT_IDS = 'floor_event_ids';
@@ -56,7 +57,8 @@ export interface OutboxEntry {
 	result?: Doc;
 }
 
-export const runScope = (runId: string) => `run:${runId}`;
+/** The outbox scope of a run's entries: the same `run:<id>` the leases use. */
+export const runScope = runScopeOf;
 
 export type SendResult = { ok: true; result?: Doc } | { ok: false; permanent: boolean; error: string; detail?: Doc };
 export type Sender = (entry: OutboxEntry) => Promise<SendResult>;

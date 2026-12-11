@@ -13,7 +13,7 @@
  * The cloud's answer may carry a Pre-fetched cart list refresh; it is handed to the
  * runner on its next heartbeat to the floor.
  */
-import type { CloudClient } from './cloud';
+import { isOk, type CloudClient } from './cloud';
 
 export const HEARTBEATS = 'floor_runner_heartbeats';
 export const FORWARD_IDLE_MS = 45_000;
@@ -24,7 +24,8 @@ const FORWARD_RETRY_MS = 10_000;
 const ACTIVE = new Set(['preflight', 'running', 'paused', 'stopping']);
 
 type Body = Record<string, any>;
-const str = (v: unknown, max = 120): string | null => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+/** A runner body's text field, trimmed and capped; null when it is not a non-empty string. */
+export const str = (v: unknown, max = 120): string | null => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
 
 interface DeviceState {
 	lastForwardAt: number;
@@ -82,7 +83,7 @@ export class HeartbeatRelay {
 		s.inFlight = this.cloud
 			.post('heartbeat', body)
 			.then((ans) => {
-				if (ans.status !== null && ans.status >= 200 && ans.status < 300) {
+				if (isOk(ans.status)) {
 					s.lastForwardAt = this.now();
 					s.key = key;
 					s.lastError = null;

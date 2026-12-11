@@ -16,6 +16,7 @@
  *   floorRecover     Recover of the runs the floor holds on a robot; null when it holds none
  */
 import { floorRunsEnabled } from './config';
+import { within } from './cloud';
 import type { StepRunView } from '$lib/server/step-program/service';
 import type { RunnerControlAction } from '$lib/step-program/types';
 import type { Runtime } from './runtime';
@@ -31,22 +32,6 @@ async function runtime(): Promise<Runtime | null> {
 	if (!floorRunsEnabled()) return null;
 	const rt = (await import('./runtime')).floorRuntime();
 	return rt?.ownedCtx() ? rt : null;
-}
-
-function within<T>(p: Promise<T>, ms: number): Promise<T> {
-	return new Promise<T>((resolve, reject) => {
-		const t = setTimeout(() => reject(new Error('Cloud Too Slow')), ms);
-		p.then(
-			(v) => {
-				clearTimeout(t);
-				resolve(v);
-			},
-			(e) => {
-				clearTimeout(t);
-				reject(e);
-			}
-		);
-	});
 }
 
 /** A cache key for the Robot Arm Set picked on the page (the Set cookie), read only on the floor. */

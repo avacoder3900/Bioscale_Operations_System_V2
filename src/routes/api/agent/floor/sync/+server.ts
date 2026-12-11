@@ -6,7 +6,7 @@
  */
 import { json } from '@sveltejs/kit';
 import { requireFloorSyncKey } from '$lib/server/floor/sync-auth';
-import { FLOOR_ID_RE } from '$lib/server/floor/cloud-leases';
+import { FLOOR_ID_RE } from '$lib/server/floor/scope';
 import { applyFloorEntries, type WireEntry } from '$lib/server/floor/cloud-sync';
 import type { RequestHandler } from './$types';
 

@@ -26,6 +26,25 @@ export function isPermanent(status: number | null): boolean {
 
 export const isOk = (status: number | null): boolean => status !== null && status >= 200 && status < 300;
 
+/** `p`, or a 'Cloud Too Slow' rejection after `ms` (p itself keeps running). */
+export function within<T>(p: Promise<T>, ms: number): Promise<T> {
+	return new Promise<T>((resolve, reject) => {
+		const t = setTimeout(() => reject(new Error('Cloud Too Slow')), ms);
+		p.then(
+			(v) => {
+				clearTimeout(t);
+				resolve(v);
+			},
+			(e) => {
+				clearTimeout(t);
+				reject(e);
+			}
+		);
+	});
+}
+
+const queryOf = (query: Record<string, string | number>) => new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
+
 export class CloudClient {
 	/** When the cloud last answered anything (any status): the floor's "online" signal. */
 	lastAnswerAt = 0;
@@ -66,8 +85,7 @@ export class CloudClient {
 	}
 
 	get(route: string, query: Record<string, string | number>): Promise<CloudAnswer> {
-		const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
-		return this.call('GET', `${RUNNER_PATH}/${route}?${q}`);
+		return this.call('GET', `${RUNNER_PATH}/${route}?${queryOf(query)}`);
 	}
 
 	private floorKey(): Record<string, string> {
@@ -81,7 +99,6 @@ export class CloudClient {
 
 	/** GET /api/agent/floor/<route> with the floor sync key. */
 	floorGet(route: string, query: Record<string, string | number>): Promise<CloudAnswer> {
-		const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
-		return this.call('GET', `${FLOOR_PATH}/${route}?${q}`, undefined, this.floorKey());
+		return this.call('GET', `${FLOOR_PATH}/${route}?${queryOf(query)}`, undefined, this.floorKey());
 	}
 }

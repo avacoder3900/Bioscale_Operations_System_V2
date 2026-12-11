@@ -20,23 +20,13 @@
  * for review and answered 'parked': never applied. A database error answers 503
  * and the floor sends the entry again; every apply is safe twice.
  */
-import {
-	AuditLog,
-	FloorParkedEntry,
-	FloorRequest,
-	FloorSyncState,
-	StepProgram,
-	StepProgramRun,
-	WaxFillingRun,
-	connectDB,
-	generateId
-} from '$lib/server/db';
+import { FloorLease, FloorParkedEntry, FloorRequest, FloorSyncState, StepProgram, StepProgramRun, WaxFillingRun, connectDB } from '$lib/server/db';
 import { StepProgramError, runnerCheckCart, runnerEvents } from '$lib/server/step-program/service';
-import { ACTIVE_STATUSES, type User } from '$lib/server/step-program/common';
+import { ACTIVE_STATUSES, audit, type User } from '$lib/server/step-program/common';
 import { claimRunLease, ensureFinalized } from '$lib/server/step-program/runs';
 import { ArmMotionBusy } from '$lib/server/robot-arm-motion';
-import { floorOwner, floorUser, isSameRelease, leaseForEntry, markRunHeld, releaseLease, runIdOfScope } from './cloud-leases';
-import { FloorLease } from '$lib/server/db';
+import { floorOwner, floorUser, isDuplicateKey, isSameRelease, leaseForEntry, markRunHeld, releaseLease } from './cloud-leases';
+import { runIdOfScope } from './scope';
 
 export const SYNC_SCHEMA_VERSION = 1;
 const KINDS = new Set(['run_created', 'run_assigned', 'run_control', 'runner_events', 'cart_check', 'run_end', 'release', 'request_done']);
@@ -87,15 +77,7 @@ const userOf = (v: unknown, floorId: string): User => {
 
 async function auditFloor(user: User, floorId: string, action: string, tableName: string, recordId: string, data: Doc, floorAt: Date): Promise<void> {
 	try {
-		await AuditLog.create({
-			_id: generateId(),
-			tableName,
-			recordId,
-			action,
-			newData: { ...data, userId: user._id, origin: floorOwner(floorId), floorAt: floorAt.toISOString() },
-			changedAt: new Date(),
-			changedBy: user.username
-		});
+		await audit(user, action, tableName, recordId, { ...data, origin: floorOwner(floorId), floorAt: floorAt.toISOString() });
 	} catch (e) {
 		console.error('[floor sync] audit failed:', action, recordId, e instanceof Error ? e.message : e);
 	}
@@ -123,7 +105,7 @@ async function applyRunCreated(floorId: string, e: WireEntry, runId: string): Pr
 			await StepProgram.create({ ...program, programJson: p.programJson });
 			fresh.program = true;
 		} catch (err) {
-			if ((err as { code?: number })?.code !== 11000) throw err;
+			if (!isDuplicateKey(err)) throw err;
 		}
 	}
 	if (waxRun?._id && !(await exists(WaxFillingRun, String(waxRun._id)))) {
@@ -131,7 +113,7 @@ async function applyRunCreated(floorId: string, e: WireEntry, runId: string): Pr
 			await WaxFillingRun.create(waxRun);
 			fresh.waxRun = true;
 		} catch (err) {
-			if ((err as { code?: number })?.code !== 11000) throw err;
+			if (!isDuplicateKey(err)) throw err;
 		}
 		// The WaxFillingRun schema declares no step-program fields: written with strict off, as startStepRun does.
 		await WaxFillingRun.updateOne({ _id: waxRun._id }, { $set: { 'armWaxFill.stepProgramRunId': runId, 'armWaxFill.experimental': true, 'armWaxFill.madeOnFloor': floorId } }, { strict: false });
@@ -142,7 +124,7 @@ async function applyRunCreated(floorId: string, e: WireEntry, runId: string): Pr
 			await StepProgramRun.create({ ...run, programJson: p.programJson, floorHeld: held });
 			fresh.run = true;
 		} catch (err) {
-			if ((err as { code?: number })?.code !== 11000) throw err;
+			if (!isDuplicateKey(err)) throw err;
 		}
 	}
 	await markRunHeld(runId, floorId, e.epoch);

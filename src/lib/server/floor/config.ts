@@ -18,6 +18,8 @@
  */
 import { env } from '$env/dynamic/private';
 import { isFloorServer } from '$lib/server/robot-arm-floor-routes';
+import { FLOOR_ID_RE } from './scope';
+import { floorSyncKey } from './sync-auth';
 
 export const DEFAULT_CLOUD_URL = 'https://bioscale-operations-system-mongodb.vercel.app';
 /** The local database's name (the local URI carries no database). */
@@ -41,7 +43,6 @@ export interface FloorConfig {
 }
 
 export const DEFAULT_FLOOR_ID = 'imac';
-const FLOOR_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 /** FLOOR_ID, lower case; the default when unset or not a short plain name. */
 export function floorIdOf(e: Env = env): string {
@@ -72,7 +73,7 @@ export function floorConfig(e: Env = env): FloorConfig | null {
 		agentKey: (e.AGENT_API_KEY ?? '').trim(),
 		ownsRuns: floorRunsEnabled(e),
 		floorId: floorIdOf(e),
-		syncKey: (e.FLOOR_SYNC_KEY ?? '').trim() || (e.AGENT_API_KEY ?? '').trim()
+		syncKey: floorSyncKey(e)
 	};
 }
 

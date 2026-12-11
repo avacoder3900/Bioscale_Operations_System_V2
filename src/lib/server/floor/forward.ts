@@ -15,7 +15,7 @@
  * A parked answer is a permanent refusal: the entry is parked here too, with the
  * lease as the cloud holds it (the runtime drops a lease it learns it lost).
  */
-import { isOk, isPermanent, type CloudClient } from './cloud';
+import { isOk, isPermanent, type CloudAnswer, type CloudClient } from './cloud';
 import { DEFAULT_FLOOR_ID } from './config';
 import { SCHEMA_VERSION, viaFloorSync, type OutboxEntry, type SendResult, type Sender } from './outbox';
 
@@ -23,6 +23,9 @@ import { SCHEMA_VERSION, viaFloorSync, type OutboxEntry, type SendResult, type S
 export function wireEntry(e: OutboxEntry) {
 	return { seq: e.seq, at: e.at, scope: e.scope, epoch: e.epoch, kind: e.kind, payload: e.payload, schemaVersion: e.schemaVersion };
 }
+
+/** A call the cloud did not take: permanent for a refusal sending again will not change. */
+const notTaken = (ans: CloudAnswer): SendResult => ({ ok: false, permanent: isPermanent(ans.status), error: `${ans.status ?? 'No Answer'}: ${ans.error ?? ''}` });
 
 async function floorSync(cloud: CloudClient, floorId: string, e: OutboxEntry): Promise<SendResult> {
 	const ans = await cloud.floorPost('sync', { floorId, entries: [wireEntry(e)] });
@@ -32,7 +35,7 @@ async function floorSync(cloud: CloudClient, floorId: string, e: OutboxEntry): P
 		if (r?.status === 'parked') return { ok: false, permanent: true, error: `Parked: ${String(r.reason ?? 'Refused')}`.slice(0, 300), detail: { lease: r.lease ?? null, reason: r.reason ?? null } };
 		return { ok: false, permanent: false, error: 'Sync Answer Unreadable' };
 	}
-	return { ok: false, permanent: isPermanent(ans.status), error: `${ans.status ?? 'No Answer'}: ${ans.error ?? ''}` };
+	return notTaken(ans);
 }
 
 export function cloudSender(cloud: CloudClient, floorId: string = DEFAULT_FLOOR_ID): Sender {
@@ -55,6 +58,6 @@ export function cloudSender(cloud: CloudClient, floorId: string = DEFAULT_FLOOR_
 		} else {
 			return { ok: false, permanent: true, error: `Unknown Kind ${String(e.kind)}` };
 		}
-		return { ok: false, permanent: isPermanent(ans.status), error: `${ans.status ?? 'No Answer'}: ${ans.error ?? ''}` };
+		return notTaken(ans);
 	};
 }

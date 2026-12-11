@@ -23,8 +23,9 @@
 import type { EventEmitter } from 'node:events';
 import { writable, type Doc, type FloorDb } from './db';
 import { OUTBOX, addEntry, enqueueEvents, runScope, type Outbox, type OutboxKind } from './outbox';
+import { str } from './heartbeat';
 import { StepProgramError, controlRefusal } from '$lib/server/step-program/service';
-import { ACTIVE_STATUSES, isActive, isTerminal, opRef, type User } from '$lib/server/step-program/common';
+import { ACTIVE_STATUSES, STEP_RUNNER_USER, isActive, isTerminal, opRef, type User } from '$lib/server/step-program/common';
 import { QUEUE_TTL_MS, RUNNER_FRESH_MS, RUNNER_SILENT_MS, runView } from '$lib/server/step-program/runs';
 import { newestControlAfter } from '$lib/server/step-program/runner';
 import type { RunnerControlAction, RunnerEvent } from '$lib/step-program/types';
@@ -38,16 +39,6 @@ export const CONTROL_RE = /^(?:pause|resume|stop|retryTip:[A-H](?:[1-9]|1[0-2]))
 const CONTROL_ACK: Record<string, RunnerControlAction> = { paused: 'pause', running: 'resume', stopping: 'stop', stopped: 'stop' };
 const LIVE = new Set(['preflight', 'running', 'paused', 'stopping']);
 const RUN_STATES = new Set(['preflight', 'running', 'paused', 'stopping', 'completed', 'stopped', 'failed']);
-
-export interface OwnedLease {
-	epoch: number;
-	provisional: boolean;
-	confirmedAt: Date | null;
-	releasedAt: Date | null;
-	releaseSeq: number | null;
-	lostAt: Date | null;
-	lostReason: string | null;
-}
 
 /** What the owned-run functions need: the local database, the outbox and the bus long-polls wait on. */
 export interface OwnedCtx {
@@ -235,7 +226,6 @@ export async function handOut(ctx: OwnedCtx, doc: Doc, snapshot: Doc | undefined
 	return out;
 }
 
-const s = (v: unknown, max = 120): string | null => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
 const n = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const o = (v: unknown): Doc => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Doc) : {});
 
@@ -368,25 +358,25 @@ export async function recordOwnedEvents(ctx: OwnedCtx, deviceId: string, runId: 
  * No outbox entry: the heartbeat summary goes to the cloud as it does in Phase 2.
  */
 export async function ownedHeartbeat(ctx: OwnedCtx, deviceId: string, body: Doc, now = new Date()): Promise<{ runId: string; seq: number; action: RunnerControlAction } | undefined> {
-	const runId = s(body.runId, 64);
+	const runId = str(body.runId, 64);
 	if (!runId) return undefined;
 	const doc = await getOwned(ctx.db, runId);
 	if (!holds(doc) || doc.deviceId !== deviceId || !isActive(doc.status)) return undefined;
 	const summary = o(body.run);
 	const set: Doc = { 'links.bims': true, lastEventAt: now };
 	if (typeof o(body.armLink).up === 'boolean') set['links.arm'] = o(body.armLink).up;
-	if (s(summary.runId, 64) === runId) {
+	if (str(summary.runId, 64) === runId) {
 		let control: Doc[] = Array.isArray(doc.control) ? doc.control : [];
 		const cs = n(summary.controlSeq);
 		if (cs !== null && Number.isInteger(cs) && cs > 0) control = ackAll(control, { uptoSeq: cs }, now);
 		const cur = o(summary.current);
 		for (const track of ['ot2', 'arm'] as const) {
 			const c = o(cur[track]);
-			const stepId = s(c.stepId, 200);
-			if (stepId) set[`current.${track}`] = { stepId, label: s(c.label, 200) ?? stepId, at: now };
+			const stepId = str(c.stepId, 200);
+			if (stepId) set[`current.${track}`] = { stepId, label: str(c.label, 200) ?? stepId, at: now };
 		}
-		const state = s(summary.state, 32);
-		const reason = s(summary.reason, 300);
+		const state = str(summary.state, 32);
+		const reason = str(summary.reason, 300);
 		const seq = n(summary.seq);
 		if (state && LIVE.has(state) && state !== doc.status && (doc.stateSeq == null || seq === null || seq > Number(doc.stateSeq))) {
 			set.status = state;
@@ -404,8 +394,6 @@ export async function ownedHeartbeat(ctx: OwnedCtx, deviceId: string, body: Doc,
 	return c ? { runId, ...c } : undefined;
 }
 
-const RUNNER_USER: User = { _id: 'step-runner', username: 'Step Runner' };
-
 /**
  * The cloud's reaper and lost-run rule, on the floor's runs: a queued run no
  * runner took within QUEUE_TTL_MS is failed; with `idle` (the runner says it is
@@ -419,7 +407,7 @@ export async function reapOwned(ctx: OwnedCtx, deviceId: string, idle: { pending
 		const from = q.assignedAt ? new Date(q.assignedAt) : new Date(q.startedAt);
 		if (from >= queueCut) continue;
 		const why = q.assignedAt ? 'Runner Took The Run But Never Started It' : 'Runner Did Not Take The Run';
-		if (await endOwned(ctx, String(q._id), 'failed', why, RUNNER_USER)) n++;
+		if (await endOwned(ctx, String(q._id), 'failed', why, STEP_RUNNER_USER)) n++;
 	}
 	if (idle) {
 		const cut = new Date(now.getTime() - RUNNER_FRESH_MS);
@@ -428,7 +416,7 @@ export async function reapOwned(ctx: OwnedCtx, deviceId: string, idle: { pending
 			if (idle.pendingRunIds.includes(String(l._id))) continue;
 			const seen = Math.max(l.lastEventAt ? new Date(l.lastEventAt).getTime() : 0, l.assignedAt ? new Date(l.assignedAt).getTime() : 0);
 			if (seen >= cut.getTime()) continue;
-			if (await endOwned(ctx, String(l._id), 'failed', 'Runner Lost The Run', RUNNER_USER)) n++;
+			if (await endOwned(ctx, String(l._id), 'failed', 'Runner Lost The Run', STEP_RUNNER_USER)) n++;
 		}
 	}
 	return n;

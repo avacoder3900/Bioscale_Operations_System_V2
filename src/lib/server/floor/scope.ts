@@ -1,4 +1,8 @@
 /** Lease scopes (LOCAL-FIRST-1-C): `run:<stepProgramRunId>` in Phase 3. Shared by the floor and the cloud. */
+
+/** A floor's id (FLOOR_ID, the `floor:<id>` lease owner): a short plain lower-case name. */
+export const FLOOR_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
 const RUN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 export const runScopeOf = (runId: string) => `run:${runId}`;

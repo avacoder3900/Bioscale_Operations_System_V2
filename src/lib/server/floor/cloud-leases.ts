@@ -14,17 +14,14 @@
  * cloud's own step run actions refuse a floor-held run without another read.
  * The lease row is the truth; the copy is written after it and cleared after it.
  */
-import { AuditLog, FloorLease, FloorRequest, StepProgramRun, connectDB, generateId } from '$lib/server/db';
+import { FloorLease, FloorRequest, StepProgramRun, connectDB, generateId } from '$lib/server/db';
 import { StepProgramError } from '$lib/server/step-program/service';
-import { isTerminal, opRef, type User } from '$lib/server/step-program/common';
+import { audit, isTerminal, opRef, type User } from '$lib/server/step-program/common';
 import type { RunnerControlAction } from '$lib/step-program/types';
+import { FLOOR_ID_RE, runIdOfScope, runScopeOf } from './scope';
 
 export const HELD_BY_THE_FLOOR = 'Held By The Floor';
-export const CLOUD_OWNER = 'cloud';
-export const FLOOR_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
-import { runIdOfScope, runScopeOf } from './scope';
-
-export { runIdOfScope, runScopeOf };
+const CLOUD_OWNER = 'cloud';
 
 type Doc = Record<string, any>;
 
@@ -33,14 +30,20 @@ export const floorOwner = (floorId: string) => `floor:${floorId}`;
 /** Who a floor's own changes are written by when no operator is named. */
 export const floorUser = (floorId: string): User => ({ _id: floorOwner(floorId), username: `Floor ${floorId}` });
 
-/** An audit row for a lease change (never fails the change it records). */
-async function leaseAudit(user: User, action: string, scope: string, data: Record<string, unknown>): Promise<void> {
+/** True for a duplicate-key error (E11000): a concurrent create made the row first. */
+export const isDuplicateKey = (e: unknown): boolean => (e as { code?: number })?.code === 11000;
+
+/** An audit row that never fails the change it records. */
+async function auditQuietly(user: User, action: string, tableName: string, recordId: string, data: Record<string, unknown>): Promise<void> {
 	try {
-		await AuditLog.create({ _id: generateId(), tableName: 'floor_leases', recordId: scope, action, newData: { ...data, userId: user._id }, changedAt: new Date(), changedBy: user.username });
+		await audit(user, action, tableName, recordId, data);
 	} catch (e) {
-		console.error('[floor lease] audit failed:', action, scope, e instanceof Error ? e.message : e);
+		console.error('[floor lease] audit failed:', action, recordId, e instanceof Error ? e.message : e);
 	}
 }
+
+/** An audit row for a lease change. */
+const leaseAudit = (user: User, action: string, scope: string, data: Record<string, unknown>) => auditQuietly(user, action, 'floor_leases', scope, data);
 
 export type LeaseAnswer = { ok: true; owner: string; epoch: number } | { ok: false; status: number; error: string; lease?: { owner: string; epoch: number } | null };
 
@@ -68,7 +71,7 @@ export async function acquireLease(floorId: string, scope: string, now = new Dat
 	try {
 		await FloorLease.create({ _id: scope, owner, epoch: 1, floorId, grantedAt: now });
 	} catch (e) {
-		if ((e as { code?: number })?.code !== 11000) throw e;
+		if (!isDuplicateKey(e)) throw e;
 		// A concurrent ask (the floor's retry) made it first: its row decides.
 		const again = (await FloorLease.findById(scope).lean()) as Doc | null;
 		if (again?.owner === owner) return { ok: true, owner, epoch: Number(again.epoch) };
@@ -97,7 +100,7 @@ export async function leaseForEntry(floorId: string, scope: string, epoch: numbe
 			await FloorLease.create({ _id: scope, owner, epoch: 1, floorId, grantedAt: now, fromProvisional: true });
 			await leaseAudit(floorUser(floorId), 'floor.lease_grant', scope, { owner, epoch: 1, fromProvisional: true });
 		} catch (e) {
-			if ((e as { code?: number })?.code !== 11000) throw e;
+			if (!isDuplicateKey(e)) throw e;
 		}
 		lease = (await FloorLease.findById(scope).lean()) as Doc | null;
 	}
@@ -179,19 +182,7 @@ export async function floorHeldControl(user: User, run: Doc, action: RunnerContr
 	if (pending) return;
 	const _id = generateId();
 	await FloorRequest.create({ _id, floorId, scope, runId, action: 'stop', by: opRef(user), status: 'pending' });
-	try {
-		await AuditLog.create({
-			_id: generateId(),
-			tableName: 'step_program_runs',
-			recordId: runId,
-			action: 'step_program.control',
-			newData: { action: 'stop', seq: null, sentToFloor: floorId, requestId: _id, userId: user._id },
-			changedAt: new Date(),
-			changedBy: user.username
-		});
-	} catch (e) {
-		console.error('[floor lease] audit failed:', e instanceof Error ? e.message : e);
-	}
+	await auditQuietly(user, 'step_program.control', 'step_program_runs', runId, { action: 'stop', seq: null, sentToFloor: floorId, requestId: _id });
 }
 
 /** What a floor reads from the cloud: its pending office requests and the scopes taken back from it. */

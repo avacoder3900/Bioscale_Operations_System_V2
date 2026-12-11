@@ -17,6 +17,7 @@
 import { sha256 } from '@oslojs/crypto/sha2';
 import { encodeHexLowerCase } from '@oslojs/encoding';
 import { writable, type Doc, type FloorDb } from './db';
+import { within } from './cloud';
 
 export const SESSIONS = 'floor_sessions';
 /** A cloud check slower than this uses the kept session (the cloud may be half up). */
@@ -39,22 +40,6 @@ async function readKept(db: FloorDb, id: string, now: Date): Promise<Result | nu
 	const expiresAt = new Date(row.expiresAt);
 	if (!(expiresAt.getTime() > now.getTime()) || !row.user || row.user.isActive === false) return null;
 	return { session: { _id: id, userId: row.userId, expiresAt, keptOnFloor: true }, user: row.user };
-}
-
-function within<T>(p: Promise<T>, ms: number): Promise<T> {
-	return new Promise<T>((resolve, reject) => {
-		const t = setTimeout(() => reject(new Error('Cloud Too Slow')), ms);
-		p.then(
-			(v) => {
-				clearTimeout(t);
-				resolve(v);
-			},
-			(e) => {
-				clearTimeout(t);
-				reject(e);
-			}
-		);
-	});
 }
 
 /**
