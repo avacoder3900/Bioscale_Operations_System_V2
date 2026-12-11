@@ -30536,3 +30536,9 @@ Five parallel branches merged into feat/robot-arm-setup (then into feat/arm-run-
 - Mac floor BIMS now a LaunchAgent (com.brevitest.bims-floor, ~/bims-floor/start.sh waits for 10.77.0.81 then
   vite dev --port 5190 --strictPort, KeepAlive). Installed by the Mac's Claude session with Alejandro's OK while
   B07 was idle; /login 200. Not yet tested across a real reboot.
+
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/5UNWFmJ8PWf9vbm48daSdHSxdHUv
+Source: branch master @ commit 2716a903 (merge 10311495 of feat/arm-run-tweaks 867d67ba)
+Retrieve this exact code: git checkout master at commit 2716a903
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Robot Arm Sets (pickers, per-Set data, Pi identity), Sonic fixes, Movement Log, Teleop.
