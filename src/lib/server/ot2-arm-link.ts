@@ -43,7 +43,7 @@ export interface ArmLinkStatus {
 }
 
 export interface ArmLinkView {
-	/** The link is usable for the arm line's robot right now. */
+	/** The link is usable for the Set's robot right now. */
 	usable: boolean;
 	/** Why not, in one line; null when usable. */
 	reason: string | null;
