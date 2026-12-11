@@ -21,12 +21,13 @@ import { getRobotArmSet, resolveSet, type RobotArmSetLike } from './robot-arm-se
 export type SetArg = RobotArmSetLike | null | undefined;
 
 /**
- * Whether this Set owns the rows written before Sets (no `setId`): Set 1, the
- * one carrying legacy ids. No Set row at all also owns them (nothing is filtered).
+ * Whether this Set owns the rows written before Sets (no `setId`): Set 1
+ * (number 1, the same rule as robot-arm-set-logs and robot-arm-teach-scope).
+ * No Set row at all also owns them (nothing is filtered).
  */
 export function ownsUnstampedRows(set: RobotArmSetLike | null): boolean {
 	if (!set) return true;
-	return !!set.legacy && Object.values(set.legacy).some((v) => typeof v === 'string' && v.length > 0);
+	return Number(set.number) === 1;
 }
 
 /** The filter to add to a query so it reads only this Set's rows. `{}` with no Set row. */

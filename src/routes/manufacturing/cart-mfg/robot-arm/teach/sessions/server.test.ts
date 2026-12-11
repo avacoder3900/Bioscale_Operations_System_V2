@@ -23,6 +23,9 @@ const { requirePermission, chain, model } = vi.hoisted(() => {
 vi.mock('$lib/server/permissions', () => ({ requirePermission }));
 vi.mock('$lib/server/db/connection', () => ({ connectDB: vi.fn() }));
 vi.mock('$lib/server/db/models', () => ({ RobotArmRun: model }));
+// The picked Robot Arm Set; null = no Set row, so nothing is filtered.
+const picked = vi.hoisted(() => ({ set: null as null | { _id: string; number: number } }));
+vi.mock('$lib/server/robot-arm-set', () => ({ selectedRobotArmSet: async () => picked.set }));
 
 import { GET } from './+server';
 
@@ -30,7 +33,7 @@ const user = { _id: 'u1', username: 'alejandro' };
 const row = { _id: 'r1', runId: 'run-1', type: 'teleop', status: 'completed', startedAt: new Date('2026-08-05T10:00:00Z'), endedAt: null };
 
 function get(qs = '', locals: Record<string, unknown> = { user }) {
-	return GET({ locals, url: new URL(`http://bims/x${qs}`) } as any);
+	return GET({ locals, url: new URL(`http://bims/x${qs}`), cookies: { get: () => undefined } } as any);
 }
 
 beforeEach(() => {
@@ -88,5 +91,21 @@ describe('GET teach/sessions', () => {
 		const bad = await (await get('?page=abc')).json();
 		expect(chain.skip).toHaveBeenLastCalledWith(0);
 		expect(bad.page).toBe(1);
+	});
+});
+
+describe('Teleop Sessions per Robot Arm Set (2026-12-11)', () => {
+	beforeEach(() => {
+		picked.set = null;
+	});
+
+	it("Set 1 lists its own sessions and those without setId; Set 2 only its own", async () => {
+		picked.set = { _id: 's1', number: 1 };
+		await get('?type=teleop');
+		expect(model.find).toHaveBeenLastCalledWith({ setId: { $in: ['s1', null] }, type: 'teleop' });
+		picked.set = { _id: 's2', number: 2 };
+		await get();
+		expect(model.find).toHaveBeenLastCalledWith({ setId: 's2' });
+		expect(model.countDocuments).toHaveBeenLastCalledWith({ setId: 's2' });
 	});
 });

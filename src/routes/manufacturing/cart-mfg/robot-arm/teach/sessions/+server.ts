@@ -6,18 +6,21 @@
  *
  * GET ?type=&status=&page=  → { runs, total, page, pageSize, filters }
  * Newest first, 50 per page. Unknown filter values are ignored.
+ * The picked Robot Arm Set's sessions (2026-12-11); Set 1 also those without setId.
  */
 import { json } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';
 import { RobotArmRun } from '$lib/server/db/models';
 import { requirePermission } from '$lib/server/permissions';
+import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
+import { setLogFilter } from '$lib/server/robot-arm-set-logs';
 import type { RequestHandler } from './$types';
 
 const PAGE_SIZE = 50;
 const VALID_TYPES = new Set(['teleop', 'record', 'replay', 'calibrate', 'task']);
 const VALID_STATUSES = new Set(['pending', 'running', 'completed', 'failed', 'cancelled']);
 
-export const GET: RequestHandler = async ({ locals, url }) => {
+export const GET: RequestHandler = async ({ locals, url, cookies }) => {
 	requirePermission(locals.user, 'manufacturing:read');
 	await connectDB();
 
@@ -27,7 +30,7 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 	const status = rawStatus && VALID_STATUSES.has(rawStatus) ? rawStatus : null;
 	const page = Math.max(1, parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
 
-	const query: Record<string, unknown> = {};
+	const query: Record<string, unknown> = { ...setLogFilter(await selectedRobotArmSet(cookies)) };
 	if (type) query.type = type;
 	if (status) query.status = status;
 
