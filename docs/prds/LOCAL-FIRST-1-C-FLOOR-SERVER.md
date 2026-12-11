@@ -1127,3 +1127,15 @@ For Alejandro and Jacob.
 11. Is a new step run starting while the internet is down needed (Phase 3), or is finishing the runs already started enough (Phase 2)?
 12. How long the floor may own a bucket pass (Phase 4), and whether the office may Reclaim it during a run.
 13. Whether Phases 5 and 6 (Protocol mode and the bridges) are wanted at all, or the floor server stays step-mode only.
+
+### Floor Write API Wave 3: Foundation
+
+The framework changes the area permissions build on. Everything stays backward compatible: a permission written before wave 3 compiles and behaves as before.
+
+- **`audit: false`** (per permission, default on): no per-call AuditLog row; signature, nonce, rate limit, idempotency and the stored result are unchanged. Set only on `motion.floorHeartbeat` (about 2,900 rows a day); its `floor_liveness` row is the record.
+- **`maxBodyBytes`** (per permission): default 64 KB, hard cap 1 MB, checked at definition and in the handler, which stops reading a body past the limit (413).
+- **`restoreById`** reverses `archiveById`: `floor_api_history` op `restore`, 409 Record Not Archived for a live record, and the record's R2 trash rows stamped `restoredAt`/`restoredBy` (another record's row or a purged one is refused first). `restoredAt`, `restoredBy` and `purgedAt` (already on `robot_arm_archive_entries`) are now reserved: no other helper or schema writes them, so the floor never purges.
+- **Restore permissions** (`recordPermissions` `restore` variant): `settings.restorePose`, `settings.restoreMoveSet`, `settings.restoreSequence` (close the trash rows) and `settings.restorePoseCalibration` (puts back the R2 copy's status). Teach Restore on the floor now restores in place through them (`restoreFromR2`, and the legacy in-place restores in `robot-arm-animation.ts`). An item archived off the floor lives only in R2 and is restored from the cloud BIMS. Delete For Good stays refused on the floor; purge is the cloud cron only.
+- **Restart 500s fixed**: `floor/runtime-ref.ts` imports `runtime.ts` once per process for every caller (sessions, api-client, liveness, login-relay, page-gate, route-gate, write-guard, robot-arm-motion, hooks.server.ts), and never with the floor off. `StepProgramError` moved to `step-program/errors.ts` (re-exported from `service.ts`), so `http.ts` no longer loads `service.ts`.
+- **Scan test** (`floor-api/floor-switch-scan.test.ts`): a file in the wave 3 areas with a Mongoose write and no floor switch fails unless allowed with a reason. Seeded with 35 "wave 3 pending" files, pruned after the area merges.
+- Left: the new permissions must be added to the floor device's list in `floor_devices` if it is not `['*']`.
