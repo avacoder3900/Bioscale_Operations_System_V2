@@ -1,28 +1,11 @@
 <script lang="ts">
 	/**
-	 * History — wax-fill runs (what the line did, cart by cart). The arm
+	 * History — wax-fill runs (what the Robot Arm did, cart by cart). The arm
 	 * session log moved to Teach › Teleop Sessions (2026-12-10).
 	 */
+	import { formatTime, statusColor } from '$lib/robot-arm/history-format';
+
 	let { data } = $props();
-
-	function statusColor(status: string): string {
-		if (status === 'running' || status === 'pending') return 'text-yellow-400';
-		if (status === 'completed') return 'text-green-400';
-		if (status === 'failed') return 'text-red-400';
-		if (status === 'cancelled' || status === 'stopped') return 'text-gray-400';
-		return 'text-[var(--color-tron-text-secondary)]';
-	}
-
-	function formatTime(iso: string | null | undefined): string {
-		if (!iso) return '—';
-		const d = new Date(iso);
-		const date = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-		const time = d
-			.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
-			.replace(' ', '')
-			.toLowerCase();
-		return `${date}, ${time}`;
-	}
 
 	function duration(start: string | null, end: string | null): string {
 		if (!start || !end) return '—';

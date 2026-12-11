@@ -54,7 +54,7 @@ export function findLastTodayDeckOnFillLot(now = new Date()) {
  * today's open lots ('non-calibrated' for a non-calibrated one), else '' (no fill lot).
  */
 export function defaultReagentLotIdFor(defaultFillLotId: unknown, openFillLots: any[]): string {
-	const defaultLot = (openFillLots as any[]).find((f) => String(f._id) === String(defaultFillLotId));
+	const defaultLot = openFillLots.find((f) => String(f._id) === String(defaultFillLotId));
 	return defaultLot ? (defaultLot.reagentLotId || (defaultLot.reagentLotSource === 'non-calibrated' ? NON_CALIBRATED_REAGENT_LOT : '')) : '';
 }
 

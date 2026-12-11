@@ -37,7 +37,7 @@
 	let selectedRobotId = $state<string>('');
 	$effect(() => {
 		if (selectedRobotId || !robots.length) return;
-		const wanted = $page.url.searchParams.get('robot') || ((data as { setRobotId?: string | null }).setRobotId ?? null);
+		const wanted = $page.url.searchParams.get('robot') || (data.setRobotId ?? null);
 		selectedRobotId = (wanted && robots.find((r) => r._id === wanted)?._id) || robots.find((r) => r.isActive)?._id || robots[0]._id;
 	});
 	const robot = $derived(robots.find((r) => r._id === selectedRobotId) ?? null);
