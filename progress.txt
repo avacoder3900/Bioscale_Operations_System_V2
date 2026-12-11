@@ -30522,3 +30522,17 @@ Five parallel branches merged into feat/robot-arm-setup (then into feat/arm-run-
   (backup .env.bak-pre-floor-bims-20261210), restarted while idle; heartbeat reaches BIMS (first one 3.2 s while
   the dev server compiled, then normal).
 - No Mac autostart yet (tomorrow, a user LaunchAgent). If the Mac is off, B07 step runs cannot reach BIMS.
+
+================================================================================
+2026-12-11 — master — Robot Arm Sets, Sonic fixes, Movement Log, Teleop, floor BIMS merged to master
+================================================================================
+- Merged feat/robot-arm-setup (Set picker, per-Set Teach/Calibrate/Maintenance data, Pi identity, floor routes,
+  floor forward ports) and feat/set-hw-docs (floor network shopping list, OT-2 SD card procedure) into
+  feat/arm-run-tweaks, then feat/arm-run-tweaks (Sonic fixes, Movement Log background fetch, Teleop Controls /
+  Teleop Sessions, Run Setup without Cart Check) into master. Alejandro's go.
+- Fill lot tests failed from 2026-12-11: the shared fill lot opener reads the real clock while the tests' NOW is
+  2026-12-10. Test fix only: Date pinned with fake timers in fill-lot-choice.test.ts and reagent-effects.test.ts.
+- npm run check: 13 errors (baseline). Unit tests: 188 files, 2532 passed, 1 skipped.
+- Mac floor BIMS now a LaunchAgent (com.brevitest.bims-floor, ~/bims-floor/start.sh waits for 10.77.0.81 then
+  vite dev --port 5190 --strictPort, KeepAlive). Installed by the Mac's Claude session with Alejandro's OK while
+  B07 was idle; /login 200. Not yet tested across a real reboot.
