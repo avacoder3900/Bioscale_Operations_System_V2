@@ -22,7 +22,9 @@ import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { robotControlRefusalForRobot } from '$lib/server/robot-control';
 import { requirePermission } from '$lib/server/permissions';
-import { connectDB, OpentronsRobot, AuditLog, generateId } from '$lib/server/db';
+import { connectDB, OpentronsRobot } from '$lib/server/db';
+// Floor Write API wave 3 (2026-12-11): the audit row is logs.appendAudit on the floor, AuditLog.create off it.
+import { auditRow } from '$lib/server/opentrons/floor-writes';
 import { getRobot, bridgeDeviceIdForRobot } from '$lib/server/opentrons/proxy';
 import {
 	BRIDGE_TOKEN_TTL_S,
@@ -71,13 +73,11 @@ export const GET: RequestHandler = async ({ params, url, locals }) => {
 	const { token, exp, claims } = mintBridgeToken({ robotId, deviceId, kinds, sub: user.username }, secret);
 
 	await connectDB();
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName: 'opentrons_robots',
 		recordId: robotId,
 		action: 'bridge_token_issued',
 		newData: { kinds, deviceId, exp, jti: claims.jti, ttlS: BRIDGE_TOKEN_TTL_S },
-		changedAt: new Date(),
 		changedBy: user.username
 	});
 

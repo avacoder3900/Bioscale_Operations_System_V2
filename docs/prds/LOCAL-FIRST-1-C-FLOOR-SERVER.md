@@ -1127,3 +1127,33 @@ For Alejandro and Jacob.
 11. Is a new step run starting while the internet is down needed (Phase 3), or is finishing the runs already started enough (Phase 2)?
 12. How long the floor may own a bucket pass (Phase 4), and whether the office may Reclaim it during a run.
 13. Whether Phases 5 and 6 (Protocol mode and the bridges) are wanted at all, or the floor server stays step-mode only.
+
+### Floor Write API Wave 3: Opentron Maintenance And Labware
+
+On the floor the Opentron pages and `/api/opentrons-lab` routes write through the Floor Write API. Off the floor nothing changed.
+
+| Permission | Does | Queued | Per Minute |
+| --- | --- | --- | --- |
+| `opentron.saveLabware` | Upload one labware definition, by id, audited | No | 30 |
+| `opentron.registerRobot` | Add a robot | No | 10 |
+| `opentron.updateRobot` | Robot fields, Deactivate, its line (stamped and audited when it changes) | No | 30 |
+| `opentron.robotProtocol` | A robot's protocol entry after an upload or a run-start re-sync | No | 30 |
+| `opentron.createProtocol` | A stored protocol .py | No | 20 |
+| `opentron.updateProtocol` | Its metadata, or Delete (isActive false) | No | 60 |
+| `opentron.recordDeployment` | A deploy's requirements, deployment entry and audit row | No | 30 |
+| `opentron.restartServer` | The restart_robot_server job and its audit row | No | 6 |
+| `opentron.runRecordStatus` | A run record's status after Play, Pause or Stop | Yes | 60 |
+| `opentron.appendDirectCalls` | The browser's tailnet call trace, up to 50 new rows | Yes | 120 |
+
+They live in `permissions/opentron-lab.ts`, added to the opentron group in `index.ts`.
+
+The Labware Position Check save uses `settings.createLabwareOffset` and `settings.updateLabwareOffset`. Audit-only rows (bridge token, relay, mx.command verb, tailnet restart, re-sync, LPC) go through `auditRow`: `logs.appendAudit` on the floor.
+
+Not written on the floor: the health badge's and Info's version and health stamps (GET polls; nothing reads them back). The floor always calls a robot directly, so it writes no queue rows.
+
+Left as it is:
+
+- Labware Delete: refused on the floor (Labware Delete Is Office Only). Labware has no archive fields, and an archived copy would still be bundled.
+- `run-lifecycle-records.ts`: the protocol-mode Run Wizard (wax, reagent, diluent). Its cart, fill lot and equipment writes are many records per action. It needs its own design and approval.
+- `run-lifecycle.ts` createAndStartRun and pollRunStatus: nothing calls them.
+- A body over 64 KB is refused: a large labware definition, protocol .py or analysis cannot be saved from the floor until a permission can raise its limit.

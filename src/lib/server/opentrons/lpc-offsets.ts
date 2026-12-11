@@ -11,9 +11,13 @@
  * slot 10/11 rack offsets through RTPs (set_offset), and a run-level entry on
  * top would double them.
  */
-import { connectDB, RobotLabwareOffset, AuditLog, generateId } from '$lib/server/db';
+import { connectDB, RobotLabwareOffset, generateId } from '$lib/server/db';
 import { checkRackOffset, type Vec3 } from '$lib/server/services/deck-calibration/rack-offsets';
 import type { LegacyLabwareOffset } from '$lib/opentrons/ot2-protocol';
+// Floor Write API wave 3 (2026-12-11): on the floor each row is settings.createLabwareOffset or
+// settings.updateLabwareOffset (record-writes.ts), the batch's audit row logs.appendAudit.
+import { createRecord, updateRecord } from '$lib/server/floor/record-writes';
+import { auditRow, onFloor } from './floor-writes';
 
 const HISTORY_MAX = 10;
 const OT2_SLOTS = new Set(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11']);
@@ -157,18 +161,24 @@ export async function saveLpcOffsets(input: {
 				}
 			};
 		}
-		await RobotLabwareOffset.updateOne(selector, update, { upsert: true });
+		if (onFloor()) {
+			const taughtBy = { _id: input.user?._id, username: input.user?.username };
+			const fields = { loadName: o.loadName, vector: after, taughtBy, taughtAt: now, source: 'lpc', note };
+			if (prev) await updateRecord('settings.updateLabwareOffset', RobotLabwareOffset, String(prev._id), { set: fields, push: { history: { each: update.$push.history.$each, position: 0, slice: HISTORY_MAX } } });
+			else await createRecord('settings.createLabwareOffset', RobotLabwareOffset, { _id: generateId(), robotId: selector.robotId, definitionUri: o.definitionUri, slotName: o.slotName, ...fields, history: [] });
+		} else {
+			await RobotLabwareOffset.updateOne(selector, update, { upsert: true });
+		}
 		results.push({ definitionUri: o.definitionUri, slotName: o.slotName, before, after });
 	}
 	if (results.length) {
-		await AuditLog.create({
-			_id: generateId(),
+		await auditRow({
 			tableName: 'robot_labware_offsets',
 			recordId: String(input.robotId),
 			action: 'save_lpc_offsets',
 			newData: { robotId: input.robotId, protocolId: input.protocolId ?? null, offsets: results },
 			changedAt: now,
-			changedBy: input.user?.username
+			changedBy: input.user?.username as string
 		});
 	}
 	return { saved: results.length, rows: await listStoredOffsets(input.robotId) };
