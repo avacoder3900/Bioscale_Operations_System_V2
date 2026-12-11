@@ -34,7 +34,17 @@
  *      sign); an unknown deviceId is refused. Once a second Set exists a missing
  *      header is refused too (ROBOT-ARM-SETS-DESIGN Risks). With no Set row at all the
  *      caller gets set null, which every caller reads as today's ids.
- *   ARM_PI_AUTH_MODE=signed (env) drops step 2: only signed calls get in.
+ *   3. Routes that took the agent key before per-Pi keys (changes, chute-scans, the
+ *      session webhook) pass `agentKey: true`: in mode "either" the agent key still
+ *      gets in with set null (the default Set), exactly as before.
+ *
+ * Mode "signed" drops steps 2 and 3: only a valid signature gets in, everything
+ * else is 401 with one `[arm-pi-auth] signature refused` line. The mode is per Set
+ * (2026-12-11): the env ARM_PI_AUTH_MODE when it is set ('either' or 'signed'),
+ * else the Set's armPi.authMode (scripts/arm-pi-auth-mode.ts), else "either". The
+ * shared key can only ever be Set 1, so an unsigned call, or one whose signature
+ * failed, is judged by Set 1's mode. A change to the Set's field is seen within
+ * 5 minutes (the Set list cache); no deploy, no Vercel setting.
  *
  * In mode "either" a signature that fails falls back to the shared key, like the
  * Pi's own bims_auth.py, so a key BIMS has not been told about yet cuts nothing off.
@@ -61,6 +71,7 @@ import {
 	type ArmPiAuthMode
 } from './arm-pi-keys';
 import { isArmPiKey } from './arm-pi-key';
+import { isAgentApiKey } from './api-auth';
 import { listRobotArmSets, type RobotArmSetLike } from './robot-arm-set';
 
 export * from './arm-pi-keys';
@@ -88,12 +99,30 @@ export class NonceMemory {
 }
 
 export type ArmPiCaller =
-	| { ok: true; via: 'signature' | 'shared-key'; set: RobotArmSetLike | null; deviceId: string | null }
+	| { ok: true; via: 'signature' | 'shared-key' | 'agent-key'; set: RobotArmSetLike | null; deviceId: string | null }
 	| { ok: false; status: 401 | 403; error: string };
 
+/** What a route takes besides a valid signature (mode "either" only). */
+export interface ArmPiAuthOptions {
+	/** The shared ROBOT_ARM_API_KEY as Set 1. Default true; the session webhook never took it. */
+	sharedKey?: boolean;
+	/** The agent key, set null, as the route took it before per-Pi keys. Default false. */
+	agentKey?: boolean;
+}
+
+/** The mode for a Set: env ARM_PI_AUTH_MODE when set, else the Set's armPi.authMode, else 'either'. */
+export function effectiveArmPiAuthMode(envValue: string | null | undefined, set: RobotArmSetLike | null | undefined): ArmPiAuthMode {
+	const e = (envValue ?? '').trim().toLowerCase();
+	if (e === 'signed' || e === 'either') return e;
+	return set?.armPi?.authMode === 'signed' ? 'signed' : 'either';
+}
+
 export interface ArmPiAuthDeps {
-	mode(): ArmPiAuthMode;
+	/** The mode for this Set (null: no Set row). */
+	mode(set: RobotArmSetLike | null): ArmPiAuthMode;
 	sharedKeyOk(request: Request): boolean;
+	/** The agent key (routes that pass agentKey). Missing = never. */
+	agentKeyOk?(request: Request): boolean;
 	/** Every active Set by number (cached by the caller). */
 	listSets(): Promise<RobotArmSetLike[]>;
 	/** Active Sets that have a public key, read fresh (this module caches them). */
@@ -116,6 +145,9 @@ export function createArmPiAuthenticator(deps: ArmPiAuthDeps) {
 	let index: { keys: Map<string, KeyEntry>; at: number } | null = null;
 	let loading: Promise<Map<string, KeyEntry>> | null = null;
 	const warned = new Map<string, { at: number; held: number }>();
+	// Set 1 as last read: a failed Set read gives [] for a few seconds, and must not
+	// turn a signed-only Set back to "either" meanwhile.
+	let lastFirst: RobotArmSetLike | null = null;
 
 	function warn(reason: string, line: string): void {
 		const now = deps.nowMs();
@@ -197,24 +229,43 @@ export function createArmPiAuthenticator(deps: ArmPiAuthDeps) {
 	}
 
 	/** Who is calling. Routes answer `{ error }` with `status` when ok is false. */
-	async function authenticate(request: Request): Promise<ArmPiCaller> {
-		const mode = deps.mode();
+	async function authenticate(request: Request, opts: ArmPiAuthOptions = {}): Promise<ArmPiCaller> {
 		const header = request.headers.get(ARM_PI_HEADERS.device)?.trim() || null;
-
-		if (request.headers.has(ARM_PI_HEADERS.sig)) {
+		const signed = request.headers.has(ARM_PI_HEADERS.sig);
+		let reason = 'no signature';
+		if (signed) {
 			const v = await verifySigned(request);
 			if (v.ok) return { ok: true, via: 'signature', set: v.set, deviceId: v.set.armPi.deviceId };
-			const fallback = mode === 'either' && deps.sharedKeyOk(request);
-			warn(`sig:${v.reason}`, `signature refused (${v.reason}) from ${header ?? 'no device'}${fallback ? '; shared key used' : ''}`);
-			if (!fallback) return { ok: false, status: 401, error: 'Unauthorized' };
-		} else {
-			if (mode === 'signed') return { ok: false, status: 401, error: 'Unauthorized' };
-			if (!deps.sharedKeyOk(request)) return { ok: false, status: 401, error: 'Unauthorized' };
+			reason = v.reason;
 		}
 
-		// The shared key: Set 1 or nothing.
-		if (header !== null && !DEVICE_ID_RE.test(header)) return { ok: false, status: 403, error: 'Bad x-arm-device.' };
+		// No valid signature. The shared key can only be Set 1, so Set 1's mode decides.
+		const sharedOk = opts.sharedKey !== false && deps.sharedKeyOk(request);
+		const agentOk = opts.agentKey === true && (deps.agentKeyOk?.(request) ?? false);
 		const sets = await deps.listSets();
+		if (sets.length) lastFirst = sets[0];
+		const first = sets[0] ?? lastFirst;
+		const from = header ?? 'no device';
+		if (deps.mode(first) === 'signed') {
+			warn(`sig:${reason}`, `signature refused (${reason}) from ${from}: ${first ? `Set ${first.number}` : 'BIMS'} takes signed calls only`);
+			return { ok: false, status: 401, error: 'Unauthorized' };
+		}
+		if (!sharedOk && !agentOk) {
+			if (signed) warn(`sig:${reason}`, `signature refused (${reason}) from ${from}`);
+			return { ok: false, status: 401, error: 'Unauthorized' };
+		}
+		if (signed) warn(`sig:${reason}`, `signature refused (${reason}) from ${from}; ${sharedOk ? 'shared' : 'agent'} key used`);
+		if (sharedOk) {
+			const caller = sharedKeyCaller(header, sets);
+			if (caller.ok || !agentOk) return caller;
+		}
+		// The agent key, as these routes took it before per-Pi keys: no Set (the default Set).
+		return { ok: true, via: 'agent-key', set: null, deviceId: null };
+	}
+
+	/** The shared key: Set 1 or nothing. */
+	function sharedKeyCaller(header: string | null, sets: RobotArmSetLike[]): ArmPiCaller {
+		if (header !== null && !DEVICE_ID_RE.test(header)) return { ok: false, status: 403, error: 'Bad x-arm-device.' };
 		if (!sets.length) return { ok: true, via: 'shared-key', set: null, deviceId: header };
 		const first = sets[0];
 		if (header === null) {
@@ -244,23 +295,28 @@ async function keyedSetsFromDb(): Promise<RobotArmSetLike[]> {
 	return JSON.parse(JSON.stringify(rows)) as RobotArmSetLike[];
 }
 
-export function armPiAuthMode(): ArmPiAuthMode {
-	return (env.ARM_PI_AUTH_MODE ?? '').trim().toLowerCase() === 'signed' ? 'signed' : 'either';
+/** The mode for a Set as this instance sees it (env ARM_PI_AUTH_MODE first). */
+export function armPiAuthMode(set: RobotArmSetLike | null = null): ArmPiAuthMode {
+	return effectiveArmPiAuthMode(env.ARM_PI_AUTH_MODE, set);
 }
 
 let instance: ReturnType<typeof createArmPiAuthenticator> | null = null;
 
-/** Who is calling: the Set whose Pi signed the call, or Set 1 on the shared key. See the module comment. */
-export function authenticateArmPi(request: Request): Promise<ArmPiCaller> {
+/**
+ * Who is calling: the Set whose Pi signed the call, or Set 1 on the shared key
+ * (and, with `agentKey`, the agent key as no Set). See the module comment.
+ */
+export function authenticateArmPi(request: Request, opts: ArmPiAuthOptions = {}): Promise<ArmPiCaller> {
 	instance ??= createArmPiAuthenticator({
 		mode: armPiAuthMode,
 		sharedKeyOk: isArmPiKey,
+		agentKeyOk: isAgentApiKey,
 		listSets: listRobotArmSets,
 		keyedSets: keyedSetsFromDb,
 		nowMs: () => Date.now(),
 		warn: (line) => console.warn(line)
 	});
-	return instance.authenticate(request);
+	return instance.authenticate(request, opts);
 }
 
 /** Tests only. */

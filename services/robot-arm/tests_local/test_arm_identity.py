@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import json
 import os
 import stat
 import sys
@@ -257,6 +258,76 @@ class SenderTests(unittest.TestCase):
         headers = {k.lower(): v for k, v in req.header_items()}
         self.assertEqual(headers["x-api-key"], "shared")
         self.assert_signed(headers, "POST", req.full_url, req.data, "robot-arm-pi")
+
+    def _bims_client(self, env):
+        """bims_client.py with a stand-in httpx (not installed here) and a recording client."""
+        fake_httpx = type(sys)("httpx")
+        fake_httpx.Client = object
+        keep_httpx = sys.modules.get("httpx")
+        sys.modules["httpx"] = fake_httpx
+        try:
+            bcm = _load("bims_client")
+        finally:
+            if keep_httpx is None:
+                sys.modules.pop("httpx", None)
+            else:
+                sys.modules["httpx"] = keep_httpx
+        orig = ai.bims_headers
+        bcm._arm_identity = type(sys)("arm_identity_env")
+        bcm._arm_identity.bims_headers = lambda m, u, b: orig(m, u, b, env=env)
+        posts = []
+        fail = {"n": 0}
+
+        class Resp:
+            def raise_for_status(self):
+                if fail["n"]:
+                    fail["n"] -= 1
+                    raise RuntimeError("HTTP 503")
+
+        class Client:
+            def post(self, url, content=None, headers=None, **kw):
+                posts.append((url, content, dict(headers or {}), dict(kw)))
+                return Resp()
+
+        c = bcm.BimsClient(webhook_url="https://bims.example.com/api/robot-arm/webhook", api_key="agent",
+                           pending_dir=Path(self.tmp.name) / "pending", client=Client(), start_worker=False)
+        return c, posts, fail
+
+    def test_bims_client_signs_each_webhook_post(self):
+        env = {"ARM_DEVICE_ID": "robot-arm-pi", "ARM_DEVICE_KEY_FILE": str(self.key)}
+        c, posts, fail = self._bims_client(env)
+        fail["n"] = 1  # the first POST fails: the event is kept and sent again on the next drain
+        c.send("run-1", {"event_type": "replay.start", "at": "t"})
+        c.drain_once()
+        c.drain_once()
+        self.assertEqual(len(posts), 2)
+        for url, body, headers, kw in posts:
+            self.assertEqual(kw, {})  # the exact bytes go as content=, never json=
+            self.assertEqual(json.loads(body), {"run_id": "run-1", "event": {"event_type": "replay.start", "at": "t", "type": "replay.start"}})
+            self.assertEqual(headers["x-agent-api-key"], "agent")
+            self.assertEqual(headers["content-type"], "application/json")
+            self.assert_signed(headers, "POST", url, body, "robot-arm-pi")
+        self.assertNotEqual(posts[0][2]["x-arm-nonce"], posts[1][2]["x-arm-nonce"])
+
+    def test_bims_client_without_device_id_sends_as_before(self):
+        c, posts, _ = self._bims_client({})
+        c.send("run-1", {"event_type": "task.complete"})
+        c.drain_once()
+        url, body, headers, _kw = posts[0]
+        self.assertEqual(headers, {"content-type": "application/json", "x-agent-api-key": "agent"})
+        self.assertEqual(json.loads(body)["event"]["type"], "task.complete")
+
+    def test_bims_report_loads_the_signer_for_bims_changes(self):
+        """scripts/bims_report.py (and install_*.py through it) loads bims_changes.py on its own:
+        it must still find arm_identity.py next to it, or rows typed by hand go unsigned."""
+        import subprocess
+        script = os.path.join(HERE, "..", "scripts", "bims_report.py")
+        code = ("import importlib.util,sys;"
+                "s=importlib.util.spec_from_file_location('bims_report',sys.argv[1]);"
+                "m=importlib.util.module_from_spec(s);s.loader.exec_module(m);"
+                "print(m.bims_changes._arm_identity is not None and hasattr(m.bims_changes._arm_identity,'bims_headers'))")
+        out = subprocess.run([sys.executable, "-I", "-c", code, script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stdout.strip(), "True", out.stderr)
 
 
 class InstallerTests(unittest.TestCase):
