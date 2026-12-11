@@ -5,6 +5,8 @@
 import type { FloorConfig } from './config';
 
 export const RUNNER_PATH = '/api/agent/step-runner';
+/** Phase 3: the cloud's lease, sync and request routes (FLOOR_SYNC_KEY). */
+export const FLOOR_PATH = '/api/agent/floor';
 /** A forward that takes longer than this is retried. */
 export const CLOUD_TIMEOUT_MS = 30_000;
 
@@ -25,19 +27,24 @@ export function isPermanent(status: number | null): boolean {
 export const isOk = (status: number | null): boolean => status !== null && status >= 200 && status < 300;
 
 export class CloudClient {
+	/** When the cloud last answered anything (any status): the floor's "online" signal. */
+	lastAnswerAt = 0;
+
 	constructor(
-		private readonly cfg: Pick<FloorConfig, 'cloudUrl' | 'agentKey'>,
-		private readonly fetchImpl: FetchLike = (u, i) => fetch(u, i)
+		private readonly cfg: Pick<FloorConfig, 'cloudUrl' | 'agentKey'> & { syncKey?: string },
+		private readonly fetchImpl: FetchLike = (u, i) => fetch(u, i),
+		private readonly now: () => number = Date.now
 	) {}
 
-	async call(method: 'GET' | 'POST', path: string, body?: unknown): Promise<CloudAnswer> {
+	async call(method: 'GET' | 'POST', path: string, body?: unknown, keyHeader: Record<string, string> = { 'x-agent-api-key': this.cfg.agentKey }): Promise<CloudAnswer> {
 		try {
 			const res = await this.fetchImpl(`${this.cfg.cloudUrl}${path}`, {
 				method,
-				headers: { 'x-agent-api-key': this.cfg.agentKey, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+				headers: { ...keyHeader, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
 				...(body !== undefined ? { body: JSON.stringify(body) } : {}),
 				signal: AbortSignal.timeout(CLOUD_TIMEOUT_MS)
 			});
+			this.lastAnswerAt = this.now();
 			const text = await res.text();
 			let parsed: unknown = null;
 			if (text) {
@@ -61,5 +68,20 @@ export class CloudClient {
 	get(route: string, query: Record<string, string | number>): Promise<CloudAnswer> {
 		const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
 		return this.call('GET', `${RUNNER_PATH}/${route}?${q}`);
+	}
+
+	private floorKey(): Record<string, string> {
+		return { 'x-floor-sync-key': this.cfg.syncKey || this.cfg.agentKey };
+	}
+
+	/** POST /api/agent/floor/<route> with the floor sync key. */
+	floorPost(route: string, body: unknown): Promise<CloudAnswer> {
+		return this.call('POST', `${FLOOR_PATH}/${route}`, body, this.floorKey());
+	}
+
+	/** GET /api/agent/floor/<route> with the floor sync key. */
+	floorGet(route: string, query: Record<string, string | number>): Promise<CloudAnswer> {
+		const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
+		return this.call('GET', `${FLOOR_PATH}/${route}?${q}`, undefined, this.floorKey());
 	}
 }

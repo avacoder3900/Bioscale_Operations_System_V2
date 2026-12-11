@@ -43,7 +43,7 @@ vi.mock('$lib/server/db', async () => {
 			let n = 0;
 			return (size?: number) => `id${++n}`.slice(0, size ?? 99);
 		})(),
-		...fakeModels(['StepProgram', 'StepProgramRun', 'StepProgramRunner', 'RobotSoftwareVersion', 'ArmWaxFillRun', 'ArmWaxFillSettings', 'WaxFillingRun', 'RobotArmMove', 'AuditLog', 'OpentronsRobot', 'CartridgeRecord', 'BimsAnomaly'])
+		...fakeModels(['StepProgram', 'StepProgramRun', 'StepProgramRunner', 'RobotSoftwareVersion', 'ArmWaxFillRun', 'ArmWaxFillSettings', 'WaxFillingRun', 'RobotArmMove', 'AuditLog', 'OpentronsRobot', 'CartridgeRecord', 'BimsAnomaly', 'FloorRequest'])
 	};
 });
 vi.mock('$lib/server/arm-wax-fill', () => ({ getSettings: async () => ({ ...h.settings }) }));
@@ -1371,5 +1371,48 @@ describe('runner 0.6.0: floor helper (local) controls from the journal', () => {
 		expect(audits()).toHaveLength(1);
 		expect(audits()[0]).toMatchObject({ changedBy: 'alejandro', newData: { action: 'abort', localSeq: 1, source: 'local', status: 'paused' } });
 		expect(M.StepProgramRun.get('r1')!.status).toBe('failed');
+	});
+});
+
+// LOCAL-FIRST-1-C Phase 3: a run the floor server holds (run.floorHeld) is changed only by the floor.
+describe('Held By The Floor', () => {
+	const held = () => ({ owner: 'floor:imac', floorId: 'imac', epoch: 1, at: new Date() });
+
+	it('refuses Pause, Resume and Grab Tip From on a run the floor holds; nothing is pushed', async () => {
+		freshRunner();
+		seedRun({ status: 'running', floorHeld: held() });
+		expect(await refusal(controlStepRun(USER, 'r1', 'pause'))).toBe('409 Held By The Floor');
+		seedRun({ status: 'paused', floorHeld: held() });
+		expect(await refusal(controlStepRun(USER, 'r1', 'resume'))).toBe('409 Held By The Floor');
+		expect(await refusal(controlStepRun(USER, 'r1', 'retryTip:C4'))).toBe('409 Held By The Floor');
+		expect(M.StepProgramRun.get('r1')!.control).toEqual([]);
+		expect(M.FloorRequest.all()).toEqual([]);
+	});
+
+	it('sends the office Stop down to the floor as a request, once; the run is not changed here', async () => {
+		seedRun({ status: 'running', floorHeld: held(), lastEventAt: new Date(Date.now() - 60 * 60_000) });
+		const v = await controlStepRun(USER, 'r1', 'stop');
+		expect(v.status).toBe('running');
+		await controlStepRun(USER, 'r1', 'stop');
+		expect(M.FloorRequest.all()).toEqual([expect.objectContaining({ floorId: 'imac', scope: 'run:r1', runId: 'r1', action: 'stop', status: 'pending', by: { _id: 'u1', username: 'alejandro' } })]);
+		expect(M.StepProgramRun.get('r1')!.control).toEqual([]);
+		expect(M.AuditLog.all().map((a: any) => a.newData?.sentToFloor)).toContain('imac');
+	});
+
+	it('Recover refuses while the floor holds an active run on the robot', async () => {
+		seedRun({ status: 'running', floorHeld: held() });
+		expect(await refusal(recoverStepRun(USER, 'robot-b14'))).toBe('409 Held By The Floor');
+		expect(M.StepProgramRun.get('r1')!.status).toBe('running');
+	});
+
+	it('the cloud never hands out, reaps or calls lost a run the floor holds', async () => {
+		seedRun({ floorHeld: held(), startedAt: new Date(Date.now() - 10 * 60_000) });
+		expect(await runnerAssignment(DEVICE, 0)).toBeNull();
+		expect(M.StepProgramRun.get('r1')!.status).toBe('queued');
+		expect(M.StepProgramRun.get('r1')!.assignedAt ?? null).toBeNull();
+		const old = new Date(Date.now() - 10 * 60_000);
+		seedRun({ status: 'running', floorHeld: held(), lastEventAt: old, assignedAt: old });
+		await runnerHeartbeat(DEVICE, { deviceId: DEVICE, state: 'idle' });
+		expect(M.StepProgramRun.get('r1')!.status).toBe('running');
 	});
 });

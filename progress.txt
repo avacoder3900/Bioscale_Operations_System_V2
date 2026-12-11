@@ -30585,3 +30585,31 @@ What this deployment is for: Robot Arm Sets (pickers, per-Set data, Pi identity)
   Outbox empty. Mirror reads through MONGODB_URI until Jacob makes the read-only Atlas login.
 - Cloud sees B07's heartbeat every ~45 s while idle, as designed.
 - Rollback: remove FLOOR_MONGODB_URI, git checkout 6fee53a5 in ~/bims-floor/app, kickstart com.brevitest.bims-floor.
+
+================================================================================
+2026-12-11 — feat/floor-owned-runs — LOCAL-FIRST-1-C Phase 3: B07 step runs made and controlled on the floor
+================================================================================
+- With FLOOR_OWNS_RUNS=1 (on top of BIMS_ROLE=floor + FLOOR_MONGODB_URI) the iMac's floor BIMS makes wax step
+  runs itself: Start, Pause, Resume, Stop, Recover, the runner's assignment, control, heartbeat and events are
+  answered from the local floor_runs copy, with the internet up or down. Effects go up through the outbox
+  (run_created, run_assigned, run_control, run_end, release, request_done) to POST /api/agent/floor/sync.
+- Leases: cloud floor_leases {_id scope, owner, epoch, releaseSeq}. Online Start takes the lease first
+  (POST /api/agent/floor/lease); offline Start is provisional and run_created makes it real at epoch 1. Every
+  floor entry passes the epoch check; a mismatch is parked in floor_parked_entries, never applied. The run carries
+  step_program_runs.floorHeld so the cloud's own actions refuse it ("Held By The Floor"); the office's Stop becomes
+  a floor_requests row the floor polls every 5 s (GET /api/agent/floor/requests). Reclaim From Floor:
+  reclaimFromFloor() + scripts/floor/reclaim-from-floor.ts (report unless --apply; no button built).
+- Offline Start compiles from a Start Snapshot (resolveCompileInputs' answer + settings + options, taken with the
+  cloud's own helpers while online, refreshed every 5 min and on Run page loads) with the same compiler/checker.
+  Offline it skips the robot conflict and wax remaining checks; reagent Start needs the internet.
+- Sessions (Option B): floor_sessions keeps sessions the cloud confirmed (user without password fields); offline
+  the kept session is accepted until it expires. No offline logins. Option A (user mirror) noted as later.
+- Run page, robot-arm layouts and step panel keep their last answer in floor_page_cache for offline use.
+- Status route gains runs {leasesHeld, provisionalLeases, leasesLost, parked, snapshots, ...}.
+- New schemas (indexes declared, not created; run scripts/ensure-indexes.ts): FloorLease {owner}, FloorParkedEntry
+  {floorId, parkedAt}, FloorRequest {floorId, status, createdAt}, FloorSyncState. Nothing written to Atlas.
+- Tests: phase3.test.ts (21) + cloud-floor.test.ts (12) + 4 Held By The Floor tests in service.test.ts; floor and
+  Run page suites pass. Full unit run: the only failures are timing ones (robot-arm-client*, sonic, url-invariant,
+  compile 24 carts) that fail the same way on the base branch on this workstation.
+- npm run check: 14 errors (13 baseline + the env-dependent research-proxy one), none new.
+- Not merged, not pushed, not deployed; not switched on at the iMac.

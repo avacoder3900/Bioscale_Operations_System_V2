@@ -8,6 +8,17 @@ import type { CollLike, Doc, FindOpts, FloorDb, SourceDb, StreamLike, WatchOpts 
 
 const clone = <T>(v: T): T => (v === undefined ? v : structuredClone(v));
 
+/** $set on a dot path, as MongoDB does (objects made on the way). */
+function setPath(doc: Doc, path: string, value: unknown): void {
+	const keys = path.split('.');
+	let cur = doc;
+	for (let i = 0; i < keys.length - 1; i++) {
+		if (cur[keys[i]] == null || typeof cur[keys[i]] !== 'object') cur[keys[i]] = {};
+		cur = cur[keys[i]];
+	}
+	cur[keys[keys.length - 1]] = value;
+}
+
 function project(doc: Doc, projection?: Doc): Doc {
 	if (!projection || !Object.keys(projection).length) return clone(doc);
 	const vals = Object.entries(projection);
@@ -74,8 +85,8 @@ export class FakeColl implements CollLike {
 	private apply(doc: Doc, update: Doc) {
 		for (const [op, args] of Object.entries(update)) {
 			for (const [k, v] of Object.entries(args as Doc)) {
-				if (op === '$set') doc[k] = clone(v);
-				else if (op === '$inc') doc[k] = (Number(doc[k]) || 0) + Number(v);
+				if (op === '$set') setPath(doc, k, clone(v));
+				else if (op === '$inc') setPath(doc, k, (Number(getPath(doc, k)) || 0) + Number(v));
 				else throw new Error(`fake: ${op} not supported`);
 			}
 		}

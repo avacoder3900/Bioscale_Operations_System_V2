@@ -240,3 +240,8 @@ export { StepProgram } from './step-program.js';
 export { StepProgramRun } from './step-program-run.js';
 export { StepProgramRunner } from './step-program-runner.js';
 export { RobotSoftwareVersion } from './robot-software-version.js';
+// The floor server's leases, sync state, parked entries and office requests (LOCAL-FIRST-1-C Phase 3, 2026-12-11).
+export { FloorLease } from './floor-lease.js';
+export { FloorSyncState } from './floor-sync-state.js';
+export { FloorParkedEntry } from './floor-parked-entry.js';
+export { FloorRequest } from './floor-request.js';

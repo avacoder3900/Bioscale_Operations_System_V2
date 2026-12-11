@@ -25,14 +25,22 @@ export const SCHEMA_VERSION = 1;
 const SEQ_ID = 'outbox_seq';
 const STATE_ID = 'outbox';
 
-export type OutboxKind = 'runner_events' | 'cart_check';
+/**
+ * Phase 2 kinds go to the cloud's step runner routes (epoch 0). Phase 3 kinds, and
+ * runner_events / cart_check of a run the floor holds (epoch > 0), go to
+ * POST /api/agent/floor/sync, which checks the epoch before it applies them.
+ */
+export type OutboxKind = 'runner_events' | 'cart_check' | 'run_created' | 'run_assigned' | 'run_control' | 'run_end' | 'release' | 'request_done';
+export const FLOOR_KINDS: ReadonlySet<string> = new Set(['run_created', 'run_assigned', 'run_control', 'run_end', 'release', 'request_done']);
+/** True when the entry goes through the cloud's floor sync route (Phase 3), not a step runner route. */
+export const viaFloorSync = (e: { kind: string; epoch?: number }): boolean => FLOOR_KINDS.has(e.kind) || Number(e.epoch) > 0;
 
 export interface OutboxEntry {
 	_id: number;
 	seq: number;
 	at: Date;
 	scope: string;
-	/** Leases come in Phase 3; until then every scope is at epoch 0. */
+	/** The scope's lease epoch the change was made under (Phase 3); 0 = no lease (Phase 2, the cloud owns it). */
 	epoch: number;
 	kind: OutboxKind;
 	payload: Doc;
@@ -43,14 +51,14 @@ export interface OutboxEntry {
 	sentAt?: Date;
 	parkedAt?: Date;
 	parkedReason?: string;
-	/** A parked entry that stops its scope (runner_events). */
+	/** A parked entry that stops its scope (runner_events, and every entry of a leased scope). */
 	blocksScope?: boolean;
 	result?: Doc;
 }
 
 export const runScope = (runId: string) => `run:${runId}`;
 
-export type SendResult = { ok: true; result?: Doc } | { ok: false; permanent: boolean; error: string };
+export type SendResult = { ok: true; result?: Doc } | { ok: false; permanent: boolean; error: string; detail?: Doc };
 export type Sender = (entry: OutboxEntry) => Promise<SendResult>;
 
 const RETRY_MIN_MS = 1_000;
@@ -69,14 +77,14 @@ export async function takeSeq(db: FloorDb, session: unknown): Promise<number> {
 }
 
 /** One entry, in the caller's transaction. */
-export async function addEntry(db: FloorDb, session: unknown, e: { scope: string; kind: OutboxKind; payload: Doc; at?: Date }): Promise<number> {
+export async function addEntry(db: FloorDb, session: unknown, e: { scope: string; kind: OutboxKind; payload: Doc; at?: Date; epoch?: number }): Promise<number> {
 	const seq = await takeSeq(db, session);
 	const entry: OutboxEntry = {
 		_id: seq,
 		seq,
 		at: e.at ?? new Date(),
 		scope: e.scope,
-		epoch: 0,
+		epoch: Number(e.epoch) > 0 ? Number(e.epoch) : 0,
 		kind: e.kind,
 		payload: e.payload,
 		schemaVersion: SCHEMA_VERSION,
@@ -92,7 +100,14 @@ export async function addEntry(db: FloorDb, session: unknown, e: { scope: string
  * A runner's event batch: events already stored for this run (runId + seq) are
  * dropped, the rest become one entry. Returns how many were new and the entry's seq.
  */
-export async function enqueueEvents(db: FloorDb, deviceId: string, runId: string, events: { seq: number }[], at = new Date()): Promise<{ fresh: number; seq: number | null }> {
+export interface EnqueueOpts {
+	/** The run's lease epoch when the floor holds it (Phase 3); 0 or left out = Phase 2. */
+	epoch?: number;
+	/** Runs in the same transaction after the entry is added, with the new events (Phase 3: the owned run's copy, a release). */
+	after?: (session: unknown, fresh: { seq: number }[]) => Promise<void>;
+}
+
+export async function enqueueEvents(db: FloorDb, deviceId: string, runId: string, events: { seq: number }[], at = new Date(), opts: EnqueueOpts = {}): Promise<{ fresh: number; seq: number | null }> {
 	return db.withTransaction(async (session) => {
 		const ids = events.map((e) => `${runId}:${e.seq}`);
 		const seenColl = writable(db, EVENT_IDS);
@@ -103,7 +118,8 @@ export async function enqueueEvents(db: FloorDb, deviceId: string, runId: string
 			fresh.map((e) => ({ _id: `${runId}:${e.seq}`, at })),
 			{ session }
 		);
-		const seq = await addEntry(db, session, { scope: runScope(runId), kind: 'runner_events', payload: { deviceId, runId, events: fresh }, at });
+		const seq = await addEntry(db, session, { scope: runScope(runId), kind: 'runner_events', payload: { deviceId, runId, events: fresh }, at, epoch: opts.epoch });
+		if (opts.after) await opts.after(session, fresh);
 		return { fresh: fresh.length, seq };
 	});
 }
@@ -122,6 +138,10 @@ export interface OutboxStatus {
 
 export interface OutboxDeps {
 	now?: () => number;
+	/** Phase 3: told of every entry the cloud took (a run_created confirms its lease, a release). */
+	onSent?: (entry: OutboxEntry, result: Doc | undefined) => Promise<void> | void;
+	/** Phase 3: told of every entry parked, with the cloud's detail (the lease as it stands). */
+	onParked?: (entry: OutboxEntry, error: string, detail: Doc | undefined) => Promise<void> | void;
 }
 
 /** The forward loop and what the routes ask of the outbox. */
@@ -139,7 +159,7 @@ export class Outbox {
 	constructor(
 		private readonly db: FloorDb,
 		private readonly send: Sender,
-		deps: OutboxDeps = {}
+		private readonly deps: OutboxDeps = {}
 	) {
 		this.now = deps.now ?? Date.now;
 	}
@@ -193,15 +213,19 @@ export class Outbox {
 			if (r.ok) {
 				await this.coll.updateOne({ _id: e._id }, { $set: { status: 'sent', sentAt: at, ...(r.result ? { result: r.result } : {}) } });
 				this.lastForwardAt = this.now();
+				await this.hook(() => this.deps.onSent?.(e, r.result));
 				continue;
 			}
 			this.lastError = `#${e.seq} ${e.kind}: ${r.error}`.slice(0, 300);
 			this.lastErrorAt = this.now();
 			if (r.permanent) {
-				const blocks = e.kind === 'runner_events';
+				const blocks = e.kind === 'runner_events' || Number(e.epoch) > 0;
 				await this.coll.updateOne({ _id: e._id }, { $set: { status: 'parked', parkedAt: at, parkedReason: r.error.slice(0, 500), blocksScope: blocks } });
 				console.error(`[floor outbox] parked #${e.seq} ${e.kind} ${e.scope}: ${r.error}`);
 				if (blocks) blocked.add(e.scope);
+				await this.hook(() => this.deps.onParked?.(e, r.error, r.detail));
+				// A lost lease re-queues the scope's runner facts (onParked): read them again next pass.
+				if (this.deps.onParked) break;
 				continue;
 			}
 			const tries = (Number(e.tries) || 0) + 1;
@@ -213,6 +237,20 @@ export class Outbox {
 		await this.refreshPending();
 		if (waitMs !== null) return waitMs;
 		return entries.length === PASS_LIMIT ? 'more' : 'idle';
+	}
+
+	/** A Phase 3 hook: never stops the forward loop. */
+	private async hook(fn: () => Promise<void> | void | undefined): Promise<void> {
+		try {
+			await fn();
+		} catch (err) {
+			console.warn('[floor outbox] hook failed:', err instanceof Error ? err.message : err);
+		}
+	}
+
+	/** Parked entries, newest first (status route). */
+	async parkedList(limit = 20): Promise<Doc[]> {
+		return this.coll.find({ status: 'parked' }, { sort: { _id: -1 }, limit, projection: { payload: 0 } }).toArray();
 	}
 
 	/** The highest seq with nothing before it still to send. */

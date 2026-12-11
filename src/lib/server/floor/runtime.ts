@@ -20,9 +20,20 @@ import { cloudSender } from './forward';
 import { CloudClient } from './cloud';
 import { HeartbeatRelay } from './heartbeat';
 import type { FloorRuntime } from './handlers';
+import { EventEmitter } from 'node:events';
+import { confirmLease, leaseLost, leaseSummary, type OwnedCtx } from './owned';
+import { applyRequests } from './requests';
+import { runIdOfScope } from './scope';
+import { SNAPSHOTS, SNAPSHOT_REFRESH_MS, refreshSnapshot } from './start';
+import type { OutboxEntry } from './outbox';
+import { writable, type Doc } from './db';
 
 const CONNECT_RETRY_MS = 15_000;
 const KEY = Symbol.for('bims.floor.runtime');
+/** Phase 3: the office's requests are read this often (and say whether the cloud answers). */
+export const REQUEST_POLL_MS = 5_000;
+/** The cloud counts as online while it answered within this long. */
+export const ONLINE_WINDOW_MS = 20_000;
 
 export interface FloorStatus {
 	enabled: true;
@@ -33,6 +44,18 @@ export interface FloorStatus {
 	outbox: OutboxStatus | null;
 	heartbeats: ReturnType<HeartbeatRelay['status']>;
 	startError: string | null;
+	/** Phase 3 (FLOOR_OWNS_RUNS=1); absent when off. */
+	runs?: {
+		floorId: string;
+		cloudOnline: boolean;
+		lastCloudAnswerAt: string | null;
+		leasesHeld: Doc[];
+		provisionalLeases: number;
+		leasesLost: Doc[];
+		parked: Doc[];
+		snapshots: { robotId: string; takenAt: string | null; error: string | null }[];
+		lastRequestError: string | null;
+	};
 }
 
 export class Runtime implements FloorRuntime {
@@ -47,8 +70,14 @@ export class Runtime implements FloorRuntime {
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	private wakeStart: (() => void) | null = null;
 	readonly started: Promise<void>;
+	/** Phase 3: what long-polls on the floor's own runs wait on. */
+	readonly bus = new EventEmitter();
+	private pollTimer: ReturnType<typeof setTimeout> | null = null;
+	private lastSnapshotSweep = 0;
+	private lastRequestError: string | null = null;
 
 	constructor(readonly cfg: FloorConfig) {
+		this.bus.setMaxListeners(0);
 		this.cloud = new CloudClient(cfg);
 		this.heartbeats = new HeartbeatRelay(this.cloud);
 		this.started = this.start();
@@ -56,6 +85,69 @@ export class Runtime implements FloorRuntime {
 
 	local(): FloorDb | null {
 		return this.localDb?.isConnected() ? this.localDb : null;
+	}
+
+	/** Phase 3: the floor's own runs, while FLOOR_OWNS_RUNS is on and the local database is up. */
+	ownedCtx(): OwnedCtx | null {
+		const db = this.local();
+		if (!this.cfg.ownsRuns || !db) return null;
+		return { db, outbox: this.outbox, bus: this.bus, floorId: this.cfg.floorId };
+	}
+
+	/** Phase 3: true while the cloud has answered within ONLINE_WINDOW_MS (the request poll keeps it fresh). */
+	cloudOnline(): boolean {
+		return this.cloud.lastAnswerAt > 0 && Date.now() - this.cloud.lastAnswerAt <= ONLINE_WINDOW_MS;
+	}
+
+	/** Phase 3 outbox hooks: a run_created the cloud took confirms the lease; a lease the cloud no longer gives is dropped. */
+	private async onSent(e: OutboxEntry): Promise<void> {
+		const ctx = this.ownedCtx();
+		const runId = runIdOfScope(e.scope);
+		if (!ctx || !runId) return;
+		if (e.kind === 'run_created') await confirmLease(ctx, runId);
+	}
+
+	private async onParked(e: OutboxEntry, error: string, detail: Doc | undefined): Promise<void> {
+		const ctx = this.ownedCtx();
+		const runId = runIdOfScope(e.scope);
+		const lease = detail?.lease as { owner?: string } | null | undefined;
+		if (!ctx || !runId || !lease?.owner) return;
+		if (lease.owner !== `floor:${this.cfg.floorId}`) await leaseLost(ctx, runId, error);
+	}
+
+	/** Phase 3: one read of the office's requests and the reclaimed scopes; each Stop is applied to the floor's copy. */
+	async pollRequests(): Promise<void> {
+		const ctx = this.ownedCtx();
+		if (!ctx) return;
+		const ans = await this.cloud.floorGet('requests', { floorId: this.cfg.floorId });
+		if (ans.status !== 200) {
+			this.lastRequestError = `${ans.status ?? 'No Answer'}: ${ans.error ?? ''}`.slice(0, 200);
+			return;
+		}
+		this.lastRequestError = null;
+		await applyRequests(ctx, (ans.body ?? {}) as { requests?: Doc[]; reclaimed?: string[] });
+	}
+
+	/** Phase 3: every stored Start Snapshot is taken again every SNAPSHOT_REFRESH_MS while the cloud answers. */
+	private async sweepSnapshots(): Promise<void> {
+		const ctx = this.ownedCtx();
+		if (!ctx || !this.cloudOnline() || Date.now() - this.lastSnapshotSweep < SNAPSHOT_REFRESH_MS) return;
+		this.lastSnapshotSweep = Date.now();
+		const rows = await writable(ctx.db, SNAPSHOTS).find({}, { projection: { _id: 1 } }).toArray();
+		for (const r of rows) await refreshSnapshot(ctx.db, String(r._id)).catch((e) => console.warn('[floor] snapshot refresh:', e instanceof Error ? e.message : e));
+	}
+
+	private schedulePoll(): void {
+		if (this.stopped || !this.cfg.ownsRuns) return;
+		this.pollTimer = setTimeout(async () => {
+			try {
+				await this.pollRequests();
+				await this.sweepSnapshots();
+			} catch (e) {
+				this.lastRequestError = e instanceof Error ? e.message.slice(0, 200) : String(e);
+			}
+			this.schedulePoll();
+		}, REQUEST_POLL_MS);
 	}
 
 	private async retry<T>(what: string, open: () => Promise<T>): Promise<T | null> {
@@ -80,8 +172,16 @@ export class Runtime implements FloorRuntime {
 		const local = await this.retry('Local Database', () => openLocalDb(this.cfg.localUri));
 		if (!local || this.stopped) return void (await local?.close());
 		this.localDb = local;
-		this.outbox = new Outbox(local, cloudSender(this.cloud));
+		this.outbox = new Outbox(
+			local,
+			cloudSender(this.cloud, this.cfg.floorId),
+			this.cfg.ownsRuns ? { onSent: (e) => this.onSent(e), onParked: (e, err, d) => this.onParked(e, err, d) } : {}
+		);
 		this.outbox.start();
+		if (this.cfg.ownsRuns) {
+			this.schedulePoll();
+			console.log(`[floor] Phase 3 on: step runs are made and owned on this floor (floor:${this.cfg.floorId})`);
+		}
 		const source = await this.retry('Mirror Source', () => openSourceDb(this.cfg.mirrorUri));
 		if (!source || this.stopped) return void (await source?.close());
 		this.source = source;
@@ -94,6 +194,7 @@ export class Runtime implements FloorRuntime {
 	async stop(): Promise<void> {
 		this.stopped = true;
 		if (this.timer) clearTimeout(this.timer);
+		if (this.pollTimer) clearTimeout(this.pollTimer);
 		this.wakeStart?.();
 		await this.mirror?.stop().catch(() => {});
 		await this.outbox?.stop().catch(() => {});
@@ -110,7 +211,27 @@ export class Runtime implements FloorRuntime {
 			mirror: { ready: !!this.mirror?.ready(), collections: this.mirror?.status() ?? [] },
 			outbox: this.local() && this.outbox ? await this.outbox.status().catch(() => null) : null,
 			heartbeats: this.heartbeats.status(),
-			startError: this.startError
+			startError: this.startError,
+			...(this.cfg.ownsRuns ? { runs: await this.runsStatus() } : {})
+		};
+	}
+
+	private async runsStatus(): Promise<NonNullable<FloorStatus['runs']>> {
+		const db = this.local();
+		const iso = (t: unknown) => (t ? new Date(t as string).toISOString() : null);
+		const leases = db ? await leaseSummary(db).catch(() => null) : null;
+		const parked = db && this.outbox ? await this.outbox.parkedList().catch(() => []) : [];
+		const snaps = db ? await writable(db, SNAPSHOTS).find({}, { projection: { _id: 1, takenAt: 1, error: 1 } }).toArray().catch(() => []) : [];
+		return {
+			floorId: this.cfg.floorId,
+			cloudOnline: this.cloudOnline(),
+			lastCloudAnswerAt: this.cloud.lastAnswerAt ? new Date(this.cloud.lastAnswerAt).toISOString() : null,
+			leasesHeld: leases?.held ?? [],
+			provisionalLeases: leases?.provisional ?? 0,
+			leasesLost: leases?.lost ?? [],
+			parked,
+			snapshots: snaps.map((s) => ({ robotId: String(s._id), takenAt: iso(s.takenAt), error: (s.error as string | null) ?? null })),
+			lastRequestError: this.lastRequestError
 		};
 	}
 }

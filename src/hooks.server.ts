@@ -6,7 +6,7 @@ import { applyRoutePolicy } from '$lib/server/route-policy';
 import { uploadFile } from '$lib/server/box';
 import { env } from '$env/dynamic/private';
 import { withArmActor } from '$lib/server/robot-arm-move-log';
-import { floorEnabled } from '$lib/server/floor/config';
+import { floorEnabled, floorRunsEnabled } from '$lib/server/floor/config';
 
 const PUBLIC_PATHS = ['/login', '/invite/accept'];
 
@@ -28,7 +28,10 @@ const handleAuth: Handle = async ({ event, resolve }) => {
 		event.locals.user = null;
 		event.locals.session = null;
 	} else {
-		const { session, user } = await auth.validateSessionToken(sessionToken);
+		// LOCAL-FIRST-1-C Phase 3 (floor only, FLOOR_OWNS_RUNS=1): a session the floor saw stays valid while the internet is down.
+		const { session, user } = floorRunsEnabled()
+			? ((await (await import('$lib/server/floor/sessions')).floorValidateSession(sessionToken, auth.validateSessionToken)) as auth.SessionValidationResult)
+			: await auth.validateSessionToken(sessionToken);
 
 		if (session) {
 			auth.setSessionTokenCookie(event, sessionToken, session.expiresAt);

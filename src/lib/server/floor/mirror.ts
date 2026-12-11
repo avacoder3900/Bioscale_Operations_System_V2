@@ -164,6 +164,8 @@ export class MirrorWorker {
 	private stopped = false;
 	private stream: StreamLike | null = null;
 	private comparedAt: number | null = null;
+	/** A full compare finished at least once in this process (the copy holds data, maybe old). */
+	private everCompared = false;
 	private lastCompareAt = 0;
 	private streamOkAt: number | null = null;
 	private lastEventAt: number | null = null;
@@ -192,6 +194,11 @@ export class MirrorWorker {
 
 	ready(): boolean {
 		return this.comparedAt !== null && this.streamOkAt !== null && this.now() - this.streamOkAt <= STREAM_STALE_MS && this.error === null;
+	}
+
+	/** Phase 3: the copy can be read as it stands (offline included): it was filled once in this process. */
+	usable(): boolean {
+		return this.everCompared;
 	}
 
 	status(): CollStatus {
@@ -228,6 +235,7 @@ export class MirrorWorker {
 		this.docs = r.total;
 		this.lastCompareAt = this.now();
 		this.comparedAt ??= this.lastCompareAt;
+		this.everCompared = true;
 		await this.state.updateOne({ _id: mirrorStateId(this.spec.name) }, { $set: { lastCompareAt: new Date(this.lastCompareAt), docs: r.total } }, { upsert: true });
 		this.deps.onChange?.(this.spec.name);
 	}
@@ -356,6 +364,11 @@ export class Mirror {
 
 	ready(): boolean {
 		return this.workers.every((w) => w.ready());
+	}
+
+	/** Every copy was filled once in this process (Phase 3 reads it as it stands while the cloud is away). */
+	usable(): boolean {
+		return this.workers.every((w) => w.usable());
 	}
 
 	status(): CollStatus[] {

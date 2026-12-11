@@ -564,6 +564,166 @@ The read-only Atlas login.
 
 Indexes on the floor database. Its collections are small for now.
 
+## Phase 3 As Built (2026-12-11)
+
+B07 step runs are made and run on the iMac's floor BIMS. Start, Pause, Resume and Stop work with the internet down.
+
+Branch `feat/floor-owned-runs`, on top of `feat/floor-local-db`. Not merged, not deployed.
+
+Only wax step runs on B07 change. Protocol mode, the bridges and the arm Pi are untouched.
+
+### Turning It On
+
+1. Phase 2 must be on and its status must show `mirror.ready`.
+2. Add `FLOOR_OWNS_RUNS=1` to the floor BIMS `.env`.
+3. Optional: `FLOOR_ID` (default `imac`) and `FLOOR_SYNC_KEY` (default the agent key).
+4. Restart the LaunchAgent.
+5. Open the Run page once while online. This copies B07's Start setup to the floor.
+
+### Turning It Off
+
+1. Wait until the status shows no held leases and an outbox depth of 0.
+2. Remove `FLOOR_OWNS_RUNS` from `.env` and restart the LaunchAgent.
+
+Without `FLOOR_OWNS_RUNS=1`, Phase 2 runs exactly as before.
+
+Without `BIMS_ROLE=floor` and `FLOOR_MONGODB_URI`, everything is today's behaviour.
+
+A run the floor still holds when it is turned off stays held. Take it back with Reclaim From Floor.
+
+### Settings
+
+| Setting | Meaning |
+| --- | --- |
+| `FLOOR_OWNS_RUNS` | `1` turns Phase 3 on. Anything else leaves it off |
+| `FLOOR_ID` | This floor's name in the leases. Default `imac` |
+| `FLOOR_SYNC_KEY` | The key for `/api/agent/floor/*`. Unset uses `AGENT_API_KEY`, on both sides |
+
+### Start On The Floor
+
+The floor compiles from a Start Snapshot, not from mirrored collections.
+
+The snapshot is what the cloud's Start reads: the robot, its Set, the Run tab settings, the step run options and the compile inputs.
+
+The compile inputs come from about ten collections: robot, labware, offsets, calibrations, poses, move sets and the tip cursor. Mirroring them all would copy far more than Start uses.
+
+So the floor takes the snapshot with the cloud's own helpers while online. It keeps one per robot and refreshes it every 5 minutes and on every Run page load.
+
+Offline, the same compiler and checker run on the kept snapshot.
+
+The tip to start at is the snapshot's. A run this floor finished later wins: the floor keeps its own tip cursor.
+
+Online, the floor takes the lease before it writes the run. A refusal stops the Start.
+
+With no answer, the run starts with a provisional lease. The cloud makes it real when the run arrives.
+
+### What Offline Start Skips
+
+The robot conflict check and the wax remaining check. Both read cloud data that is not on the floor.
+
+Reagent Start needs the internet. It says "Reagent Start Needs The Internet".
+
+### The Lease
+
+| Field | Meaning |
+| --- | --- |
+| `_id` | The scope, `run:<runId>` |
+| `owner` | `cloud` or `floor:<floorId>` |
+| `epoch` | 1 for a run made on the floor; + 1 at every release or reclaim |
+| `releaseSeq` | The floor's release entry |
+
+The cloud's copy of the hold is `step_program_runs.floorHeld`. The cloud's own run actions check it without another read.
+
+A floor change is applied only when the lease is the floor's at exactly that epoch. Any other is parked in `floor_parked_entries` and never applied.
+
+The floor writes a release entry when the run ends. It is its last entry for the run.
+
+### What The Floor Answers For Its Runs
+
+| Call | On The Floor |
+| --- | --- |
+| Start | Made in `floor_runs`, sent up as `run_created` |
+| Pause, Resume, Stop, Grab Tip From | Local; sent up as `run_control` |
+| Recover | Local; sent up as `run_end` |
+| Runner assignment | Handed out locally; sent up as `run_assigned` |
+| Runner control, heartbeat | Local |
+| Runner events | Local copy moved on; sent up as before, with the epoch |
+| Run page step panel | From the local copy |
+
+### Cloud Routes
+
+All three need `FLOOR_SYNC_KEY` or the agent key. Nothing calls them until a floor has `FLOOR_OWNS_RUNS=1`.
+
+| Route | Does |
+| --- | --- |
+| `POST /api/agent/floor/lease` | Grants a lease for a run made on the floor |
+| `POST /api/agent/floor/sync` | Applies outbox entries in seq order with the epoch check |
+| `GET /api/agent/floor/requests` | The office's Stop requests and the runs taken back |
+
+### The Office
+
+Pause and Resume on a floor-held run say "Held By The Floor".
+
+Stop becomes a request. The floor reads requests every 5 s, stops the run and reports back.
+
+Recover on a robot with a floor-held run says "Held By The Floor".
+
+### Sessions (Option B)
+
+Logging in still needs the internet.
+
+People already logged in stay logged in. The floor keeps each session the cloud confirmed, with the user minus every password field.
+
+Offline, the floor accepts a kept session until it expires.
+
+A session the cloud refuses is deleted from the floor.
+
+Option A, a user mirror for offline logins, is a later Nice To Have.
+
+### Pages Offline
+
+The Run page, its layouts and the step panel keep their last answer in `floor_page_cache`.
+
+Offline they show that copy. The step panel itself always reads the local run.
+
+### Reclaim From Floor
+
+`reclaimFromFloor` in `src/lib/server/floor/cloud-leases.ts` takes a run back: epoch + 1, the hold cleared, an audit row with the reason.
+
+The script: `npx tsx --tsconfig tsconfig.json scripts/floor/reclaim-from-floor.ts --run <runId> --reason "..." --by <username> --apply`.
+
+Without `--apply` it only reports.
+
+A Reclaim From Floor button is not built. It would go on the Run page for admins, next to Recover, and ask for a reason.
+
+### Status
+
+`GET /api/agent/floor/status` gains `runs`: floor id, cloud online, leases held, provisional leases, leases lost, parked entries, snapshots and the last request error.
+
+### New Indexes
+
+Declared in the schemas. Not created: run `scripts/ensure-indexes.ts`, then `--apply`.
+
+| Collection | Index |
+| --- | --- |
+| `floor_leases` | `{ owner: 1 }` |
+| `floor_parked_entries` | `{ floorId: 1, parkedAt: -1 }` |
+| `floor_requests` | `{ floorId: 1, status: 1, createdAt: 1 }` |
+
+### Phase 3 Risks
+
+An office Start on B07 while the floor is offline can overlap a floor run. Start only from the floor.
+
+The floor's Check Cart and fresh snapshots need the mirror caught up once after each restart.
+
+A user turned off in the cloud keeps floor access until the floor is back online.
+
+Logout while offline is not sent to the cloud.
+
+Offline pages show the last copy, which can be stale.
+
+Entries go up one per sync call. A long outage drains slowly.
+
 ## What It Saves
 
 Using B's numbers.

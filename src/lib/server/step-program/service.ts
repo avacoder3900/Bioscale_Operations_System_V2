@@ -46,6 +46,8 @@ import { RUNNER_SILENT_MS, claimRunLease, endRunInBims, ensureFinalized, leaseOw
 import * as runner from './runner';
 import { reagentStartRecord } from './reagent-effects';
 import { batchNoteEntryFrom, todaysBatchNote } from '$lib/server/manufacturing/fill-lot-choice';
+// LOCAL-FIRST-1-C Phase 3: a run the floor server holds (run.floorHeld) is controlled on the floor.
+import { HELD_BY_THE_FLOOR, floorHeldControl } from '$lib/server/floor/cloud-leases';
 
 export class StepProgramError extends Error {
 	constructor(
@@ -719,6 +721,11 @@ export async function controlStepRun(user: User, runId: string, action: RunnerCo
 	await connectDB();
 	const run = (await StepProgramRun.findById(runId).select('-programJson').lean()) as Doc | null;
 	if (!run) throw new StepProgramError(404, 'Run Not Found');
+	// Held by the floor: Stop is sent down to it, Pause / Resume / Grab Tip From are refused.
+	if (run.floorHeld) {
+		await floorHeldControl(user, run, action);
+		return (await getStepRun(runId))!;
+	}
 	if (action === 'stop' && !isTerminal(String(run.status)) && run.status !== 'queued') {
 		// A runner silent for minutes cannot act on a stop: end the run here so the robot is not held forever.
 		// Checked before the refusals: a runner that died after a first Stop still lets a second Stop end the run.
@@ -786,8 +793,9 @@ export async function recoverStepRun(user: User, robotId: string): Promise<StepR
 	await connectDB();
 	const actives = (await StepProgramRun.find({ 'robot._id': robotId, status: { $in: [...ACTIVE_STATUSES] } })
 		.sort({ startedAt: -1 })
-		.select('_id status')
+		.select('_id status floorHeld')
 		.lean()) as Doc[];
+	if (actives.some((a) => a.floorHeld)) throw new StepProgramError(409, HELD_BY_THE_FLOOR);
 	let ended: string | null = null;
 	for (const a of actives) {
 		const id = String(a._id);
