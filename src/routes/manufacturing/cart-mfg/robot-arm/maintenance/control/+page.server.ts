@@ -21,6 +21,7 @@ import {
 	type RecordingExport
 } from '$lib/server/robot-arm-client';
 import { setKeys } from '$lib/server/robot-arm-set';
+import { floorEnabled } from '$lib/server/floor/config';
 import { pickedArm } from '$lib/server/robot-arm-set-picker';
 // Via the Worker, not the S3 client: production's direct R2 credentials are
 // not valid, and the Worker is the path the rest of the app uploads through.
@@ -141,7 +142,9 @@ async function recordConnection(
 			createdAt: new Date()
 		};
 
-		await DeviceEvent.create(row);
+		// On the floor with a logged-in user behind it: the Floor Write API (logs.appendDeviceEvent); else as always.
+		const floor = floorEnabled() ? await (await import('$lib/server/floor/log-writer')).floorDeviceEvent(row) : null;
+		if (!floor) await DeviceEvent.create(row);
 		return row as unknown as ConnectionRow;
 	} catch {
 		// Telemetry must never break the page it describes — same posture as the

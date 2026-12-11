@@ -119,9 +119,12 @@ const handleFormActionJson: Handle = async ({ event, resolve }) => {
 };
 
 // The robot arm Movement Log reads who moved the arm, and from which page, from here.
-const handleArmActor: Handle = ({ event, resolve }) => {
+// On the floor the session id rides along too, so log rows go up through the Floor Write API as this user.
+const handleArmActor: Handle = async ({ event, resolve }) => {
 	const u = event.locals.user;
-	return withArmActor({ user: u ? { _id: u._id, username: u.username } : null, from: event.url.pathname }, () => resolve(event));
+	const token = u && event.locals.session && floorEnabled() ? event.cookies.get(auth.sessionCookieName) : undefined;
+	const sessionId = token ? (await import('$lib/server/floor/sessions')).sessionIdOf(token) : null;
+	return withArmActor({ user: u ? { _id: u._id, username: u.username } : null, from: event.url.pathname, ...(sessionId ? { sessionId } : {}) }, () => resolve(event));
 };
 
 export const handle: Handle = sequence(handleAuth, handleArmActor, handleFormActionJson);

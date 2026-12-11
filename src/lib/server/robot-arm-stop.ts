@@ -15,6 +15,7 @@
  * its run holder); left out, the default Set.
  */
 import { AuditLog, generateId } from '$lib/server/db';
+import { floorArmAudit } from '$lib/server/robot-arm-move-log';
 import { armClientFor } from '$lib/server/robot-arm-client';
 import type { RobotArmSetLike } from '$lib/server/robot-arm-set';
 import { deriveArmHolder } from '$lib/server/robot-arm-lock';
@@ -52,7 +53,7 @@ export async function stopArm(user: { _id: string; username: string }, set?: Rob
 			torqueError = (e as Error).message;
 		}
 	}
-	await AuditLog.create({
+	const auditRow = {
 		_id: generateId(),
 		tableName: 'robot_arm_runs',
 		recordId: result.stopped_run_id ?? heldRunId ?? 'none',
@@ -68,7 +69,9 @@ export async function stopArm(user: { _id: string; username: string }, set?: Rob
 			torque_error: torqueOn ? null : torqueError,
 			...(set ? { setId: set._id } : {})
 		}
-	});
+	};
+	// On the floor with a logged-in user behind it: the Floor Write API (logs.appendAudit); else as always.
+	if (!(await floorArmAudit(auditRow))) await AuditLog.create(auditRow);
 	const stopped = `stop signal sent (${result.stopped_run_id ?? 'no active session'})`;
 	return {
 		stoppedRunId: result.stopped_run_id ?? null,

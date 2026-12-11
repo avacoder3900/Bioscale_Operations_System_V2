@@ -16,7 +16,8 @@
  * the handshake is visible beside the arm's and the OT-2's.
  */
 import { connectDB } from './db/connection';
-import { ArmWaxFillSettings, RobotArmMove } from './db/models';
+import { ArmWaxFillSettings } from './db/models';
+import { writeArmMoveRow } from './robot-arm-move-log';
 import { setForRobot, setKeys, setStamp, type RobotArmSetLike } from './robot-arm-set';
 import { afterResponse, armClientFor, type ArmClient } from './robot-arm-client';
 
@@ -160,7 +161,7 @@ export async function attachRobotLogs(hop: { _id: string; path: string; robot: {
 	}
 	try {
 		const robotId = hop.robot?._id ? String(hop.robot._id) : null;
-		await RobotArmMove.create({
+		await writeArmMoveRow({
 			...(await setStamp(robotId)),
 			device: 'link',
 			at: new Date(),
@@ -187,7 +188,7 @@ async function logHop(o: { method: string; path: string; status: number | null; 
 		await connectDB();
 		const via = o.link ? `via ${o.link}` : 'via queue';
 		const robotPart = o.robotMs != null ? ` (robot ${o.robotMs.toFixed(0)} ms)` : '';
-		const row = await RobotArmMove.create({
+		const row = await writeArmMoveRow({
 			...(await setStamp(o.robot?._id ? String(o.robot._id) : null)),
 			device: 'link',
 			at: new Date(Date.now() - o.ms),

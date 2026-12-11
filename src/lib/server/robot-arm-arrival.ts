@@ -26,7 +26,7 @@ import { RobotArmMove, RobotArmMoveSet, RobotArmPose, RobotArmSequence } from '.
 import { setStamp, type RobotArmSetLike } from './robot-arm-set';
 import { setIdStamp } from './robot-arm-set-logs';
 import { afterResponse, armClientFor, type ArmClient, type TimedReading } from './robot-arm-client';
-import { currentArmActor } from './robot-arm-move-log';
+import { currentArmActor, writeArmMoveRow } from './robot-arm-move-log';
 import { isSettled, type ServoReading } from '$lib/robot-arm/move-log';
 import {
 	arrivalLine,
@@ -208,7 +208,7 @@ export async function logPlayArrival(runId: string, source: ArrivalSource, set?:
 		});
 
 		if (await RobotArmMove.exists({ _id: id })) return;
-		await RobotArmMove.create({
+		await writeArmMoveRow({
 			_id: id,
 			...(await stampFor(set)),
 			device: 'arm',
@@ -282,7 +282,7 @@ export function logPoseSave(o: {
 				const goals: Record<string, number> = {};
 				o.after.forEach((v, i) => (goals[String(i + 1)] = v));
 				await connectDB();
-				await RobotArmMove.create({
+				await writeArmMoveRow({
 					...(await stampFor(o.set)),
 					device: 'arm',
 					at: new Date(r.at),

@@ -14,6 +14,7 @@
  */
 import { error, json } from '@sveltejs/kit';
 import { AuditLog, generateId } from '$lib/server/db';
+import { floorArmAudit } from '$lib/server/robot-arm-move-log';
 import { requirePermission } from '$lib/server/permissions';
 import { armClientFor, type ArmClient } from '$lib/server/robot-arm-client';
 import { logArmChange } from '$lib/server/robot-arm-change-log';
@@ -72,7 +73,7 @@ export const POST: RequestHandler = async ({ locals, request, cookies }) => {
 		error(502, `Torque ${enable ? 'on' : 'off'} failed: ${err instanceof Error ? err.message : String(err)}`);
 	}
 
-	await AuditLog.create({
+	const auditRow = {
 		_id: generateId(),
 		tableName: 'robot_arm_servos',
 		recordId: 'follower',
@@ -80,7 +81,9 @@ export const POST: RequestHandler = async ({ locals, request, cookies }) => {
 		newData: { userId: locals.user._id, enable, mode, ...(set ? { setId: set._id } : {}) },
 		changedBy: locals.user.username,
 		changedAt: new Date()
-	});
+	};
+	// On the floor with a logged-in user behind it: the Floor Write API (logs.appendAudit); else as always.
+	if (!(await floorArmAudit(auditRow))) await AuditLog.create(auditRow);
 	await logArmChange({ _id: locals.user._id, username: locals.user.username }, { page: 'arm-card', hardware: 'servo', key: 'servo.torque', target: 'follower', newValue: enable, source: 'ui' }, { set });
 
 	let torqueOn: boolean | null = enable;

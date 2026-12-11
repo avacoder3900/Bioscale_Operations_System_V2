@@ -34,10 +34,13 @@ import { generateId } from './db/utils';
 import { setStamp, type RobotArmSetLike } from './robot-arm-set';
 import { andFilter, setMoveFilter } from './robot-arm-set-logs';
 import { buildMoveQuery, legacyMoveSelection, type MoveSelection } from '$lib/robot-arm/move-types';
+import { floorEnabled } from './floor/config';
 
 interface ArmActor {
 	user: { _id: string; username: string } | null;
 	from: string | null;
+	/** The floor only (Floor Write API, 2026-12-11): the session id, the SHA-256 of the cookie token, so log rows go up as this user. */
+	sessionId?: string | null;
 	/** The recording a Play inside withPlayRecording() is starting. */
 	play?: { title: string; jsonl: string } | null;
 }
@@ -52,11 +55,38 @@ export function withArmActor<T>(actor: ArmActor, fn: () => T): T {
 /** Start a Play with the JSONL it plays on hand, so its Movement Log row keeps every frame. */
 export function withPlayRecording<T>(play: { title: string; jsonl: string }, fn: () => T): T {
 	const cur = actorStore.getStore();
-	return actorStore.run({ user: cur?.user ?? null, from: cur?.from ?? null, play }, fn);
+	return actorStore.run({ user: cur?.user ?? null, from: cur?.from ?? null, sessionId: cur?.sessionId ?? null, play }, fn);
 }
 
 /** The user and page of the request being handled, when there is one. */
 export const currentArmActor = (): ArmActor | null => actorStore.getStore() ?? null;
+
+/**
+ * One Movement Log row. On the floor with a logged-in user behind it, it goes up
+ * through the Floor Write API (logs.appendMove, queued offline); otherwise it is
+ * written as always. Returns the row's id.
+ */
+export async function writeArmMoveRow(doc: Record<string, unknown>): Promise<{ _id: string }> {
+	if (floorEnabled()) {
+		const _id = typeof doc._id === 'string' && doc._id ? doc._id : generateId();
+		const sent = await (await import('./floor/log-writer')).floorAppendMoves([{ ...doc, _id }]);
+		if (sent !== null) return { _id };
+	}
+	const row = (await RobotArmMove.create(doc)) as { _id: unknown };
+	return { _id: String(row._id) };
+}
+
+/**
+ * The floor's half of an AuditLog row of a robot control action (Stop, torque,
+ * conveyor and solenoid fires): on the floor with a logged-in user behind it, the
+ * row goes up as logs.appendAudit (queued offline) and this answers true; the
+ * caller then writes nothing. False (off the floor, or no session): the caller
+ * writes AuditLog as always.
+ */
+export async function floorArmAudit(doc: { tableName: string; recordId: string; action: string; oldData?: unknown; newData?: Record<string, unknown> }): Promise<boolean> {
+	if (!floorEnabled()) return false;
+	return !!(await (await import('./floor/log-writer')).floorAudit(doc));
+}
 
 export interface ArmMoveRow {
 	_id: string;
@@ -126,7 +156,7 @@ export async function recordArmMove(
 	try {
 		await connectDB();
 		const stamp = setId ? { setId } : await setStamp();
-		await RobotArmMove.create({
+		await writeArmMoveRow({
 			_id: id,
 			...stamp,
 			at: new Date(startedAt),
@@ -167,7 +197,7 @@ export async function recordArmReading(o: {
 	const title = o.phase === 'before' ? 'Before' : 'After';
 	try {
 		await connectDB();
-		await RobotArmMove.create({
+		await writeArmMoveRow({
 			...(o.setId ? { setId: o.setId } : await setStamp()),
 			device: 'arm',
 			at: new Date(o.at),
@@ -212,7 +242,7 @@ export async function recordOt2Action(o: {
 	const user = actor?.user ?? o.user ?? null;
 	try {
 		await connectDB();
-		await RobotArmMove.create({
+		await writeArmMoveRow({
 			...(await setStamp(o.robot._id ? String(o.robot._id) : null)),
 			device: 'ot2',
 			at: new Date(o.at),

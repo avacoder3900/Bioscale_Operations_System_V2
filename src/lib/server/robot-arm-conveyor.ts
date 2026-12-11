@@ -15,6 +15,7 @@
 import { error, fail, type RequestEvent } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';
 import { AuditLog, generateId } from '$lib/server/db';
+import { floorArmAudit } from '$lib/server/robot-arm-move-log';
 import { ArmWaxFillSettings } from '$lib/server/db/models';
 import { requirePermission } from '$lib/server/permissions';
 import { armClientFor, type ArmClient, type ConveyorStatus } from '$lib/server/robot-arm-client';
@@ -61,14 +62,16 @@ async function audit(
 	set: SetArg
 ) {
 	await connectDB();
-	await AuditLog.create({
+	const row = {
 		_id: generateId(),
 		tableName: 'robot_arm_gpio',
 		recordId: (await setKeysFor(set)).deviceEventId,
 		action,
 		newData: { ...details, userId: user._id },
 		changedBy: user.username
-	});
+	};
+	// On the floor with a logged-in user behind it: the Floor Write API (logs.appendAudit); else as always.
+	if (!(await floorArmAudit(row))) await AuditLog.create(row);
 }
 
 async function readStatus(arm: ArmClient): Promise<{ status: ConveyorStatus | null; statusError: string | null }> {
