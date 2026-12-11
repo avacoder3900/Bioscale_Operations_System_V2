@@ -21,8 +21,9 @@ export const init: ServerInit = () => {
 	void import('$lib/server/floor/write-guard')
 		.then((m) => m.installWriteGuardFromEnv())
 		.catch((e) => console.warn('[floor] write guard not installed:', e instanceof Error ? e.message : e));
-	void import('$lib/server/floor/runtime')
-		.then((m) => m.floorRuntime())
+	// Through runtime-ref: one import of runtime.ts per process, however many first requests race it.
+	void import('$lib/server/floor/runtime-ref')
+		.then((m) => m.floorRuntimeRef())
 		.catch((e) => console.warn('[floor] start failed:', e instanceof Error ? e.message : e));
 	// motion.floorHeartbeat every 30 s: off the floor, robotControl 'floor' refuses moves only while it is fresh.
 	void import('$lib/server/floor/liveness')

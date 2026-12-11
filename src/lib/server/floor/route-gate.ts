@@ -14,7 +14,8 @@
  * gets them out of order.
  */
 import { floorEnabled } from './config';
-import { StepProgramError } from '$lib/server/step-program/service';
+import { floorRuntimeRef } from './runtime-ref';
+import { StepProgramError, isStepProgramError } from '$lib/server/step-program/errors';
 
 type Handlers = typeof import('./handlers');
 type Rt = import('./handlers').FloorRuntime;
@@ -24,11 +25,11 @@ async function withFloor(route: string, fn: (h: Handlers, rt: Rt) => Promise<Res
 	if (!floorEnabled()) return null;
 	const startedAt = Date.now();
 	try {
-		const rt = (await import('./runtime')).floorRuntime();
+		const rt = await floorRuntimeRef();
 		const r = rt ? await fn(await import('./handlers'), rt) : null;
 		if (r) return r;
 	} catch (e) {
-		if (e instanceof StepProgramError) throw e;
+		if (isStepProgramError(e)) throw e;
 		console.warn(`[floor ${route}] relayed to the cloud:`, e instanceof Error ? e.message : e);
 	}
 	return relay(await import('./relay'), startedAt);
@@ -79,7 +80,7 @@ export const floorEvents = (deviceId: string, runId: string, events: unknown, bo
 		(h, rt) => h.events(rt, deviceId, runId, events),
 		async (r) => {
 			// Earlier events of this run still waiting in the outbox: these must not reach the cloud first.
-			const rt = (await import('./runtime')).floorRuntime();
+			const rt = await floorRuntimeRef();
 			const { runScope } = await import('./outbox');
 			if (runId && rt?.outbox?.hasPending(runScope(runId)) === true) throw new StepProgramError(503, 'Floor Outbox Unavailable');
 			return r.relayToCloud('events', { method: 'POST', body: body ?? { deviceId, runId, events } });
@@ -89,6 +90,6 @@ export const floorEvents = (deviceId: string, runId: string, events: unknown, bo
 /** GET /api/agent/floor/status. */
 export async function floorStatus(): Promise<Record<string, unknown>> {
 	if (!floorEnabled()) return { enabled: false };
-	const rt = (await import('./runtime')).floorRuntime();
+	const rt = await floorRuntimeRef();
 	return rt ? { ...(await rt.status()) } : { enabled: false };
 }

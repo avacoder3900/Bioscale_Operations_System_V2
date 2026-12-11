@@ -18,6 +18,7 @@ import { sha256 } from '@oslojs/crypto/sha2';
 import { encodeHexLowerCase } from '@oslojs/encoding';
 import { writable, type Doc, type FloorDb } from './db';
 import { within, type CloudClient } from './cloud';
+import { floorRuntimeRef } from './runtime-ref';
 
 export const SESSIONS = 'floor_sessions';
 /** A cloud check slower than this uses the kept session (the cloud may be half up). */
@@ -113,7 +114,7 @@ let probing = false;
  * copy is used offline, one background check at a time keeps it honest.
  */
 export async function floorValidateSession(token: string): Promise<FloorSessionResult> {
-	const rt = (await import('./runtime')).floorRuntime();
+	const rt = await floorRuntimeRef();
 	if (!rt) return { session: null, user: null, unknown: true };
 	const db = rt.local();
 	const check = cloudSessionCheck(rt.cloud);

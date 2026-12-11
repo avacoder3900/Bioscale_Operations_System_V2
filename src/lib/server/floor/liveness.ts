@@ -20,6 +20,7 @@
  * heartbeat is sent, the floor reads as silent, and control works from anywhere.
  */
 import { FLOOR_ALIVE_MS, FLOOR_HEARTBEAT_MS } from './motion-limits';
+import { floorRuntimeModule } from './runtime-ref';
 
 /** How long one liveness answer is reused on this instance. */
 export const LIVENESS_CACHE_MS = 10_000;
@@ -131,7 +132,7 @@ type Holder = { [KEY]?: ReturnType<typeof setInterval> };
 /** The floor's live deps: the newest kept floor session, and floorApi. */
 async function liveDeps(): Promise<HeartbeatDeps> {
 	const [{ floorRuntime }, { writable }, { SESSIONS }, { floorApi }] = await Promise.all([
-		import('./runtime'),
+		floorRuntimeModule(),
 		import('./db'),
 		import('./sessions'),
 		import('./api-client')
