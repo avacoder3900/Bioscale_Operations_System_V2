@@ -7,11 +7,11 @@
 import { redirect } from '@sveltejs/kit';
 import {
 	connectDB, ReagentBatchRecord, ManufacturingSettings, WaxFillingRun,
-	Equipment, EquipmentLocation, ReagentLot, OpentronsRobot, ReagentSetLot, fillLotDay, NON_CALIBRATED_REAGENT_LOT
+	Equipment, EquipmentLocation, ReagentLot, OpentronsRobot
 } from '$lib/server/db';
 import { WAX_PAGE_OWNED } from './run-statuses';
-// The Assay and Fill Lot lists, shared with the Robot Arm Run page's Setup (2026-12-10).
-import { findActiveAssays, findTodayOpenFillLots } from './reagent-choices';
+// The Assay and Fill Lot lists and the Fill Lot default, shared with the Robot Arm Run page's Setup (2026-12-10).
+import { defaultReagentLotIdFor, findActiveAssays, findLastTodayDeckOnFillLot, findResearchReagentLots, findTodayOpenFillLots } from './reagent-choices';
 import { getRobot, robotGet } from '$lib/server/opentrons/proxy';
 import { requirePermission } from '$lib/server/permissions';
 import {
@@ -336,16 +336,14 @@ export async function loadReagentWizard(locals: App.Locals, robotId: string) {
 			.lean()
 			.catch(() => []);
 		// DOMAIN-32: research reagent lots (reagent_set_lots) — needed to open a new fill lot.
-		const researchReagentLots = await ReagentSetLot.find({ status: 'active' }).select('_id lotNumber name assayId components createdAt').sort({ createdAt: -1 }).lean();
+		const researchReagentLots = await findResearchReagentLots();
 		// A fill lot is one reagent lot on one day (2026-11-09): the picker asks for the reagent lot and the
 		// run joins today's lot for it. Only today's lots matter here. Opt-in per run (default: none) — but
 		// once a deck today has joined a fill lot, its reagent lot is preselected for the next deck.
-		const todayPrefix = `FL-${fillLotDay(new Date())}-`;
 		const openFillLots = await findTodayOpenFillLots();
-		const lastTodayOnLot = await ReagentBatchRecord.findOne({ fillLotNumber: { $regex: `^${todayPrefix}` } }).select('fillLotId reagentLotId fillLotNumber').sort({ createdAt: -1 }).lean() as any;
+		const lastTodayOnLot = await findLastTodayDeckOnFillLot() as any;
 		const defaultFillLotId = (activeRun as any)?.fillLotId ?? lastTodayOnLot?.fillLotId ?? '';
-		const defaultLot = (openFillLots as any[]).find((f) => String(f._id) === String(defaultFillLotId));
-		const defaultReagentLotId = defaultLot ? (defaultLot.reagentLotId || (defaultLot.reagentLotSource === 'non-calibrated' ? NON_CALIBRATED_REAGENT_LOT : '')) : '';
+		const defaultReagentLotId = defaultReagentLotIdFor(defaultFillLotId, openFillLots as any[]);
 		const activeReagentLots: Record<string, any[]> = {};
 		for (const l of finalizedLots as any[]) {
 			const slug = l.templateSlug ?? 'unknown';

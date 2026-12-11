@@ -6,10 +6,16 @@
  * calibration is one detection on the Pi with the arm parked at home.
  * Detection itself runs on the Pi (services/robot-arm/src/server/apriltags.py);
  * this file persists and runs the server-side check.
+ *
+ * Everything here is the Robot Arm Set picked on the Robot Arm pages
+ * (selectedRobotArmSet: the bims_arm_set cookie, else the default Set): its
+ * tags, calibrations, Home, Pi and motion lease. Return Home from any Robot
+ * Arm tab posts here, so it drives the picked Set's arm.
  */
 import { fail, redirect } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
-import { robotArm } from '$lib/server/robot-arm-client';
+import { armClientFor } from '$lib/server/robot-arm-client';
+import { selectedRobotArmSet, type RobotArmSetLike } from '$lib/server/robot-arm-set';
 import { deriveArmHolder } from '$lib/server/robot-arm-lock';
 import { getHome } from '$lib/server/robot-arm-home';
 import {
@@ -29,24 +35,25 @@ import {
 } from '$lib/server/robot-arm-vision';
 import type { Actions, PageServerLoad } from './$types';
 
-async function safeActive() {
+async function safeActive(set: RobotArmSetLike | null) {
 	try {
-		return { active: (await robotArm.getActive()).active, activeError: null };
+		return { active: (await armClientFor(set ?? undefined).getActive()).active, activeError: null };
 	} catch (err) {
 		return { active: null, activeError: (err as Error).message };
 	}
 }
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
 
+	const set = await selectedRobotArmSet(cookies);
 	const [tags, calibrations, activeResult, holder, home] = await Promise.all([
-		listTags().catch(() => null),
-		loadCalibrations().catch(() => null),
-		safeActive(),
+		listTags(set).catch(() => null),
+		loadCalibrations(set).catch(() => null),
+		safeActive(set),
 		deriveArmHolder().catch(() => null),
-		getHome().catch(() => null)
+		getHome(set).catch(() => null)
 	]);
 
 	return {
@@ -83,32 +90,32 @@ function tagInput(d: FormData): TagInput {
 }
 
 export const actions: Actions = {
-	createTag: async ({ request, locals }) => {
+	createTag: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		try {
-			const t = await createTag(who(locals), tagInput(await request.formData()));
+			const t = await createTag(who(locals), tagInput(await request.formData()), await selectedRobotArmSet(cookies));
 			return { success: `Tag ${t.tagId} registered as "${t.name}" (${t.role}, ${t.sizeMm} mm). Recalibrate to include it.`, scope: 'registry' };
 		} catch (err) {
 			return fail(400, { error: (err as Error).message, scope: 'registry' });
 		}
 	},
 
-	updateTag: async ({ request, locals }) => {
+	updateTag: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		const id = field(d, 'id');
 		if (!id) return fail(400, { error: 'Tag id missing.', scope: 'registry' });
 		try {
-			const t = await updateTag(who(locals), id, tagInput(d));
+			const t = await updateTag(who(locals), id, tagInput(d), await selectedRobotArmSet(cookies));
 			return { success: `Tag ${t.tagId} updated. The active calibration keeps what it stored; recalibrate to pick up the change.`, scope: 'registry' };
 		} catch (err) {
 			return fail(400, { error: (err as Error).message, scope: 'registry' });
 		}
 	},
 
-	archiveTag: async ({ request, locals }) => {
+	archiveTag: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
@@ -116,7 +123,7 @@ export const actions: Actions = {
 		const restore = field(d, 'restore') === '1';
 		if (!id) return fail(400, { error: 'Tag id missing.', scope: 'registry' });
 		try {
-			await setTagArchived(who(locals), id, !restore);
+			await setTagArchived(who(locals), id, !restore, await selectedRobotArmSet(cookies));
 			return { success: restore ? 'Tag restored.' : 'Tag archived. The active calibration still checks it until you recalibrate.', scope: 'registry' };
 		} catch (err) {
 			return fail(400, { error: (err as Error).message, scope: 'registry' });
@@ -125,7 +132,7 @@ export const actions: Actions = {
 
 	// One fresh detection on the Pi; every registered tag in view becomes home.
 	// Saving supersedes the camera's previous active calibration.
-	saveCalibration: async ({ request, locals }) => {
+	saveCalibration: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
@@ -137,7 +144,8 @@ export const actions: Actions = {
 			const { summary, warnings } = await saveCalibration(who(locals), {
 				cameraName: field(d, 'camera')?.trim() ?? '',
 				tolerances: { positionMm: num('positionMm'), angleDeg: num('angleDeg') },
-				note: field(d, 'note')?.trim() || null
+				note: field(d, 'note')?.trim() || null,
+				set: await selectedRobotArmSet(cookies)
 			});
 			return {
 				success: `Calibration saved for camera "${summary.cameraName}" with ${summary.tags.length} tag(s).`,
@@ -151,7 +159,7 @@ export const actions: Actions = {
 	},
 
 	// Servo 1's safe range (± degrees of home) and how far the mouth opens.
-	updateHoming: async ({ request, locals }) => {
+	updateHoming: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
@@ -161,29 +169,29 @@ export const actions: Actions = {
 			const h = await updateHoming(who(locals), id, {
 				baseRangeDeg: Number(field(d, 'baseRangeDeg')),
 				gripperOpenSteps: Number(field(d, 'gripperOpenSteps'))
-			});
+			}, await selectedRobotArmSet(cookies));
 			return { success: `Home settings saved: servo 1 range ±${Math.round((h.baseRangeSteps * 360) / 4096)}°, mouth opens ${h.gripperOpenSteps} steps.`, scope: 'home' };
 		} catch (err) {
 			return fail(400, { error: (err as Error).message, scope: 'home' });
 		}
 	},
 
-	retireCalibration: async ({ request, locals }) => {
+	retireCalibration: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const id = field(await request.formData(), 'id');
 		if (!id) return fail(400, { error: 'Calibration id missing.', scope: 'home' });
-		const done = await retireCalibration(who(locals), id);
+		const done = await retireCalibration(who(locals), id, await selectedRobotArmSet(cookies));
 		return { success: done ? 'Calibration retired. Home check is unavailable for that camera until you recalibrate.' : 'That calibration was already retired.', scope: 'home' };
 	},
 
 	// No motion.
-	checkHome: async ({ request, locals }) => {
+	checkHome: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const cameraName = field(await request.formData(), 'camera');
 		try {
-			const r = await checkHome(who(locals), { cameraName });
+			const r = await checkHome(who(locals), { cameraName, set: await selectedRobotArmSet(cookies) });
 			return { ...(r.home.verdict === 'home' ? { success: r.message } : { warning: r.message }), homeResult: r, scope: 'home' };
 		} catch (err) {
 			return fail(502, { error: `Home check failed: ${(err as Error).message}`, scope: 'home' });
@@ -195,12 +203,12 @@ export const actions: Actions = {
 	// holds the bus.
 	// Stop returning: the attempt in progress ends before its next jog; the
 	// Vision tab then closes the mouth.
-	stopReturn: async ({ request, locals }) => {
+	stopReturn: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		try {
-			await requestHomeStop(who(locals), { cameraName: field(d, 'camera'), runId: field(d, 'runId') ?? '' });
+			await requestHomeStop(who(locals), { cameraName: field(d, 'camera'), runId: field(d, 'runId') ?? '', set: await selectedRobotArmSet(cookies) });
 			return { stopRequested: true, scope: 'home' };
 		} catch (err) {
 			return fail(400, { error: (err as Error).message, scope: 'home' });
@@ -210,7 +218,7 @@ export const actions: Actions = {
 	// Final step of every Return to home: close the claw (the arm MOVES —
 	// servo 6 only). The Vision tab calls this when its loop ends with the
 	// claw still open, and repeats it until closed.
-	closeClaw: async ({ request, locals }) => {
+	closeClaw: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
@@ -218,7 +226,7 @@ export const actions: Actions = {
 		// The Return Home loop's runId: the claw close shares that loop's hold on the arm.
 		const runId = field(d, 'runId');
 		try {
-			const r = await closeClaw(who(locals), { cameraName, runId });
+			const r = await closeClaw(who(locals), { cameraName, runId, set: await selectedRobotArmSet(cookies) });
 			return { clawResult: r, scope: 'home' };
 		} catch (err) {
 			const msg = (err as Error).message;
@@ -226,7 +234,7 @@ export const actions: Actions = {
 		}
 	},
 
-	returnHome: async ({ request, locals }) => {
+	returnHome: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
@@ -235,7 +243,7 @@ export const actions: Actions = {
 		const attempt = Number(field(d, 'attempt')) || 1;
 		const runId = field(d, 'runId');
 		try {
-			const r = await returnToHome(who(locals), { cameraName, attempt, runId });
+			const r = await returnToHome(who(locals), { cameraName, attempt, runId, set: await selectedRobotArmSet(cookies) });
 			return { ...(r.home.verdict === 'home' ? { success: r.message } : { warning: r.message }), homeResult: r, scope: 'home' };
 		} catch (err) {
 			const msg = (err as Error).message;

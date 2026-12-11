@@ -18,6 +18,8 @@
 // and returns 409 from _start_or_409 / _require_bus_free if it isn't.
 
 import { RobotArmRun } from '$lib/server/db/models';
+import type { RobotArmSetLike } from '$lib/server/robot-arm-set';
+import { setLogFilter } from '$lib/server/robot-arm-set-logs';
 
 // Mirrors STALE_THRESHOLD_MS in capture-station.ts rather than inventing a
 // second expiry rule — but an arm run is a long-lived operation, not a 30s
@@ -78,12 +80,18 @@ export function replayLoopFromEvents(events: LoopEvent[] | null | undefined): Re
 /**
  * The current holder of the arm, or null if it's free.
  *
- * Covered by the existing { status, createdAt: -1 } index on robot_arm_runs.
+ * Per Robot Arm Set (2026-12-10): given a Set, only that Set's runs; for Set 1
+ * also the runs without a setId (all of them until the webhook stamps it).
+ * Left out or null, every run, as before.
+ *
+ * Covered by the existing { status, createdAt: -1 } index on robot_arm_runs:
+ * only the few open runs match the status, so the Set is a filter on those.
  */
-export async function deriveArmHolder(): Promise<ArmHolder | null> {
+export async function deriveArmHolder(set?: RobotArmSetLike | null): Promise<ArmHolder | null> {
 	const run = await RobotArmRun.findOne({
 		status: { $in: ['pending', 'running'] },
-		finalizedAt: { $in: [null, undefined] }
+		finalizedAt: { $in: [null, undefined] },
+		...setLogFilter(set)
 	})
 		.select('_id runId type status triggeredBy startedAt createdAt')
 		.sort({ createdAt: -1 })

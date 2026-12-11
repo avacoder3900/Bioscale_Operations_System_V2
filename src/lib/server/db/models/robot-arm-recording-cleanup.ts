@@ -39,6 +39,8 @@ const stepSchema = new Schema(
 const robotArmRecordingCleanupSchema = new Schema(
 	{
 		_id: { type: String, required: true },
+		/** robot_arm_sets _id of the Pi the source recording is on; missing = Set 1 (written before Sets). */
+		setId: { type: String },
 		title: { type: String, default: '' },
 		status: { type: String, enum: ['draft', 'archived'], default: 'draft' },
 		sourceName: { type: String, required: true },
@@ -126,6 +128,9 @@ const robotArmRecordingCleanupSchema = new Schema(
 	},
 	{ timestamps: true, minimize: false }
 );
+
+// Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): the clean-up list. Not built on boot: scripts/ensure-indexes.ts.
+robotArmRecordingCleanupSchema.index({ setId: 1, status: 1, updatedAt: -1 });
 
 export const RobotArmRecordingCleanup =
 	mongoose.models.RobotArmRecordingCleanup ||

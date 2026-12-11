@@ -31,7 +31,9 @@ import {
 import { ot2ActionOf } from '$lib/robot-arm/ot2-move-log';
 import type { ArrivalReport, PoseSaveReport, ServoRegisterState, ServoTrace } from '$lib/robot-arm/arrival';
 import { generateId } from './db/utils';
-import { groupKindQuery, moveGroup } from '$lib/robot-arm/move-types';
+import { setStamp, type RobotArmSetLike } from './robot-arm-set';
+import { andFilter, setMoveFilter } from './robot-arm-set-logs';
+import { buildMoveQuery, legacyMoveSelection, type MoveSelection } from '$lib/robot-arm/move-types';
 
 interface ArmActor {
 	user: { _id: string; username: string } | null;
@@ -110,7 +112,9 @@ export async function recordArmMove(
 	startedAt: number,
 	id: string = generateId(),
 	/** A play's frames when they did not come through withPlayRecording (a Pi recording read back). */
-	given: PlayFrames | null = null
+	given: PlayFrames | null = null,
+	/** The Robot Arm Set whose Pi was called; missing or null stamps the default Set. */
+	setId: string | null = null
 ): Promise<ArmMoveEntry | null> {
 	const e = describeArmMove(method, path, body, response);
 	// Unit tests drive mocked Pi calls; they must never write to the shared DB.
@@ -121,8 +125,10 @@ export async function recordArmMove(
 	const frames = e.kind === 'play' ? (play ? playFramesFromJsonl(play.jsonl) : given) : null;
 	try {
 		await connectDB();
+		const stamp = setId ? { setId } : await setStamp();
 		await RobotArmMove.create({
 			_id: id,
+			...stamp,
 			at: new Date(startedAt),
 			...e,
 			line: frames ? `${moveLine(e)}  ${frames.t.length} Frames` : moveLine(e),
@@ -153,6 +159,8 @@ export async function recordArmReading(o: {
 	goal?: number | null;
 	settledMs?: number | null;
 	note?: string | null;
+	/** The Robot Arm Set whose Pi was read; missing or null stamps the default Set. */
+	setId?: string | null;
 }): Promise<void> {
 	if (process.env.VITEST) return;
 	const actor = actorStore.getStore();
@@ -160,6 +168,7 @@ export async function recordArmReading(o: {
 	try {
 		await connectDB();
 		await RobotArmMove.create({
+			...(o.setId ? { setId: o.setId } : await setStamp()),
 			device: 'arm',
 			at: new Date(o.at),
 			kind: o.phase === 'before' ? 'reading_before' : 'reading_after',
@@ -204,6 +213,7 @@ export async function recordOt2Action(o: {
 	try {
 		await connectDB();
 		await RobotArmMove.create({
+			...(await setStamp(o.robot._id ? String(o.robot._id) : null)),
 			device: 'ot2',
 			at: new Date(o.at),
 			endAt: new Date(o.at + o.durationMs),
@@ -229,27 +239,22 @@ export async function recordOt2Action(o: {
 
 export interface ArmMoveFilter {
 	sinceMinutes?: number | null;
+	/** Devices, type groups and servos picked (2026-12-10, $lib/robot-arm/move-types); wins over the single ones below. */
+	selection?: MoveSelection | null;
 	servo?: number | null;
 	device?: 'arm' | 'ot2' | 'link' | 'gpio' | 'video' | null;
 	/** A Movement Log type group id ("ot2:liquid"); picks its device too. */
 	group?: string | null;
 	/** One exact kind ("aspirate"); wins over the group. */
 	kind?: string | null;
+	/** One Robot Arm Set's rows (robot-arm-set-logs); left out or null = every row. */
+	set?: RobotArmSetLike | null;
 }
 
 function moveQuery(o: ArmMoveFilter): Record<string, unknown> {
-	const q: Record<string, unknown> = {};
-	const g = moveGroup(o.group);
-	const device = o.servo ? 'arm' : (g?.device ?? o.device ?? null);
-	// Rows from before 2026-11-06 carry no device: they are the arm's. A servo means the arm.
-	if (device === 'ot2' || device === 'link' || device === 'gpio' || device === 'video') q.device = device;
-	else if (device === 'arm') q.device = { $nin: ['ot2', 'link', 'gpio', 'video'] };
-	if (o.kind) q.kind = o.kind;
-	else if (g) q.kind = groupKindQuery(g);
-	if (o.sinceMinutes && o.sinceMinutes > 0) q.at = { $gte: new Date(Date.now() - o.sinceMinutes * 60_000) };
+	const sel = o.selection ?? legacyMoveSelection({ device: o.device, group: o.group, servo: o.servo });
 	// Conveyor Belt and Trapdoor Solenoid rows drive no servo, so a servo filter leaves them out.
-	if (o.servo) q.$or = [{ servo: o.servo }, { [`goals.${o.servo}`]: { $exists: true } }, { servo: null, goals: null, kind: { $nin: [...FIRE_KINDS] } }];
-	return q;
+	return andFilter(buildMoveQuery(sel, { sinceMinutes: o.sinceMinutes, kind: o.kind, fireKinds: FIRE_KINDS }), setMoveFilter(o.set));
 }
 
 /**
@@ -298,10 +303,12 @@ export async function countArmMoves(o: ArmMoveFilter = {}): Promise<number> {
 	return RobotArmMove.countDocuments(moveQuery(o));
 }
 
-/** Every kind in the log per device, for the type filter. */
-export async function listMoveKinds(): Promise<{ device: 'arm' | 'ot2' | 'link' | 'gpio' | 'video'; kind: string; count: number }[]> {
+/** Every kind in the log per device, for the type filter; of one Robot Arm Set when `set` is given. */
+export async function listMoveKinds(set?: RobotArmSetLike | null): Promise<{ device: 'arm' | 'ot2' | 'link' | 'gpio' | 'video'; kind: string; count: number }[]> {
 	await connectDB();
+	const match = setMoveFilter(set);
 	const rows: { _id: { device: string; kind: string }; count: number }[] = await RobotArmMove.aggregate([
+		...(Object.keys(match).length ? [{ $match: match }] : []),
 		{ $group: { _id: { device: { $cond: [{ $in: ['$device', ['ot2', 'link', 'gpio', 'video']] }, '$device', 'arm'] }, kind: '$kind' }, count: { $sum: 1 } } }
 	]);
 	return rows.map((r) => ({ device: r._id.device as 'arm' | 'ot2' | 'link' | 'gpio' | 'video', kind: r._id.kind, count: r.count }));

@@ -42,11 +42,13 @@ describe('changesFromAudit', () => {
 				assay: 'Cortisol (BT-CORT)',
 				isResearch: true,
 				fillLotId: 'fl-1',
-				fillLot: 'FL-20261210-001 · RL-9',
-				before: { fillKind: 'wax', assayTypeId: null, assay: null, isResearch: false, fillLotId: null, fillLot: null }
+				fillLot: 'FL-20261210-001',
+				reagentLotId: 'rl-9',
+				reagentLot: 'RL-9',
+				before: { fillKind: 'wax', assayTypeId: null, assay: null, isResearch: false, fillLotId: null, fillLot: null, reagentLotId: null, reagentLot: null }
 			}
 		});
-		expect(rows).toEqual(['setup.fill Wax -> Reagent', 'setup.assay Cortisol (BT-CORT)', 'setup.research_run Off -> On', 'setup.fill_lot FL-20261210-001 · RL-9']);
+		expect(rows).toEqual(['setup.fill Wax -> Reagent', 'setup.assay Cortisol (BT-CORT)', 'setup.research_run Off -> On', 'setup.reagent_lot RL-9', 'setup.fill_lot FL-20261210-001']);
 	});
 	it('Setup: the wax per gate, gates 1 to 4', () => {
 		const rows = lines({

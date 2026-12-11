@@ -9,11 +9,17 @@
  * reads and when a viewer's video ends. At most one read per few seconds per
  * server; a Pi without the route, or one that does not answer, costs the
  * caller nothing. Never throws.
+ *
+ * Per Robot Arm Set (2026-12-10): given a Set, it reads that Set's Pi, takes
+ * its cursor from that Set's rows and stamps the rows with its setId; left
+ * out, the default Set's Pi as before.
  */
 import { connectDB } from './db/connection';
 import { RobotArmMove } from './db/models';
 import { insertOt2Docs } from './ot2-move-log';
-import { robotArmFetchRaw } from './robot-arm-client';
+import { armClientFor } from './robot-arm-client';
+import type { RobotArmSetLike } from './robot-arm-set';
+import { andFilter, setIdStamp, setMoveFilter } from './robot-arm-set-logs';
 import { PI_VIDEO_ROW_KINDS, piVideoRow, type PiVideoEventsReply, type ViewerRef, type VideoRowDoc } from '$lib/robot-arm/video-events';
 
 export interface VideoSyncResult {
@@ -26,22 +32,23 @@ export interface VideoSyncResult {
 const MIN_GAP_MS = 4000;
 const OVERLAP_MS = 5000;
 
-let lastRun: { at: number; result: Promise<VideoSyncResult> } | null = null;
+/** The last read per Set (key: set id, 'default' when left out). */
+const lastRuns = new Map<string, { at: number; result: Promise<VideoSyncResult> }>();
 
-async function cursor(): Promise<string | null> {
-	const row = (await RobotArmMove.findOne({ device: 'video', kind: { $in: PI_VIDEO_ROW_KINDS } })
+async function cursor(set: RobotArmSetLike | null | undefined): Promise<string | null> {
+	const row = (await RobotArmMove.findOne(andFilter({ device: 'video', kind: { $in: PI_VIDEO_ROW_KINDS } }, setMoveFilter(set)))
 		.sort({ at: -1 })
 		.select('at')
 		.lean()) as { at?: Date } | null;
 	return row?.at ? new Date(new Date(row.at).getTime() - OVERLAP_MS).toISOString() : null;
 }
 
-async function run(timeoutMs: number): Promise<VideoSyncResult> {
+async function run(timeoutMs: number, set: RobotArmSetLike | null | undefined): Promise<VideoSyncResult> {
 	if (process.env.VITEST) return { ok: true, rows: 0, error: null };
 	try {
 		await connectDB();
-		const since = await cursor();
-		const r = await robotArmFetchRaw(`/cameras/video/events?limit=3000${since ? `&since=${encodeURIComponent(since)}` : ''}`, { timeoutMs });
+		const since = await cursor(set);
+		const r = await armClientFor(set).fetchRaw(`/cameras/video/events?limit=3000${since ? `&since=${encodeURIComponent(since)}` : ''}`, { timeoutMs });
 		if (r.status === 404 || r.status === 501) return { ok: false, rows: 0, error: 'The Pi has no video log yet' };
 		if (!r.ok) return { ok: false, rows: 0, error: `Pi answered ${r.status}` };
 		const reply = JSON.parse(r.text) as PiVideoEventsReply;
@@ -60,7 +67,8 @@ async function run(timeoutMs: number): Promise<VideoSyncResult> {
 			const row = piVideoRow(e, e.client ? (viewers.get(e.client) ?? null) : null);
 			if (row) docs.push(row);
 		}
-		const rows = docs.length ? await insertOt2Docs(docs) : 0;
+		const stamp = setIdStamp(set);
+		const rows = docs.length ? await insertOt2Docs(docs.map((d) => ({ ...d, ...stamp }))) : 0;
 		return { ok: true, rows, error: null };
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
@@ -68,11 +76,17 @@ async function run(timeoutMs: number): Promise<VideoSyncResult> {
 	}
 }
 
-/** Read the Pi's new video events into the log. A call within a few seconds of the last shares its result. */
-export function syncVideoEvents(o: { timeoutMs?: number; force?: boolean } = {}): Promise<VideoSyncResult> {
+/**
+ * Read the Pi's new video events into the log. A call within a few seconds of
+ * the last for the same Set shares its result. `set` left out = the default
+ * Set's Pi, every video row as the cursor.
+ */
+export function syncVideoEvents(o: { timeoutMs?: number; force?: boolean; set?: RobotArmSetLike | null } = {}): Promise<VideoSyncResult> {
 	const now = Date.now();
-	if (!o.force && lastRun && now - lastRun.at < MIN_GAP_MS) return lastRun.result.then((r) => ({ ...r, skipped: true }));
-	const result = run(o.timeoutMs ?? 4000);
-	lastRun = { at: now, result };
+	const key = o.set === undefined ? 'default' : (o.set?._id ?? 'none');
+	const last = lastRuns.get(key);
+	if (!o.force && last && now - last.at < MIN_GAP_MS) return last.result.then((r) => ({ ...r, skipped: true }));
+	const result = run(o.timeoutMs ?? 4000, o.set);
+	lastRuns.set(key, { at: now, result });
 	return result;
 }

@@ -4,7 +4,7 @@
 	 * Robot Arm — Wax fill (Experimental, Step Program): the robot bar, the Run card that starts a
 	 * Step Program run compiled from Setup, the Step Program panel, then Setup and the animations.
 	 */
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { enhance, deserialize } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import type { SubmitFunction } from '@sveltejs/kit';
@@ -13,12 +13,22 @@
 	import type { RobotHealth } from '$lib/server/opentrons/health';
 	import type { CalibrationView } from '$lib/server/arm-wax-fill';
 	// STEP-PROGRAM-1: the Step Program panel and its Setup options.
-	import RunModeSection from '$lib/components/step-program/RunModeSection.svelte';
 	import StepRunPanel from '$lib/components/step-program/StepRunPanel.svelte';
 	import { FLOOR_PROBE_TIMEOUT_MS, floorUser, sendFloorControl } from '$lib/components/step-program/floor-path';
 	import { newRecoverWatch, stepRecoverWatch, bimsQuiet, recoverLabel, type QuietReading } from '$lib/robot-arm/recover-watch';
 
 	let { data, form } = $props();
+
+	// The green success line: an X closes it, and it closes itself after 30 s.
+	// A new action result shows it again.
+	const SUCCESS_HIDE_MS = 30_000;
+	let successHidden = $state(false);
+	$effect(() => {
+		if (!form?.success) return;
+		successHidden = false;
+		const t = setTimeout(() => (successHidden = true), SUCCESS_HIDE_MS);
+		return () => clearTimeout(t);
+	});
 
 	// ── page state ───────────────────────────────────────────────────────
 	// The Run card's robot menu (2026-11-05).
@@ -60,6 +70,13 @@
 	let changingAnimations = $state(false);
 
 	const robotId = $derived(data.settings.robotId);
+	// Robot Arm Sets (2026-12-10): the robot menu picks a Set; with no Set row it is the robot list as before.
+	const bySet = $derived(data.sets.length > 0);
+	const robotMenu = $derived(
+		bySet
+			? data.sets.map((s) => ({ value: s._id, name: s.name, on: s._id === data.setId }))
+			: data.robots.map((r) => ({ value: r._id, name: r.name, on: r._id === robotId }))
+	);
 	const anim = $derived(data.settings);
 	const animationOptions = $derived([
 		...data.moveSets.map((m: { _id: string; name: string; keyframes: number }) => ({ value: `move_set:${m._id}`, label: `${m.name} (Move Set, ${m.keyframes} Poses)` })),
@@ -157,6 +174,52 @@
 	let researchPick = $state<boolean | null>(null);
 	const fillKind = $derived(fillPick ?? data.settings.fillKind);
 	const isResearch = $derived(researchPick ?? data.settings.isResearch);
+	// The Fill Lot step (the reagent wizard's, 2026-12-10): the pick shows at once; the saved choice takes over after each save.
+	const NON_CALIBRATED = 'non-calibrated';
+	const NON_CALIBRATED_LABEL = 'Non-calibrated reagent lot chemicals';
+	type ReagentLotOption = { _id: string; lotNumber: string; name?: string; components?: { role: string; catalogName?: string; manufacturerLotId?: string }[] };
+	type FillLotOption = { _id: string; fillLotNumber: string; name?: string; reagentLotId: string; reagentLotSource?: string; runIds?: string[] };
+	let lotPick = $state<string | null>(null);
+	const selectedReagentLotId = $derived(lotPick ?? data.reagentLotChoice);
+	const reagentLotList = $derived(data.reagentLots as ReagentLotOption[]);
+	const savedLotUnlisted = $derived(!!data.reagentLotChoice && data.reagentLotChoice !== NON_CALIBRATED && !reagentLotList.some((l) => l._id === data.reagentLotChoice));
+	const selectedLot = $derived(reagentLotList.find((l) => l._id === selectedReagentLotId) ?? null);
+	const isNonCalibratedLot = (f: FillLotOption) => !f.reagentLotId && f.reagentLotSource === NON_CALIBRATED;
+	/** Today's fill lot this deck will join, or null when this deck opens it. */
+	const joining = $derived(
+		!selectedReagentLotId ? null : (data.fillLots as FillLotOption[]).find((f) => (selectedReagentLotId === NON_CALIBRATED ? isNonCalibratedLot(f) : f.reagentLotId === selectedReagentLotId)) ?? null
+	);
+	const decksSoFar = $derived(joining?.runIds?.length ?? 0);
+	const isDefaultLot = $derived(!!selectedReagentLotId && selectedReagentLotId === data.defaultReagentLotId);
+	const describeLot = (lot: ReagentLotOption) =>
+		['qd630', 'qd480', 'beads']
+			.map((r) => { const c = lot.components?.find((x) => x.role === r); return c ? `${r}: ${c.catalogName ?? '?'}${c.manufacturerLotId ? ` (${c.manufacturerLotId})` : ''}` : `${r}: –`; })
+			.join(' · ');
+	// The Batch Note (the wizard's Save Note): stored with Setup, written on the carts the arm's reagent runs fill.
+	// The note saved today, read once: a Setup save reloading the page does not overwrite what is being typed.
+	let noteBody = $state(untrack(() => data.batchNote ?? ''));
+	let noteSaving = $state(false);
+	let noteError = $state('');
+	let noteSavedAt = $state<Date | null>(null);
+	let noteSavedCount = $state(0);
+	async function saveNote() {
+		if (!noteBody.trim() || noteSaving) return;
+		noteSaving = true;
+		noteError = '';
+		try {
+			const r = await post('saveBatchNote', { noteBody: noteBody.trim() });
+			if (!r.ok) {
+				noteError = r.error ?? 'Failed to save note';
+			} else {
+				noteSavedAt = new Date();
+				noteSavedCount = Number(r.data?.cartridgeCount ?? 0);
+			}
+		} catch (e) {
+			noteError = e instanceof Error ? e.message : 'Failed to save note';
+		} finally {
+			noteSaving = false;
+		}
+	}
 	let setupSaving = $state(false);
 	let setupSaved = $state(false);
 	let setupError = $state<string | null>(null);
@@ -186,6 +249,7 @@
 				if (!setupAgain) {
 					fillPick = null;
 					researchPick = null;
+					lotPick = null;
 				}
 			} else if (result.type === 'failure') setupError = String((result.data as { error?: string } | undefined)?.error ?? 'Not Saved');
 			else if (result.type === 'error') setupError = result.error?.message ?? 'Not Saved';
@@ -430,10 +494,6 @@
 		history: {
 			button: '16px' // Open History
 		},
-		runmode: {
-			'field-label': '14px', // Cart Check, Snapshot Max Age (min)
-			'field-value': '14px' // Live / Pre-fetched, the number box
-		},
 		step: {
 			heading: '16px', // Run
 			badge: '12px', // Queued / Preflight / Running / Paused / Stopping / Completed / Stopped / Failed
@@ -463,7 +523,7 @@
 	<h2 class="text-[length:var(--page-title)] font-semibold" style="color: var(--color-tron-cyan)">Wax Fill</h2>
 
 	{#if form?.error}<div class="rounded border border-red-500/40 bg-red-900/20 p-2 text-[length:var(--page-message)] text-red-300">{form.error}</div>{/if}
-	{#if form?.success}<div class="rounded border border-green-500/30 bg-green-900/15 p-2 text-[length:var(--page-message)] text-green-300">{form.success}</div>{/if}
+	{#if form?.success && !successHidden}<div class="flex items-start justify-between gap-2 rounded border border-green-500/30 bg-green-900/15 p-2 text-[length:var(--page-message)] text-green-300"><span>{form.success}</span><button type="button" onclick={() => (successHidden = true)} class="shrink-0 px-1 leading-none text-green-300 hover:text-green-100" aria-label="Close" title="Close">×</button></div>{/if}
 	{#if pageError}<div class="rounded border border-red-500/40 bg-red-900/20 p-2 text-[length:var(--page-message)] text-red-300">{pageError}</div>{/if}
 
 	<!-- ── Run ───────────────────────────────────────────────────────── -->
@@ -476,20 +536,20 @@
 					<!-- Robot menu (2026-11-05): the OT-2 the arm feeds, switchable here. -->
 					<div class="relative" onfocusout={(e) => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) robotMenuOpen = false; }}>
 						<button type="button" onclick={() => (robotMenuOpen = !robotMenuOpen)} disabled={switchingRobot}
-							title="Switch Robot" aria-haspopup="menu" aria-expanded={robotMenuOpen}
+							title={bySet ? 'Switch Set' : 'Switch Robot'} aria-haspopup="menu" aria-expanded={robotMenuOpen}
 							class="flex items-center gap-1 rounded border border-transparent px-1 py-0.5 font-semibold hover:border-[var(--color-tron-border)] disabled:opacity-100 disabled:hover:border-transparent"
 							style="color: var(--color-tron-text)">
 							<span class="truncate">{robotId ? (data.robotName ?? robotId) : 'No OT-2 Chosen'}</span>
 							<svg class="h-3 w-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" style="color: var(--color-tron-text-secondary)"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
 						</button>
 						{#if robotMenuOpen}
-							<form method="POST" action="?/switchRobot" role="menu" use:enhance={() => { switchingRobot = true; return async ({ result, update }) => { switchingRobot = false; robotMenuOpen = false; if (result.type === 'failure') say(String((result.data as any)?.error ?? 'Switch failed.'), 'error'); else if (result.type === 'success') { await update(); health = data.health ?? null; say(`Robot: ${data.robotName ?? robotId}.`); } else await update(); }; }}
+							<form method="POST" action={bySet ? '?/switchSet' : '?/switchRobot'} role="menu" use:enhance={() => { switchingRobot = true; return async ({ result, update }) => { switchingRobot = false; robotMenuOpen = false; if (result.type === 'failure') say(String((result.data as any)?.error ?? 'Switch failed.'), 'error'); else if (result.type === 'success') { await update(); health = data.health ?? null; say(`Robot: ${data.robotName ?? robotId}.`); } else await update(); }; }}
 								class="absolute left-0 top-full z-20 mt-1 min-w-40 rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-primary)] p-1 shadow-lg">
-								{#each data.robots as r (r._id)}
-									<button type="submit" name="robotId" value={r._id} role="menuitem" disabled={switchingRobot}
-										class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[length:var(--run-robot-bar)] hover:bg-[var(--color-tron-bg-tertiary)] {r._id === robotId ? 'text-[var(--color-tron-cyan)]' : ''}"
-										style={r._id === robotId ? '' : 'color: var(--color-tron-text)'}>
-										<span class="w-3 shrink-0">{r._id === robotId ? '•' : ''}</span>
+								{#each robotMenu as r (r.value)}
+									<button type="submit" name={bySet ? 'setId' : 'robotId'} value={r.value} role="menuitem" disabled={switchingRobot}
+										class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[length:var(--run-robot-bar)] hover:bg-[var(--color-tron-bg-tertiary)] {r.on ? 'text-[var(--color-tron-cyan)]' : ''}"
+										style={r.on ? '' : 'color: var(--color-tron-text)'}>
+										<span class="w-3 shrink-0">{r.on ? '•' : ''}</span>
 										<span class="truncate">{r.name}</span>
 									</button>
 								{/each}
@@ -606,15 +666,85 @@
 					</select>
 				</label>
 				{/if}
-				<label class="block">
-					<span style="color: var(--color-tron-text-secondary)">Fill Lot</span>
-					<select name="fillLotId" class="mt-1 w-full rounded border border-[var(--color-tron-border)] bg-black/30 px-2 py-1.5" style="color: var(--color-tron-text)">
-						<option value="" selected={!data.settings.fillLotId}>None</option>
-						{#each data.fillLots as f (f.id)}
-							<option value={f.id} selected={f.id === data.settings.fillLotId}>{f.label}</option>
+				<!-- The Fill Lot step: the reagent wizard's (ReagentPreparation.svelte), its words. Picking saves Setup, which opens or joins today's fill lot. -->
+				<div class="space-y-3">
+					<h4 class="text-lg font-semibold text-[var(--color-tron-text)]">Fill Lot</h4>
+					<p class="text-sm text-[var(--color-tron-text-secondary)]">
+						Optional. A fill lot is one reagent lot filled on one day: pick the reagent lot and this deck joins today's fill lot for it (the first deck of the day opens it). Filling before a calibrated reagent lot exists? Pick "{NON_CALIBRATED_LABEL}" — the reagent lot can be set later in the research app.
+					</p>
+					<label for="fill-reagent-lot" class="text-xs font-medium text-[var(--color-tron-cyan)]">Reagent lot (optional — opt in)</label>
+					<select id="fill-reagent-lot" name="reagentLotId" onchange={(e) => (lotPick = e.currentTarget.value)}
+						class="min-h-[44px] w-full rounded border border-[var(--color-tron-cyan)]/30 bg-[var(--color-tron-bg)] px-3 py-2 text-sm text-[var(--color-tron-text)] focus:border-[var(--color-tron-cyan)] focus:outline-none disabled:opacity-50">
+						<option value="" selected={!selectedReagentLotId}>No fill lot (default)</option>
+						<option value={NON_CALIBRATED} selected={selectedReagentLotId === NON_CALIBRATED}>{NON_CALIBRATED_LABEL} (no reagent lot yet)</option>
+						{#each reagentLotList as lot (lot._id)}
+							<option value={lot._id} selected={lot._id === selectedReagentLotId}>{lot.lotNumber}{lot.name ? ` · ${lot.name}` : ''}{lot._id === data.defaultReagentLotId ? " · (today's last deck)" : ''}</option>
 						{/each}
+						{#if savedLotUnlisted}<option value={data.reagentLotChoice} selected={data.reagentLotChoice === selectedReagentLotId}>{data.settings.reagentLotNumber ?? data.reagentLotChoice}</option>{/if}
 					</select>
-				</label>
+					{#if data.reagentLots.length === 0}
+						<p class="text-xs text-[var(--color-tron-text-secondary)]">No active reagent lots. Pick "{NON_CALIBRATED_LABEL}", or create one in the research app (Reagent Lots) first.</p>
+					{/if}
+					{#if selectedReagentLotId}
+						<div class="rounded-lg border border-[var(--color-tron-cyan)]/30 bg-[var(--color-tron-cyan)]/10 p-4">
+							<p class="text-xs text-[var(--color-tron-text-secondary)]">Fill lot{isDefaultLot ? ' · same as the last deck today' : ''}</p>
+							{#if joining}
+								<p class="font-mono text-lg font-bold text-[var(--color-tron-cyan)]">{joining.fillLotNumber}{joining.name ? ` · ${joining.name}` : ''} · deck {decksSoFar + 1}</p>
+								<p class="text-xs text-[var(--color-tron-text-secondary)]">today's fill lot for this reagent lot · {decksSoFar} deck{decksSoFar === 1 ? '' : 's'} finished so far</p>
+							{:else}
+								<p class="text-lg font-bold text-[var(--color-tron-cyan)]">New fill lot for today · deck 1</p>
+								<p class="text-xs text-[var(--color-tron-text-secondary)]">the first deck of this reagent lot today opens its fill lot; later decks today join it</p>
+							{/if}
+							{#if selectedReagentLotId === NON_CALIBRATED}
+								<p class="text-xs text-[var(--color-tron-yellow)]">non-calibrated reagents — no reagent lot yet</p>
+							{:else if selectedLot}
+								<p class="text-xs text-[var(--color-tron-text-secondary)]">reagent lot <span class="font-mono">{selectedLot.lotNumber}</span> · {describeLot(selectedLot)}</p>
+							{/if}
+						</div>
+					{:else}
+						<div class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-4">
+							<p class="text-xs text-[var(--color-tron-text-secondary)]">Fill lot</p>
+							<p class="text-lg font-bold text-[var(--color-tron-text)]">None</p>
+							<p class="text-xs text-[var(--color-tron-text-secondary)]">Cartridges are filled without a fill lot or reagent lot. Pick a reagent lot above only if this run belongs to a curve set.</p>
+						</div>
+					{/if}
+					<!-- The Batch Note (the wizard's): saved on its own button, not with Setup, so its box is kept off the Setup form's change event. -->
+					<div class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] p-4">
+						<div class="mb-2 flex items-center justify-between">
+							<label for="batch-note" class="text-xs font-medium text-[var(--color-tron-text-secondary)]">Batch Note (optional)</label>
+						</div>
+						<textarea
+							id="batch-note"
+							bind:value={noteBody}
+							onchange={(e) => e.stopPropagation()}
+							rows="3"
+							disabled={noteSaving}
+							placeholder="Anything the operator wants attached to every cartridge in this batch..."
+							class="w-full rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg)] px-3 py-2 text-sm text-[var(--color-tron-text)] placeholder-[var(--color-tron-text-secondary)]/50 focus:border-[var(--color-tron-cyan)] focus:outline-none disabled:opacity-50"
+						></textarea>
+						<div class="mt-2 flex items-center justify-between gap-3">
+							<div class="text-xs">
+								{#if noteError}
+									<span class="text-red-400">{noteError}</span>
+								{:else if noteSaving}
+									<span class="text-[var(--color-tron-cyan)] animate-pulse">Saving...</span>
+								{:else if noteSavedAt}
+									<span class="text-green-400">Saved to {noteSavedCount} cartridge{noteSavedCount === 1 ? '' : 's'} at {noteSavedAt.toLocaleTimeString()}</span>
+								{:else}
+									<span class="text-[var(--color-tron-text-secondary)]/60">Save anytime — re-saving overwrites the previous note.</span>
+								{/if}
+							</div>
+							<button
+								type="button"
+								onclick={saveNote}
+								disabled={!noteBody.trim() || noteSaving}
+								class="min-h-[36px] rounded border border-[var(--color-tron-cyan)]/50 bg-[var(--color-tron-cyan)]/20 px-4 py-1.5 text-xs font-semibold text-[var(--color-tron-cyan)] transition-all hover:bg-[var(--color-tron-cyan)]/30 disabled:cursor-not-allowed disabled:opacity-40"
+							>
+								{noteSaving ? 'Saving...' : 'Save Note'}
+							</button>
+						</div>
+					</div>
+				</div>
 				{:else}
 				<!-- Wax Lot (2026-12-10): the wax wizard's lot menu; the run's wax run and filled carts record it. -->
 				<label class="block">
@@ -636,8 +766,6 @@
 						<label class="flex items-center gap-2" style="color: var(--color-tron-text)"><input type="checkbox" name="channelC" checked={data.settings.channels.c} /> <span class="text-[length:var(--setup-channel-letter)]">C</span></label>
 					</div>
 				</fieldset>
-				<!-- STEP-PROGRAM-1: the Step Program options; they save with the rest of Setup, on each change. -->
-				<RunModeSection panel={data.stepProgram} robotId={data.settings.robotId} />
 				<label class="flex items-start gap-2" style="color: var(--color-tron-text-secondary)"
 					title="The scan only asks whether a barcode is there: any barcode passes (unknown cart, bucket label, any status), nothing is looked up, no cart is put on the wax run or recorded as wax-filled. Only a read of nothing takes the fail route. Wax is still dispensed.">
 					<input type="checkbox" name="scanPresenceOnly" checked={data.settings.scanPresenceOnly} class="mt-0.5" />

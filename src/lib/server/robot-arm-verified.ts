@@ -31,6 +31,9 @@
 import { archiveSuperseded } from '$lib/server/robot-arm-archive';
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmPose, RobotArmPoseCalibration, RobotArmVerifiedRun } from '$lib/server/db/models';
+import { setStamp, type RobotArmSetLike } from '$lib/server/robot-arm-set';
+import { setR2KeyForId } from '$lib/server/robot-arm-set-data';
+import { setLogFilter } from './robot-arm-set-logs';
 import { robotArm } from './robot-arm-client';
 import { detectTags, listTags, readServos, thumbnail, CALIBRATION_FRAMES, CHECK_FRAMES, CALIBRATION_AVERAGE, CHECK_AVERAGE, CALIBRATION_FRAMES_NO_STACK, CHECK_FRAMES_NO_STACK } from './robot-arm-vision';
 import {
@@ -331,10 +334,13 @@ export async function calibratePose(
 	const jointSteps: JointSteps = {};
 	for (const sid of HOME_SERVO_IDS) jointSteps[String(sid)] = servos.steps[String(sid)];
 
+	// A pose's camera reference belongs to the pose's Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6); a pose
+	// from before Sets is Set 1's, so its reference stays unstamped too and keeps today's R2 key.
+	const refSetId = typeof poseDoc.setId === 'string' && poseDoc.setId ? (poseDoc.setId as string) : null;
 	let referenceImageKey: string | null = null;
 	try {
 		const { uploadViaWorker } = await import('./services/r2');
-		referenceImageKey = `robot-arm/pose-reference/${o.cameraName}/${o.poseId}/${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`;
+		referenceImageKey = await setR2KeyForId(refSetId, `robot-arm/pose-reference/${o.cameraName}/${o.poseId}/${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`);
 		await uploadViaWorker(det.frame, referenceImageKey, 'image/jpeg');
 	} catch (e) {
 		console.warn('[arm-verified] reference frame not uploaded to R2:', e instanceof Error ? e.message : e);
@@ -348,6 +354,7 @@ export async function calibratePose(
 	const at = new Date();
 	await RobotArmPoseCalibration.create({
 		_id,
+		...(refSetId ? { setId: refSetId } : {}),
 		poseId: o.poseId,
 		poseName: pose.name,
 		cameraName: o.cameraName,
@@ -661,10 +668,10 @@ export async function getVerifiedRun(id: string, snapshots: 'latest' | 'all' = '
 	return runSummary(await loadRun(id), { snapshots });
 }
 
-/** A run still marked running (one at a time: the arm is one arm). */
-export async function activeVerifiedRun(): Promise<VerifiedRunSummary | null> {
+/** A run still marked running (one at a time: the arm is one arm); of one Robot Arm Set when `set` is given (robot-arm-set-logs). */
+export async function activeVerifiedRun(set?: RobotArmSetLike | null): Promise<VerifiedRunSummary | null> {
 	await connectDB();
-	const doc = (await RobotArmVerifiedRun.findOne({ status: 'running' }).sort({ startedAt: -1 }).lean()) as any;
+	const doc = (await RobotArmVerifiedRun.findOne({ status: 'running', ...setLogFilter(set) }).sort({ startedAt: -1 }).lean()) as any;
 	return doc ? runSummary(doc, { snapshots: 'none' }) : null;
 }
 
@@ -736,6 +743,7 @@ export async function startVerifiedRun(user: User, o: { kind: PlayKind; id: stri
 	const now = new Date();
 	await RobotArmVerifiedRun.create({
 		_id,
+		...(await setStamp()),
 		kind: o.kind,
 		sourceId: o.id,
 		name: src.name,

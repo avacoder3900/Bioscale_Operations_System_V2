@@ -61,8 +61,31 @@ const armWaxFillSettingsSchema = new Schema(
 		assayTypeId: { type: String, default: null },
 		/** Reagent only: a Research Run needs no assay (the wizard's research path). */
 		isResearch: { type: Boolean, default: false },
-		/** Reagent only, optional: FillLot._id, one of today's open fill lots. */
+		/**
+		 * Reagent only, the Fill Lot step (2026-12-10, the reagent wizard's): the reagent lot picked
+		 * (reagentLotId; '' with a fill lot = non-calibrated) and today's fill lot it opened or joined at
+		 * pick time ($lib/server/manufacturing/fill-lot-choice). fillLotDay is the lab day (YYYYMMDD) of the
+		 * choice: a choice from an earlier day is not used (the page and Start take today's default).
+		 * Null fillLotId with a day = "No fill lot" picked that day.
+		 */
+		fillLotDay: { type: String, default: null },
 		fillLotId: { type: String, default: null },
+		fillLotNumber: { type: String, default: null },
+		reagentLotId: { type: String, default: null },
+		reagentLotNumber: { type: String, default: null },
+		/** Reagent only: the Batch Note (the wizard's), written on each cart an arm reagent run fills on the day it was saved. */
+		batchNote: {
+			type: new Schema(
+				{
+					noteId: String,
+					body: String,
+					author: { _id: String, username: String },
+					savedAt: Date
+				},
+				{ _id: false }
+			),
+			default: null
+		},
 		/**
 		 * Which channels (rows of four wax holes) the stage fill does. On the stage the
 		 * cart has one taught orientation: C = row X (the first row from the taught

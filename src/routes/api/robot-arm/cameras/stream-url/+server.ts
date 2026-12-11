@@ -37,6 +37,17 @@
  *  2. It never sends ROBOT_ARM_API_KEY. What ships is a camera-scoped token
  *     that cannot move the arm and expires in minutes.
  *
+ * Robot Arm Sets (2026-12-10): the Pi is the one of the Set picked on the
+ * Robot Arm pages. The env origins above belong to Set 1 (the Set on the
+ * legacy 'tunnel' row) and are never published for another Set; another
+ * Set's origins are its own tunnel row and its armPi.funnelUrl.
+ *
+ * Floor server (Step 9, docs/agent/ROBOT-ARM-SETS-DESIGN.md): a BIMS with
+ * BIMS_ROLE=floor also lists the Set's armPi.lanUrl, first. Only the floor
+ * server lists it, and only floor browsers load pages from the floor server, so
+ * a LAN address never goes to an office browser or out of Vercel. The panel's
+ * race then picks the LAN when it answers fastest.
+ *
  * Failures here are soft, not 5xx: a caller that cannot get a stream token has
  * a working fallback, so degrading quietly to snapshot polling is the correct
  * outcome and an error page is not.
@@ -44,7 +55,9 @@
 import { json, error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { requirePermission } from '$lib/server/permissions';
-import { robotArm } from '$lib/server/robot-arm-client';
+import { armClientFor } from '$lib/server/robot-arm-client';
+import { selectedRobotArmSet, setKeys } from '$lib/server/robot-arm-set';
+import { floorLanUrl } from '$lib/server/robot-arm-floor-routes';
 import { connectDB } from '$lib/server/db/connection';
 import { RobotArmEndpoint } from '$lib/server/db/models';
 import type { RequestHandler } from './$types';
@@ -57,10 +70,10 @@ const TAILNET_URL_RE = /^https:\/\/[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-
 // failed probe before it settles on the proxy feed.
 const TUNNEL_MAX_AGE_MS = 48 * 60 * 60 * 1000;
 
-async function registeredTunnelOrigin(): Promise<string | null> {
+async function registeredTunnelOrigin(endpointId: string): Promise<string | null> {
 	try {
 		await connectDB();
-		const row = (await RobotArmEndpoint.findById('tunnel').lean()) as {
+		const row = (await RobotArmEndpoint.findById(endpointId).lean()) as {
 			url?: string;
 			registeredAt?: Date;
 		} | null;
@@ -72,19 +85,24 @@ async function registeredTunnelOrigin(): Promise<string | null> {
 	}
 }
 
-function tailnetOrigin(): string | null {
-	const raw = env.ROBOT_ARM_BASE_URL?.trim().replace(/\/+$/, '') ?? '';
+function tailnetOrigin(url: string | null | undefined): string | null {
+	const raw = url?.trim().replace(/\/+$/, '') ?? '';
 	return TAILNET_URL_RE.test(raw) ? raw : null;
 }
 
-export const GET: RequestHandler = async ({ locals }) => {
+export const GET: RequestHandler = async ({ locals, cookies }) => {
 	if (!locals.user) error(401, 'Not authenticated');
 	requirePermission(locals.user, 'manufacturing:read');
 
-	const tunnelUrl = await registeredTunnelOrigin();
-	const publicUrl = env.ROBOT_ARM_PUBLIC_URL?.trim() || tunnelUrl;
-	const tailnetUrl = tailnetOrigin();
-	if (!publicUrl && !tailnetUrl) {
+	const set = await selectedRobotArmSet(cookies);
+	// Set 1 (or no Set row): the env origins, exactly as before Sets.
+	const envPi = !set || !!set.legacy?.endpointId;
+	const tunnelUrl = await registeredTunnelOrigin(setKeys(set).endpointId);
+	const publicUrl = (envPi ? env.ROBOT_ARM_PUBLIC_URL?.trim() : '') || tunnelUrl;
+	const tailnetUrl = tailnetOrigin(envPi ? env.ROBOT_ARM_BASE_URL : set?.armPi?.funnelUrl);
+	// Floor server only (BIMS_ROLE=floor, never Vercel): the Pi on the floor network.
+	const lanUrl = floorLanUrl(set?.armPi?.lanUrl);
+	if (!publicUrl && !tailnetUrl && !lanUrl) {
 		return json({
 			available: false,
 			reason: 'ROBOT_ARM_PUBLIC_URL is not configured and no tunnel is registered'
@@ -92,7 +110,7 @@ export const GET: RequestHandler = async ({ locals }) => {
 	}
 
 	try {
-		const body = await robotArm.mintStreamToken();
+		const body = await armClientFor(set ?? undefined).mintStreamToken();
 		const token = body?.stream_token;
 		if (!token) {
 			// An older Pi build authenticates fine but only sets the cookie, which
@@ -100,7 +118,7 @@ export const GET: RequestHandler = async ({ locals }) => {
 			return json({ available: false, reason: 'Pi returned no stream token' });
 		}
 
-		const origins = [publicUrl, tailnetUrl, tunnelUrl]
+		const origins = [lanUrl, publicUrl, tailnetUrl, tunnelUrl]
 			.filter((o): o is string => !!o)
 			.map((o) => o.replace(/\/+$/, ''))
 			.filter((o, i, all) => all.indexOf(o) === i);

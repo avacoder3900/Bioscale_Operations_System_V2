@@ -5,13 +5,18 @@
  * (chosen once, changed only on request), Next Tip and the step run's controls.
  * The stage calibration (scan position, tip-neutral cart location, dispense
  * depth, stage geometry) is taught on the sibling stage-calibration route.
+ *
+ * Robot Arm Sets (2026-12-10): the robot menu picks a Set (SET_COOKIE); Setup,
+ * the animations, Next Tip, Recover and Start are all the picked Set's.
  */
 import { fail, redirect } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
-import { ArmWaxFillError, getSettings, loadArmWaxFill, recoverArm, saveAnimations, saveSetup, setNextTip, switchRobot } from '$lib/server/arm-wax-fill';
+import { ArmWaxFillError, getSettings, loadArmWaxFill, recoverArm, saveAnimations, saveBatchNote, saveSetup, setNextTip, switchRobot } from '$lib/server/arm-wax-fill';
+import { applyBatchNoteToRun, batchNoteEntryFrom } from '$lib/server/manufacturing/fill-lot-choice';
+import { listRobotArmSets, selectedRobotArmSet, type RobotArmSetLike } from '$lib/server/robot-arm-set';
+import { pickSet, setMenu } from '$lib/server/robot-arm-set-picker';
 import type { Actions, PageServerLoad } from './$types';
 import { reagentStartProblem } from '$lib/server/manufacturing/reagent-choices';
-import { CART_CHECK_MAX_AGE_MAX_S, CART_CHECK_MAX_AGE_MIN_S } from '$lib/step-program/cart-check';
 // STEP-PROGRAM-1: the Step Program panel and its run's controls.
 import {
 	StepProgramError,
@@ -19,7 +24,6 @@ import {
 	getActiveStepRun,
 	getStepRunOptions,
 	recoverStepRun,
-	saveStepRunOptions,
 	startStepRunFromSetup,
 	STEP_RUN_OPTIONS_DEFAULT
 } from '$lib/server/step-program/service';
@@ -29,12 +33,17 @@ import type { StepProgramPanelData } from '$lib/components/step-program/step-vie
 
 export const config = { maxDuration: 120 };
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
+	const [set, sets] = await Promise.all([selectedRobotArmSet(cookies), listRobotArmSets()]);
 	// The Step Program reads run alongside the page's own load, not after it (2026-12-07).
-	const [page, stepProgram] = await Promise.all([loadArmWaxFill(), getSettings().then((s) => loadStepProgramPanel(s.robotId))]);
-	return { ...(JSON.parse(JSON.stringify(page)) as typeof page), stepProgram: JSON.parse(JSON.stringify(stepProgram)) as StepProgramPanelData };
+	const [page, stepProgram] = await Promise.all([loadArmWaxFill(set), getSettings(set).then((s) => loadStepProgramPanel(s.robotId, set))]);
+	return {
+		...(JSON.parse(JSON.stringify(page)) as typeof page),
+		...setMenu(sets, set),
+		stepProgram: JSON.parse(JSON.stringify(stepProgram)) as StepProgramPanelData
+	};
 };
 
 // ── Step Program (STEP-PROGRAM-1 §10) ─────────────────────────────────────
@@ -42,7 +51,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 const notImplemented = (err: unknown) => err instanceof StepProgramError && err.status === 501;
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-async function loadStepProgramPanel(robotId: string | null): Promise<StepProgramPanelData> {
+async function loadStepProgramPanel(robotId: string | null, set: RobotArmSetLike | null): Promise<StepProgramPanelData> {
 	const empty: StepProgramPanelData = { available: false, error: null, options: { ...STEP_RUN_OPTIONS_DEFAULT }, activeRun: null };
 	if (!robotId) return { ...empty, available: true };
 	// One settings read (Step Program settings) and the active run, in parallel (2026-12-07).
@@ -50,7 +59,7 @@ async function loadStepProgramPanel(robotId: string | null): Promise<StepProgram
 	const activeRead = getActiveStepRun(robotId);
 	activeRead.catch(() => null);
 	try {
-		options = await getStepRunOptions();
+		options = await getStepRunOptions(set);
 	} catch (err) {
 		if (notImplemented(err)) return empty;
 		console.error('[step-program] settings', err);
@@ -88,8 +97,8 @@ function stepFail(err: unknown) {
 	return fail(500, { error: errText(err) });
 }
 
-async function controlStep({ request, locals }: Ev, action: RunnerControlAction) {
-	const { d, user } = await writer({ request, locals }, action !== 'pause' && action !== 'stop');
+async function controlStep(ev: Ev, action: RunnerControlAction) {
+	const { d, user } = await writer(ev, action !== 'pause' && action !== 'stop');
 	const runId = field(d, 'runId');
 	if (!runId) return fail(400, { error: 'runId missing.' });
 	try {
@@ -113,21 +122,22 @@ function failFrom(err: unknown) {
 	return fail(500, { error: err instanceof Error ? err.message : 'Unexpected error.' });
 }
 
-type Ev = { request: Request; locals: App.Locals };
+type Ev = { request: Request; locals: App.Locals; cookies: import('@sveltejs/kit').Cookies };
 
 /** manufacturing:write, plus waxFilling:write for the actions that create wax runs. */
-async function writer({ request, locals }: Ev, wax = false) {
+async function writer({ request, locals, cookies }: Ev, wax = false) {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:write');
 	if (wax) requirePermission(locals.user, 'waxFilling:write');
-	return { d: await request.formData(), user: who(locals) };
+	// The Robot Arm Set picked on the page: every action below is that Set's.
+	return { d: await request.formData(), user: who(locals), set: await selectedRobotArmSet(cookies) };
 }
 
 const json = (v: unknown) => JSON.parse(JSON.stringify(v));
 
 export const actions: Actions = {
 	saveSetup: async (ev) => {
-		const { d, user } = await writer(ev);
+		const { d, user, set } = await writer(ev);
 		try {
 			await saveSetup(user, {
 				robotId: field(d, 'robotId'),
@@ -138,37 +148,45 @@ export const actions: Actions = {
 				fillKind: d.has('fillKind') ? field(d, 'fillKind') : undefined,
 				assayTypeId: d.has('assayTypeId') ? field(d, 'assayTypeId') : undefined,
 				isResearch: d.has('reagentFields') ? checked(d, 'isResearch') : undefined,
-				fillLotId: d.has('fillLotId') ? field(d, 'fillLotId') : undefined,
+				// The Fill Lot step's reagent lot select (the reagent wizard's): opens or joins today's fill lot.
+				reagentLotId: d.has('reagentLotId') ? field(d, 'reagentLotId') : undefined,
 				channels: { c: checked(d, 'channelC'), b: checked(d, 'channelB'), a: checked(d, 'channelA') },
 				// Wax per gate is no longer on Setup (2026-11-24): a form without the volume boxes keeps the saved volumes.
 				gateVolumes: d.has('volGate1') ? { g1: field(d, 'volGate1'), g2: field(d, 'volGate2'), g3: field(d, 'volGate3'), g4: field(d, 'volGate4') } : undefined,
 				scanPresenceOnly: checked(d, 'scanPresenceOnly'),
 				skipTipCalError: checked(d, 'skipTipCalError')
-			});
+			}, set);
 		} catch (err) {
 			return failFrom(err);
-		}
-		// The Step Program run's own settings: their fields are on the form while the Step Program panel is available.
-		if (d.has('stepCartCheck')) {
-			try {
-				// Snapshot Max Age is typed in minutes (2026-12-07); it is stored and sent to the Pi in seconds.
-				const ageMin = Number(field(d, 'stepCartCheckMaxAgeMin'));
-				const ageS = Math.round(ageMin * 60);
-				if (!Number.isFinite(ageMin) || ageS < CART_CHECK_MAX_AGE_MIN_S || ageS > CART_CHECK_MAX_AGE_MAX_S) {
-					return fail(400, { error: `Snapshot Max Age Must Be ${CART_CHECK_MAX_AGE_MIN_S / 60} To ${CART_CHECK_MAX_AGE_MAX_S / 60} min` });
-				}
-				await saveStepRunOptions(user, {
-					cartCheck: field(d, 'stepCartCheck'),
-					cartCheckMaxAgeS: ageS
-				});
-			} catch (err) {
-				return stepFail(err);
-			}
 		}
 		return { success: 'Setup saved.' };
 	},
 
-	// The robot menu on the Run card: only the robot changes, the rest of Setup stays.
+	// The Fill Lot step's Batch Note (the reagent wizard's Save Note): kept with Setup and written on the carts
+	// an arm reagent run fills; a run going now gets it at once on the carts filled so far (re-saving overwrites).
+	saveBatchNote: async (ev) => {
+		const { d, user, set } = await writer(ev);
+		try {
+			const { note, settings } = await saveBatchNote(user, field(d, 'noteBody'), set);
+			let cartridgeCount = 0;
+			const active = settings.robotId ? await getActiveStepRun(settings.robotId).catch(() => null) : null;
+			if (active?.fluid === 'reagent' && active.reagentRunId) {
+				const filled = active.cartOutcomes.filter((o) => o.outcome === 'filled' && o.barcode).map((o) => String(o.barcode));
+				cartridgeCount = await applyBatchNoteToRun(active.reagentRunId, filled, batchNoteEntryFrom(note));
+			}
+			return { success: true, noteId: note.noteId, cartridgeCount };
+		} catch (err) {
+			return failFrom(err);
+		}
+	},
+
+	// The robot menu on the Run card with Robot Arm Sets: pick a Set for this browser. Nothing is saved.
+	switchSet: async (ev) => {
+		const { d } = await writer(ev);
+		return pickSet(ev.cookies, field(d, 'setId'));
+	},
+
+	// The robot menu with no Set row: only the robot changes, the rest of Setup stays.
 	switchRobot: async (ev) => {
 		const { d, user } = await writer(ev);
 		try {
@@ -181,9 +199,9 @@ export const actions: Actions = {
 
 	// Only reachable after "Change animations" on the page: the choice is kept between runs.
 	saveAnimations: async (ev) => {
-		const { d, user } = await writer(ev);
+		const { d, user, set } = await writer(ev);
 		try {
-			const s = await saveAnimations(user, { grab: field(d, 'grab'), withdraw: field(d, 'withdraw'), fail: field(d, 'fail') });
+			const s = await saveAnimations(user, { grab: field(d, 'grab'), withdraw: field(d, 'withdraw'), fail: field(d, 'fail') }, set);
 			return { success: `Animations saved: grab "${s.grabAnimation?.name}", withdraw "${s.withdrawAnimation?.name}", fail "${s.failAnimation?.name}".` };
 		} catch (err) {
 			return failFrom(err);
@@ -192,9 +210,9 @@ export const actions: Actions = {
 
 	// The next fresh tip, set by hand (the next run starts exactly there).
 	setNextTip: async (ev) => {
-		const { d, user } = await writer(ev);
+		const { d, user, set } = await writer(ev);
 		try {
-			const r = await setNextTip(user, field(d, 'well'));
+			const r = await setNextTip(user, field(d, 'well'), set);
 			return { success: `Next tip on ${r.robotName ?? 'the robot'}: ${r.well}.` };
 		} catch (err) {
 			return failFrom(err);
@@ -204,9 +222,9 @@ export const actions: Actions = {
 	// Recover's arm step: stop the arm if it plays; the page then forces the OT-2 back to idle
 	// over /api/opentrons-lab/robots/:id/force-reset. Never touches a step run.
 	recoverArm: async (ev) => {
-		const { user } = await writer(ev);
+		const { user, set } = await writer(ev);
 		try {
-			return json(await recoverArm(user));
+			return json(await recoverArm(user, set));
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -215,9 +233,9 @@ export const actions: Actions = {
 	// ── Step Program (STEP-PROGRAM-1 §10) ──────────────────────────────────
 	// The Run card's Start: a program is compiled from Setup and started (Runs = carts).
 	startStepRun: async (ev) => {
-		const { d, user } = await writer(ev);
+		const { d, user, set } = await writer(ev);
 		try {
-			const settings = await getSettings();
+			const settings = await getSettings(set);
 			// Fill = Reagent (2026-12-10) creates a reagent run: reagentFilling:write; a wax Start keeps waxFilling:write.
 			requirePermission(ev.locals.user!, settings.fillKind === 'reagent' ? 'reagentFilling:write' : 'waxFilling:write');
 			const robotId = settings.robotId;
@@ -234,9 +252,9 @@ export const actions: Actions = {
 	// Recover during a step run (spec §14.19): the run is failed in BIMS and the runner stops with no
 	// motion; the page then does the usual force-reset and recoverArm (+ restart). Carts are left as they are.
 	recoverStepRun: async (ev) => {
-		const { user } = await writer(ev);
+		const { user, set } = await writer(ev);
 		try {
-			const robotId = (await getSettings()).robotId;
+			const robotId = (await getSettings(set)).robotId;
 			if (!robotId) return fail(400, { error: 'No Robot Chosen' });
 			return { stepRun: json(await recoverStepRun(user, robotId)) };
 		} catch (err) {

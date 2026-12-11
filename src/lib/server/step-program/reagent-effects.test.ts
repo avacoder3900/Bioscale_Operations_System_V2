@@ -5,12 +5,14 @@
  * and the Setup checks at Start. finalizeReagentRun itself is mocked: it is
  * the wizard's, unchanged, and has its own tests.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const h = vi.hoisted(() => ({ finalized: [] as string[], labels: new Map<string, string>() }));
 
 vi.mock('$lib/server/db', async () => {
 	const { fakeModels } = await import('./__tests__/fake-db');
+	const { fillLotDay, fakeFindOrOpenDayFillLot } = await import('./__tests__/fake-fill-lots');
+	const models = fakeModels(['ReagentBatchRecord', 'CartridgeRecord', 'AuditLog', 'AssayDefinition', 'FillLot', 'ReagentSetLot']);
 	return {
 		connectDB: async () => {},
 		generateId: (() => {
@@ -18,7 +20,10 @@ vi.mock('$lib/server/db', async () => {
 			return () => `id${++n}`;
 		})(),
 		NON_CALIBRATED_LOT_LABEL: 'non-calibrated',
-		...fakeModels(['ReagentBatchRecord', 'CartridgeRecord', 'AuditLog', 'AssayDefinition', 'FillLot', 'ReagentSetLot'])
+		NON_CALIBRATED_REAGENT_LOT: 'non-calibrated',
+		fillLotDay,
+		findOrOpenDayFillLot: fakeFindOrOpenDayFillLot(() => models.FillLot),
+		...models
 	};
 });
 vi.mock('$lib/server/services/bucket-service', () => ({
@@ -114,6 +119,22 @@ describe('finalizeReagentStepRun', () => {
 		expect(h.finalized).toEqual([]);
 		expect(M.ReagentBatchRecord.get('rb1')!.status).toBe('Aborted');
 	});
+	it("the run's Batch Note goes on each recorded cart, the wizard's pull-then-push (one reagent_prep note, other notes kept)", async () => {
+		const note = { _id: 'n2', body: 'Lot 7 beads', phase: 'reagent_prep', author: { _id: 'u1', username: 'alejandro' }, createdAt: new Date('2026-12-10T15:00:00Z') };
+		await M.ReagentBatchRecord.updateOne({ _id: 'rb1' }, { $set: { notes: [{ _id: 'r0', phase: 'reagent_run', body: 'arm run' }, note] } });
+		await M.CartridgeRecord.updateOne({ _id: 'C1' }, { $set: { notes: [{ _id: 'w1', phase: 'wax', body: 'wax ok' }, { _id: 'n1', phase: 'reagent_prep', body: 'old' }] } });
+		await end({ filledBarcodes: ['C1'] });
+		expect(M.CartridgeRecord.get('C1')!.notes).toEqual([{ _id: 'w1', phase: 'wax', body: 'wax ok' }, note]);
+		// C2 was not filled: no note.
+		expect(M.CartridgeRecord.get('C2')!.notes).toBeUndefined();
+		const runNotes = M.ReagentBatchRecord.get('rb1')!.notes as any[];
+		expect(runNotes.filter((n) => n.phase === 'reagent_prep')).toEqual([note]);
+		expect(runNotes.filter((n) => n.phase === 'reagent_run')).toHaveLength(1);
+	});
+	it('no Batch Note on the run: the carts get none', async () => {
+		await end({ filledBarcodes: ['C1'] });
+		expect(M.CartridgeRecord.get('C1')!.notes).toBeUndefined();
+	});
 	it('Accept Any Barcode: completed with no cart on the run', async () => {
 		await end({ recordsCarts: false, filledBarcodes: ['ANY'] });
 		expect(M.ReagentBatchRecord.get('rb1')!.cartridgesFilled).toEqual([]);
@@ -135,9 +156,26 @@ describe('recordLateReagentFill', () => {
 		expect(h.finalized).toEqual([]);
 		await expect(recordLateReagentFill(USER, RUN, 'rb1', 'C3')).rejects.toBeInstanceOf(AttachError);
 	});
+	it("a late cart gets the run's Batch Note too", async () => {
+		const note = { _id: 'n2', body: 'Lot 7 beads', phase: 'reagent_prep' };
+		M.ReagentBatchRecord.reset([{ _id: 'rb1', status: 'Completed', finalizedAt: new Date(), isResearch: false, assayType: { _id: 'a1', name: 'Cortisol' }, cartridgesFilled: [], notes: [note] }]);
+		await recordLateReagentFill(USER, RUN, 'rb1', 'C2');
+		expect(M.CartridgeRecord.get('C2')!.notes).toEqual([note]);
+	});
 });
 
 describe('reagentStartRecord: Setup checked at Start', () => {
+	// 2026-12-10 in the lab's day (America/Chicago).
+	const NOW = new Date('2026-12-10T18:00:00Z');
+	const NONE = { fillLotDay: null, fillLotId: null, fillLotNumber: null, reagentLotId: null, reagentLotNumber: null };
+	const TODAY = (fillLotId: string | null) => ({ ...NONE, fillLotDay: '20261210', fillLotId });
+	const start = (s: Record<string, unknown>) => reagentStartRecord({ ...NONE, ...s } as any, { actor: 'alejandro', now: NOW });
+	// The shared fill lot opener reads the clock itself: pin it to NOW.
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(NOW);
+	});
+	afterEach(() => vi.useRealTimers());
 	beforeEach(() => {
 		M.AssayDefinition.reset([{ _id: 'a1', name: 'Cortisol', skuCode: 'CRT' }]);
 		M.FillLot.reset([
@@ -148,20 +186,37 @@ describe('reagentStartRecord: Setup checked at Start', () => {
 		M.ReagentSetLot.reset([{ _id: 'rl1', lotNumber: 'RL-9', status: 'active' }]);
 	});
 	it('needs an assay unless Research Run; the assay must exist', async () => {
-		expect(await reagentStartRecord({ assayTypeId: null, isResearch: false, fillLotId: null })).toEqual({ error: 'Choose An Assay' });
-		expect(await reagentStartRecord({ assayTypeId: 'gone', isResearch: false, fillLotId: null })).toEqual({ error: 'Assay Not Found' });
-		const r = (await reagentStartRecord({ assayTypeId: 'a1', isResearch: false, fillLotId: null })) as { fields: any };
-		expect(r.fields).toMatchObject({ assayType: { _id: 'a1', name: 'Cortisol', skuCode: 'CRT' }, isResearch: false, fillLotId: '' });
-		const research = (await reagentStartRecord({ assayTypeId: 'a1', isResearch: true, fillLotId: null })) as { fields: any };
+		expect(await start({ assayTypeId: null, isResearch: false })).toEqual({ error: 'Choose An Assay' });
+		expect(await start({ assayTypeId: 'gone', isResearch: false })).toEqual({ error: 'Assay Not Found' });
+		const r = (await start({ assayTypeId: 'a1', isResearch: false, ...TODAY(null) })) as { fields: any };
+		expect(r.fields).toMatchObject({ assayType: { _id: 'a1', name: 'Cortisol', skuCode: 'CRT' }, isResearch: false, fillLotId: '', fillLotNumber: '', reagentLotId: '', reagentLotNumber: '' });
+		const research = (await start({ assayTypeId: 'a1', isResearch: true, ...TODAY(null) })) as { fields: any };
 		expect(research.fields).toMatchObject({ assayType: null, isResearch: true });
 	});
-	it('a chosen fill lot must still be open with an active reagent lot (non-calibrated needs none)', async () => {
-		expect(await reagentStartRecord({ assayTypeId: 'a1', isResearch: false, fillLotId: 'fl0' })).toEqual({ error: 'Fill Lot Not Open' });
-		const ok = (await reagentStartRecord({ assayTypeId: 'a1', isResearch: false, fillLotId: 'fl1' })) as { fields: any };
+	it("today's chosen fill lot must still be open with an active reagent lot (non-calibrated needs none), the wizard's words", async () => {
+		expect(await start({ assayTypeId: 'a1', isResearch: false, ...TODAY('fl0') })).toEqual({ error: 'Fill lot not found or closed' });
+		expect(await start({ assayTypeId: 'a1', isResearch: false, ...TODAY('gone') })).toEqual({ error: 'Fill lot not found or closed' });
+		const ok = (await start({ assayTypeId: 'a1', isResearch: false, ...TODAY('fl1') })) as { fields: any };
 		expect(ok.fields).toMatchObject({ fillLotId: 'fl1', fillLotNumber: 'FL-20261210-001', reagentLotId: 'rl1', reagentLotNumber: 'RL-9' });
-		const nc = (await reagentStartRecord({ assayTypeId: 'a1', isResearch: false, fillLotId: 'flnc' })) as { fields: any };
+		const nc = (await start({ assayTypeId: 'a1', isResearch: false, ...TODAY('flnc') })) as { fields: any };
 		expect(nc.fields).toMatchObject({ fillLotId: 'flnc', reagentLotId: '', reagentLotNumber: 'non-calibrated' });
 		M.ReagentSetLot.reset([{ _id: 'rl1', lotNumber: 'RL-9', status: 'retired' }]);
-		expect(await reagentStartRecord({ assayTypeId: 'a1', isResearch: false, fillLotId: 'fl1' })).toEqual({ error: 'Fill Lot Reagent Lot Missing Or Retired' });
+		expect(await start({ assayTypeId: 'a1', isResearch: false, ...TODAY('fl1') })).toEqual({ error: "The fill lot's reagent lot is missing or retired" });
+	});
+	it("a choice from an earlier day is not used: today's default (today's last deck's reagent lot), else no fill lot", async () => {
+		const yesterday = { fillLotDay: '20261209', fillLotId: 'fl0', fillLotNumber: 'FL-20261209-001', reagentLotId: 'rl1', reagentLotNumber: 'RL-9' };
+		// No deck on a fill lot today: no fill lot.
+		const none = (await start({ assayTypeId: 'a1', isResearch: false, ...yesterday })) as { fields: any };
+		expect(none.fields).toMatchObject({ fillLotId: '', fillLotNumber: '', reagentLotId: '', reagentLotNumber: '' });
+		// Today's last deck was on fl1 (RL-9): the run joins today's fill lot for RL-9.
+		M.ReagentBatchRecord.reset([
+			{ _id: 'old', fillLotId: 'flnc', fillLotNumber: 'FL-20261210-002', createdAt: new Date('2026-12-10T14:00:00Z') },
+			{ _id: 'last', fillLotId: 'fl1', fillLotNumber: 'FL-20261210-001', createdAt: new Date('2026-12-10T16:00:00Z') }
+		]);
+		const def = (await start({ assayTypeId: 'a1', isResearch: false, ...yesterday })) as { fields: any };
+		expect(def.fields).toMatchObject({ fillLotId: 'fl1', fillLotNumber: 'FL-20261210-001', reagentLotId: 'rl1', reagentLotNumber: 'RL-9' });
+		// A never-chosen Setup takes the default too; today's "No fill lot" does not.
+		expect(((await start({ assayTypeId: 'a1', isResearch: false })) as { fields: any }).fields.fillLotId).toBe('fl1');
+		expect(((await start({ assayTypeId: 'a1', isResearch: false, ...TODAY(null) })) as { fields: any }).fields.fillLotId).toBe('');
 	});
 });

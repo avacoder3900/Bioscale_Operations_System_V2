@@ -160,6 +160,10 @@
 		return { loose, groups: [...groups.entries()] };
 	});
 	let renaming = $state<string | null>(null);
+	// Import From Another Set (Step 6): only offered when another Set exists.
+	type ImportChoice = { setId: string; setName: string; moveSets: { _id: string; name: string }[] };
+	const importFrom = $derived((data.importFrom ?? []) as ImportChoice[]);
+	let importing = $state(false);
 	let showArchived = $state(false);
 	const listToggles = { moveSets: new HideToggle('robot-arm:teach-move-sets-hidden'), sequences: new HideToggle('robot-arm:teach-sequences-hidden') };
 	// Poses card Hide/Show (2026-11-04); hidden by default since 2026-12-04, an explicit choice is remembered.
@@ -606,6 +610,23 @@
 						<button type="button" onclick={() => listToggles[col.kind].toggle()} class="rounded border px-2 py-0.5 text-[length:var(--teach-move-sets-top-button)]" style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)" aria-expanded={!listToggles[col.kind].hidden}>{listToggles[col.kind].hidden ? 'Show' : 'Hide'}</button>
 					</form>
 				</div>
+				{#if isSets && importFrom.length}
+					{#if importing}
+						<form method="POST" action="?/importMoveSet" use:enhance={() => async ({ result, update }) => { await update(); if (result.type === 'success') importing = false; }} class="mt-2 flex items-center gap-1">
+							<select name="source" required class="{input} min-w-0 flex-1 py-0.5 text-[length:var(--teach-move-sets-row-name)]" style={inputStyle} aria-label="Move Set">
+								{#each importFrom as g (g.setId)}
+									<optgroup label={g.setName}>
+										{#each g.moveSets as m (m._id)}<option value="{g.setId}:{m._id}">{friendlyName(m.name)}</option>{/each}
+									</optgroup>
+								{/each}
+							</select>
+							<button type="submit" class="shrink-0 rounded px-2 py-0.5 text-[length:var(--teach-move-sets-row-button)] font-semibold" style={cyan}>Import</button>
+							<button type="button" class="shrink-0 text-[length:var(--teach-move-sets-row-button)]" style={muted} onclick={() => (importing = false)}>✕</button>
+						</form>
+					{:else}
+						<button type="button" class="mt-2 rounded px-2 py-0.5 text-[length:var(--teach-move-sets-row-button)] font-semibold" style={gray} onclick={() => (importing = true)}>Import From Another Set</button>
+					{/if}
+				{/if}
 				{#if !listToggles[col.kind].hidden}
 					<ul class="mt-2 space-y-0.5">
 						{#each rows as r (r._id)}

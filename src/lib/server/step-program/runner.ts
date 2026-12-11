@@ -21,6 +21,7 @@ import { isRunnerDeviceId, robotIdForRunnerDevice } from './devices';
 import { recordRobotSoftwareVersion, versionFromHealth } from './software-version';
 import { StepProgramError, type RunnerAssignment } from './service';
 import { prefetchMaxAgeOf } from '$lib/step-program/cart-check';
+import { stampMoveRows } from '$lib/server/robot-arm-set';
 import { buildCartSnapshot, cleanBasis, flagDisagreement, liveCartVerdict, recheckOf, type CartRecheck } from './prefetch';
 
 const RUN_STATES = new Set(['preflight', 'running', 'paused', 'stopping', 'completed', 'stopped', 'failed']);
@@ -201,7 +202,7 @@ async function insertNewRows(rows: Record<string, unknown>[]): Promise<Set<strin
 	const fresh = rows.filter((r) => !existing.has(String(r._id)));
 	if (!fresh.length) return new Set();
 	try {
-		await RobotArmMove.insertMany(fresh, { ordered: false });
+		await RobotArmMove.insertMany(await stampMoveRows(fresh), { ordered: false });
 		return new Set(fresh.map((r) => String(r._id)));
 	} catch (e: any) {
 		const writeErrors: any[] = Array.isArray(e?.writeErrors) ? e.writeErrors : e?.writeErrors ? [e.writeErrors] : [];

@@ -16,20 +16,28 @@ import { describe, it, expect, beforeEach, vi, afterAll } from 'vitest';
 
 // vi.mock factories are hoisted above the imports, so anything they close over
 // must be created with vi.hoisted.
-const { mockEnv, requirePermission, mintStreamToken, tunnel } = vi.hoisted(() => ({
+const { mockEnv, requirePermission, mintStreamToken, tunnel, picked } = vi.hoisted(() => ({
 	/** Mutable stand-in for SvelteKit's dynamic private env; reset per test. */
 	mockEnv: {} as Record<string, string | undefined>,
 	requirePermission: vi.fn(),
 	mintStreamToken: vi.fn(),
 	/** The robot_arm_endpoints 'tunnel' row; null = none registered. */
-	tunnel: { row: null as { url: string; registeredAt: Date } | null, throws: false }
+	tunnel: { row: null as { url: string; registeredAt: Date } | null, throws: false },
+	/** The picked Robot Arm Set; null = no Set row. */
+	picked: { set: null as unknown }
 }));
 
 vi.mock('$env/dynamic/private', () => ({ env: mockEnv }));
 
 vi.mock('$lib/server/permissions', () => ({ requirePermission }));
 
-vi.mock('$lib/server/robot-arm-client', () => ({ robotArm: { mintStreamToken } }));
+vi.mock('$lib/server/robot-arm-client', () => ({ armClientFor: () => ({ mintStreamToken }) }));
+
+// No Set row unless a test picks one: the route behaves exactly as before Robot Arm Sets.
+vi.mock('$lib/server/robot-arm-set', () => ({
+	selectedRobotArmSet: async () => picked.set,
+	setKeys: () => ({ endpointId: 'tunnel' })
+}));
 
 vi.mock('$lib/server/db/connection', () => ({ connectDB: async () => {} }));
 
@@ -54,7 +62,7 @@ const user = { _id: 'u_test', username: 'tester', roles: [] };
 
 /** Minimal event shape — the handler only destructures `locals`. */
 function callGET(locals: unknown = { user }) {
-	return GET({ locals } as unknown as Parameters<typeof GET>[0]);
+	return GET({ locals, cookies: { get: () => undefined } } as unknown as Parameters<typeof GET>[0]);
 }
 
 /** Route logs the mint failure on purpose; keep test output clean. */
@@ -70,6 +78,7 @@ beforeEach(() => {
 	consoleError.mockClear();
 	tunnel.row = null;
 	tunnel.throws = false;
+	picked.set = null;
 });
 
 afterAll(() => {
@@ -342,5 +351,58 @@ describe('(d) happy path', () => {
 		expect(text).not.toContain(PRIVATE_BASE_URL);
 		expect(text).not.toContain(PRIVATE_API_KEY);
 		expect(text).toContain('https://arm-pi.tailf65a70.ts.net');
+	});
+});
+
+describe('(e) floor server: the Set\'s lanUrl goes first (Step 9)', () => {
+	const TUNNEL = 'https://liz-believes-liabilities-urge.trycloudflare.com';
+	const LAN = 'http://10.42.0.11:8000';
+	const set1 = (lanUrl: string | null) => ({
+		_id: 'set-1',
+		armPi: { deviceId: 'robot-arm-pi', lanUrl },
+		legacy: { endpointId: 'tunnel' }
+	});
+
+	beforeEach(() => {
+		tunnel.row = { url: TUNNEL, registeredAt: new Date() };
+		mintStreamToken.mockResolvedValue({ stream_token: 't' });
+	});
+
+	it('lists the LAN first on the floor server', async () => {
+		mockEnv.BIMS_ROLE = 'floor';
+		picked.set = set1(`${LAN}/`);
+
+		const body = await (await callGET()).json();
+
+		expect(body.origins).toEqual([LAN, TUNNEL]);
+		expect(body.origin).toBe(LAN);
+	});
+
+	it('Set 1 with no lanUrl: the same origins as today, floor flag or not', async () => {
+		mockEnv.BIMS_ROLE = 'floor';
+		picked.set = set1(null);
+
+		expect((await (await callGET()).json()).origins).toEqual([TUNNEL]);
+	});
+
+	it.each([
+		['no floor flag', {}],
+		['Vercel, even with the flag', { BIMS_ROLE: 'floor', VERCEL: '1' }]
+	])('never lists the LAN with %s', async (_label, extra) => {
+		Object.assign(mockEnv, extra);
+		picked.set = set1(LAN);
+
+		const text = await (await callGET()).text();
+
+		expect(JSON.parse(text).origins).toEqual([TUNNEL]);
+		expect(text).not.toContain('10.42.0.11');
+	});
+
+	it('the LAN alone is enough on the floor server', async () => {
+		tunnel.row = null;
+		mockEnv.BIMS_ROLE = 'floor';
+		picked.set = set1(LAN);
+
+		expect(await (await callGET()).json()).toMatchObject({ available: true, origin: LAN, origins: [LAN] });
 	});
 });

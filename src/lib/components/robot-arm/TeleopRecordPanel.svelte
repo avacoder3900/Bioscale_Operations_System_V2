@@ -10,11 +10,15 @@
 	 * Hide / Show, hidden by default (2026-12-04); a recording in progress
 	 * always shows its Stop. Since 2026-12-04 it is the one Teleop card: the
 	 * page's Follow Leader Arm posing (`posing`) sits above the recording and
-	 * shows while following even when hidden.
+	 * shows while following even when hidden. Teleop Sessions (the old arm
+	 * session log, moved off History 2026-12-10) sits under the card with its
+	 * own Hide / Show (2026-12-10), whatever this card's state. Heading renamed
+	 * Teleop Controls (2026-12-10).
 	 */
 	import { enhance } from '$app/forms';
 	import type { Snippet } from 'svelte';
 	import { HideToggle } from '$lib/robot-arm/hide-toggle.svelte';
+	import TeleopSessions from './TeleopSessions.svelte';
 
 	let {
 		active = null,
@@ -42,7 +46,7 @@
 
 <section class="rounded border p-3 sm:p-4" style="border-color: var(--color-tron-border); background: var(--color-tron-surface);">
 	<div class="flex items-center justify-between gap-2">
-		<h2 class="text-[length:var(--teach-teleop-record-heading,14px)] font-semibold tracking-wide" style="color: var(--color-tron-text)">Teleop</h2>
+		<h2 class="text-[length:var(--teach-teleop-record-heading,14px)] font-semibold tracking-wide" style="color: var(--color-tron-text)">Teleop Controls</h2>
 		<div class="flex items-center gap-2">
 			{#if !panel.hidden}
 				<a href="/manufacturing/cart-mfg/robot-arm/maintenance/cleanup" class="text-[length:var(--teach-teleop-record-import-link,12px)] underline" style="color: var(--color-tron-cyan)">Import Recording</a>
@@ -84,3 +88,5 @@
 		</form>
 	{/if}
 </section>
+
+<TeleopSessions />

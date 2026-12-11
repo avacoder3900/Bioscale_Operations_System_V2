@@ -103,9 +103,11 @@ const SETUP_FIELDS: { field: string; key: string; hardware: 'ot2' | 'stage' | 'n
 	{ field: 'cartPosition', key: 'setup.cart_position', hardware: 'stage' },
 	{ field: 'waxSourceLot', key: 'setup.wax_source_lot', hardware: 'stage' },
 	// Fill, Assay, Research Run, Fill Lot (2026-12-10). Assay and Fill Lot are logged by name (`assay`, `fillLot`), not id.
+	// The Fill Lot step picks a reagent lot (`reagentLot`: its lot number, or non-calibrated); `fillLot` is the fill lot number it joined.
 	{ field: 'fillKind', key: 'setup.fill', hardware: 'stage', show: (v) => (v === 'reagent' ? 'Reagent' : v === 'wax' ? 'Wax' : null) },
 	{ field: 'assay', key: 'setup.assay', hardware: 'stage' },
 	{ field: 'isResearch', key: 'setup.research_run', hardware: 'stage' },
+	{ field: 'reagentLot', key: 'setup.reagent_lot', hardware: 'stage' },
 	{ field: 'fillLot', key: 'setup.fill_lot', hardware: 'stage' },
 	{ field: 'testMode', key: 'setup.test_mode', hardware: 'stage' },
 	{ field: 'channels', key: 'setup.channels', hardware: 'stage', show: channelsText },

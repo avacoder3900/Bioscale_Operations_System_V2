@@ -16,6 +16,8 @@ const operatorRef = new Schema({ _id: { type: String }, username: { type: String
 const robotArmChuteScanSchema = new Schema(
 	{
 		_id: { type: String, default: () => generateId() },
+		/** RobotArmSet._id (ROBOT-ARM-SETS-DESIGN Step 4). Missing on older rows, which are never rewritten: they belong to Set 1. */
+		setId: { type: String, default: undefined },
 		/** When the Pi finished the scan. */
 		at: { type: Date, required: true },
 		/** A whole cartridge label was read (ok + label on the Pi). */
@@ -45,6 +47,7 @@ const robotArmChuteScanSchema = new Schema(
 );
 
 robotArmChuteScanSchema.index({ at: -1 });
+robotArmChuteScanSchema.index({ setId: 1, at: -1 });
 robotArmChuteScanSchema.index({ piScanId: 1 }, { unique: true, partialFilterExpression: { piScanId: { $type: 'string' } } });
 
 export const RobotArmChuteScan =
