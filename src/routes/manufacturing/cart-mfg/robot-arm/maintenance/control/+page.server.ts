@@ -116,6 +116,8 @@ async function recordConnection(
 	errorMessage: string | null,
 	previous: ConnectionRow | null
 ): Promise<ConnectionRow | null> {
+	// A page-load write: the floor never makes one (Floor Write API Wave 3, 2026-12-11). The cloud's Control tab keeps the log.
+	if (floorEnabled()) return null;
 	try {
 		const prevUp = previous ? previous.success === true : null;
 		const ageMs = previous ? Date.now() - new Date(previous.createdAt).getTime() : Infinity;
@@ -145,9 +147,7 @@ async function recordConnection(
 			createdAt: new Date()
 		};
 
-		// On the floor with a logged-in user behind it: the Floor Write API (logs.appendDeviceEvent); else as always.
-		const floor = floorEnabled() ? await (await import('$lib/server/floor/log-writer')).floorDeviceEvent(row) : null;
-		if (!floor) await DeviceEvent.create(row);
+		await DeviceEvent.create(row);
 		return row as unknown as ConnectionRow;
 	} catch {
 		// Telemetry must never break the page it describes — same posture as the
