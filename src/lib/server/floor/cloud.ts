@@ -1,0 +1,65 @@
+/**
+ * The floor's calls to the cloud BIMS (FLOOR_CLOUD_URL): the step runner's own
+ * routes, unchanged, with the agent key the runner uses. Never logs the key.
+ */
+import type { FloorConfig } from './config';
+
+export const RUNNER_PATH = '/api/agent/step-runner';
+/** A forward that takes longer than this is retried. */
+export const CLOUD_TIMEOUT_MS = 30_000;
+
+export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
+
+export interface CloudAnswer {
+	/** HTTP status; null when the call never got an answer (network, timeout). */
+	status: number | null;
+	body: unknown;
+	error: string | null;
+}
+
+/** A refusal that sending again will not change: a 4xx other than 401 (key), 408 (timeout) and 429 (busy). */
+export function isPermanent(status: number | null): boolean {
+	return status !== null && status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 429;
+}
+
+export const isOk = (status: number | null): boolean => status !== null && status >= 200 && status < 300;
+
+export class CloudClient {
+	constructor(
+		private readonly cfg: Pick<FloorConfig, 'cloudUrl' | 'agentKey'>,
+		private readonly fetchImpl: FetchLike = (u, i) => fetch(u, i)
+	) {}
+
+	async call(method: 'GET' | 'POST', path: string, body?: unknown): Promise<CloudAnswer> {
+		try {
+			const res = await this.fetchImpl(`${this.cfg.cloudUrl}${path}`, {
+				method,
+				headers: { 'x-agent-api-key': this.cfg.agentKey, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+				...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+				signal: AbortSignal.timeout(CLOUD_TIMEOUT_MS)
+			});
+			const text = await res.text();
+			let parsed: unknown = null;
+			if (text) {
+				try {
+					parsed = JSON.parse(text);
+				} catch {
+					parsed = text.slice(0, 300);
+				}
+			}
+			const error = isOk(res.status) ? null : String((parsed as { error?: unknown })?.error ?? `HTTP ${res.status}`).slice(0, 300);
+			return { status: res.status, body: parsed, error };
+		} catch (e) {
+			return { status: null, body: null, error: e instanceof Error ? e.message.slice(0, 300) : String(e).slice(0, 300) };
+		}
+	}
+
+	post(route: string, body: unknown): Promise<CloudAnswer> {
+		return this.call('POST', `${RUNNER_PATH}/${route}`, body);
+	}
+
+	get(route: string, query: Record<string, string | number>): Promise<CloudAnswer> {
+		const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
+		return this.call('GET', `${RUNNER_PATH}/${route}?${q}`);
+	}
+}
