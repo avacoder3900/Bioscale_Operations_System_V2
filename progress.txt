@@ -30762,3 +30762,17 @@ npm run check: 14 errors (13 baseline + env-dependent research-proxy.ts), 448 wa
   2747 passed. npm run check: 14 errors (baseline), none in changed files.
 - Docs: "Read-Only Floor (2026-12-11)" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
 - Not pushed, not merged, not deployed. No database writes, no indexes created.
+
+================================================================================
+2026-12-11 — master — Per-Set finish, Pi signing, floor read-only runner/sessions, audits, floor Phase 2+3 merged
+================================================================================
+- Merged feat/floor-readonly-runner-sessions (contains feat/arm-floor-integration: feat/set-per-set-finish,
+  chore/audit-sets-server, chore/audit-arm-ui, chore/audit-floor-python = feat/floor-local-db + feat/floor-owned-runs
+  + feat/arm-pi-signed-only). Alejandro's go. Phase 3 (FLOOR_OWNS_RUNS) ships switched off; signed-only Pi mode off
+  until set per Set. npm run check 14 (baseline), unit tests 200/200 files on the branch; master had nothing newer.
+- Reviewed auth.ts/hooks/login/logout: Vercel session handling unchanged (validateSessionToken -> validateSessionId).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/3p3mtLmCtZLG4hKmRr8NDaQoW8f6
+Source: branch master @ commit 0f48ccaa
+Retrieve this exact code: git checkout master at commit 0f48ccaa
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Robot Arm per-Set finish, Pi-signed requests, floor read-only runner/session routes.
