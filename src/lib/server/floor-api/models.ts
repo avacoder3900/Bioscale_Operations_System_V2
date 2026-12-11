@@ -66,7 +66,7 @@ const historySchema = new mongoose.Schema(
 		/** Only the fields this change touched: their values before and after. */
 		before: mongoose.Schema.Types.Mixed,
 		after: mongoose.Schema.Types.Mixed,
-		/** 'update' or 'archive'. */
+		/** 'update', 'archive' or 'restore' (wave 3: restoreById). */
 		op: String,
 		permission: String,
 		requestId: String,

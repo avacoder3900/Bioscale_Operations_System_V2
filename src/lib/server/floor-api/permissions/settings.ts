@@ -14,6 +14,7 @@
  */
 import type { FloorPermission } from '../define';
 import { recordPermissions } from '../record-permissions';
+import type { ModelLike } from '../helpers';
 import { RobotArmPose } from '../../db/models/robot-arm-pose';
 import { RobotArmMoveSet } from '../../db/models/robot-arm-move-set';
 import { RobotArmSequence } from '../../db/models/robot-arm-sequence';
@@ -27,16 +28,21 @@ import { TipCalibratorFixture } from '../../db/models/tip-calibrator-fixture';
 import { RobotLabwareOffset, ArmLineLabwareOffset } from '../../db/models/robot-labware-offset';
 import { ArmWaxFillSettings } from '../../db/models/arm-wax-fill-settings';
 import { RobotArmCameraPreset } from '../../db/models/robot-arm-camera-preset';
+import { RobotArmArchiveEntry } from '../../db/models/robot-arm-archive-entry';
+
+/** The R2 trash rows a Teach restore closes (wave 3). */
+const TRASH = RobotArmArchiveEntry as ModelLike;
 
 const PLAY = ['lastPlay'];
 
 export const settings: FloorPermission[] = [
 	// ── Teach library ─────────────────────────────────────────────────────────
 	// Save, Duplicate (a new record), Rename, edit, Delete (archive), Import From Another Set (creates).
-	...recordPermissions({ group: 'settings', noun: 'Pose', model: RobotArmPose, omit: PLAY, create: { perMin: 120 }, update: { perMin: 120 }, archive: { perMin: 120 } }),
-	...recordPermissions({ group: 'settings', noun: 'MoveSet', model: RobotArmMoveSet, omit: PLAY, create: { perMin: 60 }, update: { perMin: 120 }, archive: { perMin: 60 } }),
+	// Restore (wave 3): back from the trash in place (restoreById), its trash rows closed.
+	...recordPermissions({ group: 'settings', noun: 'Pose', model: RobotArmPose, omit: PLAY, create: { perMin: 120 }, update: { perMin: 120 }, archive: { perMin: 120 }, restore: { perMin: 120, entries: TRASH } }),
+	...recordPermissions({ group: 'settings', noun: 'MoveSet', model: RobotArmMoveSet, omit: PLAY, create: { perMin: 60 }, update: { perMin: 120 }, archive: { perMin: 60 }, restore: { perMin: 60, entries: TRASH } }),
 	// Save To Pi appends to savedAs (push).
-	...recordPermissions({ group: 'settings', noun: 'Sequence', model: RobotArmSequence, omit: PLAY, create: {}, update: { perMin: 120 }, archive: {} }),
+	...recordPermissions({ group: 'settings', noun: 'Sequence', model: RobotArmSequence, omit: PLAY, create: {}, update: { perMin: 120 }, archive: {}, restore: { entries: TRASH } }),
 
 	// ── Calibration ───────────────────────────────────────────────────────────
 	...recordPermissions({ group: 'settings', noun: 'Tag', model: RobotArmTag, create: {}, update: {}, archive: {} }),
@@ -60,7 +66,9 @@ export const settings: FloorPermission[] = [
 		omit: ['lastCheck'],
 		create: { perMin: 30 },
 		update: { perMin: 60 },
-		archive: { perMin: 60, statuses: ['superseded'] }
+		archive: { perMin: 60, statuses: ['superseded'] },
+		// Restored with its pose (wave 3); `status` puts back what the R2 copy had.
+		restore: { perMin: 120, statuses: ['active', 'superseded'] }
 	}),
 	// Arm wax fill calibration, one record per robot (_id = the robot's id).
 	...recordPermissions({ group: 'settings', noun: 'WaxFillCalibration', model: ArmWaxFillCalibration, save: { perMin: 60 } }),

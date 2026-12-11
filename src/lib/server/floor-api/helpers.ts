@@ -2,7 +2,8 @@
  * The only write paths a floor API permission has (2026-12-11). They enforce the rules:
  *
  *   - one record per call, addressed by its _id string; no helper takes a filter
- *   - never a delete: archiveById sets archivedAt/archivedBy
+ *   - never a delete: archiveById sets archivedAt/archivedBy; restoreById (wave 3) clears them
+ *     again and closes the R2 trash rows (restoredAt/restoredBy); nothing ever purges
  *   - an edit keeps the prior value of each changed field in floor_api_history
  *   - updates use $set/$push/$addToSet/$inc, plus only the operators the permission declares
  *   - inserts carry a fixed _id, so a request sent twice inserts once
@@ -29,8 +30,13 @@ export interface ModelLike {
 export const RECORD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 
 export const BASE_OPERATORS = ['$set', '$push', '$addToSet', '$inc'] as const;
-/** Fields only archiveById writes, and the id. */
-const RESERVED_ROOTS = new Set(['_id', 'archivedAt', 'archivedBy']);
+/**
+ * Fields only archiveById / restoreById write, and the id. A trash row's purgedAt is
+ * written by the cloud's purge cron only: no helper writes it, so the floor never purges.
+ */
+const RESERVED_ROOTS = new Set(['_id', 'archivedAt', 'archivedBy', 'restoredAt', 'restoredBy', 'purgedAt']);
+/** At most this many trash rows closed by one restore (a double click once left 2-3 per item). */
+export const MAX_RESTORE_ENTRIES = 10;
 const FIELD_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)*$/;
 const MAX_FIELDS = 100;
 
@@ -48,6 +54,18 @@ export interface FloorApiHelpers {
 	updateById(model: ModelLike, id: string, update: Doc, opts?: { history?: true }): Promise<{ id: string; changed: boolean }>;
 	/** Archives one record (archivedAt/archivedBy); never deletes. Already archived: `archived: false`. */
 	archiveById(model: ModelLike, id: string): Promise<{ id: string; archived: boolean }>;
+	/**
+	 * Reverses archiveById (wave 3): archivedAt/archivedBy cleared, the prior values kept in
+	 * floor_api_history (op 'restore'). 404 when the record is not there, 409 Record Not Archived
+	 * when it is live. `entries`: the R2 trash rows (RobotArmArchiveEntry) of this record, each
+	 * stamped restoredAt/restoredBy (with history); a row for another record, or one already
+	 * purged, is a 409; one already restored is left as it is.
+	 */
+	restoreById(
+		model: ModelLike,
+		id: string,
+		opts?: { entries?: { model: ModelLike; ids: string[] } }
+	): Promise<{ id: string; restored: true; entriesClosed: number }>;
 	/** One AuditLog row as the acting user. */
 	audit(action: string, details?: { tableName?: string; recordId?: string; oldData?: unknown; newData?: unknown; reason?: string }): Promise<void>;
 }
@@ -126,7 +144,7 @@ export function createHelpers(c: HelperCtx): FloorApiHelpers {
 	const opts = { session: c.session };
 	const actorRef = { userId: c.actor.userId, username: c.actor.username, verified: c.actor.verified };
 
-	async function history(model: ModelLike, id: string, op: 'update' | 'archive', before: Doc, after: Doc): Promise<void> {
+	async function history(model: ModelLike, id: string, op: 'update' | 'archive' | 'restore', before: Doc, after: Doc): Promise<void> {
 		await c.History.create(
 			[
 				{
@@ -159,7 +177,7 @@ export function createHelpers(c: HelperCtx): FloorApiHelpers {
 			const id = assertRecordId(doc._id);
 			for (const k of Object.keys(doc)) {
 				if (k.startsWith('$')) throw new FloorApiError(400, `Bad Field: ${k.slice(0, 60)}`);
-				if (k === 'archivedAt' || k === 'archivedBy') throw new FloorApiError(400, `Reserved Field: ${k}`);
+				if (RESERVED_ROOTS.has(k) && k !== '_id') throw new FloorApiError(400, `Reserved Field: ${k}`);
 			}
 			// Checked first: a duplicate key inside a transaction would abort it.
 			if (await model.findOne({ _id: id }, { _id: 1 }, { ...opts, lean: true })) return { id, inserted: false };
@@ -200,6 +218,39 @@ export function createHelpers(c: HelperCtx): FloorApiHelpers {
 			await model.findOneAndUpdate({ _id: id }, { $set: { archivedAt: c.now, archivedBy } }, { ...opts, returnDocument: 'after', lean: true, strict: 'throw' });
 			await history(model, id, 'archive', { archivedAt: null, archivedBy: before.archivedBy ?? null }, { archivedAt: c.now, archivedBy });
 			return { id, archived: true };
+		},
+
+		async restoreById(model, id, o = {}) {
+			assertRecordId(id);
+			if (!hasPath(model, 'archivedAt') || !hasPath(model, 'archivedBy')) throw new Error(`floor-api: ${model.collection.collectionName} has no archivedAt/archivedBy fields`);
+			const entryIds = o.entries?.ids ?? [];
+			if (entryIds.length > MAX_RESTORE_ENTRIES) throw new FloorApiError(400, 'Too Many Archive Entries');
+			for (const e of entryIds) assertRecordId(e);
+			const em = o.entries?.model;
+			if (entryIds.length && !em) throw new Error('floor-api: restoreById entries need their model');
+			if (entryIds.length && em && (!hasPath(em, 'restoredAt') || !hasPath(em, 'restoredBy') || !hasPath(em, 'itemId'))) {
+				throw new Error(`floor-api: ${em.collection.collectionName} is not an archive entry model`);
+			}
+			const before = await model.findOne({ _id: id }, { archivedAt: 1, archivedBy: 1 }, { ...opts, lean: true });
+			if (!before) throw new FloorApiError(404, 'Record Not Found');
+			if (!before.archivedAt) throw new FloorApiError(409, 'Record Not Archived');
+			// Every trash row is checked before anything changes.
+			const open: string[] = [];
+			for (const eid of [...new Set(entryIds)]) {
+				const row = await em!.findOne({ _id: eid }, { itemId: 1, restoredAt: 1, purgedAt: 1 }, { ...opts, lean: true });
+				if (!row) throw new FloorApiError(404, 'Archive Entry Not Found');
+				if (String(row.itemId) !== id) throw new FloorApiError(409, 'Archive Entry Is Another Record');
+				if (row.purgedAt) throw new FloorApiError(409, 'Archive Entry Purged');
+				if (!row.restoredAt) open.push(eid);
+			}
+			await model.findOneAndUpdate({ _id: id }, { $set: { archivedAt: null, archivedBy: null } }, { ...opts, returnDocument: 'after', lean: true, strict: 'throw' });
+			await history(model, id, 'restore', { archivedAt: before.archivedAt, archivedBy: before.archivedBy ?? null }, { archivedAt: null, archivedBy: null });
+			const restoredBy = { _id: c.actor.userId, username: c.actor.username };
+			for (const eid of open) {
+				await em!.findOneAndUpdate({ _id: eid }, { $set: { restoredAt: c.now, restoredBy } }, { ...opts, returnDocument: 'after', lean: true, strict: 'throw' });
+				await history(em!, eid, 'restore', { restoredAt: null, restoredBy: null }, { restoredAt: c.now, restoredBy });
+			}
+			return { id, restored: true, entriesClosed: open.length };
 		},
 
 		async audit(action, details = {}) {

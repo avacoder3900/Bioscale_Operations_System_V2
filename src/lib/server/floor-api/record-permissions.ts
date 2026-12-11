@@ -10,6 +10,9 @@
  *   archive<Noun>  target required  { status? }            archiveById (never a delete); `status` first sets the
  *                                                          record's own retired status ('superseded', 'archived')
  *                                                          so readers that filter by status stop seeing it
+ *   restore<Noun>  target required  { entryIds?, status? } restoreById (wave 3): archivedAt cleared, the R2 trash
+ *                                                          rows `entryIds` closed (restoredAt); `status` then puts
+ *                                                          back the status the record had before it was archived
  *
  * `doc`, `set`, `insert` and `push` are strict schemas read off the model (mongoose-zod.ts).
  * Fields a kind's spec omits (another group's: lastPlay, lastCheck) can never be written here.
@@ -18,7 +21,7 @@
 import { z } from 'zod';
 import type { FloorApiCtx, FloorPermission, PermissionGroup } from './define';
 import { definePermission, FloorApiError } from './define';
-import { RECORD_ID_RE, type ModelLike } from './helpers';
+import { MAX_RESTORE_ENTRIES, RECORD_ID_RE, type ModelLike } from './helpers';
 import { docSchemaOf, pushSchemaOf, setSchemaOf } from './mongoose-zod';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -38,6 +41,11 @@ export interface RecordKind {
 	save?: { perMin?: number };
 	/** `statuses`: the retired statuses archive may set first; `statusField` defaults to 'status'. */
 	archive?: { perMin?: number; statuses?: readonly string[]; statusField?: string };
+	/**
+	 * Wave 3. `entries`: the trash row model (RobotArmArchiveEntry) whose rows a restore closes.
+	 * `statuses`: the live statuses a restore may put back; `statusField` defaults to 'status'.
+	 */
+	restore?: { perMin?: number; entries?: ModelLike; statuses?: readonly string[]; statusField?: string };
 }
 
 const recordId = z.string().regex(RECORD_ID_RE);
@@ -153,6 +161,32 @@ export function recordPermissions(k: RecordKind): FloorPermission[] {
 						if (!cur.archivedAt && cur[statusField] !== status) await ctx.helpers.updateById(k.model, id, { [statusField]: status });
 					}
 					return ctx.helpers.archiveById(k.model, id);
+				}
+			})
+		);
+	}
+	if (k.restore) {
+		const r = k.restore;
+		const statuses = r.statuses ?? [];
+		const statusField = r.statusField ?? 'status';
+		out.push(
+			definePermission({
+				name: name('restore'),
+				group: k.group,
+				queueable: false,
+				rateLimit: { perMin: r.perMin ?? 60 },
+				target: 'required',
+				schema: z.strictObject({
+					entryIds: r.entries ? z.array(recordId).max(MAX_RESTORE_ENTRIES).optional() : z.undefined().optional(),
+					status: statuses.length ? z.enum(statuses as [string, ...string[]]).optional() : z.undefined().optional()
+				}),
+				handler: async (ctx: FloorApiCtx<any>) => {
+					const id = ctx.target!.id;
+					const ids = (ctx.data.entryIds as string[] | undefined) ?? [];
+					const res = await ctx.helpers.restoreById(k.model, id, r.entries && ids.length ? { entries: { model: r.entries, ids } } : {});
+					const status = ctx.data.status as string | undefined;
+					if (status) await ctx.helpers.updateById(k.model, id, { [statusField]: status });
+					return res;
 				}
 			})
 		);

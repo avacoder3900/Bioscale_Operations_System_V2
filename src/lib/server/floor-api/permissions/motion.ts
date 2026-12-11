@@ -314,6 +314,8 @@ export const verifiedRunEnd = definePermission({
  * One row per device per 30 s slot, insert only (floor_liveness). The time stored is
  * the cloud's (ctx.now), so a floor clock that is off cannot keep the floor "alive".
  * A second heartbeat in the same slot changes nothing.
+ * audit: false (wave 3): the floor_liveness row is the record; a per-call AuditLog row
+ * every 30 s (about 2,900 a day) said nothing more. Signature, nonce and rate checks stay.
  */
 export const floorHeartbeat = definePermission({
 	name: 'motion.floorHeartbeat',
@@ -321,6 +323,7 @@ export const floorHeartbeat = definePermission({
 	queueable: false,
 	rateLimit: { perMin: 4 },
 	target: 'none',
+	audit: false,
 	schema: z.strictObject({ at: iso }),
 	handler: async (ctx) => {
 		const slot = Math.floor(ctx.now.getTime() / FLOOR_HEARTBEAT_MS);
