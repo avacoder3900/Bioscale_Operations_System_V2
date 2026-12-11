@@ -16,12 +16,14 @@ vi.mock('$lib/server/services/r2', () => ({
 	deleteViaWorker: async (key: string) => void r2.deleted.push(key)
 }));
 
-const db = vi.hoisted(() => ({ writes: [] as string[], pose: null as Record<string, unknown> | null, refs: [] as Record<string, unknown>[] }));
+const db = vi.hoisted(() => ({ writes: [] as string[], pose: null as Record<string, unknown> | null, refs: [] as Record<string, unknown>[], entries: [] as Record<string, unknown>[] }));
 vi.mock('$lib/server/db/connection', () => ({ connectDB: async () => {} }));
 vi.mock('$lib/server/db', () => ({ connectDB: async () => {}, AuditLog: { create: async () => void db.writes.push('AuditLog.create') }, generateId: () => 'entry1' }));
 vi.mock('$lib/server/db/models', () => {
+	// A query that ignores sort/select/limit and answers lean() with the rows.
+	const q = <T>(v: () => T): any => ({ lean: async () => v(), select: () => q(v), sort: () => q(v), limit: () => q(v) });
 	const model = (name: string, rows: () => Record<string, unknown>[]) => ({
-		findById: () => ({ lean: async () => rows()[0] ?? null }),
+		findById: (id?: string) => q(() => rows().find((r) => id === undefined || r._id === id) ?? null),
 		find: () => ({ lean: async () => rows(), select: () => ({ lean: async () => [] }) }),
 		findOne: () => ({ lean: async () => null, select: () => ({ lean: async () => null }) }),
 		create: async () => void db.writes.push(`${name}.create`),
@@ -35,7 +37,7 @@ vi.mock('$lib/server/db/models', () => {
 		RobotArmPoseCalibration: model('RobotArmPoseCalibration', () => db.refs),
 		RobotArmMoveSet: model('RobotArmMoveSet', () => []),
 		RobotArmSequence: model('RobotArmSequence', () => []),
-		RobotArmArchiveEntry: model('RobotArmArchiveEntry', () => []),
+		RobotArmArchiveEntry: { ...model('RobotArmArchiveEntry', () => db.entries), find: () => q(() => db.entries) },
 		RobotArmCameraPreset: model('RobotArmCameraPreset', () => []),
 		RobotArmRecordingCleanup: model('RobotArmRecordingCleanup', () => []),
 		RobotArmTagCalibration: model('RobotArmTagCalibration', () => []),
@@ -56,6 +58,7 @@ beforeEach(() => {
 	db.writes = [];
 	db.pose = { _id: 'p1', name: 'Grab', positions: [1, 2, 3, 4, 5, 6], basis: 'goal' };
 	db.refs = [{ _id: 'ref1', poseId: 'p1', status: 'active' }];
+	db.entries = [];
 	sent = [];
 	_setFloorSender(async (permission, req, opts) => {
 		sent.push({ permission, target: req.target, data: req.data, queue: opts.queue });
@@ -100,10 +103,54 @@ describe('archiveToR2', () => {
 		expect(db.writes).toEqual([]);
 	});
 
-	it('on the floor: Restore and Delete For Good are refused', async () => {
+	it('on the floor: Delete For Good is refused (the floor never purges)', async () => {
 		flags.floor = true;
-		await expect(restoreFromR2(user, 'pose', 'p1')).rejects.toThrow('Restore Is Not Available On The Floor.');
 		await expect(purgeNow(user, 'pose', 'p1')).rejects.toThrow('Delete For Good Is Not Available On The Floor.');
+		expect(sent).toEqual([]);
+		expect(r2.deleted).toEqual([]);
+	});
+});
+
+describe('restoreFromR2 (wave 3)', () => {
+	const copy = (refs: Record<string, unknown>[]) => Buffer.from(JSON.stringify({ kind: 'pose', itemId: 'p1', doc: { _id: 'p1' }, related: { poseCalibrations: refs } }));
+
+	it('on the floor: the pose archived in place and its references come back in place through the API; no Mongo write', async () => {
+		db.pose = { ...db.pose!, archivedAt: new Date() };
+		db.refs = [{ _id: 'ref1', poseId: 'p1', status: 'superseded', archivedAt: new Date() }];
+		db.entries = [{ _id: 'entry1', name: 'Grab', r2Key: 'k1' }, { _id: 'entry0', name: 'Grab', r2Key: 'k0' }];
+		r2.store.set('k1', copy([{ _id: 'ref1', status: 'active' }]));
+		expect(await asUser(() => restoreFromR2(user, 'pose', 'p1'))).toEqual({ name: 'Grab' });
+		expect(db.writes).toEqual([]);
+		expect(sent.map((s) => s.permission)).toEqual(['settings.restorePoseCalibration', 'settings.restorePose', 'logs.appendAudit']);
+		expect(sent[0]).toMatchObject({ target: { id: 'ref1' }, data: { status: 'active' } });
+		expect(sent[1]).toMatchObject({ target: { id: 'p1' }, data: { entryIds: ['entry1', 'entry0'] } });
+		expect(r2.deleted).toEqual(['k1', 'k0']);
+	});
+
+	it('on the floor: an item deleted off the floor (only in R2), or one that is live, is refused with nothing sent', async () => {
+		db.entries = [{ _id: 'entry1', name: 'Grab', r2Key: 'k1' }];
+		await expect(asUser(() => restoreFromR2(user, 'pose', 'p1'))).rejects.toMatchObject({ status: 409 });
+		db.pose = null;
+		await expect(asUser(() => restoreFromR2(user, 'pose', 'p1'))).rejects.toThrow(/Deleted Off The Floor/);
+		db.entries = [];
+		await expect(asUser(() => restoreFromR2(user, 'pose', 'p1'))).rejects.toMatchObject({ status: 404 });
+		expect(sent).toEqual([]);
+		expect(r2.deleted).toEqual([]);
+	});
+
+	it('on the floor: a refused restore keeps the R2 copies', async () => {
+		db.pose = { ...db.pose!, archivedAt: new Date() };
+		db.refs = [];
+		db.entries = [{ _id: 'entry1', name: 'Grab', r2Key: 'k1' }];
+		r2.store.set('k1', copy([]));
+		_setFloorSender(async () => ({ ok: false, status: null, error: 'Needs The Internet' }));
+		await expect(asUser(() => restoreFromR2(user, 'pose', 'p1'))).rejects.toThrow(/Needs The Internet/);
+		expect(r2.deleted).toEqual([]);
+	});
+
+	it('on the floor: a kind with no restore permission is refused', async () => {
+		db.entries = [{ _id: 'entry1', name: 'Preset', r2Key: 'k1' }];
+		await expect(asUser(() => restoreFromR2(user, 'camera_preset', 'c1'))).rejects.toThrow('Restore Is Not Available On The Floor.');
 	});
 });
 
