@@ -30573,3 +30573,25 @@ and page text are unchanged.
   depth/config tests. The full unit run had 13 load-related timeouts (robot-arm-client.*, sonic); every one
   passed when rerun alone. npm run check: 14 errors (13 baseline plus the env-dependent research-proxy.ts),
   none in files touched here.
+
+================================================================================
+2026-12-11 — chore/audit-sets-server — Server-side clean-up of the Robot Arm Sets work
+================================================================================
+Behaviour-preserving clean-up of the server code the parallel Sets / per-Set finish work left behind. No UI
+text, API shape, stored field or route changed.
+- One "Set 1 or missing" rule: robot-arm-set-data, robot-arm-set-logs and robot-arm-teach-scope each had their
+  own ownsUnstampedRows, read filter and stamp. All callers now use setRowFilter(set, field) and setIdStamp in
+  robot-arm-set-logs.ts. Removed the two rowInSet helpers (tests only) and TeachSetArg (same as SetArg).
+- One pickedArm(cookies) in robot-arm-set-picker.ts for the picked Set and its Pi client. It replaces the
+  private copies in Control, Jog, Sync Zero and the conveyor, and the inline
+  armClientFor((await selectedRobotArmSet(cookies)) ?? undefined) in the camera snapshot/controls, depth and
+  torque GET routes. Removed the pickedSet alias in robot-arm-animate-actions. setLabel replaces three copies of
+  `name || Set N`. Torque POST and Stop keep their own paths.
+- Dead code: six unused robot-arm-client wrappers (robotArmFetchRaw/Bytes, readServosTimed/Registers/Trace,
+  readReplayMeasured) and the copied audit helper in robot-arm-teach-import. Also two doubled doc comments,
+  and a stale note on the Control page (the recording trash is per Set now).
+- Found, not changed (it would change behaviour): holdAfterReplayStop still holds the default Set's arm. GET
+  /api/robot-arm/ot2-link lets any logged-in user in without requirePermission (this was already so).
+- npm run check: 14 errors (13 baseline + research-proxy.ts), none in files touched here. Unit tests: 2559 pass.
+  robot-arm-client.routes "tries the tunnel first..." fails alone too, and it fails the same way on the base
+  commit 6dbe4b2f (5 s budget under load).
