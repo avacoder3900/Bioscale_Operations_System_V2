@@ -7,6 +7,7 @@ import { uploadFile } from '$lib/server/box';
 import { env } from '$env/dynamic/private';
 import { withArmActor } from '$lib/server/robot-arm-move-log';
 import { floorEnabled } from '$lib/server/floor/config';
+import { withFloorActor } from '$lib/server/floor/api-write';
 
 const PUBLIC_PATHS = ['/login', '/invite/accept'];
 
@@ -121,7 +122,11 @@ const handleFormActionJson: Handle = async ({ event, resolve }) => {
 // The robot arm Movement Log reads who moved the arm, and from which page, from here.
 const handleArmActor: Handle = ({ event, resolve }) => {
 	const u = event.locals.user;
-	return withArmActor({ user: u ? { _id: u._id, username: u.username } : null, from: event.url.pathname }, () => resolve(event));
+	const s = event.locals.session;
+	const run = () => resolve(event);
+	// Floor Write API (2026-12-11): on the floor, writes deep in lib/server call the cloud as this user.
+	const inner = floorEnabled() && u && s ? () => withFloorActor({ sessionId: s._id, userId: u._id, username: u.username }, run) : run;
+	return withArmActor({ user: u ? { _id: u._id, username: u.username } : null, from: event.url.pathname }, inner);
 };
 
 export const handle: Handle = sequence(handleAuth, handleArmActor, handleFormActionJson);

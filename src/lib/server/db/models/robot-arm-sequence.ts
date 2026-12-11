@@ -42,7 +42,9 @@ const robotArmSequenceSchema = new Schema(
 			type: [new Schema({ name: String, at: Date, by: operatorRef, frames: Number, durationS: Number }, { _id: false })],
 			default: []
 		},
-		archivedAt: { type: Date, default: null }
+		archivedAt: { type: Date, default: null },
+		/** Floor Write API (2026-12-11): who archived it. The floor archives in place (archivedAt/archivedBy) instead of deleting. */
+		archivedBy: { type: operatorRef, default: null }
 	},
 	{ timestamps: true, minimize: false }
 );
