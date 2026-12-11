@@ -222,9 +222,12 @@ export async function resolveFillLotPick(
  * The fill lot a reagent Start records: today's stored choice, else today's default (opened or joined
  * as the wizard's confirm does), checked as selectFillLot checks it. No fill lot = the empty fields.
  */
+/** A Start that may not open today's fill lot itself, when none is picked yet. */
+export const PICK_TODAYS_FILL_LOT = "Pick Today's Fill Lot In Setup";
+
 export async function armFillLotForStart(
 	saved: StoredFillLotChoice,
-	ctx: { assayId: string; actor: string; now?: Date }
+	ctx: { assayId: string; actor: string; now?: Date; noOpen?: boolean }
 ): Promise<{ fields: FillLotRunFields } | { error: string }> {
 	const now = ctx.now ?? new Date();
 	let fillLotId: string | null;
@@ -232,6 +235,8 @@ export async function armFillLotForStart(
 	else {
 		const def = await todaysDefaultReagentLotId((await findTodayOpenFillLots(now)) as any[], now);
 		if (def) {
+			// A Start through the Floor Write API writes no fill lot (2026-12-11): today's must be picked in Setup.
+			if (ctx.noOpen) return { error: PICK_TODAYS_FILL_LOT };
 			const opened = await openDayFillLot(def, ctx.assayId, '', ctx.actor);
 			if ('error' in opened) return { error: opened.error };
 			fillLotId = String(opened.fillLot._id);

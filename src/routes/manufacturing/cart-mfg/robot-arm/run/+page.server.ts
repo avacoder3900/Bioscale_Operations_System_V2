@@ -16,6 +16,8 @@ import { applyBatchNoteToRun, batchNoteEntryFrom } from '$lib/server/manufacturi
 import { listRobotArmSets, selectedRobotArmSet, type RobotArmSetLike } from '$lib/server/robot-arm-set';
 // LOCAL-FIRST-1-C Phase 3: on the floor (FLOOR_OWNS_RUNS=1) step runs are made and controlled on the floor; no-ops elsewhere.
 import { floorCached, setCacheKey, floorCloudDown, floorControl, floorRecover, floorStart, floorStepPanel } from '$lib/server/floor/page-gate';
+// Floor Write API (2026-12-11): what the floor does not hold itself goes to the cloud as runs.*; null off the floor.
+import { floorApiControl, floorApiNextTip, floorApiRecover, floorApiStart } from '$lib/server/floor/run-api';
 import { pickSet, setMenu } from '$lib/server/robot-arm-set-picker';
 import type { Actions, PageServerLoad } from './$types';
 import { reagentStartProblem } from '$lib/server/manufacturing/reagent-choices';
@@ -114,6 +116,8 @@ async function controlStep(ev: Ev, action: RunnerControlAction) {
 	try {
 		const local = await floorControl(user, runId, action);
 		if (local) return { stepRun: json(local) };
+		const viaApi = await floorApiControl(runId, action);
+		if (viaApi) return { stepRun: json(viaApi) };
 		return { stepRun: json(await controlStepRun(user, runId, action)) };
 	} catch (err) {
 		return stepFail(err);
@@ -146,6 +150,21 @@ async function writer({ request, locals, cookies }: Ev, wax = false) {
 }
 
 const json = (v: unknown) => JSON.parse(JSON.stringify(v));
+
+/** Next Tip on the floor: setNextTip's checks, the write as runs.nextTip. Null off the floor. */
+async function nextTipOnFloor(rawWell: string | null, set: RobotArmSetLike | null): Promise<{ well: string; robotName: string | null } | null> {
+	const { floorEnabled } = await import('$lib/server/floor/config');
+	if (!floorEnabled()) return null;
+	const settings = await getSettings(set);
+	if (!settings.robotId) throw new ArmWaxFillError('Setup: pick the OT-2 the arm feeds first.');
+	const well = String(rawWell ?? '').trim().toUpperCase();
+	if (!TIP_WELL_RE.test(well)) throw new ArmWaxFillError(`"${well}" is not a tip position (A1 to H12).`);
+	try {
+		return await floorApiNextTip(settings.robotId, well);
+	} catch (err) {
+		throw new ArmWaxFillError(errText(err), err instanceof StepProgramError ? err.status : 503);
+	}
+}
 
 export const actions: Actions = {
 	saveSetup: async (ev) => {
@@ -224,7 +243,7 @@ export const actions: Actions = {
 	setNextTip: async (ev) => {
 		const { d, user, set } = await writer(ev);
 		try {
-			const r = await setNextTip(user, field(d, 'well'), set);
+			const r = (await nextTipOnFloor(field(d, 'well'), set)) ?? (await setNextTip(user, field(d, 'well'), set));
 			return { success: `Next tip on ${r.robotName ?? 'the robot'}: ${r.well}.` };
 		} catch (err) {
 			return failFrom(err);
@@ -263,7 +282,10 @@ export const actions: Actions = {
 			// Fill = Reagent: no assay chosen is refused before anything is claimed.
 			const reagentProblem = reagentStartProblem(settings);
 			if (reagentProblem) return fail(400, { error: reagentProblem });
-			return { stepRun: json(await startStepRunFromSetup(user, { robotId, carts: Number(field(d, 'runs')), tiprackRefilled: checked(d, 'tiprackRefilled') })) };
+			const input = { robotId, carts: Number(field(d, 'runs')), tiprackRefilled: checked(d, 'tiprackRefilled') };
+			const viaApi = await floorApiStart(input);
+			if (viaApi) return { stepRun: json(viaApi) };
+			return { stepRun: json(await startStepRunFromSetup(user, input)) };
 		} catch (err) {
 			return stepFail(err);
 		}
@@ -279,6 +301,8 @@ export const actions: Actions = {
 			// On the floor: the runs it holds are ended there; none held = the cloud's Recover.
 			const local = await floorRecover(user, robotId);
 			if (local) return { stepRun: json(local) };
+			const viaApi = await floorApiRecover(robotId);
+			if (viaApi) return { stepRun: json(viaApi.stepRun) };
 			return { stepRun: json(await recoverStepRun(user, robotId)) };
 		} catch (err) {
 			return stepFail(err);

@@ -199,7 +199,7 @@ async function lateNote(rb: any, reagentRunId: string, barcode: string): Promise
  */
 export async function reagentStartRecord(
 	s: { assayTypeId: string | null; isResearch: boolean } & StoredFillLotChoice,
-	opts: { actor: string; now?: Date }
+	opts: { actor: string; now?: Date; noOpen?: boolean }
 ): Promise<{ fields: Record<string, unknown> } | { error: string }> {
 	await connectDB();
 	const isResearch = s.isResearch === true;
@@ -211,7 +211,7 @@ export async function reagentStartRecord(
 		assayType = { _id: String(a._id), name: String(a.name ?? ''), skuCode: a.skuCode ?? undefined };
 	}
 	const now = opts.now ?? new Date();
-	const lot = await armFillLotForStart(s, { assayId: assayType?._id ?? '', actor: opts.actor, now });
+	const lot = await armFillLotForStart(s, { assayId: assayType?._id ?? '', actor: opts.actor, now, noOpen: opts.noOpen });
 	if ('error' in lot) return { error: lot.error };
 	return { fields: { assayType, isResearch, fillLotSelectedAt: now, ...lot.fields } };
 }
