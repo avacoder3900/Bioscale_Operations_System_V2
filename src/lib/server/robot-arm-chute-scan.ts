@@ -16,7 +16,7 @@ import { connectDB } from './db/connection';
 import { AuditLog, RobotArmChuteScan, RobotArmMove } from './db/models';
 import { generateId } from './db/utils';
 import { setStamp, type RobotArmSetLike } from './robot-arm-set';
-import { andFilter, setLogFilter } from './robot-arm-set-logs';
+import { andFilter, setRowFilter } from './robot-arm-set-logs';
 import { chuteScanLine, type ChuteScanInput, type ChuteScanWarning } from '$lib/robot-arm/chute-scan';
 
 const WARNING_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -81,7 +81,7 @@ export async function recordChuteScans(
 export async function chuteScanWarning(now: Date = new Date(), set?: RobotArmSetLike | null): Promise<ChuteScanWarning | null> {
 	await connectDB();
 	// An unplugged scanner is not a failed scan: no warning until it is plugged back in.
-	const q = andFilter({ ok: false, scannerMissing: { $ne: true }, dismissedAt: null, at: { $gte: new Date(now.getTime() - WARNING_WINDOW_MS) } }, setLogFilter(set));
+	const q = andFilter({ ok: false, scannerMissing: { $ne: true }, dismissedAt: null, at: { $gte: new Date(now.getTime() - WARNING_WINDOW_MS) } }, setRowFilter(set));
 	const latest = await RobotArmChuteScan.findOne(q).sort({ at: -1 }).select('at code error solenoid title').lean<{
 		_id: string;
 		at: Date;
@@ -106,7 +106,7 @@ export async function chuteScanWarning(now: Date = new Date(), set?: RobotArmSet
 export async function closeChuteWarning(user: { _id: string; username: string }, now: Date = new Date(), set?: RobotArmSetLike | null): Promise<number> {
 	await connectDB();
 	const r = await RobotArmChuteScan.updateMany(
-		andFilter({ ok: false, dismissedAt: null, at: { $lte: now } }, setLogFilter(set)),
+		andFilter({ ok: false, dismissedAt: null, at: { $lte: now } }, setRowFilter(set)),
 		{ $set: { dismissedAt: now, dismissedBy: { _id: user._id, username: user.username } } }
 	);
 	const closed = r.modifiedCount ?? 0;

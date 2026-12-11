@@ -25,7 +25,7 @@ import { setKeys, setStamp, type RobotArmSetLike } from './robot-arm-set';
 import { setDataFilterFor } from './robot-arm-set-data';
 import { armClientFor, armTarget, type ArmClient, type ServoState } from './robot-arm-client';
 import { claimArmMotion, releaseArmMotion } from './robot-arm-motion';
-import { setIdStamp, setLogFilter } from './robot-arm-set-logs';
+import { setIdStamp, setRowFilter } from './robot-arm-set-logs';
 import { readArm, requireCool, requireIdle, type ArmNow } from './robot-arm-animation';
 import { checkHome, returnToHome } from './robot-arm-vision';
 import { lastLoggedValue, logArmChange } from './robot-arm-change-log';
@@ -538,7 +538,7 @@ export async function runArmTest(user: User, key: string, set?: RobotArmSetLike 
 /** Newest first; one Robot Arm Set's runs when `set` is given (robot-arm-set-logs). */
 export async function listArmTestRuns(o: { limit?: number; set?: RobotArmSetLike | null } = {}): Promise<ArmTestRunRow[]> {
 	await connectDB();
-	const rows = await RobotArmTestRun.find(setLogFilter(o.set))
+	const rows = await RobotArmTestRun.find(setRowFilter(o.set))
 		.sort({ at: -1 })
 		.limit(Math.min(Math.max(o.limit ?? 200, 1), 1000))
 		.select('at key title hardware status message expected measured durationMs ranBy')
@@ -549,7 +549,7 @@ export async function listArmTestRuns(o: { limit?: number; set?: RobotArmSetLike
 /** The newest run per test, keyed by test key; of one Robot Arm Set when `set` is given. */
 export async function latestArmTestRuns(set?: RobotArmSetLike | null): Promise<Record<string, ArmTestRunRow>> {
 	await connectDB();
-	const match = setLogFilter(set);
+	const match = setRowFilter(set);
 	const rows = (await RobotArmTestRun.aggregate([
 		...(Object.keys(match).length ? [{ $match: match }] : []),
 		{ $sort: { at: -1 } },

@@ -14,12 +14,12 @@
  *                Programs, tests): every row, as before; a write gets the
  *                default Set's id.
  */
-import { setStamp, type RobotArmSetLike } from './robot-arm-set';
-
-export type TeachSetArg = RobotArmSetLike | null | undefined;
+import { setStamp } from './robot-arm-set';
+import type { SetArg } from './robot-arm-set-data';
+import { setRowFilter } from './robot-arm-set-logs';
 
 export interface TeachScope {
-	set: TeachSetArg;
+	set: SetArg;
 	/** Spread into a find on robot_arm_poses / _move_sets / _sequences. */
 	filter: Record<string, unknown>;
 	/** Spread into listArchived() for this Set's R2 trash entries. */
@@ -28,34 +28,14 @@ export interface TeachScope {
 	stamp: { setId?: string };
 }
 
-/** Set 1 owns the rows written before Step 6 (no setId). */
-export function ownsUnstampedRows(set: RobotArmSetLike): boolean {
-	return Number(set.number) === 1;
-}
-
-/** The read filter on `field` (setId, or meta.setId in the trash) for one Set. */
-export function setFieldFilter(set: RobotArmSetLike, field: string): Record<string, unknown> {
-	const id = String(set._id);
-	// $in with null matches a missing field too.
-	return ownsUnstampedRows(set) ? { [field]: { $in: [id, null] } } : { [field]: id };
-}
-
 /** Pure: the scope of `set`; `defaultSetId` is the stamp of a caller without one. */
-export function teachScopeOf(set: TeachSetArg, defaultSetId: string | null): TeachScope {
+export function teachScopeOf(set: SetArg, defaultSetId: string | null): TeachScope {
 	if (set === undefined) return { set, filter: {}, archiveFilter: {}, stamp: defaultSetId ? { setId: defaultSetId } : {} };
 	if (set === null) return { set, filter: {}, archiveFilter: {}, stamp: {} };
-	return { set, filter: setFieldFilter(set, 'setId'), archiveFilter: setFieldFilter(set, 'meta.setId'), stamp: { setId: String(set._id) } };
+	return { set, filter: setRowFilter(set), archiveFilter: setRowFilter(set, 'meta.setId'), stamp: { setId: String(set._id) } };
 }
 
-export async function teachScope(set: TeachSetArg): Promise<TeachScope> {
+export async function teachScope(set: SetArg): Promise<TeachScope> {
 	const defaultSetId = set === undefined ? ((await setStamp()).setId ?? null) : null;
 	return teachScopeOf(set, defaultSetId);
-}
-
-/** Does a row (or a trash entry's meta) belong to `set`? Same rule as the filter, for rows already read. */
-export function rowInSet(row: { setId?: unknown } | null | undefined, set: TeachSetArg): boolean {
-	if (!row) return false;
-	if (!set) return true;
-	const rowSet = row.setId == null || row.setId === '' ? null : String(row.setId);
-	return rowSet === String(set._id) || (rowSet === null && ownsUnstampedRows(set));
 }

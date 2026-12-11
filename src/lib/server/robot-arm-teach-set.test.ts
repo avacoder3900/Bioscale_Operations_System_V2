@@ -128,7 +128,7 @@ vi.mock('$lib/server/robot-arm-archive', () => ({
 	ArchiveError: class extends Error {}
 }));
 
-import { ownsUnstampedRows, rowInSet, teachScopeOf } from './robot-arm-teach-scope';
+import { teachScopeOf } from './robot-arm-teach-scope';
 import {
 	createMoveSet,
 	createPose,
@@ -210,16 +210,6 @@ describe('teachScopeOf', () => {
 	it('no Set row: every row, nothing stamped; a caller without a Set: every row, the default Set stamped', () => {
 		expect(teachScopeOf(null, 's1')).toMatchObject({ filter: {}, archiveFilter: {}, stamp: {} });
 		expect(teachScopeOf(undefined, 's1')).toMatchObject({ filter: {}, archiveFilter: {}, stamp: { setId: 's1' } });
-	});
-
-	it('rowInSet and ownsUnstampedRows follow the same rule', () => {
-		expect(ownsUnstampedRows(SET1)).toBe(true);
-		expect(ownsUnstampedRows(SET2)).toBe(false);
-		expect(rowInSet({}, SET1)).toBe(true);
-		expect(rowInSet({}, SET2)).toBe(false);
-		expect(rowInSet({ setId: 's2' }, SET2)).toBe(true);
-		expect(rowInSet({ setId: 's2' }, SET1)).toBe(false);
-		expect(rowInSet({ setId: 's2' }, null)).toBe(true);
 	});
 });
 

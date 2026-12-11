@@ -16,7 +16,8 @@ import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmCameraPreset } from '$lib/server/db/models';
 import { armClientFor, type CameraControl, type CameraControlsResponse } from './robot-arm-client';
 import { resolveSet } from './robot-arm-set';
-import { setDataFilter, setDataStamp, type SetArg } from './robot-arm-set-data';
+import type { SetArg } from './robot-arm-set-data';
+import { setIdStamp, setRowFilter } from './robot-arm-set-logs';
 import { logArmChange } from './robot-arm-change-log';
 
 interface User {
@@ -85,7 +86,7 @@ async function audit(action: string, recordId: string, user: User, newData: Reco
 
 export async function listPresets(cameraName: string, o: { includeArchived?: boolean } = {}, set?: SetArg): Promise<PresetSummary[]> {
 	await connectDB();
-	const q: Record<string, unknown> = { cameraName, ...setDataFilter(await resolveSet(set)) };
+	const q: Record<string, unknown> = { cameraName, ...setRowFilter(await resolveSet(set)) };
 	if (!o.includeArchived) q.archivedAt = null;
 	const rows = await RobotArmCameraPreset.find(q).sort({ archivedAt: 1, createdAt: -1 }).lean();
 	return rows.map(summary);
@@ -152,7 +153,7 @@ export async function savePreset(user: User, cameraName: string, input: PresetIn
 	await connectDB();
 	const doc = await RobotArmCameraPreset.create({
 		_id: generateId(),
-		...setDataStamp(s),
+		...setIdStamp(s),
 		cameraName,
 		name: clean.name,
 		conditions: clean.conditions,
@@ -171,7 +172,7 @@ export async function savePreset(user: User, cameraName: string, input: PresetIn
 export async function applyPreset(user: User, cameraName: string, id: string, set?: SetArg): Promise<{ preset: PresetSummary; result: CameraControlsResponse }> {
 	await connectDB();
 	const s = await resolveSet(set);
-	const doc = await RobotArmCameraPreset.findOne({ _id: id, cameraName, archivedAt: null, ...setDataFilter(s) }).lean();
+	const doc = await RobotArmCameraPreset.findOne({ _id: id, cameraName, archivedAt: null, ...setRowFilter(s) }).lean();
 	if (!doc) throw new Error('Preset not found.');
 	const values = valuesOf((doc as any).values);
 	if (!Object.keys(values).length) throw new Error('Preset holds no values.');
@@ -185,7 +186,7 @@ export async function applyPreset(user: User, cameraName: string, id: string, se
 
 export async function archivePreset(user: User, cameraName: string, id: string, archived: boolean, set?: SetArg): Promise<PresetSummary> {
 	await connectDB();
-	const doc = await RobotArmCameraPreset.findOne({ _id: id, cameraName, ...setDataFilter(await resolveSet(set)) });
+	const doc = await RobotArmCameraPreset.findOne({ _id: id, cameraName, ...setRowFilter(await resolveSet(set)) });
 	if (!doc) throw new Error('Preset not found.');
 	doc.archivedAt = archived ? new Date() : null;
 	doc.archivedBy = archived ? { _id: user._id, username: user.username } : null;

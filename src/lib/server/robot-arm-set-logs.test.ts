@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { andFilter, ownsUnstampedRows, setIdStamp, setLogFilter, setMoveFilter } from './robot-arm-set-logs';
+import { andFilter, ownsUnstampedRows, setIdStamp, setRowFilter, setMoveFilter } from './robot-arm-set-logs';
 
 // Reading the logs by Robot Arm Set (ROBOT-ARM-SETS-DESIGN "Rows Written Before Step 4").
 
@@ -63,17 +63,17 @@ describe('the other logs by Set', () => {
 	const pickRows = (q: Record<string, unknown>) => rows.filter((r) => matches(r, q)).map((r) => r._id);
 
 	it('Set 1 reads every row without a setId plus its own', () => {
-		expect(setLogFilter(SET1)).toEqual({ setId: { $in: [SET1._id, null] } });
-		expect(pickRows(setLogFilter(SET1))).toEqual(['old', 'old-null', 's1']);
+		expect(setRowFilter(SET1)).toEqual({ setId: { $in: [SET1._id, null] } });
+		expect(pickRows(setRowFilter(SET1))).toEqual(['old', 'old-null', 's1']);
 	});
 
 	it('Set N reads only its own', () => {
-		expect(setLogFilter(SET2)).toEqual({ setId: 'set2' });
-		expect(pickRows(setLogFilter(SET2))).toEqual(['s2']);
+		expect(setRowFilter(SET2)).toEqual({ setId: 'set2' });
+		expect(pickRows(setRowFilter(SET2))).toEqual(['s2']);
 	});
 
 	it('no Set row filters nothing', () => {
-		expect(setLogFilter(null)).toEqual({});
+		expect(setRowFilter(null)).toEqual({});
 	});
 });
 

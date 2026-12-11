@@ -14,6 +14,10 @@
  * A null Set (no robot_arm_sets row yet, or the lookup failed) filters
  * nothing: today's behaviour, every row.
  *
+ * The same "Set 1 or missing" rule serves the Calibrate data
+ * (robot-arm-set-data) and the Teach library (robot-arm-teach-scope): every
+ * Set-stamped collection reads through setRowFilter and stamps with setIdStamp.
+ *
  * Indexes: `{ setId, at }` serves both branches of the Set 1 query on every
  * log collection (`setId: null` matches a missing field in the index);
  * robot_arm_moves also has `{ setId, device, at }` for one device's page.
@@ -22,18 +26,22 @@ import type { RobotArmSetLike } from './robot-arm-set';
 
 type Filter = Record<string, unknown>;
 
-/** Set 1 owns the log rows written before Step 4 (no `setId`). */
+/** Set 1 owns the rows written before Sets (no `setId`); no Set row owns nothing. */
 export function ownsUnstampedRows(set: Pick<RobotArmSetLike, 'number'> | null | undefined): boolean {
-	return set?.number === 1;
+	return set != null && Number(set.number) === 1;
 }
 
 /**
- * The filter for one Set's rows in robot_arm_changes, robot_arm_chute_scans,
- * robot_arm_test_runs, robot_arm_verified_runs and robot_arm_runs.
+ * The filter for one Set's rows on `field` (`setId`, or `meta.setId` in the
+ * R2 trash): Set 1 = its id or none, Set N = its id, no Set = `{}`. Used for
+ * robot_arm_changes, _chute_scans, _test_runs, _verified_runs, _runs, the
+ * Calibrate data and the Teach library.
  */
-export function setLogFilter(set: Pick<RobotArmSetLike, '_id' | 'number'> | null | undefined): Filter {
+export function setRowFilter(set: Pick<RobotArmSetLike, '_id' | 'number'> | null | undefined, field = 'setId'): Filter {
 	if (!set) return {};
-	return ownsUnstampedRows(set) ? { setId: { $in: [set._id, null] } } : { setId: set._id };
+	const id = String(set._id);
+	// `null` in $in also matches a missing field: Set 1's rows from before Sets.
+	return ownsUnstampedRows(set) ? { [field]: { $in: [id, null] } } : { [field]: id };
 }
 
 /** The filter for one Set's rows in robot_arm_moves: OT-2 rows without `setId` go by their robot. */

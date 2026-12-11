@@ -21,7 +21,7 @@ import { RobotArmHome, RobotArmTagCalibration } from '$lib/server/db/models';
 import { logArmChange } from './robot-arm-change-log';
 import { HOME_SERVO_IDS, type JointSteps } from '$lib/robot-arm/home-calibration';
 import { resolveSet, setKeys, type RobotArmSetLike } from './robot-arm-set';
-import { setDataFilter } from './robot-arm-set-data';
+import { setRowFilter } from './robot-arm-set-logs';
 
 type User = { _id: string; username: string };
 
@@ -72,7 +72,7 @@ export async function getHome(set?: RobotArmSetLike | null): Promise<SharedHome>
 			cameraName: null
 		};
 	}
-	const cal = (await RobotArmTagCalibration.findOne({ status: 'active', jointSteps: { $ne: null }, ...setDataFilter(s) })
+	const cal = (await RobotArmTagCalibration.findOne({ status: 'active', jointSteps: { $ne: null }, ...setRowFilter(s) })
 		.sort({ capturedAt: -1 })
 		.select('cameraName jointSteps capturedAt capturedBy')
 		.lean()) as any;

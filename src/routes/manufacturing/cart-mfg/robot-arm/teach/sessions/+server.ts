@@ -13,7 +13,7 @@ import { connectDB } from '$lib/server/db/connection';
 import { RobotArmRun } from '$lib/server/db/models';
 import { requirePermission } from '$lib/server/permissions';
 import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
-import { setLogFilter } from '$lib/server/robot-arm-set-logs';
+import { setRowFilter } from '$lib/server/robot-arm-set-logs';
 import type { RequestHandler } from './$types';
 
 const PAGE_SIZE = 50;
@@ -30,7 +30,7 @@ export const GET: RequestHandler = async ({ locals, url, cookies }) => {
 	const status = rawStatus && VALID_STATUSES.has(rawStatus) ? rawStatus : null;
 	const page = Math.max(1, parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
 
-	const query: Record<string, unknown> = { ...setLogFilter(await selectedRobotArmSet(cookies)) };
+	const query: Record<string, unknown> = { ...setRowFilter(await selectedRobotArmSet(cookies)) };
 	if (type) query.type = type;
 	if (status) query.status = status;
 

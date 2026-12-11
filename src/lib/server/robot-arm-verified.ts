@@ -38,8 +38,8 @@ import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmPose, RobotArmPoseCalibration, RobotArmVerifiedRun } from '$lib/server/db/models';
 import { getRobotArmSet, setStamp, type RobotArmSetLike } from '$lib/server/robot-arm-set';
 import { setR2KeyForId, type SetArg } from '$lib/server/robot-arm-set-data';
-import { setIdStamp, setLogFilter } from './robot-arm-set-logs';
-import { setFieldFilter, teachScope } from './robot-arm-teach-scope';
+import { setIdStamp, setRowFilter } from './robot-arm-set-logs';
+import { teachScope } from './robot-arm-teach-scope';
 import { armClientFor } from './robot-arm-client';
 import { detectTags, listTags, readServos, thumbnail, CALIBRATION_FRAMES, CHECK_FRAMES, CALIBRATION_AVERAGE, CHECK_AVERAGE, CALIBRATION_FRAMES_NO_STACK, CHECK_FRAMES_NO_STACK } from './robot-arm-vision';
 import {
@@ -238,7 +238,7 @@ function poseCalibrationSummary(doc: any, o: { withThumb: boolean; currentGoals?
 export async function listPoseCalibrations(o: { poseIds?: string[]; cameraName?: string | null; set?: SetArg } = {}): Promise<PoseCalibrationSummary[]> {
 	await connectDB();
 	// One Set's references (a reference carries its pose's Set; Set 1 also reads those from before Sets).
-	const q: Record<string, unknown> = { status: 'active', ...(o.set ? setFieldFilter(o.set, 'setId') : {}) };
+	const q: Record<string, unknown> = { status: 'active', ...setRowFilter(o.set) };
 	if (o.poseIds) q.poseId = { $in: o.poseIds };
 	if (o.cameraName) q.cameraName = o.cameraName;
 	const docs = (await RobotArmPoseCalibration.find(q).select('-thumbnailDataUrl').sort({ capturedAt: -1 }).lean()) as any[];
@@ -667,7 +667,7 @@ function runSummary(doc: any, o: { snapshots: 'latest' | 'all' | 'none' } = { sn
 /** A run by id; given a Set, only one of that Set's runs (Set 1 also those from before Sets). */
 async function loadRun(id: string, set?: SetArg): Promise<any> {
 	await connectDB();
-	const doc = (await RobotArmVerifiedRun.findOne({ _id: id, ...setLogFilter(set) }).lean()) as any;
+	const doc = (await RobotArmVerifiedRun.findOne({ _id: id, ...setRowFilter(set) }).lean()) as any;
 	if (!doc) throw new AnimateError('Verified run not found.', 404);
 	return doc;
 }
@@ -692,7 +692,7 @@ export async function getVerifiedRun(id: string, snapshots: 'latest' | 'all' = '
 /** A run still marked running (one at a time: the arm is one arm); of one Robot Arm Set when `set` is given (robot-arm-set-logs). */
 export async function activeVerifiedRun(set?: RobotArmSetLike | null): Promise<VerifiedRunSummary | null> {
 	await connectDB();
-	const doc = (await RobotArmVerifiedRun.findOne({ status: 'running', ...setLogFilter(set) }).sort({ startedAt: -1 }).lean()) as any;
+	const doc = (await RobotArmVerifiedRun.findOne({ status: 'running', ...setRowFilter(set) }).sort({ startedAt: -1 }).lean()) as any;
 	return doc ? runSummary(doc, { snapshots: 'none' }) : null;
 }
 
@@ -722,7 +722,7 @@ export async function startVerifiedRun(user: User, o: { kind: PlayKind; id: stri
 	await connectDB();
 	if (!o.cameraName) throw new AnimateError('No camera selected.');
 	// One run at a time per arm: the Set's own runs (every run when no Set is given).
-	const running = await RobotArmVerifiedRun.findOne({ status: 'running', ...setLogFilter(o.set) }).select('_id name').lean();
+	const running = await RobotArmVerifiedRun.findOne({ status: 'running', ...setRowFilter(o.set) }).select('_id name').lean();
 	if (running) throw new AnimateError(`A verified run ("${(running as any).name}") is still marked running — stop it first.`, 409);
 	const src = await resolveSource(o.kind, o.id, o.set);
 	if (!src.keyframes.length) throw new AnimateError('Nothing to play — add poses first.');

@@ -13,13 +13,13 @@ import { RobotArmTagCalibration } from '$lib/server/db/models';
 import { getHome, saveHome, positionsToSteps } from '$lib/server/robot-arm-home';
 import { readServos } from '$lib/server/robot-arm-vision';
 import { selectedRobotArmSet, type RobotArmSetLike } from '$lib/server/robot-arm-set';
-import { setDataFilter } from '$lib/server/robot-arm-set-data';
+import { setRowFilter } from '$lib/server/robot-arm-set-logs';
 import { HOME_SERVO_IDS, residuals } from '$lib/robot-arm/home-calibration';
 import type { Actions, PageServerLoad } from './$types';
 
 async function cameraStatus(positions: number[] | null, set: RobotArmSetLike | null) {
 	await connectDB();
-	const cals = (await RobotArmTagCalibration.find({ status: 'active', ...setDataFilter(set) }).select('cameraName jointSteps capturedAt').sort({ cameraName: 1 }).lean()) as any[];
+	const cals = (await RobotArmTagCalibration.find({ status: 'active', ...setRowFilter(set) }).select('cameraName jointSteps capturedAt').sort({ cameraName: 1 }).lean()) as any[];
 	const home = positions ? positionsToSteps(positions) : null;
 	return cals.map((c) => {
 		const raw = c.jointSteps instanceof Map ? Object.fromEntries(c.jointSteps) : c.jointSteps;

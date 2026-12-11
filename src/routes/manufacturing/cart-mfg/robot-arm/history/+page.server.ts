@@ -17,7 +17,7 @@ import { ArmWaxFillRun } from '$lib/server/db/models';
 import { requirePermission } from '$lib/server/permissions';
 import { loopView, type LoopView } from '$lib/server/arm-wax-fill';
 import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
-import { setLogFilter } from '$lib/server/robot-arm-set-logs';
+import { setRowFilter } from '$lib/server/robot-arm-set-logs';
 import type { PageServerLoad } from './$types';
 
 const PAGE_SIZE = 50;
@@ -28,7 +28,7 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
 	await connectDB();
 
 	const page = Math.max(1, parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
-	const filter = setLogFilter(await selectedRobotArmSet(cookies));
+	const filter = setRowFilter(await selectedRobotArmSet(cookies));
 
 	const [rows, total] = await Promise.all([
 		ArmWaxFillRun.find(filter)
