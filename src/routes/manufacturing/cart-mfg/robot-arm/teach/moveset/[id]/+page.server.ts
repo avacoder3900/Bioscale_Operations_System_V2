@@ -32,14 +32,14 @@ export const load: PageServerLoad = async ({ locals, params, cookies }) => {
 		getMoveSet(params.id, set),
 		listPoses(set),
 		playbackActive(null, armOfSet).catch(() => null),
-		deriveArmHolder().catch(() => null),
-		listPoseCalibrations().catch(() => []),
-		activeVerifiedRun().catch(() => null),
+		deriveArmHolder(set).catch(() => null),
+		listPoseCalibrations({ set }).catch(() => []),
+		activeVerifiedRun(set).catch(() => null),
 		// GPIO status never touches the servo bus, so it is read even mid-play.
 		solenoidStatus(set)
 	]);
 	if (!moveSet) error(404, 'Move set not found');
-	const homeSteps = await homeStepsByCamera().catch(() => ({}));
+	const homeSteps = await homeStepsByCamera(set).catch(() => ({}));
 	// Never read the servo bus while a session owns it.
 	const arm = active ? null : await readArm(set).catch(() => null);
 	// Step PID (2026-11-19): each servo's gains now, shown as the placeholder of a blank box.

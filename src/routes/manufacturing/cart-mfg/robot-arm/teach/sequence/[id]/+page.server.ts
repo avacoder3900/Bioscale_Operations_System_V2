@@ -18,9 +18,9 @@ export const load: PageServerLoad = async ({ locals, params, cookies }) => {
 		listMoveSets(set),
 		listPoses(set),
 		playbackActive(null, armClientFor(set)).catch(() => null),
-		deriveArmHolder().catch(() => null),
-		listPoseCalibrations().catch(() => []),
-		activeVerifiedRun().catch(() => null)
+		deriveArmHolder(set).catch(() => null),
+		listPoseCalibrations({ set }).catch(() => []),
+		activeVerifiedRun(set).catch(() => null)
 	]);
 	if (!sequence) error(404, 'Sequence not found');
 	return {

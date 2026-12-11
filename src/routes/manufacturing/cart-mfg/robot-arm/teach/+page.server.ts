@@ -68,19 +68,19 @@ export const load: PageServerLoad = async ({ locals, cookies }) => {
 		active
 			? Promise.resolve({ error: active.kind === 'teleop' ? 'not read while the follower is following the control arm' : `not read while a ${active.kind} session is running` })
 			: readArm(set).catch((e) => ({ error: (e as Error).message })),
-		deriveArmHolder().catch(() => null),
+		deriveArmHolder(set).catch(() => null),
 		// ARM-09: every pose's active camera reference (no pictures) and a verified run still in progress (page reload resumes it).
-		listPoseCalibrations().catch(() => []),
-		activeVerifiedRun().catch(() => null),
+		listPoseCalibrations({ set }).catch(() => []),
+		activeVerifiedRun(set).catch(() => null),
 		// The trapdoor solenoids (GPIO, not the servo bus — fine to read mid-play).
 		solenoidStatus(set),
 		// The conveyor belt (GPIO 22), shown under the solenoids.
-		loadConveyor(),
+		loadConveyor(set),
 		// Import From Another Set: empty with one Set, so the button is not shown.
 		importChoices(set, sets).catch(() => [])
 	]);
 	// Home per camera (Vision tab calibration): the pose editor's default reference marker.
-	const homeSteps = await homeStepsByCamera().catch(() => ({}));
+	const homeSteps = await homeStepsByCamera(set).catch(() => ({}));
 	// The wax-fill run's chosen grab / withdraw / fail animations: the library marks what they use.
 	const wax = await waxFillSettings(set).catch(() => null);
 

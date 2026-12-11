@@ -52,7 +52,7 @@ export const load: PageServerLoad = async ({ locals, cookies }) => {
 		listTags(set).catch(() => null),
 		loadCalibrations(set).catch(() => null),
 		safeActive(set),
-		deriveArmHolder().catch(() => null),
+		deriveArmHolder(set).catch(() => null),
 		getHome(set).catch(() => null)
 	]);
 

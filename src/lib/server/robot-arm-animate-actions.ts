@@ -209,7 +209,7 @@ export const sharedAnimateActions = {
 	},
 
 	// The arm must already be ON the pose (Go to pose first). No motion here.
-	calibratePose: async ({ request, locals }: Ev) => {
+	calibratePose: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const d = await request.formData();
 		const poseId = field(d, 'poseId');
@@ -217,7 +217,7 @@ export const sharedAnimateActions = {
 		if (!poseId) return fail(400, { error: 'Pose id missing.' });
 		if (!camera) return fail(400, { error: 'Pick a camera first.' });
 		try {
-			const r = await calibratePose(who(locals), { poseId, cameraName: camera, note: field(d, 'note') });
+			const r = await calibratePose(who(locals), { poseId, cameraName: camera, note: field(d, 'note'), set: await pickedSet({ cookies }) });
 			return { success: `Reference captured for "${friendlyName(r.summary.poseName)}" (${r.summary.armTags} arm tag(s), ${r.summary.fixedTags} fixed).`, warning: r.warnings.length ? r.warnings.join(' ') : null, poseCalibration: JSON.parse(JSON.stringify(r.summary)) };
 		} catch (err) {
 			return failFrom(err);
@@ -225,14 +225,14 @@ export const sharedAnimateActions = {
 	},
 
 	// No motion: residuals against the reference, so the tolerances can be set above the jitter.
-	checkPose: async ({ request, locals }: Ev) => {
+	checkPose: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const d = await request.formData();
 		const poseId = field(d, 'poseId');
 		const camera = field(d, 'camera');
 		if (!poseId || !camera) return fail(400, { error: 'Pose and camera are needed.' });
 		try {
-			return { poseCheck: JSON.parse(JSON.stringify(await checkPose(who(locals), { poseId, cameraName: camera }))) };
+			return { poseCheck: JSON.parse(JSON.stringify(await checkPose(who(locals), { poseId, cameraName: camera, set: await pickedSet({ cookies }) }))) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -264,7 +264,7 @@ export const sharedAnimateActions = {
 
 	// ── ARM-09: verified run (the page calls next after every chunk) ───────
 
-	verifiedStart: async ({ request, locals }: Ev) => {
+	verifiedStart: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const d = await request.formData();
 		const kind = field(d, 'kind');
@@ -274,43 +274,43 @@ export const sharedAnimateActions = {
 		if (!id) return fail(400, { error: 'Id missing.' });
 		if (!camera) return fail(400, { error: 'Pick a camera first.' });
 		try {
-			return { run: JSON.parse(JSON.stringify(await startVerifiedRun(who(locals), { kind, id, cameraName: camera }))) };
+			return { run: JSON.parse(JSON.stringify(await startVerifiedRun(who(locals), { kind, id, cameraName: camera, set: await pickedSet({ cookies }) }))) };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
 	// The arm MOVES when the run's cursor is at "play".
-	verifiedNext: async ({ request, locals }: Ev) => {
+	verifiedNext: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const id = field(await request.formData(), 'runId');
 		if (!id) return fail(400, { error: 'No run.' });
 		try {
-			return { run: JSON.parse(JSON.stringify(await verifiedRunNext(who(locals), id))) };
+			return { run: JSON.parse(JSON.stringify(await verifiedRunNext(who(locals), id, await pickedSet({ cookies })))) };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
-	verifiedStop: async ({ request, locals }: Ev) => {
+	verifiedStop: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const id = field(await request.formData(), 'runId');
 		if (!id) return fail(400, { error: 'No run.' });
 		try {
-			const r = await stopVerifiedRun(who(locals), id);
+			const r = await stopVerifiedRun(who(locals), id, await pickedSet({ cookies }));
 			return { run: JSON.parse(JSON.stringify(r.run)), stop: { torqueOn: r.torqueOn, error: r.error } };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
-	verifiedRun: async ({ request, locals }: Ev) => {
+	verifiedRun: async ({ request, locals, cookies }: Ev) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:read');
 		const id = field(await request.formData(), 'runId');
 		if (!id) return fail(400, { error: 'No run.' });
 		try {
-			return { run: JSON.parse(JSON.stringify(await getVerifiedRun(id, 'all'))) };
+			return { run: JSON.parse(JSON.stringify(await getVerifiedRun(id, 'all', await pickedSet({ cookies })))) };
 		} catch (err) {
 			return failFrom(err);
 		}
