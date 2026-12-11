@@ -124,7 +124,8 @@ const handleFormActionJson: Handle = async ({ event, resolve }) => {
 };
 
 // The robot arm Movement Log reads who moved the arm, and from which page, from here.
-const handleArmActor: Handle = ({ event, resolve }) => {
+// On the floor the session id rides along too, so log rows go up through the Floor Write API as this user.
+const handleArmActor: Handle = async ({ event, resolve }) => {
 	const u = event.locals.user;
 	const s = event.locals.session;
 	const run = () => resolve(event);

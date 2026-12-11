@@ -37,6 +37,7 @@ import { connectDB, DeviceEvent } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
 import { armClientFor, type ArmThermal, type ServoState } from '$lib/server/robot-arm-client';
 import { selectedRobotArmSet, setKeys } from '$lib/server/robot-arm-set';
+import { floorEnabled } from '$lib/server/floor/config';
 import type { RequestHandler } from './$types';
 const THERMAL_EVENT = 'robot_arm.thermal';
 /** Same-level heartbeat floor while hot/critical. */
@@ -56,7 +57,7 @@ async function logEpisode(t: ArmThermal, deviceId: string): Promise<void> {
 	const changed = t.level !== lastLevel;
 	const write = changed ? age > CHANGE_DEDUPE_MS && (serious || lastLevel !== 'ok') : serious && age > HEARTBEAT_MS;
 	if (!write) return;
-	await DeviceEvent.create({
+	const row = {
 		deviceId,
 		eventType: THERMAL_EVENT,
 		success: !serious,
@@ -74,7 +75,10 @@ async function logEpisode(t: ArmThermal, deviceId: string): Promise<void> {
 			ssid: t.network?.ssid ?? null,
 			throttledHex: t.throttled_hex
 		}
-	});
+	};
+	// On the floor with a logged-in user behind it: the Floor Write API (logs.appendDeviceEvent); else as always.
+	const floor = floorEnabled() ? await (await import('$lib/server/floor/log-writer')).floorDeviceEvent(row) : null;
+	if (!floor) await DeviceEvent.create(row);
 }
 
 export const GET: RequestHandler = async ({ locals, cookies }) => {

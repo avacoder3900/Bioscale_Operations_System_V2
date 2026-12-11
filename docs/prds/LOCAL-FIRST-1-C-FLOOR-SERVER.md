@@ -999,6 +999,66 @@ The schemas check `data`. Nested objects must be strict too; the lint cannot see
 
 `floor_api_history` grows without limit. It is small per write.
 
+## Floor Write API Wave 2: Runs, Logs, Sessions (2026-12-11)
+
+On the floor, the Run page and the log writers now write through the Floor Write API. Off the floor nothing changed.
+
+### Runs
+
+| Permission | Does | Queued | Per Minute |
+| --- | --- | --- | --- |
+| `runs.startRun` | Start from Setup: the program, the wax or reagent run, the step run and the arm lease | No | 10 |
+| `runs.controlRun` | Pause, Resume, Stop or Grab Tip From on one run | No | 60 |
+| `runs.recoverRun` | Recover on one robot: its active step runs, or its open wax and reagent runs (the force reset) | No | 20 |
+| `runs.finishRun` | One run's end: a stale queued run failed, or a finished run closed | No | 30 |
+| `runs.nextTip` | Next Tip by hand on one robot | No | 30 |
+
+Each one runs the cloud's own step-program code. The code takes a writer: the cloud's writes as before, or the helpers inside the API's transaction.
+
+The cloud checks the acting user's BIMS permissions again, as the page does.
+
+A reagent Start through the API opens no fill lot. Today's must be picked in Setup: Pick Today's Fill Lot In Setup.
+
+A run whose end must sort carts is not closed by `runs.finishRun`. The cloud closes it with its own cart code on the runner's next heartbeat or event, or on the cloud Run page.
+
+On the floor, page loads and polls never end or close a run. The cloud does it, and the floor's Start ends a stale queued run with `runs.finishRun` first.
+
+There is no runner permission. The runner's calls are relayed to the cloud, or answered locally and synced (Phase 3).
+
+Phase 3's floor-held runs still come first. The API covers what the floor declines.
+
+### Logs
+
+| Permission | Collection | Per Minute |
+| --- | --- | --- |
+| `logs.appendMove` | `robot_arm_moves`, up to 200 new rows per call, insert only | 120 |
+| `logs.appendChange` | `robot_arm_changes` | 120 |
+| `logs.appendDeviceEvent` | `device_events` | 60 |
+| `logs.appendChuteScan` | `robot_arm_chute_scans` | 120 |
+| `logs.closeChuteWarning` | one chute scan, by id | 600 |
+| `logs.appendOt2Sync` | `ot2_move_syncs`, one OT-2 run by id | 120 |
+| `logs.appendLinkSamples` | `robot_link_samples`, up to 200 new rows per call, insert only | 60 |
+
+All are queued offline. Every new row carries its own id, so a resend adds nothing.
+
+`src/lib/server/floor/log-writer.ts` sends them. A log row needs a logged-in user behind it. A Pi's own call or a background job still writes Atlas, and the write guard lists it.
+
+### Sessions
+
+No permission. Login, the session check and logout already go to the cloud's own routes. Adding the device signature to them is next.
+
+### Schema Fields Added
+
+`wax_filling_runs.armWaxFill.stepProgramRunId` and `experimental`, and `reagent_batch_records.armReagentFill.stepProgramRunId` and `experimental`. They were written with strict off before.
+
+### Still Writing Atlas On The Floor
+
+The Batch Note save on a running reagent run.
+
+Log rows with no user behind them.
+
+Every page outside the Robot Arm Run page.
+
 ## What It Saves
 
 Using B's numbers.
