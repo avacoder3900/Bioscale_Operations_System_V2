@@ -30542,3 +30542,32 @@ Source: branch master @ commit 2716a903 (merge 10311495 of feat/arm-run-tweaks 8
 Retrieve this exact code: git checkout master at commit 2716a903
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: Robot Arm Sets (pickers, per-Set data, Pi identity), Sonic fixes, Movement Log, Teleop.
+
+================================================================================
+2026-12-11 — feat/arm-pi-signed-only — Every arm Pi call to BIMS signed; signed-only mode per Set
+================================================================================
+- Pi to BIMS call paths: tunnel (arm_tunnel.py), changes (bims_changes.py), chute scans (barcode.py),
+  OT-2 commands (ot2_link.py), held messages (outbox.py) already signed through arm_identity.bims_headers.
+  Two were not: the session webhook (bims_client.py, vendored on the Pi; repo copy now in
+  services/robot-arm/src/server/bims_client.py, signs each attempt, sends content= bytes) and Change Log
+  rows sent by scripts/bims_report.py and install_*.py (bims_changes loaded on its own could not import
+  arm_identity; bims_report.py now loads it from next to bims_changes.py). Shared/agent keys still sent.
+- BIMS: arm-pi-auth.ts takes a per-Set mode: env ARM_PI_AUTH_MODE when set, else robot_arm_sets
+  armPi.authMode ('either' default | 'signed'), judged by Set 1 (the only Set the shared key can be).
+  In 'signed' anything without a valid signature is 401 with "[arm-pi-auth] signature refused". A failed
+  Set read keeps the last Set 1 seen, so it cannot fall open. Webhook now verifies signatures too
+  ({ sharedKey: false, agentKey: true }: agent key as before, never the shared arm key); changes and
+  chute-scans take the agent key through the same call, so 'signed' refuses it there too.
+- scripts/arm-pi-auth-mode.ts --set 1 --mode signed [--apply]: report first, AuditLog row, refuses
+  'signed' on a Set with no public key. Not run (no database writes).
+- Not done: target deviceId in the BIMS to Pi signature. It changes the signed text and needs a per-Set
+  switch so BIMS only sends the new form to Pis that take it; left for a decision.
+- Tests: src/routes/api/robot-arm/pi-routes-auth.test.ts (5 routes x signed ok, tampered, replay,
+  either/signed, Set 2 key as Set 1, env wins), arm-pi-auth.test.ts (per-Set mode, agent key option);
+  Python test_arm_identity (bims_client signs each attempt, unsigned without ARM_DEVICE_ID,
+  bims_report loads the signer), test_outbox (signed bims_client md5 is known to install_outbox.py).
+- npm run check: 14 errors (13 baseline + the env-dependent research-proxy.ts one), none in changed files.
+  Unit tests: 189 files pass (one timing flake in robot-arm-client.routes.test.ts passes alone).
+  Python tests_local: 136 run; the failures are the same Windows timing/lock ones master shows.
+- Pi install pending review: bims_client.py, scripts/bims_report.py (+ install_outbox.py), backups
+  *.bak-pre-signed-only-20261211, sudo systemctl restart robot-arm. arm-tunnel files unchanged.

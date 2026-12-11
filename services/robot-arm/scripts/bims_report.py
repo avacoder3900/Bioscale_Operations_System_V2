@@ -29,6 +29,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "src" / "server" / "bims_changes.py"
+IDENTITY = MODULE.parent / "arm_identity.py"
+
+# bims_changes.py is loaded here on its own, so its `from . import arm_identity`
+# cannot work and `import arm_identity` finds nothing on a script's path: load the
+# signer from next to it first, so rows sent by hand and by install_*.py are signed
+# like the service's (2026-12-11). Missing or broken = sent unsigned, as before.
+if "arm_identity" not in sys.modules and IDENTITY.exists():
+    try:
+        _id_spec = importlib.util.spec_from_file_location("arm_identity", IDENTITY)
+        if _id_spec is not None and _id_spec.loader is not None:
+            _id_mod = importlib.util.module_from_spec(_id_spec)
+            sys.modules["arm_identity"] = _id_mod
+            _id_spec.loader.exec_module(_id_mod)
+    except Exception as _exc:  # noqa: BLE001 - never stop a report over the signer
+        sys.modules.pop("arm_identity", None)
+        print(f"[bims-report] arm_identity.py not loaded ({_exc.__class__.__name__}); rows go unsigned", file=sys.stderr)
 
 _spec = importlib.util.spec_from_file_location("bims_changes", MODULE)
 if _spec is None or _spec.loader is None:

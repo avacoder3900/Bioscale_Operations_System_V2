@@ -17,16 +17,16 @@
  */
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { isAgentApiKey } from '$lib/server/api-auth';
 import { authenticateArmPi } from '$lib/server/arm-pi-auth';
 import { logArmChange } from '$lib/server/robot-arm-change-log';
 import { parseChangesBody } from './body';
 
 export const POST: RequestHandler = async ({ request }) => {
-	const caller = await authenticateArmPi(request);
-	if (!caller.ok && !isAgentApiKey(request)) return json({ error: caller.error }, { status: caller.status });
+	// The agent key still gets in (no Set) while Set 1's mode is "either".
+	const caller = await authenticateArmPi(request, { agentKey: true });
+	if (!caller.ok) return json({ error: caller.error }, { status: caller.status });
 	// Rows go to the calling Pi's Set; the agent key names none (the default Set).
-	const setId = caller.ok ? (caller.set?._id ?? null) : null;
+	const setId = caller.set?._id ?? null;
 	const parsed = parseChangesBody(await request.json().catch(() => null));
 	const who = { _id: 'arm-pi', username: parsed.host ?? 'arm-pi' };
 	let written = 0;

@@ -56,7 +56,14 @@ const armPiSchema = new Schema(
 		 */
 		publicKey: { type: String, default: null },
 		/** First 16 hex of sha256(raw public key), as the Pi sends it in x-arm-key-id. */
-		keyId: { type: String, default: null }
+		keyId: { type: String, default: null },
+		/**
+		 * How BIMS lets this Set's Pi in ($lib/server/arm-pi-auth.ts): 'either' takes the
+		 * Pi's signature or the shared key (Set 1 only); 'signed' takes only a valid
+		 * signature. The env ARM_PI_AUTH_MODE, when set, wins over this. Written by
+		 * scripts/arm-pi-auth-mode.ts.
+		 */
+		authMode: { type: String, enum: ['either', 'signed'], default: 'either' }
 	},
 	{ _id: false }
 );

@@ -13,7 +13,6 @@
  */
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { isAgentApiKey } from '$lib/server/api-auth';
 import { authenticateArmPi } from '$lib/server/arm-pi-auth';
 import { requirePermission } from '$lib/server/permissions';
 import { parseChuteScansBody } from '$lib/robot-arm/chute-scan';
@@ -21,11 +20,12 @@ import { chuteScanWarning, recordChuteScans } from '$lib/server/robot-arm-chute-
 import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
 
 export const POST: RequestHandler = async ({ request }) => {
-	const caller = await authenticateArmPi(request);
-	if (!caller.ok && !isAgentApiKey(request)) return json({ error: caller.error }, { status: caller.status });
+	// The agent key still gets in (no Set) while Set 1's mode is "either".
+	const caller = await authenticateArmPi(request, { agentKey: true });
+	if (!caller.ok) return json({ error: caller.error }, { status: caller.status });
 	const { host, scans } = parseChuteScansBody(await request.json().catch(() => null));
 	if (!scans.length) return json({ error: 'scans must be a non-empty list' }, { status: 400 });
-	return json(await recordChuteScans(host, scans, { setId: caller.ok ? (caller.set?._id ?? null) : null }));
+	return json(await recordChuteScans(host, scans, { setId: caller.set?._id ?? null }));
 };
 
 export const GET: RequestHandler = async ({ locals, cookies }) => {

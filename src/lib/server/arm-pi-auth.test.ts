@@ -12,6 +12,7 @@ const {
 	NonceMemory,
 	armPiPublicKeyFromSeed,
 	createArmPiAuthenticator,
+	effectiveArmPiAuthMode,
 	generateArmPiKeyPair,
 	parseArmPiPublicKey,
 	signArmPiRequestWith,
@@ -43,15 +44,16 @@ const SET1: Set = { _id: 's1', number: 1, name: 'Robot 3 B07 Set', opentron: { r
 const SET2: Set = { _id: 's2', number: 2, name: 'Set 2', opentron: { robotId: 'b14' }, armPi: { deviceId: 'arm-pi-2', publicKey: pi2.publicKey } };
 
 let now = NOW;
-let mode: 'either' | 'signed' = 'either';
+let mode: 'either' | 'signed' | 'per-set' = 'either';
 let sets: Set[] = [];
 let keyedCalls = 0;
 let warnings: string[] = [];
 
 function make() {
 	return createArmPiAuthenticator({
-		mode: () => mode,
+		mode: (set) => (mode === 'per-set' ? effectiveArmPiAuthMode(undefined, set) : mode),
 		sharedKeyOk: (r) => r.headers.get('x-api-key') === 'shared-key-123',
+		agentKeyOk: (r) => r.headers.get('x-api-key') === 'agent-key-456',
 		listSets: async () => sets,
 		keyedSets: async () => {
 			keyedCalls++;
@@ -245,6 +247,78 @@ describe('shared-key calls', () => {
 	it('mode signed refuses the shared key', async () => {
 		mode = 'signed';
 		expect(await make().authenticate(shared())).toEqual({ ok: false, status: 401, error: 'Unauthorized' });
+	});
+});
+
+describe('per-Set mode (armPi.authMode)', () => {
+	it('env wins when set, then the Set, then either', () => {
+		const signedSet = { ...SET1, armPi: { ...SET1.armPi, authMode: 'signed' as const } };
+		expect(effectiveArmPiAuthMode(undefined, null)).toBe('either');
+		expect(effectiveArmPiAuthMode('', SET1)).toBe('either');
+		expect(effectiveArmPiAuthMode(undefined, signedSet)).toBe('signed');
+		expect(effectiveArmPiAuthMode(' Either ', signedSet)).toBe('either');
+		expect(effectiveArmPiAuthMode('signed', SET1)).toBe('signed');
+		expect(effectiveArmPiAuthMode('nonsense', signedSet)).toBe('signed');
+	});
+
+	it("Set 1 signed: its signature gets in, the shared key does not, with one log line", async () => {
+		mode = 'per-set';
+		sets = [{ ...SET1, armPi: { ...SET1.armPi, authMode: 'signed' } }, SET2];
+		const a = make();
+		expect(await a.authenticate(signedRequest(pi1.seed, 'robot-arm-pi'))).toMatchObject({ ok: true, via: 'signature' });
+		expect(await a.authenticate(shared('robot-arm-pi'))).toEqual({ ok: false, status: 401, error: 'Unauthorized' });
+		expect(warnings).toEqual(['[arm-pi-auth] signature refused (no signature) from robot-arm-pi: Set 1 takes signed calls only']);
+		// A bad signature no longer falls back to the shared key.
+		expect((await a.authenticate(signedRequest(stranger.seed, 'robot-arm-pi', { 'x-api-key': 'shared-key-123' }))).ok).toBe(false);
+	});
+
+	it("Set 2's key can never pass as Set 1, in either mode", async () => {
+		sets = [SET1, SET2];
+		mode = 'per-set';
+		const a = make();
+		expect((await a.authenticate(signedRequest(pi2.seed, 'robot-arm-pi'))).ok).toBe(false);
+		sets = [{ ...SET1, armPi: { ...SET1.armPi, authMode: 'signed' } }, SET2];
+		const b = make();
+		expect((await b.authenticate(signedRequest(pi2.seed, 'robot-arm-pi', { 'x-api-key': 'shared-key-123' }))).ok).toBe(false);
+	});
+
+	it('a failed Set read (no rows for a moment) keeps Set 1 signed-only', async () => {
+		mode = 'per-set';
+		sets = [{ ...SET1, armPi: { ...SET1.armPi, authMode: 'signed' } }];
+		const a = make();
+		expect((await a.authenticate(shared('robot-arm-pi'))).ok).toBe(false);
+		sets = [];
+		expect(await a.authenticate(shared('robot-arm-pi'))).toEqual({ ok: false, status: 401, error: 'Unauthorized' });
+	});
+
+	it('Set 1 either: Set 2 in mode signed changes nothing for the shared key', async () => {
+		mode = 'per-set';
+		sets = [SET1, { ...SET2, armPi: { ...SET2.armPi, authMode: 'signed' } }];
+		expect(await make().authenticate(shared('robot-arm-pi'))).toMatchObject({ ok: true, via: 'shared-key', set: SET1 });
+	});
+});
+
+describe('route options', () => {
+	function agent(device?: string) {
+		return new Request(URL_, { method: 'POST', body: BODY, headers: { 'x-api-key': 'agent-key-456', ...(device ? { [ARM_PI_HEADERS.device]: device } : {}) } });
+	}
+
+	it('agentKey: the agent key gets in as no Set in mode either, as before', async () => {
+		sets = [SET1, SET2];
+		expect(await make().authenticate(agent(), { agentKey: true })).toEqual({ ok: true, via: 'agent-key', set: null, deviceId: null });
+		expect(await make().authenticate(agent('arm-pi-9'), { agentKey: true })).toMatchObject({ ok: true, via: 'agent-key' });
+		expect((await make().authenticate(agent())).ok).toBe(false);
+	});
+
+	it('agentKey: refused in mode signed', async () => {
+		mode = 'signed';
+		expect(await make().authenticate(agent(), { agentKey: true })).toEqual({ ok: false, status: 401, error: 'Unauthorized' });
+		expect(warnings.join('\n')).toContain('signature refused (no signature)');
+	});
+
+	it('sharedKey false: the shared key is not taken', async () => {
+		expect((await make().authenticate(shared(), { sharedKey: false, agentKey: true })).ok).toBe(false);
+		expect((await make().authenticate(signedRequest(pi1.seed, 'robot-arm-pi'), { sharedKey: false })).ok).toBe(true);
 	});
 });
 
