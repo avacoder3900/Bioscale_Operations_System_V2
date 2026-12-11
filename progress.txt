@@ -30542,3 +30542,34 @@ Source: branch master @ commit 2716a903 (merge 10311495 of feat/arm-run-tweaks 8
 Retrieve this exact code: git checkout master at commit 2716a903
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: Robot Arm Sets (pickers, per-Set data, Pi identity), Sonic fixes, Movement Log, Teleop.
+
+================================================================================
+2026-12-11 — feat/set-per-set-finish — Every Robot Arm feature follows the picked Set
+================================================================================
+Finished the per-Set work in docs/agent/ROBOT-ARM-SETS-DESIGN.md. With only Set 1 in the database, behaviour
+and page text are unchanged.
+- Verified runs (robot-arm-verified.ts, robot-arm-animate-actions.ts): Start, Capture and Check use the picked
+  Set's move set, pose references, Pi and lease. Each run is stamped with its Set, and only one runs at a time
+  per Set. Next and Stop use the run's own Set: Next refuses if that Set can't be read, and Stop then goes to
+  the picked Set. Single-run reads and pose references are filtered by Set. The Teach, move set and sequence
+  loads pass the Set to the run holder, pose references, the active run and the Home markers.
+- Conveyor and solenoids (robot-arm-conveyor.ts, testFire/solenoidStatus): these use the picked Set's Pi and
+  save the default pulse on that Set's Setup (Set 1 keeps 'default'). Audit rows use the Set's Pi device id
+  (Set 1 keeps 'robot-arm-pi'). The GPIO sync now runs for any Set.
+- Torque, Stop, Thermal and depth mode routes use the picked Set. If the Set can't be read, Torque and Stop
+  go to the default Set's arm.
+- Step Programs (step-program/inputs.ts only): grab, withdraw and fail resolve from the robot's Set.
+- Maintenance tests: the "Not Kept Per Set Yet" skips are removed. Return Home, Home Check, Depth Sanity and
+  Camera Preset Readback run on the picked Set.
+- Cleanup and Overlay: drafts are read and edited from their own Set, and the arm buttons and Save To Pi use
+  that Set's Pi. Send To Animate stamps the new poses and move set with the Set.
+- Arrival and Pose Saved rows read the picked Set's arm. Teach's Teleop Sessions are filtered by Set.
+  robot-arm-set-data's ownsUnstampedRows is now number === 1, the same rule as the logs and Teach.
+- Still on the default Set: the replay.stop webhook (torque backstop and its Arrival row), session rows,
+  datasets, and solenoid/conveyor pin numbers (constants, which match Set 1's controls[]).
+- No new index: the filters use the setId indexes already declared.
+- Tests: new robot-arm-verified.set, robot-arm-conveyor.set, robot-arm-cleanup-edit.set and
+  api/robot-arm/torque/server.test. Updated robot-arm-tests.set, step-program/inputs, teach/sessions and
+  depth/config tests. The full unit run had 13 load-related timeouts (robot-arm-client.*, sonic); every one
+  passed when rerun alone. npm run check: 14 errors (13 baseline plus the env-dependent research-proxy.ts),
+  none in files touched here.

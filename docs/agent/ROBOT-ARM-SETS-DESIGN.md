@@ -201,14 +201,21 @@ An old server instance and a new one both use `'arm'` for Set 1, so no two mover
 | Home | `getHome(set)` / `saveHome(user, raw, set)` (done 2026-12-10): Set 1 keeps `'home'`, Set N's is keyed by its `_id`. Before its first Save a Set falls back to its own newest tag calibration; Set 1 also reads calibrations from before Sets. |
 | Poses, move sets, sequences | Stamped with `setId` (Step 6, done 2026-12-10, `$lib/server/robot-arm-teach-scope`); Set 1 also reads rows without `setId`. Teach follows the picked Set. Import From Another Set makes an independent copy of a move set and its poses, since encoder steps differ per arm; it never plays. |
 | Camera presets, AprilTags and calibrations | Stamped with `setId` (Step 6, done 2026-12-10, `$lib/server/robot-arm-set-data`); camera names and tag ids only need to be unique within a Set. Calibrate follows the picked Set. |
-| Recordings and the R2 trash | Rows stamped with `setId` (done 2026-12-10); R2 keys get a `<setId>/` prefix for new Set N uploads; Set 1 keeps today's keys; existing objects never move. |
+| Recordings and the R2 trash | Rows stamped with `setId` (done 2026-12-10); R2 keys get a `<setId>/` prefix for new Set N uploads; Set 1 keeps today's keys; existing objects never move. Maintenance Control lists, trashes and recovers the picked Set's recordings on its Pi. |
+| Recording Cleanup | Per Set (done 2026-12-11). The list, open, Save, Re-Split and Archive read the picked Set's drafts only. Read Arm, Move Arm and Save To Pi use that Set's Pi. Send To Animate makes poses and a move set stamped with that Set; pose names are unique within it. The Overlay reads and writes the picked Set's recordings. |
+| Verified runs | Per Set (done 2026-12-11). A run starts on the picked Set: its move set, its pose references, its arm, its lease. The run is stamped with that Set. Next and Stop use the run's own Set, not the picker. If that Set cannot be read, Next refuses and Stop goes to the picked Set. One run at a time per Set. Capture and Check use the picked Set's Pi. |
+| Conveyor and solenoids | Per Set (done 2026-12-11). Status, Pulse, Stop, Force Off and Test Fire go to the picked Set's Pi. The default pulse is saved on that Set's Setup. Audit rows name that Set's Pi device id. The Solenoids card syncs that Set's GPIO events. |
+| Torque and Stop | Per Set (done 2026-12-11). Torque on Run, Teach and Maintenance reads and writes the picked Set's arm. Stop goes to the picked Set's arm. If the Set cannot be read, both go to the default Set's arm, as before Sets. |
+| Thermal and depth mode | Per Set (done 2026-12-11). The camera card reads the picked Set's Pi. Thermal episodes go under that Set's Pi device id. |
+| Movement Log arm reads | Arrival and Pose Saved rows read the picked Set's arm and carry its `setId` (2026-12-11). |
+| Maintenance tests | Per Set (done 2026-12-11). Every test runs on the picked Set, including Return Home, Home Check, Depth Sanity and Camera Preset Readback, which read that Set's Home, calibrations and presets. |
 | Logs (moves, changes, chute scans, GPIO events, video log, tests, verified runs) | Every write stamps `setId` (Step 4): Pi calls with the called Set, OT-2 rows with their OT-2's Set, the rest with the default Set. Reads filter by the picked Set (done 2026-12-10, `$lib/server/robot-arm-set-logs`): Movement Log page, Load More, sync and window counts; Change Log; Tests; the chute scan warning and Close; History; `activeVerifiedRun(set)`. OT-2s in no Set (R04, B14) do not show in the Robot Arm Movement Log. `/api/robot-arm/moves?set=<id or number>`; left out, every row. A row without `setId` follows Rows Written Before Step 4. |
 | Inbound Pi calls | The Pi sends `x-arm-device: <deviceId>` and signs with its own key (`arm-pi-auth.ts`, `services/robot-arm/PI_IDENTITY.md`). BIMS takes the Set from the key that signed. The shared key can only be Set 1: a missing header means Set 1 while one Set exists. Built 2026-12-10, not installed on the Pi yet. |
 | Runner link | `getRunnerArmLink(robotId)` filters runners by the picked Set's Opentron (done 2026-12-10). |
 | Quiet and Recover | Take the picked Set (done 2026-12-10): Quiet asks that Set's Pi; Recover stops that Set's arm (`recoverArm(user, set)`). |
 | Cable link | `armLinkFor(robot)` goes through the Pi of the robot's Set, with one 20 s status cache per Pi; a robot in no Set keeps the default Set's Pi and the `'default'` Setup (done 2026-12-10). |
 | Endpoint and device id | `setKeys(set)`: Set 1 keeps `'tunnel'` and `'robot-arm-pi'`, Set N uses `tunnel:<setId>` and its `armPi.deviceId`. The tunnel registration route writes the calling Pi's row (2026-12-10). |
-| Step Program runs | Already per robot. They gain nothing but the per-Set lease. |
+| Step Program runs | Per robot, with the per-Set lease. The grab, withdraw and fail animations resolve from the run's Set (its Opentron's Set) (2026-12-11). A robot in no Set reads every Set's library, as before Sets. Arm line offsets are per robot already. |
 
 ## How The Robot Arm Page Picks A Set
 
@@ -220,11 +227,27 @@ Built 2026-12-10 (Step 7):
 - The pick is the `bims_arm_set` cookie (`switchSet`, `$lib/server/robot-arm-set-picker.ts`); a missing or stale cookie means the default Set.
 - Every load and action on those pages reads the Set through `selectedRobotArmSet(cookies)`.
 - The layout's Pi calls (`preflight`, `listCameras`, `getThermal`), its connection log and the `/api/robot-arm/arm-link`, `/quiet`, `/ot2-link` and `/cameras/stream-url` routes use the picked Set.
-- Maintenance (Control, Jog, Sync Zero, Tests, Change Log, Movement Log) uses the picked Set (2026-12-10). Jog and the tests that move the arm hold that Set's lease. The Home, tag calibration and camera preset tests run on the default Set only; Cleanup and the recording trash are not per Set yet.
+- Maintenance (Control, Jog, Sync Zero, Tests, Cleanup, Change Log, Movement Log) uses the picked Set (2026-12-10, Tests and Cleanup finished 2026-12-11). Jog and the tests that move the arm hold that Set's lease.
+- Torque, Stop, Thermal and the depth mode on every arm page use the picked Set (2026-12-11).
 - Teach, Calibrate (Home, Arm, racks) and Maintenance follow the picked Set too (Step 6, 2026-12-10); none has a picker of its own.
 
 The cookie holds a choice of view, not a setting, so it does not conflict with "settings stored in BIMS with Save".
 The user may still prefer path segments (`/robot-arm/set-2/run`); that moves every arm route.
+
+## What Stays On The Default Set
+
+Each of these has no Set to follow yet.
+
+| Piece | Why |
+| --- | --- |
+| Torque back on after a play's `replay.stop` webhook (`holdAfterReplayStop`) | The Pi's webhook names no Set. It acts on the default Set's arm. |
+| Arrival rows from the `replay.stop` webhook | Same webhook. The Arrival row from the page's own end of the play is per Set. |
+| Session rows in `robot_arm_runs` | The webhook does not stamp `setId`, so every session is Set 1's. |
+| Datasets on Maintenance Control | `robot_arm_datasets` has no `setId`. |
+| Solenoid and conveyor pin numbers | They come from `SOLENOIDS` and `CONVEYOR_FIRE`, which match Set 1's `controls[]`. A Set wired to other pins needs its play paths and Test Fire to read `controls[]`. |
+| A call that leaves `set` out | It means the default Set, which is Set 1 today. |
+
+Set 1 reads every row without `setId` as its own; Set N reads only its own id (number 1 is Set 1).
 
 ## Per-Set Addressing On The Floor Network
 
