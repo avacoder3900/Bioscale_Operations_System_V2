@@ -19,6 +19,8 @@ import '../src/lib/server/db/models/index.js';
 import '../src/lib/server/bims-api/rate-limit.js';
 // The floor login rate limit's counters (TTL index on expiresAt).
 import '../src/lib/server/floor/login-attempts.js';
+// The Floor Write API's nonces, stored results, history and rate counters (TTL + lookup indexes).
+import '../src/lib/server/floor-api/models.js';
 
 const uri = process.env.MONGODB_URI;
 if (!uri) {

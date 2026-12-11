@@ -30762,3 +30762,46 @@ npm run check: 14 errors (13 baseline + env-dependent research-proxy.ts), 448 wa
   2747 passed. npm run check: 14 errors (baseline), none in changed files.
 - Docs: "Read-Only Floor (2026-12-11)" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
 - Not pushed, not merged, not deployed. No database writes, no indexes created.
+
+================================================================================
+2026-12-11 — feat/floor-api — Floor Write API foundation: signed device calls, named permissions, safe helpers
+================================================================================
+- Decided by Alejandro and Jacob: the iMac keeps only a read-only Atlas login; every write it needs goes
+  through ONE cloud route with a fixed list of named permissions. Threats: bulk deletion and siphoning.
+  This is the foundation; a later wave adds 18 permissions, one file per group.
+- Route: POST /api/agent/floor/api/[permission] (exports only POST; a floor server answers 404). Order:
+  body <= 64 KB; device signature (x-floor-device/-ts/-nonce/-key-id/-sig, 'floor-api-v1' text in the
+  arm-bims-v1 layout, 60 s window, Ed25519 key per device in floor_devices, reusing arm-signing /
+  arm-pi-keys helpers; seedPrivateKey now exported); nonce insert-once in floor_api_nonces; permission in
+  the registry (404) and in the device's list (403); rate limit per device+permission per minute
+  (floor_api_rate, fails open like the other limiters); strict zod envelope + data (400); stored result for
+  a repeated requestId (floor_api_requests, 14 days; other content = 409); actor.sessionId via
+  validateSessionId, queued calls of queueable permissions accepted with the claimed user (must exist and
+  match) as actorVerified false, else 401 Session Expired; handler + per-call AuditLog row + stored result
+  in ONE transaction. Refusals: 401 Unauthorized / 403 Forbidden, one throttled log line, no DB writes.
+- src/lib/server/floor-api/: define.ts (definePermission, FloorApiError, groups), helpers.ts (findById,
+  insertOne with fixed _id, updateById with history in floor_api_history, archiveById, audit; ids only,
+  never a filter, never a delete, $set/$push/$addToSet/$inc + declared extras), handle.ts (the checks,
+  deps injected), live.ts (Mongo deps), registry.ts, models.ts, signing.ts, permissions/{runs,motion,
+  opentron,logs,sessions,settings,records}.ts (+ index.ts). Example: logs.appendAudit (queueable).
+- Floor side: src/lib/server/floor/api-client.ts floorApi(permission, {target, data}, {actor, queue}):
+  signs with FLOOR_DEVICE_KEY_FILE (default ~/bims-floor/floor-device.key), https only; offline (no
+  answer/5xx) + queue + queueable -> outbox kind 'api' {permission, bodyJson}, sent later in seq order by
+  forward.ts with a fresh signature (Session Expired parks). runtime.ts wires the api sender.
+- scripts/floor-device-key.ts: makes the key file (0600, never overwrites, prints public key only);
+  --register/--permissions/--disable/--enable report, --apply writes floor_devices + AuditLog. No Vercel env.
+- route-policy.ts: x-floor-sig counts as key material (the route checks it), so these calls are not
+  shadow-logged as anonymous.
+- Indexes declared in floor-api/models.ts and loaded by scripts/ensure-indexes.ts, NOT created:
+  floor_api_nonces {expiresAt:1} TTL 0, floor_api_requests {expiresAt:1} TTL 0, floor_api_rate
+  {expiresAt:1} TTL 0, floor_api_history {collection:1,docId:1,at:-1} and {requestId:1}.
+- Tests: floor-api.test.ts (33: signing ok/tampered/other path/stale/replayed/unknown/disabled/other key,
+  403/404, 413, rate limit + fail open, actor verified/expired queueable vs not/bad claims, idempotent +
+  reused id, strict refusals, target rules, rollback, helpers ids-only/history/operators/archive/insert,
+  definePermission + registry, client-to-handler end to end), forbidden-calls.test.ts (scan of
+  permissions/**), floor/api-client.test.ts (10: signs, refusals, offline queue, 5xx, not queueable,
+  http refused, queued send/park/retry, outbox order). Full unit run: only the known load timeouts
+  (robot-arm-client*, url-invariant, 9 tests) failed; rerun alone 59/59 pass.
+- npm run check: 14 errors (baseline), none in changed or new files.
+- Docs: "Floor Write API (2026-12-11)" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
+- Not pushed, not deployed, no database writes, no indexes created.

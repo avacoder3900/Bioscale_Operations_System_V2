@@ -17,6 +17,7 @@ import { Mirror, type CollStatus } from './mirror';
 import { MIRROR_SPECS } from './mirror-spec';
 import { Outbox, type OutboxStatus } from './outbox';
 import { cloudSender } from './forward';
+import { liveQueuedApiSender } from './api-client';
 import { CloudClient } from './cloud';
 import { HeartbeatRelay } from './heartbeat';
 import type { FloorRuntime } from './handlers';
@@ -174,7 +175,7 @@ export class Runtime implements FloorRuntime {
 		this.localDb = local;
 		this.outbox = new Outbox(
 			local,
-			cloudSender(this.cloud, this.cfg.floorId),
+			cloudSender(this.cloud, this.cfg.floorId, liveQueuedApiSender(this.cfg.cloudUrl)),
 			this.cfg.ownsRuns ? { onSent: (e) => this.onSent(e), onParked: (e, err, d) => this.onParked(e, err, d) } : {}
 		);
 		this.outbox.start();

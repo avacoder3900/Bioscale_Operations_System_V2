@@ -66,6 +66,8 @@ export function hasApiKeyMaterial(request: Request, url: URL): boolean {
 		request.headers.get('x-api-key') ||
 		request.headers.get('x-agent-api-key') ||
 		request.headers.get('x-station-agent-key') ||
+		// The floor write API (floor-api/auth.ts): a device signature, checked by the route.
+		request.headers.get('x-floor-sig') ||
 		request.headers.get('authorization') ||
 		url.searchParams.has('key') ||
 		url.pathname.startsWith('/api/mcp/k/')
