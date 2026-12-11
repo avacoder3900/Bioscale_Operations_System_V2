@@ -16,6 +16,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { connectDB, OpentronsRobot, Ot2BridgeCommand, ScannerEvent, generateId, LabwareDefinition } from '$lib/server/db';
 import { labwareNamesReferencedBy } from './labware-refs';
 import { recordOt2Action } from '$lib/server/robot-arm-move-log';
+import { gateOt2Call } from '$lib/server/robot-control';
+import { setForRobot } from '$lib/server/robot-arm-set';
 import { isHardenedRobot, rolloutNote } from '$lib/server/services/deck-calibration/rollout';
 import { runVerb, PRE_ANALYZED_FIELD, type ProtocolUploadBundle } from '$lib/opentrons/ot2-protocol';
 
@@ -189,6 +191,15 @@ async function robotFetch(url: string, init: RequestInit & { method?: string } =
 	}
 }
 
+/**
+ * Floor-only robot control ($lib/server/robot-control.ts): a user's command to a robot
+ * whose Set has robotControl 'floor' is refused off the floor before it is sent.
+ * Reads and a run's stop action always go through.
+ */
+async function gateOt2(robot: any, method: string, path: string, body?: unknown): Promise<void> {
+	await gateOt2Call(robot?._id ? String(robot._id) : null, method, path, body, setForRobot);
+}
+
 /** Proxy a GET request to the robot */
 export async function robotGet(robot: any, path: string): Promise<Response> {
 	const viaArm = await viaArmLink(robot, 'GET', path);
@@ -203,6 +214,7 @@ export async function robotGet(robot: any, path: string): Promise<Response> {
 /** Proxy a POST request to the robot. opts.timeoutMs overrides the 30s default
  *  for slow commands (e.g. home, which can take 30-60s). */
 export async function robotPost(robot: any, path: string, body?: unknown, opts: { timeoutMs?: number } = {}): Promise<Response> {
+	await gateOt2(robot, 'POST', path, body);
 	// Home and rail lights outside a run go in the Movement Log (2026-11-06); anything else is not logged here.
 	const at = Date.now();
 	try {
@@ -237,6 +249,7 @@ async function robotPostRaw(robot: any, path: string, body: unknown, opts: { tim
 
 /** Proxy a PATCH request to the robot */
 export async function robotPatch(robot: any, path: string, body?: unknown): Promise<Response> {
+	await gateOt2(robot, 'PATCH', path, body);
 	const viaArm = await viaArmLink(robot, 'PATCH', path, body);
 	if (viaArm) return viaArm;
 	if (resolveTransport() === 'bridge') return bridgeFetch(robot, 'PATCH', path, body);
@@ -257,6 +270,7 @@ export async function robotPatch(robot: any, path: string, body?: unknown): Prom
  * the Opentrons UI's PUT /clientData/{key} and PUT /system/time (OT2-TAILNET-5).
  */
 export async function robotPut(robot: any, path: string, body?: unknown): Promise<Response> {
+	await gateOt2(robot, 'PUT', path, body);
 	const viaArm = await viaArmLink(robot, 'PUT', path, body);
 	if (viaArm) return viaArm;
 	if (resolveTransport() === 'bridge') return bridgeFetch(robot, 'PUT', path, body);
@@ -273,6 +287,7 @@ export async function robotPut(robot: any, path: string, body?: unknown): Promis
 
 /** Proxy a DELETE request to the robot */
 export async function robotDelete(robot: any, path: string): Promise<Response> {
+	await gateOt2(robot, 'DELETE', path);
 	const viaArm = await viaArmLink(robot, 'DELETE', path);
 	if (viaArm) return viaArm;
 	if (resolveTransport() === 'bridge') return bridgeFetch(robot, 'DELETE', path);
@@ -380,6 +395,7 @@ const blobB64 = async (b: Blob) => Buffer.from(new Uint8Array(await b.arrayBuffe
  *  - direct (lab LAN): the multipart POST itself, `opentrons-version: *`.
  */
 export async function robotPostMultipart(robot: any, path: string, form: FormData, opts: { timeoutMs?: number } = {}): Promise<Response> {
+	await gateOt2(robot, 'POST', path, null);
 	// The cable (2026-11-06): the multipart POST itself, through the arm Pi; the
 	// answer is the robot's own (not pre-analyzed), so run.uploadProtocol then
 	// waits for the analysis the direct-line way — over the cable too.

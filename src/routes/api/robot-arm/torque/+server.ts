@@ -13,7 +13,7 @@
  * (SET_COOKIE); with no Set row, the default client as before.
  */
 import { error, json } from '@sveltejs/kit';
-import { AuditLog, generateId } from '$lib/server/db';
+import { auditRow } from '$lib/server/floor/motion-writes';
 import { requirePermission } from '$lib/server/permissions';
 import { armClientFor, type ArmClient } from '$lib/server/robot-arm-client';
 import { logArmChange } from '$lib/server/robot-arm-change-log';
@@ -72,8 +72,7 @@ export const POST: RequestHandler = async ({ locals, request, cookies }) => {
 		error(502, `Torque ${enable ? 'on' : 'off'} failed: ${err instanceof Error ? err.message : String(err)}`);
 	}
 
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName: 'robot_arm_servos',
 		recordId: 'follower',
 		action: enable ? 'robot_arm.torque.on' : 'robot_arm.torque.off',

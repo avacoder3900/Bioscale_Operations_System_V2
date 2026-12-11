@@ -42,6 +42,8 @@ export interface RobotArmSetLike {
 		deviceEventId?: string | null;
 	} | null;
 	active?: boolean;
+	/** Where the Set may be moved from ($lib/server/robot-control.ts). Missing = 'anywhere'. */
+	robotControl?: 'anywhere' | 'floor' | null;
 }
 
 /** One of these picks a Set; none picks the default (Set 1). */

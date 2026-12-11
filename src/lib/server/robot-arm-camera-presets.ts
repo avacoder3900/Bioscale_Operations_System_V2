@@ -19,6 +19,8 @@ import { resolveSet } from './robot-arm-set';
 import type { SetArg } from './robot-arm-set-data';
 import { setIdStamp, setRowFilter } from './robot-arm-set-logs';
 import { logArmChange } from './robot-arm-change-log';
+import { floorAudit, onFloor } from './floor/api-write';
+import { archiveOnFloor, createRecord, updateRecord } from './floor/record-writes';
 
 interface User {
 	_id: string;
@@ -73,6 +75,7 @@ function summary(d: any): PresetSummary {
 }
 
 async function audit(action: string, recordId: string, user: User, newData: Record<string, unknown>) {
+	if (onFloor()) return floorAudit({ tableName: 'robot_arm_camera_presets', recordId, action, details: { userId: user._id, ...newData } });
 	await AuditLog.create({
 		_id: generateId(),
 		tableName: 'robot_arm_camera_presets',
@@ -151,7 +154,7 @@ export async function savePreset(user: User, cameraName: string, input: PresetIn
 		throw new Error(report?.reason ?? 'The camera reported no controls to capture.');
 	}
 	await connectDB();
-	const doc = await RobotArmCameraPreset.create({
+	const fields = {
 		_id: generateId(),
 		...setIdStamp(s),
 		cameraName,
@@ -163,7 +166,10 @@ export async function savePreset(user: User, cameraName: string, input: PresetIn
 		controls: controls.map((c) => ({ id: c.id, type: c.type, min: c.min, max: c.max, step: c.step, default: c.default, value: c.value, flags: c.flags, unit: c.unit })),
 		device,
 		createdBy: { _id: user._id, username: user.username }
-	});
+	};
+	// On the floor: settings.createCameraPreset (Floor Write API, 2026-12-11), then read back.
+	const doc = onFloor() ? (await createRecord('settings.createCameraPreset', RobotArmCameraPreset, fields), await RobotArmCameraPreset.findById(fields._id)) : await RobotArmCameraPreset.create(fields);
+	if (!doc) throw new Error('Preset not saved.');
 	await audit('robot_arm.camera_preset.save', doc._id, user, { cameraName, name: clean.name, conditions: clean.conditions, kind: clean.kind, values });
 	return summary(doc.toObject());
 }
@@ -177,7 +183,7 @@ export async function applyPreset(user: User, cameraName: string, id: string, se
 	const values = valuesOf((doc as any).values);
 	if (!Object.keys(values).length) throw new Error('Preset holds no values.');
 	const result = await armClientFor(set).setCameraControls(cameraName, values, true);
-	await RobotArmCameraPreset.updateOne({ _id: id }, { $set: { lastAppliedAt: new Date(), lastAppliedBy: { _id: user._id, username: user.username } } });
+	await updateRecord('settings.updateCameraPreset', RobotArmCameraPreset, id, { set: { lastAppliedAt: new Date(), lastAppliedBy: { _id: user._id, username: user.username } } });
 	await audit('robot_arm.camera_preset.apply', id, user, { cameraName, name: (doc as any).name, applied: result.applied ?? [], rejected: result.rejected ?? {} });
 	await logArmChange(user, { page: 'calibrate.arm', hardware: 'camera', key: 'camera.preset', target: `camera:${cameraName}`, newValue: (doc as any).name, source: 'ui' });
 	const fresh = await RobotArmCameraPreset.findById(id).lean();
@@ -188,6 +194,13 @@ export async function archivePreset(user: User, cameraName: string, id: string, 
 	await connectDB();
 	const doc = await RobotArmCameraPreset.findOne({ _id: id, cameraName, ...setRowFilter(await resolveSet(set)) });
 	if (!doc) throw new Error('Preset not found.');
+	if (onFloor()) {
+		// Floor Write API (2026-12-11): archive in place; un-archiving has no permission yet.
+		if (!archived) throw new Error('Restore Is Not Available On The Floor.');
+		await archiveOnFloor('settings.archiveCameraPreset', id);
+		await audit('robot_arm.camera_preset.archive', id, user, { cameraName, name: doc.name });
+		return summary(await RobotArmCameraPreset.findById(id).lean());
+	}
 	doc.archivedAt = archived ? new Date() : null;
 	doc.archivedBy = archived ? { _id: user._id, username: user.username } : null;
 	await doc.save();

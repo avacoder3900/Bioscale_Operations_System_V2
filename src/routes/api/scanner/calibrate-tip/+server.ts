@@ -47,6 +47,7 @@
  */
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { robotControlRefusalForRobot } from '$lib/server/robot-control';
 import { resolveLabwareDefinition } from '$lib/server/services/deck-calibration/resolve';
 import { requirePermission } from '$lib/server/permissions';
 import {
@@ -206,6 +207,11 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		robot = (await OpentronsRobot.findOne({ legacyRobotId: robotId, isActive: { $ne: false } }).lean()) as any;
 	}
 	if (!robot) error(404, 'Robot not found');
+	// Floor-only robot control: tip calibration moves the pipette (a tailnet confirm only records one that ran).
+	if (!(tailnet && body?.phase === 'confirm')) {
+		const controlRefusal = await robotControlRefusalForRobot(String(robot._id));
+		if (controlRefusal) error(403, controlRefusal);
+	}
 	if (tailnet) {
 		const gate = bridgeJobGate(robot);
 		if (!gate.ok) error(409, gate.reason);

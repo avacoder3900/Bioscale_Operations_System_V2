@@ -22,13 +22,14 @@
 
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { FloorWriteError, auditRow, floorWriteNow, floorWritesOn } from '$lib/server/floor/motion-writes';
+import { robotControlRefusalForRobot } from '$lib/server/robot-control';
 import { requirePermission } from '$lib/server/permissions';
 import {
 	connectDB,
 	OpentronsRobot,
 	OpentronsScannerPositionSet,
 	Ot2BridgeCommand,
-	AuditLog,
 	Equipment,
 	generateId
 } from '$lib/server/db';
@@ -58,8 +59,7 @@ async function recordDeckScan(
 		$or: [{ _id: barcode }, { qrCode: barcode }]
 	}).select('_id').lean()) as any;
 	const resolved = matchedDeck?._id ? String(matchedDeck._id) : barcode;
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName: audit.tableName,
 		recordId: audit.recordId,
 		action: 'deck_scan',
@@ -68,6 +68,15 @@ async function recordDeckScan(
 		changedBy: audit.username
 	});
 	return resolved;
+}
+
+async function enqueueOnFloor(id: string, robotId: string, deviceId: string, payload: Record<string, unknown>): Promise<{ _id: string }> {
+	try {
+		await floorWriteNow('opentron.deckScan', { target: { id }, data: { enqueue: { robotId, deviceId, payload: JSON.parse(JSON.stringify(payload)) } } });
+	} catch (e) {
+		error(e instanceof FloorWriteError ? e.status : 502, e instanceof Error ? e.message : 'Deck Scan Not Sent');
+	}
+	return { _id: id };
 }
 
 export const POST: RequestHandler = async ({ request, locals, url }) => {
@@ -88,6 +97,11 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		robot = (await OpentronsRobot.findOne({ legacyRobotId: robotId, isActive: { $ne: false } }).lean()) as any;
 	}
 	if (!robot) error(404, 'Robot not found');
+	// Floor-only robot control: a deck scan moves the gantry (a tailnet confirm only records one that ran).
+	if (!(tailnet && body?.phase === 'confirm')) {
+		const controlRefusal = await robotControlRefusalForRobot(String(robot._id));
+		if (controlRefusal) error(403, controlRefusal);
+	}
 	if (tailnet) {
 		const gate = bridgeJobGate(robot);
 		if (!gate.ok) error(409, gate.reason);
@@ -149,15 +163,19 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		return json({ success: true, barcode: resolved });
 	}
 
-	const cmd = await Ot2BridgeCommand.create({
-		_id: generateId(),
-		robotId: String(robot._id),
-		deviceId,
-		kind: 'deck_scan',
-		payload: deckScanPayload,
-		ttlMs: COMMAND_TTL_MS,
-		requestedBy: user.username
-	});
+	// The floor (Floor Write API): the job goes up as opentron.deckScan, sent now (it moves the gantry).
+	const onFloor = floorWritesOn();
+	const cmd = onFloor
+		? await enqueueOnFloor(generateId(), String(robot._id), deviceId, deckScanPayload)
+		: await Ot2BridgeCommand.create({
+				_id: generateId(),
+				robotId: String(robot._id),
+				deviceId,
+				kind: 'deck_scan',
+				payload: deckScanPayload,
+				ttlMs: COMMAND_TTL_MS,
+				requestedBy: user.username
+			});
 
 	const deadline = Date.now() + WAIT_TIMEOUT_MS;
 	while (Date.now() < deadline) {
@@ -190,6 +208,10 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 
 	// Timed out waiting — expire the command so the queue doesn't hold a
 	// stale deck_scan for a dead daemon to pick up later.
+	if (onFloor) {
+		await floorWriteNow('opentron.deckScan', { target: { id: cmd._id }, data: { expire: { reason: 'BIMS gave up waiting for the bridge daemon' } } }).catch(() => {});
+		error(504, "bridge daemon did not respond — is the robot's bridge online?");
+	}
 	await Ot2BridgeCommand.updateOne(
 		{ _id: cmd._id, status: { $in: ['pending', 'claimed'] } },
 		{

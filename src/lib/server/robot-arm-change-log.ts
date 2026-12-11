@@ -14,6 +14,8 @@
  * backfill of past rows never writes one twice.
  */
 import { connectDB } from './db/connection';
+import { generateId } from './db/utils';
+import { floorEnabled } from './floor/config';
 import { OpentronProtocol, OpentronsRobot, RobotArmChange } from './db/models';
 import { setStamp, type RobotArmSetLike } from './robot-arm-set';
 import { andFilter, setIdStamp, setRowFilter } from './robot-arm-set-logs';
@@ -84,9 +86,18 @@ export async function logArmChange(user: ArmUser, e: ArmChangeInput, opts: { id?
 	}
 	try {
 		await connectDB();
+		const stamp = opts.set ? setIdStamp(opts.set) : opts.setId ? { setId: opts.setId } : await setStamp();
+		// On the floor with a logged-in user behind it: the Floor Write API (logs.appendChange, queued offline).
+		if (floorEnabled()) {
+			const _id = opts.id ?? generateId();
+			const row = { _id, ...stamp, at: e.at ?? new Date(), page: e.page, hardware: e.hardware, key: e.key, target: e.target ?? null, oldValue: e.oldValue ?? null, newValue: e.newValue ?? null, unit: e.unit ?? null, source: e.source, line: changeLine(e), note: e.note ?? null, details: e.details ?? null, changedBy: user ? { _id: user._id, username: user.username } : null };
+			const f = await import('./floor/log-writer');
+			const r = await f.floorLog('logs.appendChange', { data: f.wire(row) });
+			if (r) return r.ok ? _id : null;
+		}
 		const doc = await RobotArmChange.create({
 			...(opts.id ? { _id: opts.id } : {}),
-			...(opts.set ? setIdStamp(opts.set) : opts.setId ? { setId: opts.setId } : await setStamp()),
+			...stamp,
 			at: e.at ?? new Date(),
 			page: e.page,
 			hardware: e.hardware,

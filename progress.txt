@@ -30776,3 +30776,184 @@ Source: branch master @ commit 0f48ccaa
 Retrieve this exact code: git checkout master at commit 0f48ccaa
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: Robot Arm per-Set finish, Pi-signed requests, floor read-only runner/session routes.
+2026-12-11 — feat/floor-api — Floor Write API foundation: signed device calls, named permissions, safe helpers
+================================================================================
+- Decided by Alejandro and Jacob: the iMac keeps only a read-only Atlas login; every write it needs goes
+  through ONE cloud route with a fixed list of named permissions. Threats: bulk deletion and siphoning.
+  This is the foundation; a later wave adds 18 permissions, one file per group.
+- Route: POST /api/agent/floor/api/[permission] (exports only POST; a floor server answers 404). Order:
+  body <= 64 KB; device signature (x-floor-device/-ts/-nonce/-key-id/-sig, 'floor-api-v1' text in the
+  arm-bims-v1 layout, 60 s window, Ed25519 key per device in floor_devices, reusing arm-signing /
+  arm-pi-keys helpers; seedPrivateKey now exported); nonce insert-once in floor_api_nonces; permission in
+  the registry (404) and in the device's list (403); rate limit per device+permission per minute
+  (floor_api_rate, fails open like the other limiters); strict zod envelope + data (400); stored result for
+  a repeated requestId (floor_api_requests, 14 days; other content = 409); actor.sessionId via
+  validateSessionId, queued calls of queueable permissions accepted with the claimed user (must exist and
+  match) as actorVerified false, else 401 Session Expired; handler + per-call AuditLog row + stored result
+  in ONE transaction. Refusals: 401 Unauthorized / 403 Forbidden, one throttled log line, no DB writes.
+- src/lib/server/floor-api/: define.ts (definePermission, FloorApiError, groups), helpers.ts (findById,
+  insertOne with fixed _id, updateById with history in floor_api_history, archiveById, audit; ids only,
+  never a filter, never a delete, $set/$push/$addToSet/$inc + declared extras), handle.ts (the checks,
+  deps injected), live.ts (Mongo deps), registry.ts, models.ts, signing.ts, permissions/{runs,motion,
+  opentron,logs,sessions,settings,records}.ts (+ index.ts). Example: logs.appendAudit (queueable).
+- Floor side: src/lib/server/floor/api-client.ts floorApi(permission, {target, data}, {actor, queue}):
+  signs with FLOOR_DEVICE_KEY_FILE (default ~/bims-floor/floor-device.key), https only; offline (no
+  answer/5xx) + queue + queueable -> outbox kind 'api' {permission, bodyJson}, sent later in seq order by
+  forward.ts with a fresh signature (Session Expired parks). runtime.ts wires the api sender.
+- scripts/floor-device-key.ts: makes the key file (0600, never overwrites, prints public key only);
+  --register/--permissions/--disable/--enable report, --apply writes floor_devices + AuditLog. No Vercel env.
+- route-policy.ts: x-floor-sig counts as key material (the route checks it), so these calls are not
+  shadow-logged as anonymous.
+- Indexes declared in floor-api/models.ts and loaded by scripts/ensure-indexes.ts, NOT created:
+  floor_api_nonces {expiresAt:1} TTL 0, floor_api_requests {expiresAt:1} TTL 0, floor_api_rate
+  {expiresAt:1} TTL 0, floor_api_history {collection:1,docId:1,at:-1} and {requestId:1}.
+- Tests: floor-api.test.ts (33: signing ok/tampered/other path/stale/replayed/unknown/disabled/other key,
+  403/404, 413, rate limit + fail open, actor verified/expired queueable vs not/bad claims, idempotent +
+  reused id, strict refusals, target rules, rollback, helpers ids-only/history/operators/archive/insert,
+  definePermission + registry, client-to-handler end to end), forbidden-calls.test.ts (scan of
+  permissions/**), floor/api-client.test.ts (10: signs, refusals, offline queue, 5xx, not queueable,
+  http refused, queued send/park/retry, outbox order). Full unit run: only the known load timeouts
+  (robot-arm-client*, url-invariant, 9 tests) failed; rerun alone 59/59 pass.
+- npm run check: 14 errors (baseline), none in changed or new files.
+- Docs: "Floor Write API (2026-12-11)" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
+- Not pushed, not deployed, no database writes, no indexes created.
+
+================================================================================
+2026-12-11 — feat/floor-api-settings — Floor Write API wave 2: settings + records permissions, floor call sites switched
+================================================================================
+- Built on feat/floor-api 8d377bf8. The floor (BIMS_ROLE=floor + FLOOR_MONGODB_URI) now sends every Teach,
+  calibration, settings, clean-up, recording-trash, test-run and R2-trash write through the signed Floor Write
+  API; off the floor every call site keeps its old Mongo write in the else branch.
+- Permissions (39): settings.{create,update,archive}{Pose,MoveSet,Sequence,Tag,CameraPreset},
+  settings.{create,update,archive}{TagCalibration,PoseCalibration} (archive retires to 'superseded' first),
+  settings.save{Home,WaxFillCalibration,WaxFillSettings} (fixed-id upsert: update when there, else one insert),
+  settings.{create,update}{ScannerPositionSet,TipCalibratorFixture,LabwareOffset,ArmLineLabwareOffset},
+  records.{create,update,archive}Cleanup (archive sets status 'archived' first), records.{create,update}
+  DeletedRecording, records.createTestRun, records.createArchiveEntry. Queueable only createTestRun and
+  createDeletedRecording (records of something done). Play/check stamps (lastPlay, lastCheck, homeStopRunId)
+  are left out of every schema: the motion group owns them.
+- How: floor-api/mongoose-zod.ts reads strict zod schemas off the Mongoose models (every depth strict, model
+  types, dates as ISO strings, maps with plain keys, set by dotted path, push = {each, position?: 0, slice?});
+  floor-api/record-permissions.ts builds create/update/save/archive per kind, writing only through
+  ctx.helpers. records.createArchiveEntry inserts the trash row then archiveById stamps archivedAt/archivedBy
+  (cloud clock, signed-in user), expiresAt +30 days.
+- Model fields added: archivedBy on robot_arm_poses / move_sets / sequences; archivedAt + archivedBy on
+  robot_arm_pose_calibrations, robot_arm_tag_calibrations, robot_arm_recording_cleanups.
+  robot_arm_archive_entries.archivedAt is no longer schema-required (BIMS still always sets it). No indexes.
+- Floor side: floor/api-write.ts (onFloor, floorWrite as the request's user, floorAudit / floorAuditRow =
+  logs.appendAudit queued, never throws); hooks.server.ts wraps floor requests in withFloorActor({sessionId:
+  locals.session._id, userId, username}); floor/record-writes.ts (createRecord / updateRecord / saveRecord).
+- Call sites switched: robot-arm-animation (pose/move set/sequence create, duplicate, edit, rename, savedAs,
+  audit), robot-arm-teach-import (one call per pose + move set; a half import is archived, not deleted),
+  robot-arm-archive (Teach/calibration/preset/clean-up Delete: R2 copy as before, then createArchiveEntry +
+  archive<Kind> for each related reference and the item, archived in place), robot-arm-home, robot-arm-vision
+  (tags, tag calibration save/supersede/homing/retire, audit), robot-arm-verified (pose references, tolerances,
+  retire, audit), arm-wax-fill (Setup, batch note, switch robot, Run animations, scan position + scanner set,
+  cart location, dispense depth, stage edits, stage calibrator fixture, stage geometry, audit),
+  robot-arm-conveyor (default pulse, gpio audits), step-program/service saveStepRunOptions, robot-arm-camera-
+  presets, robot-arm-cleanup (create, save, resplit, savedAs, Send To Animate = one call per pose, the move
+  set, then the clean-up link), robot-arm-overlay audit, robot-arm-tests (createTestRun queued),
+  rack-offsets save/revert, maintenance/control recording trash + recover, api/robot-arm cameras controls and
+  depth config audits.
+- Behaviour differences on the floor: Delete archives in place instead of removing the record (deleteOne/
+  deleteMany in archiveToR2); readers that do not filter archivedAt still see those rows (lists dedupe them
+  against the trash row; references/clean-ups are retired by status first). Teach import rollback archives.
+  Recording delete writes the trash row only after the Pi deleted the file (no deleteOne rollback). Rack
+  revert sets history without its first entry (no $pop). Stage geometry leaves the dead stageJumpHeightMm.
+  Restore (R2 and legacy in place), Delete For Good, tag/preset un-archive: refused "... Is Not Available On
+  The Floor." (no un-archive helper). purgeDroopTrims (updateMany $unset) skipped on the floor.
+- Tests: floor-api/settings-records.test.ts (22), floor/record-writes.test.ts (9), robot-arm-archive.floor
+  .test.ts (5), robot-arm-home.floor.test.ts (3).
+- Unit tests: full run 207 files / 2831 passed (first run had only the known load timeouts: robot-arm-client*,
+  sonic; the rerun is all green). Permission-file lint (forbidden-calls) passes; record-permissions.ts and
+  mongoose-zod.ts are scanned too.
+- npm run check: 14 errors (baseline), none in changed or new files.
+- Not switched (other groups or out of scope): lastPlay/settledAt, lastCheck, homeStopRunId, verified runs
+  (motion); robot_arm_moves / robot_arm_changes / DeviceEvent and step-program audits (logs/runs);
+  api/scanner-position-sets/** and deck-calibration pages (scanner sets incl. deleteOne, tip fixtures),
+  opentrons/lpc-offsets.ts (opentron); sync-zero page audits; cron purges (Vercel only).
+================================================================================
+2026-12-11 — feat/floor-api-motion — Floor Write API wave 2: motion + opentron permissions, floor-local motion lease, floor-only robot control with a liveness fallback
+================================================================================
+Wave 2 of the Floor Write API (branch from feat/floor-api 8d377bf8). Nothing changes until a Set is
+switched to robotControl 'floor' and the floor server runs with BIMS_ROLE=floor.
+- Permissions (floor-api/permissions/motion.ts, opentron.ts): motion.lastPlayed (queueable),
+  motion.homeCheck (queueable), motion.poseCheck (queueable), motion.verifiedRun (NOT queueable: it
+  gates the next chunk), motion.verifiedRunEnd (queueable), motion.floorHeartbeat (NOT queueable),
+  opentron.maintenanceRecord (queueable), opentron.studioTipPickup (queueable), opentron.scannerTrigger,
+  opentron.deckScan, opentron.sweepRun (NOT queueable: each one starts robot work). Strict zod to the
+  bottom, ids only, history kept by updateById, writes only through ctx.helpers.
+- Motion lease (robot-arm-motion.ts): on the floor, claimArmMotion / release use the floor's LOCAL
+  robot_arm_motion collection (same keys 'arm' / 'arm:<setId>', same expiry), never Atlas. A stale
+  step-program:<runId> holder is taken over when that run is no longer active on the floor. Off the
+  floor unchanged.
+- Floor-only robot control (robot-control.ts, model robot_arm_sets.robotControl 'anywhere'|'floor',
+  default 'anywhere', no UI field; scripts/robot-control-mode.ts report then --apply + AuditLog). Gated
+  in one place per device: robot-arm-client.ts armFetch/armFetchRaw and opentrons/proxy.ts robotPost/
+  Patch/Put/Delete/PostMultipart; plus step runs (Start/Pause/Resume/Grab Tip), verified run start,
+  scanner trigger, sweep, deck scan, calibrate tip and tailnet bridge tokens. Only user requests are
+  gated; device calls never. Stop always passes with no read: arm stop, playback/teleop/verified/Return
+  Home stop (withStop), fires stop, conveyor stop + Force Off, Torque Off, OT-2 run stop, step-run Stop.
+- Fallback (user, 2026-12-11): the refusal holds only while the floor is alive. The floor sends
+  motion.floorHeartbeat every 30 s (floor/liveness.ts, started in hooks.server.ts init); the cloud
+  inserts one floor_liveness row per 30 s slot (insert only so floor_api_history gets no row per beat;
+  TTL 1 h). Off the floor a heartbeat under 90 s old = alive = refuse; older/none/unreadable = allow and
+  log one line. Answer cached 10 s. A refusal re-reads the Set's robotControl (10 s), so
+  --mode anywhere takes effect at once instead of after the 5-minute Set cache. Every Floor Write API
+  call needs a live session, so the heartbeat signs with the newest session kept in floor_sessions;
+  with none, no heartbeat, the floor reads silent and control works from anywhere.
+- Floor call sites switched to floorApi (floor/motion-writes.ts: auditRow -> logs.appendAudit in the
+  background, floorRecordLater queued, floorWriteNow for gating writes): animation lastPlay + settle,
+  vision home checks + Return Home stop flag, verified runs, pose checks, stop/conveyor/torque/sync-zero/
+  maintenance control audits, maintenance records + studio tip pickups, scanner trigger, deck scan,
+  sweep. Off the floor every one is unchanged.
+- Indexes declared, NOT created: floor_liveness {at:-1}, {expiresAt:1} TTL 0. Run
+  scripts/ensure-indexes.ts (report) then --apply.
+- Files: robot-control.ts (+test), floor/liveness.ts (+test), floor/motion-writes.ts (+test),
+  floor/motion-limits.ts, db/models/floor-liveness.ts (+ models index), db/models/robot-arm-set.ts,
+  robot-arm-set.ts, robot-arm-client.ts (+control test), robot-arm-motion.ts (+floor test),
+  robot-arm-animation.ts, robot-arm-vision.ts, robot-arm-verified.ts, robot-arm-stop.ts,
+  robot-arm-conveyor.ts, robot-arm-move-log.ts (ArmActor.sessionId), hooks.server.ts (sessionId on the
+  arm actor; heartbeat start), opentrons/proxy.ts, opentrons/maintenance-records.ts,
+  step-program/service.ts, api/scanner/{trigger,sweep,deck-scan,calibrate-tip}, opentrons-lab bridge-token,
+  api/robot-arm/torque, robot-arm maintenance control + sync-zero pages, scripts/robot-control-mode.ts,
+  floor-api/motion-opentron.test.ts.
+- npm run check: 14 errors (baseline), none in changed or new files. Full unit run: 9 failures, all in
+  the known load-timeout files (robot-arm-client.floor/routes/set, sonic); each passes alone.
+2026-12-11 — feat/floor-api-runs — Floor Write API Wave 2: runs, logs, sessions; floor call sites switched
+================================================================================
+On the floor (floorEnabled()) the Run page's step-run writes and the arm log writers now go through the
+signed Floor Write API instead of writing Atlas. Off the floor every path is the code it was.
+- runs (not queueable): startRun (10/min), controlRun (60, target run), recoverRun (20; what = stepRuns |
+  runRecords, the latter = the force reset's records part), finishRun (30, target run: a stale queued run
+  failed, or a finished run closed), nextTip (30). Each runs the cloud's own code: service.ts
+  startStepRunFromSetup / startStepRun / compileStepProgram / controlStepRun / recoverStepRun and runs.ts
+  endRunInBims / ensureFinalized now take a RunWriter (step-program/run-writer.ts): cloudRunWriter = the
+  old writes (same functions: claimRunLease, audit, create, updateOne strict:false), apiRunWriter = ctx.helpers
+  only, one record by id, inside the API's transaction (lease read + write there; race check replaced by the
+  lease write conflict; no hand cleanup). Handlers re-check the actor's BIMS permissions.
+- Decisions: finishRun closes only ends that change no cart record (queued reap, Recover/leaveCarts, Barcode
+  Present Only, no carts on the wax run, reagent with nothing to stamp); an end that sorts carts answers
+  "Carts Need The Cloud" and is left unfinalized for the cloud's ensureFinalized (bucket returns, inventory,
+  synthetic deletes, reagent stamping are the cloud's code). On the floor ensureFinalized and reapStaleQueued
+  are no-ops, so page loads/polls never write; the floor's Start sends finishRun for each stale queued run
+  first. A reagent Start via the API opens no fill lot: "Pick Today's Fill Lot In Setup". No runnerReport
+  permission: runner calls are relayed (Read-Only Floor) or local + floor sync (Phase 3).
+- sessions: none. login/session/logout already go to /api/agent/floor/{login,session,logout}; documented in
+  permissions/sessions.ts; next step is adding the device signature to those routes.
+- logs (queueable): appendMove (<=200 new rows, insert only, fixed ids), appendChange, appendDeviceEvent,
+  appendChuteScan, closeChuteWarning, appendOt2Sync, appendLinkSamples; floor/log-writer.ts sends them when a
+  session is behind the write (hooks.server.ts puts the session id in the arm actor on the floor).
+- Call sites: Run page start/pause/resume/stop/retryTip/recover/setNextTip (floor/run-api.ts, after the Phase 3
+  page-gate), force-reset route records + audit, recordArmMove & co, logArmChange, recordConnection, thermal,
+  ot2-arm-link logHop/attachRobotLogs, ot2-move-log, chute scan close, Stop/torque/conveyor audit rows.
+- Schema: wax_filling_runs.armWaxFill.{stepProgramRunId,experimental}, reagent_batch_records.armReagentFill.
+  {stepProgramRunId,experimental} declared (were strict:false writes). No indexes added.
+- Still writing Atlas on the floor: Batch Note save on a running reagent run; log rows with no session (Pi
+  POSTs, background jobs, link samples); pages outside the Robot Arm Run page.
+- Tests: floor-api/runs.test.ts (11), floor/run-api.test.ts (4), run/floor-api-switch.test.ts (2),
+  floor-api/logs.test.ts (13), floor/log-writer.test.ts (19); wax-run-marks test updated for the declared
+  fields. Full unit run: 11 failures, all the known load timeouts (robot-arm-client*, sonic, route-gate);
+  each passes alone. npm run check: 14 errors (baseline), none new.
+- Docs: "Floor Write API Wave 2" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
+- Not pushed, not deployed, no database writes, no indexes created.

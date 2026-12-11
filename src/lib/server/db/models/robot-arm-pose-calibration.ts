@@ -109,6 +109,9 @@ const robotArmPoseCalibrationSchema = new Schema(
 		captureDriftSteps: { type: Number, default: null },
 		supersededAt: { type: Date, default: null },
 		supersededBy: { type: String, default: null },
+		/** Floor Write API (2026-12-11): the floor never deletes; it archives in place (archivedAt/archivedBy). */
+		archivedAt: { type: Date, default: null },
+		archivedBy: { type: operatorRef, default: null },
 		/** The most recent check without motion (Check now) or verified-run step against this reference. */
 		lastCheck: {
 			at: Date,

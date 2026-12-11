@@ -14,6 +14,11 @@
  * the epoch and answers {results:[{seq, status:'applied'|'parked', reason, result, lease}]}.
  * A parked answer is a permanent refusal: the entry is parked here too, with the
  * lease as the cloud holds it (the runtime drops a lease it learns it lost).
+ *
+ * Floor Write API (2026-12-11): an 'api' entry {permission, bodyJson} is a queued
+ * floorApi() call. It goes to POST /api/agent/floor/api/<permission>, signed now
+ * with the device key, with the body exactly as queued (same requestId), through
+ * the `api` sender (api-client.ts sendQueuedApi).
  */
 import { isOk, isPermanent, type CloudAnswer, type CloudClient } from './cloud';
 import { DEFAULT_FLOOR_ID } from './config';
@@ -38,9 +43,10 @@ async function floorSync(cloud: CloudClient, floorId: string, e: OutboxEntry): P
 	return notTaken(ans);
 }
 
-export function cloudSender(cloud: CloudClient, floorId: string = DEFAULT_FLOOR_ID): Sender {
+export function cloudSender(cloud: CloudClient, floorId: string = DEFAULT_FLOOR_ID, api?: (payload: Record<string, unknown>) => Promise<SendResult>): Sender {
 	return async (e) => {
 		if (e.schemaVersion !== SCHEMA_VERSION) return { ok: false, permanent: true, error: `Unknown Schema Version ${e.schemaVersion}` };
+		if (e.kind === 'api') return api ? api(e.payload ?? {}) : { ok: false, permanent: true, error: 'Api Sender Not Set' };
 		if (viaFloorSync(e)) return floorSync(cloud, floorId, e);
 		const p = e.payload ?? {};
 		let ans;

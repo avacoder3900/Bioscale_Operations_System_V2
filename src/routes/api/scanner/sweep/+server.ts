@@ -33,14 +33,15 @@
 import { json, error } from '@sveltejs/kit';
 import { SCAN_SET_TITLE as ARM_SCAN_SET_TITLE } from '$lib/server/arm-wax-fill';
 import type { RequestHandler } from './$types';
+import { robotControlRefusalForRobot } from '$lib/server/robot-control';
+import { FloorWriteError, auditRow, floorWriteNow, floorWritesOn } from '$lib/server/floor/motion-writes';
 import { requirePermission } from '$lib/server/permissions';
 import {
 	connectDB,
 	OpentronsRobot,
 	OpentronsScannerPositionSet,
 	OpentronsScannerSweepRun,
-	Ot2BridgeCommand,
-	AuditLog,
+	Ot2BridgeCommand,
 	generateId
 } from '$lib/server/db';
 import { getRobot, bridgeDeviceIdForRobot } from '$lib/server/opentrons/proxy';
@@ -66,6 +67,26 @@ async function resolveRobot(rawId: string) {
 	await connectDB();
 	const byLegacy = (await OpentronsRobot.findOne({ legacyRobotId: rawId, isActive: { $ne: false } }).lean()) as any;
 	return byLegacy || null;
+}
+
+/** One opentron.sweepRun call from the floor; a refusal answers with its status and message. */
+async function floorSweep(id: string, data: Record<string, unknown>): Promise<void> {
+	try {
+		await floorWriteNow('opentron.sweepRun', { target: { id }, data });
+	} catch (e) {
+		error(e instanceof FloorWriteError ? e.status : 502, e instanceof Error ? e.message : 'Sweep Not Sent');
+	}
+}
+
+async function floorSweepCreate(id: string, create: Record<string, unknown>): Promise<{ _id: string }> {
+	await floorSweep(id, { create });
+	return { _id: id };
+}
+
+/** The sweep's bridge job from the floor. Throws a plain Error so the caller closes the sweep as before. */
+async function floorSweepCommand(id: string, command: Record<string, unknown>): Promise<{ _id: string }> {
+	await floorWriteNow('opentron.sweepRun', { target: { id }, data: { command } });
+	return { _id: id };
 }
 
 export const POST: RequestHandler = async ({ request, locals, url }) => {
@@ -105,6 +126,11 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 
 	const robot = await resolveRobot(robotId);
 	if (!robot) error(404, 'Robot not found');
+	// Floor-only robot control: a sweep moves the gantry.
+	const controlRefusal = await robotControlRefusalForRobot(String(robot._id));
+	if (controlRefusal) error(403, controlRefusal);
+	// The floor (Floor Write API): the sweep record, its job and its log go up as opentron.sweepRun, sent now.
+	const onFloor = floorWritesOn();
 	if (tailnet) {
 		const gate = bridgeJobGate(robot);
 		if (!gate.ok) error(409, gate.reason);
@@ -205,7 +231,8 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		const STALE_MS = 10 * 60 * 1000;
 		const lastTouch = new Date((inFlight as any).updatedAt ?? 0).getTime();
 		if (Date.now() - lastTouch > STALE_MS) {
-			await OpentronsScannerSweepRun.updateOne(
+			if (onFloor) await floorSweep(String((inFlight as any)._id), { errored: { reason: 'auto-cleared by new sweep start: no progress for 10+ minutes (daemon likely restarted mid-sweep)' } });
+			else await OpentronsScannerSweepRun.updateOne(
 				{ _id: (inFlight as any)._id, status: { $in: ['running', 'paused'] } },
 				{
 					$set: {
@@ -224,7 +251,21 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 	// the daemon's reports (keyed by job id) can find this SweepRun.
 	const bridgeJobId = tailnet ? generateId() : null;
 
-	const sweepRun = await OpentronsScannerSweepRun.create({
+	const firstLog = `Sweep queued: ${slotsToWalk} slot(s), set="${set.title}", robot=${robot.name}${liftBeforeMove ? ' — pipette lifted all the way up before every move (robot-arm line)' : ''}`;
+	const sweepRun = onFloor
+		? await floorSweepCreate(generateId(), {
+				robotId: opentronsRobotId,
+				robotName: (robot.name as string | undefined) ?? null,
+				positionSetId: String(set._id),
+				positionSetTitle: (set.title as string | undefined) ?? null,
+				deviceId,
+				source,
+				contextRef: contextRef ?? null,
+				slotsTotal: slotsToWalk,
+				...(tailnet ? { line: 'tailnet' as const, bridgeJobId: bridgeJobId! } : {}),
+				log: { level: 'info', message: firstLog.slice(0, 1000) }
+			})
+		: await OpentronsScannerSweepRun.create({
 		_id: generateId(),
 		robotId: opentronsRobotId,
 		robotName: robot.name,
@@ -241,7 +282,7 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 			{
 				ts: new Date(),
 				level: 'info',
-				message: `Sweep queued: ${slotsToWalk} slot(s), set="${set.title}", robot=${robot.name}${liftBeforeMove ? ' — pipette lifted all the way up before every move (robot-arm line)' : ''}`
+				message: firstLog
 			}
 		],
 		requestedBy: user._id,
@@ -268,17 +309,18 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 	};
 
 	if (tailnet) {
-		await OpentronsScannerSweepRun.findByIdAndUpdate(sweepRun._id, {
+		const prepared = `Sweep prepared for the tailnet line — the browser submits it to bridge daemon ${bridgeDeviceId} (job ${bridgeJobId}).`;
+		if (onFloor) await floorSweep(String(sweepRun._id), { log: { level: 'info', message: prepared } });
+		else await OpentronsScannerSweepRun.findByIdAndUpdate(sweepRun._id, {
 			$push: {
 				log: {
 					ts: new Date(),
 					level: 'info',
-					message: `Sweep prepared for the tailnet line — the browser submits it to bridge daemon ${bridgeDeviceId} (job ${bridgeJobId}).`
+					message: prepared
 				}
 			}
 		});
-		await AuditLog.create({
-			_id: generateId(),
+		await auditRow({
 			tableName: 'opentrons_scanner_sweeps',
 			recordId: set._id,
 			action: 'sweep_enqueued',
@@ -311,7 +353,9 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 
 	let command: any;
 	try {
-		command = await Ot2BridgeCommand.create({
+		command = onFloor
+			? await floorSweepCommand(generateId(), { robotId: opentronsRobotId, deviceId: bridgeDeviceId, payload: JSON.parse(JSON.stringify(sweepPayload)) })
+			: await Ot2BridgeCommand.create({
 			_id: generateId(),
 			robotId: opentronsRobotId,
 			deviceId: bridgeDeviceId,
@@ -322,7 +366,8 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		});
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
-		await OpentronsScannerSweepRun.findByIdAndUpdate(sweepRun._id, {
+		if (onFloor) await floorSweep(String(sweepRun._id), { errored: { reason: `Failed to enqueue bridge command: ${msg}`.slice(0, 500) } }).catch(() => {});
+		else await OpentronsScannerSweepRun.findByIdAndUpdate(sweepRun._id, {
 			$set: { status: 'errored', completedAt: new Date(), abortReason: `Failed to enqueue bridge command: ${msg}` },
 			$push: {
 				log: { ts: new Date(), level: 'error', message: `Failed to enqueue bridge command: ${msg}` }
@@ -331,18 +376,19 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		error(500, `Failed to enqueue sweep command: ${msg}`);
 	}
 
-	await OpentronsScannerSweepRun.findByIdAndUpdate(sweepRun._id, {
+	const queued = `Sweep queued for bridge daemon ${bridgeDeviceId} (command ${command._id}).`;
+	if (onFloor) await floorSweep(String(sweepRun._id), { log: { level: 'info', message: queued } }).catch((e) => console.warn('[sweep] log line not written:', e instanceof Error ? e.message : e));
+	else await OpentronsScannerSweepRun.findByIdAndUpdate(sweepRun._id, {
 		$push: {
 			log: {
 				ts: new Date(),
 				level: 'info',
-				message: `Sweep queued for bridge daemon ${bridgeDeviceId} (command ${command._id}).`
+				message: queued
 			}
 		}
 	});
 
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName: 'opentrons_scanner_sweeps',
 		recordId: set._id,
 		action: 'sweep_enqueued',

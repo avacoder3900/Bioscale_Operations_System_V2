@@ -1,7 +1,7 @@
 /**
- * The WaxFillingRun schema declares no step-program fields; startStepRun writes
- * armWaxFill.stepProgramRunId / armWaxFill.experimental with strict: false
- * (STEP-PROGRAM-1 §9.3). These check, against the real model and with no
+ * startStepRun writes armWaxFill.stepProgramRunId / armWaxFill.experimental with
+ * strict: false (STEP-PROGRAM-1 §9.3); since 2026-12-11 the schema declares them,
+ * so the Floor Write API's strict ('throw') update takes them too. These check, against the real model and with no
  * database, that the write keeps them and that a lean() query on them is not
  * stripped (strictQuery), so reads of those fields work.
  */
@@ -18,11 +18,10 @@ describe('WaxFillingRun step-program marks', () => {
 		expect(cast.$set).toMatchObject({ 'armWaxFill.stepProgramRunId': 'run1', 'armWaxFill.experimental': true });
 	});
 
-	it('a strict update would drop them (why strict:false is needed)', () => {
-		const q = M.updateOne({ _id: 'w1' }, { $set: { 'armWaxFill.stepProgramRunId': 'run1', 'armWaxFill.oneRunPerLoop': true } });
+	it('a strict update keeps them now that the schema declares them (2026-12-11)', () => {
+		const q = M.updateOne({ _id: 'w1' }, { $set: { 'armWaxFill.stepProgramRunId': 'run1', 'armWaxFill.experimental': true, 'armWaxFill.oneRunPerLoop': true } }, { strict: 'throw' });
 		const cast = (q as any)._castUpdate((q as any)._update);
-		expect(cast.$set['armWaxFill.stepProgramRunId']).toBeUndefined();
-		expect(cast.$set['armWaxFill.oneRunPerLoop']).toBe(true);
+		expect(cast.$set).toMatchObject({ 'armWaxFill.stepProgramRunId': 'run1', 'armWaxFill.experimental': true, 'armWaxFill.oneRunPerLoop': true });
 	});
 
 	it('a lean() query on the fields keeps its filter', () => {

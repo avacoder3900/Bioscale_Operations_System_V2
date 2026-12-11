@@ -16,6 +16,7 @@ import { getRobotArmSet, type RobotArmSetLike } from './robot-arm-set';
 import { setLabel } from './robot-arm-set-picker';
 import { teachScope } from './robot-arm-teach-scope';
 import type { Keyframe } from '$lib/robot-arm/animation';
+import { floorWrite, onFloor } from './floor/api-write';
 
 type User = { _id: string; username: string };
 
@@ -96,15 +97,26 @@ export async function importMoveSet(user: User, input: { fromSetId: unknown; mov
 	const name = freeImportName(src.name, takenSets);
 
 	const created: string[] = [];
+	const moveSet = { _id, ...intoScope.stamp, name, notes: src.notes, keyframes, rateHz: src.rateHz, createdBy: by, updatedBy: by };
+	// The floor (Floor Write API, 2026-12-11): one call per new record; a half import is archived, never deleted.
+	const floor = onFloor();
+	const insert = async (kind: 'Pose' | 'MoveSet', doc: { _id: string } & Record<string, unknown>) => {
+		const { _id: id, ...rest } = doc;
+		await floorWrite(`settings.create${kind}`, { data: { id, doc: rest } });
+	};
 	try {
 		for (const p of newPoses) {
-			await RobotArmPose.create(p);
+			if (floor) await insert('Pose', p);
+			else await RobotArmPose.create(p);
 			created.push(p._id);
 		}
-		await RobotArmMoveSet.create({ _id, ...intoScope.stamp, name, notes: src.notes, keyframes, rateHz: src.rateHz, createdBy: by, updatedBy: by });
+		if (floor) await insert('MoveSet', moveSet);
+		else await RobotArmMoveSet.create(moveSet);
 	} catch (err) {
 		// No half import: take back the poses already written.
-		if (created.length) await RobotArmPose.deleteMany({ _id: { $in: created } }).catch(() => {});
+		if (floor) {
+			for (const id of created) await floorWrite('settings.archivePose', { target: { id }, data: {} }).catch(() => {});
+		} else if (created.length) await RobotArmPose.deleteMany({ _id: { $in: created } }).catch(() => {});
 		throw err;
 	}
 

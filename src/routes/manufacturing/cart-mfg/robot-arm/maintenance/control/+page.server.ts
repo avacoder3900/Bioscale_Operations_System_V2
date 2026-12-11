@@ -12,7 +12,8 @@
  */
 import { fail, redirect } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';
-import { AuditLog, DeviceEvent, generateId } from '$lib/server/db';
+import { DeviceEvent, generateId } from '$lib/server/db';
+import { auditRow } from '$lib/server/floor/motion-writes';
 import { RobotArmDataset, RobotArmDeletedRecording } from '$lib/server/db/models';
 import { requirePermission } from '$lib/server/permissions';
 import {
@@ -21,6 +22,7 @@ import {
 	type RecordingExport
 } from '$lib/server/robot-arm-client';
 import { setKeys } from '$lib/server/robot-arm-set';
+import { floorEnabled } from '$lib/server/floor/config';
 import { pickedArm } from '$lib/server/robot-arm-set-picker';
 // Via the Worker, not the S3 client: production's direct R2 credentials are
 // not valid, and the Worker is the path the rest of the app uploads through.
@@ -31,6 +33,8 @@ import { uploadVerified } from '$lib/server/robot-arm-archive';
 import { recordingTrashFor } from '$lib/server/robot-arm-recording-trash';
 import { deriveArmHolder } from '$lib/server/robot-arm-lock';
 import { stopArm } from '$lib/server/robot-arm-stop';
+import { floorAudit, floorWrite, onFloor } from '$lib/server/floor/api-write';
+import { updateRecord } from '$lib/server/floor/record-writes';
 import type { Actions, PageServerLoad } from './$types';
 
 // Connection log. Recorded here rather than pushed by the Pi, because the event
@@ -141,7 +145,9 @@ async function recordConnection(
 			createdAt: new Date()
 		};
 
-		await DeviceEvent.create(row);
+		// On the floor with a logged-in user behind it: the Floor Write API (logs.appendDeviceEvent); else as always.
+		const floor = floorEnabled() ? await (await import('$lib/server/floor/log-writer')).floorDeviceEvent(row) : null;
+		if (!floor) await DeviceEvent.create(row);
 		return row as unknown as ConnectionRow;
 	} catch {
 		// Telemetry must never break the page it describes — same posture as the
@@ -239,8 +245,7 @@ async function auditRecording(
 	resourceId: string,
 	details: Record<string, unknown>
 ) {
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName: 'robot_arm_deleted_recordings',
 		recordId: resourceId,
 		action,
@@ -296,8 +301,7 @@ export const actions: Actions = {
 
 		const now = new Date();
 		const expiresAt = new Date(now.getTime() + RECORDING_TRASH_DAYS * 24 * 60 * 60 * 1000);
-		await RobotArmDeletedRecording.create({
-			_id: id,
+		const trashRow = {
 			...trashSet.stamp,
 			name,
 			r2Key,
@@ -307,7 +311,28 @@ export const actions: Actions = {
 			deletedBy: { _id: locals.user._id, username: locals.user.username },
 			deletedAt: now,
 			expiresAt
-		});
+		};
+
+		if (onFloor()) {
+			// Floor Write API (2026-12-11): never a delete, so the trash row is written only once the Pi
+			// has deleted the recording: records.createDeletedRecording, a record of something done
+			// (queued while offline). A failed Pi delete leaves no row to take back.
+			try {
+				await robotArm.deleteRecording(name);
+			} catch (err) {
+				const msg = (err as Error).message ?? '';
+				return fail(msg.includes('robot-arm 409') ? 409 : 502, { error: `"${name}" was not deleted: ${recordingMessage(err)}` });
+			}
+			try {
+				await floorWrite('records.createDeletedRecording', { data: { id, doc: trashRow } }, { queue: true });
+			} catch (err) {
+				return fail(502, { error: `"${name}" was deleted and its copy is in R2, but the trash row was not saved: ${(err as Error).message}` });
+			}
+			await auditRecording(locals.user, 'robot_arm.recording.delete', id, { name, r2Key, expiresAt: expiresAt.toISOString() });
+			return { success: `"${name}" moved to the trash. It can be recovered until ${expiresAt.toLocaleDateString()}.` };
+		}
+
+		await RobotArmDeletedRecording.create({ _id: id, ...trashRow });
 
 		try {
 			await robotArm.deleteRecording(name);
@@ -384,16 +409,19 @@ export const actions: Actions = {
 			});
 		}
 
-		await RobotArmDeletedRecording.updateOne(
-			{ _id: id },
-			{
-				$set: {
+		// On the floor: records.updateDeletedRecording (Floor Write API, 2026-12-11).
+		try {
+			await updateRecord('records.updateDeletedRecording', RobotArmDeletedRecording, id, {
+				set: {
 					recoveredAt: new Date(),
 					recoveredBy: { _id: locals.user._id, username: locals.user.username },
 					recoveredAs: restoredAs
 				}
-			}
-		);
+			});
+		} catch (err) {
+			if (!onFloor()) throw err;
+			return fail(502, { error: `"${row.name}" is back on the Pi as "${restoredAs}", but the trash row was not updated: ${(err as Error).message}` });
+		}
 		await auditRecording(locals.user, 'robot_arm.recording.recover', id, {
 			name: row.name,
 			restoredAs

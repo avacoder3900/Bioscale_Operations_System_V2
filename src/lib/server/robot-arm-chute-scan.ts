@@ -13,7 +13,9 @@
  * (robot-arm-set-logs).
  */
 import { connectDB } from './db/connection';
-import { AuditLog, RobotArmChuteScan, RobotArmMove } from './db/models';
+import { AuditLog, RobotArmChuteScan } from './db/models';
+import { writeArmMoveRow } from './robot-arm-move-log';
+import { floorEnabled } from './floor/config';
 import { generateId } from './db/utils';
 import { setStamp, type RobotArmSetLike } from './robot-arm-set';
 import { andFilter, setRowFilter } from './robot-arm-set-logs';
@@ -39,7 +41,13 @@ export async function recordChuteScans(
 		}
 		const id = generateId();
 		try {
-			await RobotArmChuteScan.create({ _id: id, ...s, host, ...stamp });
+			// On the floor with a logged-in user behind it: the Floor Write API (logs.appendChuteScan); else as always.
+			const floor = floorEnabled() ? await (await import('./floor/log-writer')).floorChuteScan({ _id: id, ...s, host, ...stamp }) : null;
+			if (floor && !floor.ok) {
+				failed++;
+				continue;
+			}
+			if (!floor) await RobotArmChuteScan.create({ _id: id, ...s, host, ...stamp });
 			written++;
 		} catch (err) {
 			// A re-sent row racing its first copy hits the unique piScanId index.
@@ -51,7 +59,7 @@ export async function recordChuteScans(
 			continue;
 		}
 		try {
-			await RobotArmMove.create({
+			await writeArmMoveRow({
 				_id: generateId(),
 				...stamp,
 				device: 'arm',
@@ -105,6 +113,12 @@ export async function chuteScanWarning(now: Date = new Date(), set?: RobotArmSet
 
 export async function closeChuteWarning(user: { _id: string; username: string }, now: Date = new Date(), set?: RobotArmSetLike | null): Promise<number> {
 	await connectDB();
+	// On the floor with a logged-in user behind it: one Floor Write API Close per failed scan
+	// (logs.closeChuteWarning, each kept in floor_api_history) and the summary row through logs.appendAudit.
+	if (floorEnabled()) {
+		const f = await import('./floor/log-writer');
+		if (f.floorLogActor()) return f.floorCloseChuteWarning(user, now, set ?? null);
+	}
 	const r = await RobotArmChuteScan.updateMany(
 		andFilter({ ok: false, dismissedAt: null, at: { $lte: now } }, setRowFilter(set)),
 		{ $set: { dismissedAt: now, dismissedBy: { _id: user._id, username: user.username } } }

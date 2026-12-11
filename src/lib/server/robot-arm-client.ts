@@ -27,6 +27,7 @@ import { currentArmActor, recordArmMove, recordArmReading } from './robot-arm-mo
 import { generateId } from './db/utils';
 import { signArmRequestNow } from './arm-signing';
 import { floorLanUrl, lanReachable, markLanDown } from './robot-arm-floor-routes';
+import { gateArmCall, robotControlOf, type RobotControl } from './robot-control';
 import {
 	FIRE_KINDS,
 	SETTLING_KINDS,
@@ -85,6 +86,8 @@ export interface ArmTarget {
 	apiKey: string | null;
 	/** The Pi on the floor network, tried first. Present only on the floor server (BIMS_ROLE=floor) for a Set with armPi.lanUrl. */
 	lanUrl?: string;
+	/** The Set's robotControl ($lib/server/robot-control.ts): 'floor' = moves only from the floor server. Absent = anywhere. */
+	robotControl?: RobotControl;
 }
 
 /** Cache key used when no Robot Arm Set row exists yet (before the seed runs). */
@@ -112,7 +115,8 @@ export function armTarget(set: RobotArmSetLike | null): ArmTarget {
 		endpointId: setKeys(set).endpointId,
 		funnelUrl: legacyEndpoint ? (envFunnel ?? ownFunnel) : ownFunnel,
 		apiKey,
-		...(lanUrl ? { lanUrl } : {})
+		...(lanUrl ? { lanUrl } : {}),
+		...(robotControlOf(set) === 'floor' ? { robotControl: 'floor' as const } : {})
 	};
 }
 
@@ -287,6 +291,8 @@ async function armRequest(
  */
 async function armFetch<T>(t: ArmTarget, path: string, opts: FetchOptions = {}): Promise<T> {
 	const method = opts.method ?? 'GET';
+	// Floor-only robot control: refused here, before the Movement Log or the Pi sees it. Stop always passes.
+	await gateArmCall(t.robotControl, method, path, opts.body, undefined, t.setId);
 	if (method === 'GET') return armFetchJson<T>(t, path, opts);
 	const planned = process.env.VITEST ? null : describeArmMove(method, path, opts.body, null);
 	if (!planned || FIRE_KINDS.has(planned.kind)) return sendArmCommand<T>(t, path, method, opts);
@@ -524,6 +530,7 @@ export interface ArmRawResponse {
  * code is the point. Transport failures still throw; HTTP errors do not.
  */
 async function armFetchRaw(t: ArmTarget, path: string, opts: FetchOptions = {}): Promise<ArmRawResponse> {
+	await gateArmCall(t.robotControl, opts.method ?? 'GET', path, opts.body, undefined, t.setId);
 	const apiKey = t.apiKey;
 	if (!apiKey) throw new Error('ROBOT_ARM_API_KEY not set in env');
 	const res = await armRequest(

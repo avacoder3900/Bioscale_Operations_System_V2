@@ -22,6 +22,7 @@ import { error, json } from '@sveltejs/kit';
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
 import { logArmChange } from '$lib/server/robot-arm-change-log';
+import { floorAuditRow, onFloor } from '$lib/server/floor/api-write';
 import { pickedArm } from '$lib/server/robot-arm-set-picker';
 import type { RequestHandler } from './$types';
 // Body parsing and the mode/fps tables live in ./body.ts: SvelteKit only
@@ -63,7 +64,8 @@ export const POST: RequestHandler = async ({ locals, request, cookies }) => {
 	}
 	try {
 		await connectDB();
-		await AuditLog.create({
+		// The floor (Floor Write API, 2026-12-11): logs.appendAudit, queued while offline.
+		await (onFloor() ? floorAuditRow : AuditLog.create.bind(AuditLog))({
 			_id: generateId(),
 			tableName: 'robot_arm_depth',
 			recordId: 'stream',

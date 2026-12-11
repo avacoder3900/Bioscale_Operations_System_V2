@@ -114,6 +114,13 @@ const robotArmSetSchema = new Schema(
 		/** StepProgramRunner._id on the Opentron, ot2-<slot>-steprunner. */
 		runnerDeviceId: { type: String, default: null },
 		legacy: { type: legacyIdsSchema, default: null },
+		/**
+		 * Where this Set's arm and Opentron may be moved from (2026-12-11, Floor Write API):
+		 * 'anywhere' (default, today) or 'floor' = only the floor server (the lab Mac,
+		 * BIMS_ROLE=floor). Off the floor every move is then refused with "Robot Control
+		 * Is On The Floor"; Stop always works. Written by scripts/robot-control-mode.ts.
+		 */
+		robotControl: { type: String, enum: ['anywhere', 'floor'], default: 'anywhere' },
 		active: { type: Boolean, default: true },
 		createdBy: { type: actorSchema, default: null },
 		updatedBy: { type: actorSchema, default: null }

@@ -22,6 +22,7 @@ import { logArmChange } from './robot-arm-change-log';
 import { HOME_SERVO_IDS, type JointSteps } from '$lib/robot-arm/home-calibration';
 import { resolveSet, setKeys, type RobotArmSetLike } from './robot-arm-set';
 import { setRowFilter } from './robot-arm-set-logs';
+import { floorAudit, floorWrite, onFloor } from './floor/api-write';
 
 type User = { _id: string; username: string };
 
@@ -102,21 +103,24 @@ export async function saveHome(user: User, raw: unknown, set?: RobotArmSetLike |
 	const s = await resolveSet(set);
 	const HOME_ID = setKeys(s).homeId;
 	const before = await getHome(s);
-	await RobotArmHome.updateOne(
-		{ _id: HOME_ID },
-		{ $set: { positions, updatedBy: { _id: user._id, username: user.username } } },
-		{ upsert: true }
-	);
-	await AuditLog.create({
-		_id: generateId(),
-		tableName: 'robot_arm_home',
-		recordId: HOME_ID,
-		action: 'robot_arm.home.save',
-		oldData: { positions: before.positions, source: before.source },
-		newData: { positions, userId: user._id },
-		changedBy: user.username,
-		changedAt: new Date()
-	});
+	const fields = { positions, updatedBy: { _id: user._id, username: user.username } };
+	if (onFloor()) {
+		// Floor Write API (2026-12-11): one call; edits need the internet.
+		await floorWrite('settings.saveHome', { target: { id: HOME_ID }, data: { set: fields } });
+		await floorAudit({ tableName: 'robot_arm_home', recordId: HOME_ID, action: 'robot_arm.home.save', details: { before: { positions: before.positions, source: before.source }, positions, userId: user._id } });
+	} else {
+		await RobotArmHome.updateOne({ _id: HOME_ID }, { $set: fields }, { upsert: true });
+		await AuditLog.create({
+			_id: generateId(),
+			tableName: 'robot_arm_home',
+			recordId: HOME_ID,
+			action: 'robot_arm.home.save',
+			oldData: { positions: before.positions, source: before.source },
+			newData: { positions, userId: user._id },
+			changedBy: user.username,
+			changedAt: new Date()
+		});
+	}
 	for (const [i, sid] of HOME_SERVO_IDS.entries()) {
 		const oldValue = before.positions?.[i] ?? null;
 		if (oldValue === positions[i]) continue;

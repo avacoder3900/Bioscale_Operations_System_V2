@@ -841,6 +841,224 @@ Refuse mode breaks every write still listed above. Use log mode first.
 
 The login rate limit is new; the normal login still has none.
 
+## Floor Write API (2026-12-11)
+
+The iMac's Atlas login becomes read-only. Decided by Alejandro and Jacob.
+
+Every write the floor still needs goes through one locked cloud route, `POST /api/agent/floor/api/<permission>`.
+
+Each permission allows one kind of write. The device has a fixed list of them.
+
+The main threats are bulk deletion and siphoning data. The rules below close both.
+
+### The Rules
+
+No permission ever deletes. Delete means archive: `archivedAt` and `archivedBy` are set.
+
+An edit keeps the prior value of each changed field in `floor_api_history`.
+
+One record per request, addressed by its id. The caller never sends a filter or a query.
+
+Every call writes one AuditLog row as the acting user.
+
+Every call is rate limited per device and permission.
+
+Each device can be revoked on its own, at once.
+
+Robot control (arm and Opentron moves) happens only on the Mac. Vercel shows status and video only.
+
+### How A Call Is Checked
+
+1. The body is JSON, at most 64 KB.
+2. The device signs the call with its own Ed25519 key. The cloud holds only the public half, in `floor_devices`.
+3. The signature covers the method, path, time, nonce, key id, device and a hash of the body. The time must be within 60 s.
+4. Each nonce is used once. A replay is refused.
+5. The permission must exist and be in the device's list.
+6. The rate limit is checked.
+7. The body and its `data` are checked against the permission's strict schema. Unknown keys are refused.
+8. A `requestId` already done returns its stored result. Nothing runs twice.
+9. `actor.sessionId` must be a live session. That user is the one audited.
+10. The write, its AuditLog row and the stored result are saved in one transaction.
+
+A bad device, key, signature, time or nonce answers 401 Unauthorized. A permission not allowed answers 403 Forbidden. No more detail is given.
+
+Each refusal logs one line: the reason, the device and the permission. Never a key, a signature or a session id.
+
+Refusals write nothing to the database, so a flood of bad calls costs no writes.
+
+### The Body
+
+```json
+{ "requestId": "<nanoid>", "actor": { "sessionId": "<sha256 hex>", "userId": "u1", "username": "alice", "at": "<iso>" }, "target": { "id": "<record id>" }, "data": { } }
+```
+
+`requestId` is the idempotency key. Results are kept 14 days.
+
+The same `requestId` with other content is refused: Request Id Reused.
+
+`target` is sent only by permissions that name a record.
+
+The answer is `{ ok: true, result }` or `{ ok: false, error }`.
+
+### Queued Calls
+
+The floor sends calls straight away while the internet is up.
+
+Offline, a call marked `queueable` goes into the floor outbox as kind `api`. It is sent later in seq order, with the same body and a fresh signature.
+
+If the user's session ended meanwhile, the cloud still takes a queueable call. The claimed user must exist and match. The audit row says `actorVerified: false`.
+
+A permission that is not queueable refuses an ended session: Session Expired. Offline it answers Needs The Internet.
+
+### The Rate Limit
+
+Counted per device and permission, in one minute windows, in `floor_api_rate`.
+
+Over the limit answers 429 with Retry-After.
+
+If the counter store is down the call goes ahead, as the other BIMS limiters do. The write itself still needs the database, so this opens nothing new.
+
+### Adding A Permission
+
+Each group has its own file in `src/lib/server/floor-api/permissions/`: `runs`, `motion`, `opentron`, `logs`, `sessions`, `settings`, `records`.
+
+Edit only your group's file. `index.ts` and the registry never change.
+
+`logs.ts` holds the worked example, `logs.appendAudit`.
+
+```ts
+export const myWrite = definePermission({
+	name: 'runs.markDone',          // <group>.<camelCase>
+	group: 'runs',
+	queueable: false,
+	rateLimit: { perMin: 30 },
+	target: 'required',             // or 'none'
+	operators: [],                  // extra update operators, e.g. ['$unset']
+	schema: z.strictObject({ note: z.string().max(200) }),
+	handler: async (ctx) => ctx.helpers.updateById(StepProgramRun, ctx.target!.id, { note: ctx.data.note })
+});
+export const runs: FloorPermission[] = [myWrite];
+```
+
+The handler gets `ctx`: `device`, `actor`, `target`, `data`, `requestId`, `permission`, `now`, `helpers`.
+
+The helpers are the only way to write:
+
+| Helper | Does |
+| --- | --- |
+| `findById(model, id, fields?)` | Reads one record |
+| `insertOne(model, doc)` | Adds one record; `_id` is required, a second call inserts nothing |
+| `updateById(model, id, update)` | Plain fields or `$set` `$push` `$addToSet` `$inc`; history kept |
+| `archiveById(model, id)` | Sets `archivedAt` and `archivedBy`; the model needs both fields |
+| `audit(action, details)` | One more AuditLog row as the acting user |
+
+Throw `new FloorApiError(status, 'Short Message')` to refuse.
+
+Take insert ids from the request, such as `` `floor-api:${ctx.requestId}` ``, so a retry inserts once.
+
+A unit test fails any permission file that deletes, writes many records, writes a model directly or touches a collection natively.
+
+Call it from the floor with `floorApi(name, { target, data }, { actor, queue })` from `src/lib/server/floor/api-client.ts`. The actor is the logged-in user and `sessionIdOf(cookie token)`.
+
+### Registering The Mac
+
+1. On the Mac: `npx tsx --tsconfig tsconfig.json scripts/floor-device-key.ts --device imac`. It writes `~/bims-floor/floor-device.key` (0600) and prints the public key.
+2. From a machine with an Atlas write login: `scripts/floor-device-key.ts --register --device imac --public <key> --name "Lab iMac" --permissions <names>`. It reports.
+3. Run it again with `--apply`. One `floor_devices` row and one AuditLog row are written.
+4. Change the list later with `--permissions a,b --device imac --apply`. `*` allows every permission.
+
+No Vercel setting is needed. The private key never leaves the Mac.
+
+`FLOOR_DEVICE_KEY_FILE` moves the key file.
+
+### Revoking
+
+`scripts/floor-device-key.ts --disable --device imac --apply`. Every call from it is refused from the next request.
+
+`--enable` turns it back on. A new key: make a new file, then `--register` again.
+
+### New Collections
+
+| Collection | Holds | Index |
+| --- | --- | --- |
+| `floor_devices` | Devices, public keys, permissions | `_id` only |
+| `floor_api_nonces` | Nonces taken | `{ expiresAt: 1 }`, TTL 0 |
+| `floor_api_requests` | Results by `requestId`, 14 days | `{ expiresAt: 1 }`, TTL 0 |
+| `floor_api_history` | Prior values of changed fields | `{ collection: 1, docId: 1, at: -1 }`, `{ requestId: 1 }` |
+| `floor_api_rate` | Rate counters | `{ expiresAt: 1 }`, TTL 0 |
+
+Declared, not created. Run `scripts/ensure-indexes.ts`, then `--apply`. Until then old rows are swept now and then.
+
+### Floor Write API Risks
+
+A queued call taken after its session ended trusts the device for who made it. It is marked unverified.
+
+A stolen key file can make any call in the device's list until it is disabled. Keep the list short.
+
+The schemas check `data`. Nested objects must be strict too; the lint cannot see that.
+
+`floor_api_history` grows without limit. It is small per write.
+
+## Floor Write API Wave 2: Runs, Logs, Sessions (2026-12-11)
+
+On the floor, the Run page and the log writers now write through the Floor Write API. Off the floor nothing changed.
+
+### Runs
+
+| Permission | Does | Queued | Per Minute |
+| --- | --- | --- | --- |
+| `runs.startRun` | Start from Setup: the program, the wax or reagent run, the step run and the arm lease | No | 10 |
+| `runs.controlRun` | Pause, Resume, Stop or Grab Tip From on one run | No | 60 |
+| `runs.recoverRun` | Recover on one robot: its active step runs, or its open wax and reagent runs (the force reset) | No | 20 |
+| `runs.finishRun` | One run's end: a stale queued run failed, or a finished run closed | No | 30 |
+| `runs.nextTip` | Next Tip by hand on one robot | No | 30 |
+
+Each one runs the cloud's own step-program code. The code takes a writer: the cloud's writes as before, or the helpers inside the API's transaction.
+
+The cloud checks the acting user's BIMS permissions again, as the page does.
+
+A reagent Start through the API opens no fill lot. Today's must be picked in Setup: Pick Today's Fill Lot In Setup.
+
+A run whose end must sort carts is not closed by `runs.finishRun`. The cloud closes it with its own cart code on the runner's next heartbeat or event, or on the cloud Run page.
+
+On the floor, page loads and polls never end or close a run. The cloud does it, and the floor's Start ends a stale queued run with `runs.finishRun` first.
+
+There is no runner permission. The runner's calls are relayed to the cloud, or answered locally and synced (Phase 3).
+
+Phase 3's floor-held runs still come first. The API covers what the floor declines.
+
+### Logs
+
+| Permission | Collection | Per Minute |
+| --- | --- | --- |
+| `logs.appendMove` | `robot_arm_moves`, up to 200 new rows per call, insert only | 120 |
+| `logs.appendChange` | `robot_arm_changes` | 120 |
+| `logs.appendDeviceEvent` | `device_events` | 60 |
+| `logs.appendChuteScan` | `robot_arm_chute_scans` | 120 |
+| `logs.closeChuteWarning` | one chute scan, by id | 600 |
+| `logs.appendOt2Sync` | `ot2_move_syncs`, one OT-2 run by id | 120 |
+| `logs.appendLinkSamples` | `robot_link_samples`, up to 200 new rows per call, insert only | 60 |
+
+All are queued offline. Every new row carries its own id, so a resend adds nothing.
+
+`src/lib/server/floor/log-writer.ts` sends them. A log row needs a logged-in user behind it. A Pi's own call or a background job still writes Atlas, and the write guard lists it.
+
+### Sessions
+
+No permission. Login, the session check and logout already go to the cloud's own routes. Adding the device signature to them is next.
+
+### Schema Fields Added
+
+`wax_filling_runs.armWaxFill.stepProgramRunId` and `experimental`, and `reagent_batch_records.armReagentFill.stepProgramRunId` and `experimental`. They were written with strict off before.
+
+### Still Writing Atlas On The Floor
+
+The Batch Note save on a running reagent run.
+
+Log rows with no user behind them.
+
+Every page outside the Robot Arm Run page.
+
 ## What It Saves
 
 Using B's numbers.

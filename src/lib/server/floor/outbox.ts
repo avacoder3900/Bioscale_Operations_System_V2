@@ -30,8 +30,9 @@ const STATE_ID = 'outbox';
  * Phase 2 kinds go to the cloud's step runner routes (epoch 0). Phase 3 kinds, and
  * runner_events / cart_check of a run the floor holds (epoch > 0), go to
  * POST /api/agent/floor/sync, which checks the epoch before it applies them.
+ * 'api' (Floor Write API): a queued floorApi() call, scope 'api' (api-client.ts).
  */
-export type OutboxKind = 'runner_events' | 'cart_check' | 'run_created' | 'run_assigned' | 'run_control' | 'run_end' | 'release' | 'request_done';
+export type OutboxKind = 'runner_events' | 'cart_check' | 'run_created' | 'run_assigned' | 'run_control' | 'run_end' | 'release' | 'request_done' | 'api';
 export const FLOOR_KINDS: ReadonlySet<string> = new Set(['run_created', 'run_assigned', 'run_control', 'run_end', 'release', 'request_done']);
 /** True when the entry goes through the cloud's floor sync route (Phase 3), not a step runner route. */
 export const viaFloorSync = (e: { kind: string; epoch?: number }): boolean => FLOOR_KINDS.has(e.kind) || Number(e.epoch) > 0;

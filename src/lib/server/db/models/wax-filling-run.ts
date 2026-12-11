@@ -87,11 +87,11 @@ const waxFillingRunSchema = new Schema({
 	// Robot-arm wax fill line: the ArmWaxFillRun loop + 1-based cycle this run was one cart of.
 	// loopId / cycleIndex were written only by the retired Protocol mode (until 2026-12-10)
 	// and stay for old runs; a Step Program run sets oneRunPerLoop (plus stepProgramRunId /
-	// experimental, outside the schema).
+	// experimental, declared since 2026-12-11 for the Floor Write API's checked updates).
 	// oneRunPerLoop (ARM-WAX-LOOP-B): this run serves EVERY cart of the loop — carts join
 	// cartridgeIds as they are scanned and filled, so it starts with none, and the
 	// protocol's own ARM pauses must never be auto-resumed.
-	armWaxFill: { loopId: String, cycleIndex: Number, oneRunPerLoop: Boolean },
+	armWaxFill: { loopId: String, cycleIndex: Number, oneRunPerLoop: Boolean, stepProgramRunId: String, experimental: Boolean },
 	// Two-phase start marker (OT2-TAILNET-5). Unset except while a start is in flight.
 	startIntent: { type: startIntentSchema, default: undefined },
 }, { timestamps: true });

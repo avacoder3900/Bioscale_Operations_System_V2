@@ -43,6 +43,9 @@ const robotArmRecordingCleanupSchema = new Schema(
 		setId: { type: String },
 		title: { type: String, default: '' },
 		status: { type: String, enum: ['draft', 'archived'], default: 'draft' },
+		/** Floor Write API (2026-12-11): the floor never deletes; it archives in place (status 'archived' + archivedAt/archivedBy). */
+		archivedAt: { type: Date, default: null },
+		archivedBy: { type: operatorRef, default: null },
 		sourceName: { type: String, required: true },
 		sourceModified: { type: String, default: null },
 		sourceSizeBytes: { type: Number, default: null },

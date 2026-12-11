@@ -17,6 +17,9 @@ import type { RequestHandler } from './$types';
 import { requirePermission } from '$lib/server/permissions';
 import { connectDB, WaxFillingRun, ReagentBatchRecord, AuditLog, generateId } from '$lib/server/db';
 import { getRobot, robotGet, robotPost, robotDelete } from '$lib/server/opentrons/proxy';
+// Floor Write API (2026-12-11): on the floor the records part is runs.recoverRun and the audit row logs.appendAudit; null off the floor.
+import { floorApiResetRunRecords } from '$lib/server/floor/run-api';
+import { floorAudit } from '$lib/server/floor/log-writer';
 
 export const config = { maxDuration: 60 };
 
@@ -37,14 +40,24 @@ export const POST: RequestHandler = async ({ params, locals }) => {
 
 	// 1) Abort the BIMS-side stuck runs that lock the robot (this is what frees the
 	//    wizard — it's purely status-driven). Leave cartridges untouched.
-	const waxRes = await WaxFillingRun.updateMany(
-		{ 'robot._id': robotId, status: { $in: WAX_PAGE_OWNED } },
-		{ $set: { status: 'aborted', abortReason: 'force reset to idle', runEndTime: now, robotReleasedAt: now } }
-	);
-	const reaRes = await ReagentBatchRecord.updateMany(
-		{ 'robot._id': robotId, status: { $in: REAGENT_PAGE_OWNED } },
-		{ $set: { status: 'Cancelled', abortReason: 'force reset to idle', runEndTime: now, robotReleasedAt: now } }
-	);
+	let floorReset: { abortedWaxRuns: number; cancelledReagentRuns: number } | null;
+	try {
+		floorReset = await floorApiResetRunRecords(robotId);
+	} catch (e) {
+		error(503, e instanceof Error ? e.message : 'Needs The Internet');
+	}
+	const waxRes = floorReset
+		? { modifiedCount: floorReset.abortedWaxRuns }
+		: await WaxFillingRun.updateMany(
+				{ 'robot._id': robotId, status: { $in: WAX_PAGE_OWNED } },
+				{ $set: { status: 'aborted', abortReason: 'force reset to idle', runEndTime: now, robotReleasedAt: now } }
+			);
+	const reaRes = floorReset
+		? { modifiedCount: floorReset.cancelledReagentRuns }
+		: await ReagentBatchRecord.updateMany(
+				{ 'robot._id': robotId, status: { $in: REAGENT_PAGE_OWNED } },
+				{ $set: { status: 'Cancelled', abortReason: 'force reset to idle', runEndTime: now, robotReleasedAt: now } }
+			);
 
 	// 2) Best-effort: clear the robot's own run state (stop the current protocol
 	//    run, drop any stale maintenance run). Never fail the reset on
@@ -82,15 +95,15 @@ export const POST: RequestHandler = async ({ params, locals }) => {
 		robotActions.push(`robot unreachable (${e instanceof Error ? e.message : 'error'}) — BIMS records still cleared`);
 	}
 
-	await AuditLog.create({
-		_id: generateId(),
+	const auditRow = {
 		tableName: 'opentrons_robots',
 		recordId: robotId,
 		action: 'force_reset_to_idle',
-		newData: { abortedWaxRuns: waxRes.modifiedCount, cancelledReagentRuns: reaRes.modifiedCount, robotActions },
-		changedAt: now,
-		changedBy: locals.user.username
-	});
+		newData: { abortedWaxRuns: waxRes.modifiedCount, cancelledReagentRuns: reaRes.modifiedCount, robotActions }
+	};
+	if (!(floorReset && (await floorAudit(auditRow)))) {
+		await AuditLog.create({ _id: generateId(), ...auditRow, changedAt: now, changedBy: locals.user.username });
+	}
 
 	const cleared = waxRes.modifiedCount + reaRes.modifiedCount;
 	const message =

@@ -12,6 +12,7 @@
  * Neither throws: a missing log row must never fail a run or a page.
  */
 import { connectDB } from './db/connection';
+import { floorEnabled } from './floor/config';
 import { Ot2MoveSync, RobotArmMove } from './db/models';
 import { stampMoveRows } from './robot-arm-set';
 import { getRobot, robotGet } from './opentrons/proxy';
@@ -110,6 +111,11 @@ export function ot2Docs(robotRef: { _id: string; name: string }, runId: string, 
 export async function insertOt2Docs(docs: unknown[]): Promise<number> {
 	if (!docs.length) return 0;
 	try {
+		// On the floor with a logged-in user behind it: the Floor Write API (logs.appendMove, batched, queued offline).
+		if (floorEnabled()) {
+			const sent = await (await import('./floor/log-writer')).floorAppendMoves(await stampMoveRows(docs as Record<string, unknown>[]));
+			if (sent !== null) return sent;
+		}
 		// Each row by its own robot (OT-2 rows), else the default Set (GPIO and video rows).
 		await RobotArmMove.insertMany(await stampMoveRows(docs as Record<string, unknown>[]), { ordered: false });
 		return docs.length;
@@ -182,12 +188,15 @@ async function syncRun(robot: any, runId: string, deadline: number, listed: unkn
 	let logged = history.logged;
 	let blocked = false;
 	let total = Number.POSITIVE_INFINITY;
-	const save = (done: boolean) =>
-		Ot2MoveSync.updateOne(
-			{ _id: runId },
-			{ $set: { robot: robotRef, cursor, done, runStatus, protocolName: proto, runCreatedAt: run.createdAt ? new Date(run.createdAt) : null, syncedAt: new Date() } },
-			{ upsert: true }
-		);
+	const save = async (done: boolean) => {
+		const fields = { robot: robotRef, cursor, done, runStatus, protocolName: proto, runCreatedAt: run.createdAt ? new Date(run.createdAt) : null, syncedAt: new Date() };
+		// On the floor with a logged-in user behind it: the Floor Write API (logs.appendOt2Sync, queued offline).
+		if (floorEnabled()) {
+			const f = await import('./floor/log-writer');
+			if (await f.floorLog('logs.appendOt2Sync', { target: { id: runId }, data: f.wire({ ...fields, protocolName: fields.protocolName ?? null }) })) return;
+		}
+		await Ot2MoveSync.updateOne({ _id: runId }, { $set: fields }, { upsert: true });
+	};
 	try {
 		while (cursor < total && !blocked) {
 			const page = await readJson(robot, `/runs/${runId}/commands?cursor=${cursor}&pageLength=${PAGE}`, deadline);

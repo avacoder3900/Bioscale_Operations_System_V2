@@ -25,13 +25,15 @@
  */
 import sharp from 'sharp';
 import { archiveSuperseded, listArchived, tagCalibrationMeta } from '$lib/server/robot-arm-archive';
-import { connectDB, AuditLog, generateId } from '$lib/server/db';
+import { connectDB, generateId } from '$lib/server/db';
+import { auditRow, floorRecordLater, floorWritesOn } from '$lib/server/floor/motion-writes';
 import { RobotArmTag, RobotArmTagCalibration } from '$lib/server/db/models';
 import { armClientFor, type AprilTagDetectResponse } from './robot-arm-client';
 import { resolveSet } from './robot-arm-set';
 import { setR2Key, type SetArg } from './robot-arm-set-data';
 import { setIdStamp, setRowFilter } from './robot-arm-set-logs';
 import { logArmChange } from './robot-arm-change-log';
+import { floorAudit, floorWrite, onFloor } from './floor/api-write';
 import { claimArmMotion, releaseArmMotion } from './robot-arm-motion';
 import { getHome, positionsToSteps } from './robot-arm-home';
 import {
@@ -133,8 +135,7 @@ export async function listTags(set?: SetArg): Promise<TagSummary[]> {
 }
 
 async function audit(action: string, tableName: string, recordId: string, user: User, newData: Record<string, unknown>) {
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName,
 		recordId,
 		action,
@@ -191,7 +192,9 @@ export async function createTag(user: User, input: TagInput, set?: SetArg) {
 	const t = cleanTagInput(input);
 	await assertFree(t.tagId, t.name, undefined, setRowFilter(s));
 	const _id = generateId();
-	await RobotArmTag.create({ _id, ...setIdStamp(s), ...t, createdBy: { _id: user._id, username: user.username } });
+	const doc = { ...setIdStamp(s), ...t, createdBy: { _id: user._id, username: user.username } };
+	if (onFloor()) await floorWrite('settings.createTag', { data: { id: _id, doc } });
+	else await RobotArmTag.create({ _id, ...doc });
 	await audit('robot_arm.tag.create', 'robot_arm_tags', _id, user, t);
 	return { _id, ...t };
 }
@@ -203,7 +206,8 @@ export async function updateTag(user: User, id: string, input: TagInput, set?: S
 	if (!before) throw new Error('Tag not found.');
 	const t = cleanTagInput(input);
 	await assertFree(t.tagId, t.name, id, inSet);
-	await RobotArmTag.updateOne({ _id: id }, { $set: t });
+	if (onFloor()) await floorWrite('settings.updateTag', { target: { id }, data: { set: t } });
+	else await RobotArmTag.updateOne({ _id: id }, { $set: t });
 	await audit('robot_arm.tag.update', 'robot_arm_tags', id, user, {
 		before: { tagId: before.tagId, sizeMm: before.sizeMm, role: before.role, name: before.name, group: before.group, notes: before.notes },
 		after: t
@@ -217,7 +221,11 @@ export async function setTagArchived(user: User, id: string, archived: boolean, 
 	const doc = (await RobotArmTag.findOne({ _id: id, ...inSet }).lean()) as any;
 	if (!doc) throw new Error('Tag not found.');
 	if (!archived) await assertFree(doc.tagId, doc.name, id, inSet);
-	await RobotArmTag.updateOne(
+	if (onFloor()) {
+		// Floor Write API (2026-12-11): archive in place; un-archiving has no permission yet.
+		if (!archived) throw new Error('Restore Is Not Available On The Floor.');
+		await floorWrite('settings.archiveTag', { target: { id }, data: {} });
+	} else await RobotArmTag.updateOne(
 		{ _id: id },
 		{ $set: archived ? { archivedAt: new Date(), archivedBy: { _id: user._id, username: user.username } } : { archivedAt: null, archivedBy: null } }
 	);
@@ -700,7 +708,7 @@ export async function saveCalibration(
 	const previous = (await RobotArmTagCalibration.find({ cameraName: o.cameraName, status: 'active', ...setRowFilter(s) }).select('_id homing').lean()) as any[];
 	// Home settings are about the arm, not the picture: keep them across recalibrations.
 	const homing = homingOf(previous[0]);
-	await RobotArmTagCalibration.create({
+	await insertTagCalibration({
 		_id,
 		...setIdStamp(s),
 		cameraName: o.cameraName,
@@ -723,10 +731,14 @@ export async function saveCalibration(
 		homing
 	});
 	if (previous.length) {
-		await RobotArmTagCalibration.updateMany(
-			{ _id: { $in: previous.map((p) => p._id) } },
-			{ $set: { status: 'superseded', supersededAt: now, supersededBy: _id } }
-		);
+		if (onFloor()) {
+			// One record per call (Floor Write API, 2026-12-11).
+			for (const p of previous) await floorWrite('settings.updateTagCalibration', { target: { id: String(p._id) }, data: { set: { status: 'superseded', supersededAt: now, supersededBy: _id } } });
+		} else
+			await RobotArmTagCalibration.updateMany(
+				{ _id: { $in: previous.map((p) => p._id) } },
+				{ $set: { status: 'superseded', supersededAt: now, supersededBy: _id } }
+			);
 		await archiveSuperseded(user, 'tag_calibration', previous.map((p) => String(p._id)), tagCalibrationMeta);
 	}
 	await audit('robot_arm.vision.calibrate', 'robot_arm_tag_calibrations', _id, user, {
@@ -747,6 +759,16 @@ export async function saveCalibration(
 	return { summary: calibrationSummary(doc, { withThumb: true }), warnings };
 }
 
+/** A new calibration: on the floor one Floor Write API call (2026-12-11); off the floor as before. */
+async function insertTagCalibration(doc: { _id: string } & Record<string, unknown>): Promise<void> {
+	if (!onFloor()) {
+		await RobotArmTagCalibration.create(doc);
+		return;
+	}
+	const { _id, ...rest } = doc;
+	await floorWrite('settings.createTagCalibration', { data: { id: _id, doc: rest } });
+}
+
 /**
  * Change the Return-to-home settings on a camera's active calibration:
  * servo 1's safe range (± degrees of home) and how far the mouth opens.
@@ -761,7 +783,8 @@ export async function updateHoming(user: User, id: string, input: { baseRangeDeg
 	if (!Number.isInteger(open) || open < 0 || open > MAX_JOG_STEPS) throw new Error(`Mouth opening must be a whole number of steps, 0–${MAX_JOG_STEPS} (0 = don't open).`);
 	const before = homingOf(doc);
 	const after: HomingSettings = { baseRangeSteps: degToSteps(deg), gripperOpenSteps: open };
-	await RobotArmTagCalibration.updateOne({ _id: id }, { $set: { homing: after } });
+	if (onFloor()) await floorWrite('settings.updateTagCalibration', { target: { id }, data: { set: { homing: after } } });
+	else await RobotArmTagCalibration.updateOne({ _id: id }, { $set: { homing: after } });
 	await audit('robot_arm.vision.homing', 'robot_arm_tag_calibrations', id, user, { before, after });
 	if (before.baseRangeSteps !== after.baseRangeSteps) {
 		await logArmChange(user, { page: 'calibrate.arm', hardware: 'servo', key: 'home.base_range_steps', target: 'servo:1', oldValue: before.baseRangeSteps, newValue: after.baseRangeSteps, unit: 'steps', source: 'ui' });
@@ -775,7 +798,17 @@ export async function updateHoming(user: User, id: string, input: { baseRangeDeg
 /** Retire the active calibration for a camera without replacing it. */
 export async function retireCalibration(user: User, id: string, set?: SetArg): Promise<boolean> {
 	await connectDB();
-	const res = await RobotArmTagCalibration.updateOne({ _id: id, status: 'active', ...setRowFilter(await resolveSet(set)) }, { $set: { status: 'superseded', supersededAt: new Date(), supersededBy: null } });
+	let modified: number;
+	if (onFloor()) {
+		// The cloud takes one record by id: check it is this Set's active one first.
+		const active = await RobotArmTagCalibration.exists({ _id: id, status: 'active', ...setRowFilter(await resolveSet(set)) });
+		if (active) await floorWrite('settings.updateTagCalibration', { target: { id }, data: { set: { status: 'superseded', supersededAt: new Date(), supersededBy: null } } });
+		modified = active ? 1 : 0;
+	} else {
+		const res = await RobotArmTagCalibration.updateOne({ _id: id, status: 'active', ...setRowFilter(await resolveSet(set)) }, { $set: { status: 'superseded', supersededAt: new Date(), supersededBy: null } });
+		modified = res.modifiedCount;
+	}
+	const res = { modifiedCount: modified };
 	if (res.modifiedCount) {
 		await audit('robot_arm.vision.retire', 'robot_arm_tag_calibrations', id, user, {});
 		await archiveSuperseded(user, 'tag_calibration', [id], tagCalibrationMeta);
@@ -897,7 +930,29 @@ function homeMessage(home: HomeAssessment, vision: VisionAssessment | null, r: R
 async function recordCheck(doc: any, user: User, kind: 'check' | 'return' | 'agent', result: Omit<HomeCheckResult, 'message' | 'snapshotDataUrl'>, extra: Record<string, unknown>) {
 	const now = new Date();
 	const shift = result.vision?.cameraShift;
-	await RobotArmTagCalibration.updateOne(
+	const lastCheck = {
+		at: now,
+		kind,
+		verdict: result.home.verdict,
+		visionVerdict: result.vision?.verdict ?? null,
+		residualMax: result.home.residualMax != null && Number.isFinite(result.home.residualMax) ? result.home.residualMax : null,
+		cameraShiftMm: shift?.compensated ? shift.mm : null,
+		markers: (result.vision?.markers ?? []).map((m) => ({
+			markerId: m.markerId,
+			tagId: m.tagId,
+			name: m.name,
+			status: m.status,
+			offMm: m.offMm,
+			offDeg: m.offDeg,
+			offTiltDeg: m.offTiltDeg,
+			ambiguous: m.ambiguous
+		})),
+		strained: result.home.strained
+	};
+	if (floorWritesOn()) {
+		// The check already happened: its record goes up in the background (motion.homeCheck).
+		floorRecordLater('motion.homeCheck', { target: { id: String(doc._id) }, data: { lastCheck: { ...JSON.parse(JSON.stringify(lastCheck)), at: now.toISOString() } } });
+	} else await RobotArmTagCalibration.updateOne(
 		{ _id: doc._id },
 		{
 			$set: {
@@ -1077,6 +1132,8 @@ async function returnToHomeAttempt(
 	const stopRequested = async () => {
 		if (stopped) return true;
 		if (!o.runId) return false;
+		// On the floor a Stop pressed here is seen at once, without a cloud round trip (homeStopsHere).
+		if (homeStopsHere.has(o.runId)) return (stopped = true);
 		const s = (await RobotArmTagCalibration.findById(doc._id).select('homeStopRunId').lean()) as any;
 		stopped = s?.homeStopRunId === o.runId;
 		return stopped;
@@ -1172,6 +1229,9 @@ async function returnToHomeAttempt(
 	};
 }
 
+/** Return Home loops stopped from this process (the floor), by run id; the newest 200. */
+const homeStopsHere = new Set<string>();
+
 /**
  * Stop returning: mark this loop (runId) as stopped on the camera's active
  * calibration. The attempt in progress sees it before its next jog and ends;
@@ -1180,7 +1240,12 @@ async function returnToHomeAttempt(
 export async function requestHomeStop(user: User, o: { cameraName?: string | null; runId: string; set?: SetArg }): Promise<void> {
 	if (!o.runId || o.runId.length > 64) throw new Error('Stop request is missing its run id.');
 	const doc = await loadActive(o.cameraName, o.set);
-	await RobotArmTagCalibration.updateOne({ _id: doc._id }, { $set: { homeStopRunId: o.runId } });
+	if (floorWritesOn()) {
+		// Stop never waits on the cloud: the loop in this process sees it here at once; the flag goes up for the record.
+		homeStopsHere.add(o.runId);
+		if (homeStopsHere.size > 200) homeStopsHere.delete(homeStopsHere.values().next().value as string);
+		floorRecordLater('motion.homeCheck', { target: { id: String(doc._id) }, data: { stopRunId: o.runId } });
+	} else await RobotArmTagCalibration.updateOne({ _id: doc._id }, { $set: { homeStopRunId: o.runId } });
 	await audit('robot_arm.vision.return_stop', 'robot_arm_tag_calibrations', String(doc._id), user, { runId: o.runId });
 }
 

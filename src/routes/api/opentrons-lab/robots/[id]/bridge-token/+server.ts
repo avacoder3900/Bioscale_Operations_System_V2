@@ -20,6 +20,7 @@
  */
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { robotControlRefusalForRobot } from '$lib/server/robot-control';
 import { requirePermission } from '$lib/server/permissions';
 import { connectDB, OpentronsRobot, AuditLog, generateId } from '$lib/server/db';
 import { getRobot, bridgeDeviceIdForRobot } from '$lib/server/opentrons/proxy';
@@ -51,6 +52,11 @@ export const GET: RequestHandler = async ({ params, url, locals }) => {
 		robot = (await OpentronsRobot.findOne({ legacyRobotId: params.id, isActive: { $ne: false } }).lean()) as any;
 	}
 	if (!robot) error(404, 'Robot not found');
+	// Floor-only robot control: a token with job kinds lets the browser command the robot; a health-only token is fine.
+	if (kinds.length) {
+		const controlRefusal = await robotControlRefusalForRobot(String(robot._id));
+		if (controlRefusal) return json({ error: controlRefusal }, { status: 403 });
+	}
 
 	const gate = tailnetLineGate(robot);
 	if (!gate.ok) return json({ error: gate.reason, reason: gate.reason }, { status: 409 });

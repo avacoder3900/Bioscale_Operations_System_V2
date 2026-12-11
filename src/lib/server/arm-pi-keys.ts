@@ -28,8 +28,8 @@ export const DEVICE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 // DER prefix around a raw 32-byte Ed25519 private seed (RFC 8410).
 const PKCS8_ED25519_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 
-/** The private key of a 32-byte seed (base64). */
-function seedPrivateKey(seedB64: string): KeyObject {
+/** The private key of a 32-byte seed (base64). Also the floor API's device key (floor-api/signing.ts). */
+export function seedPrivateKey(seedB64: string): KeyObject {
 	return createPrivateKey({ key: Buffer.concat([PKCS8_ED25519_PREFIX, Buffer.from(seedB64, 'base64')]), format: 'der', type: 'pkcs8' });
 }
 

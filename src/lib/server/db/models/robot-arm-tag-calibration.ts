@@ -151,6 +151,9 @@ const robotArmTagCalibrationSchema = new Schema(
 		pose: { x_mm: Number, y_mm: Number, z_mm: Number },
 		supersededAt: { type: Date, default: null },
 		supersededBy: { type: String, default: null },
+		/** Floor Write API (2026-12-11): the floor never deletes; it archives in place (archivedAt/archivedBy). */
+		archivedAt: { type: Date, default: null },
+		archivedBy: { type: operatorRef, default: null },
 		lastCheck: {
 			at: Date,
 			by: operatorRef,
