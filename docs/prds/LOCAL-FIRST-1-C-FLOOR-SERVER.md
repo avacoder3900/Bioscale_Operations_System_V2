@@ -520,7 +520,7 @@ Once a minute was too slow. Start refuses a runner silent for 60 s. The Robot Ar
 
 The floor answers only when its local database is up and every mirrored collection is caught up.
 
-Otherwise each call goes straight to Atlas, as today.
+Otherwise each call goes to the cloud's same route over HTTPS. Since 2026-12-11 the floor never writes Atlas for the runner (Read-Only Floor below).
 
 Events need only the local database. They go into the outbox even while the mirror catches up.
 
@@ -723,6 +723,123 @@ Logout while offline is not sent to the cloud.
 Offline pages show the last copy, which can be stale.
 
 Entries go up one per sync call. A long outage drains slowly.
+
+## Read-Only Floor (2026-12-11)
+
+Nothing the floor does may rely on its write access to Atlas. Decided by Alejandro and Jacob.
+
+Writes the floor needs go through locked cloud routes. Later the iMac's Atlas login becomes read-only.
+
+### Runner Calls
+
+The floor answers the runner first, as before.
+
+When it cannot, the call is relayed to the cloud's same route over HTTPS. Same query or body, the runner's agent key, the cloud's status and body passed back.
+
+The floor never runs the route's direct-Atlas code any more.
+
+A long-poll is relayed with what is left of its wait, plus 15 s. A cloud that does not answer gets 503; the runner tries again.
+
+Events of a run with earlier entries still in the outbox get 503, not a relay. The order stays right.
+
+Off the floor the routes are unchanged. The code is in `src/lib/server/floor/relay.ts` and `route-gate.ts`.
+
+### Sessions And Login
+
+The floor never reads or writes the Session collection.
+
+Every request's session is checked by `POST /api/agent/floor/session`. Only the session id is sent, the SHA-256 of the cookie token, never the token.
+
+The cloud does expiry, renewal and inactive users, as for its own cookies.
+
+The kept copy still covers the cloud being offline or slow (Option B). While it is used offline, one background check at a time keeps it honest.
+
+A cloud that cannot be reached with nothing kept means no user, but the cookie is kept for when the cloud is back.
+
+Login relays the username and password to `POST /api/agent/floor/login`. The cloud makes the session; the floor sets the same cookie and keeps a copy.
+
+Offline, login is refused: Login Needs The Internet.
+
+Logout relays to `POST /api/agent/floor/logout`. Offline it clears the cookie and the kept copy only.
+
+The password only goes to an https cloud URL. It is never logged or stored on the floor.
+
+### Cloud Routes
+
+| Route | Key | Does |
+| --- | --- | --- |
+| `POST /api/agent/floor/session` | Floor key | Checks a session by id |
+| `POST /api/agent/floor/login` | Floor key | The login page checks, rate limited, makes the session |
+| `POST /api/agent/floor/logout` | Floor key | Deletes the session by id |
+| `GET /api/agent/floor/writes` | Agent key | The write guard summary, floor only |
+
+The floor key is `FLOOR_SYNC_KEY`. Once it is set, the general agent key no longer opens these routes.
+
+POST only, bodies up to 4 KB, timing-safe key check, no secrets or passwords in logs.
+
+The login limit counts every attempt in 15 minute windows: 10 per username, 30 per client address, 200 for the floor. It fails open, as the BIMS API limiter does.
+
+The login checks and wording copy the login page: lastLoginAt is set and failed logins notify admins. The normal login writes no AuditLog row, so neither does this.
+
+### Atlas Write Guard
+
+`FLOOR_ATLAS_WRITES=log` records every write this process sends to Atlas. The write still happens.
+
+`FLOOR_ATLAS_WRITES=refuse` refuses each such write with Atlas Write Refused On The Floor.
+
+Unset, nothing is installed.
+
+It is floor only. On Vercel the file is never loaded.
+
+It sits on the MongoDB driver's Collection, under Mongoose. Model and native writes are both seen, and `$out` or `$merge` aggregates too.
+
+Writes to the floor's own `bims_floor` database are never touched.
+
+Each record is the collection, the op, the source and the time. The source is the request path, or the first app stack frame outside a request.
+
+Records go to the local `floor_write_log`, kept 14 days, and the console. They never block a write.
+
+`GET /api/agent/floor/writes?hours=24` sums them by collection, op and source.
+
+### Proving It
+
+1. Set `FLOOR_ATLAS_WRITES=log` on the iMac and restart the floor BIMS.
+2. Run a normal day, then read `/api/agent/floor/writes?hours=24`.
+3. Move each write listed behind a cloud route, or accept it.
+4. Set `refuse` and run again.
+5. With no refusals, make the iMac's Atlas login read-only.
+
+### Still Writing Atlas
+
+Floor code under `src/lib/server/floor` now writes only the local database or calls the cloud.
+
+These still write Atlas from the floor process:
+
+- A Run page action the floor declines (`page-gate.ts` returns null): reagent Start online, Pause, Resume and Stop of a run the cloud owns, Recover with nothing held. The page then runs the cloud's own code.
+- Every page outside the Robot Arm Run page: the floor BIMS is still a full BIMS on Atlas.
+- Request side writes such as the Movement Log, change log and audit rows.
+
+The guard in log mode will list them.
+
+### New Indexes
+
+Declared, not created. Run `scripts/ensure-indexes.ts`, then `--apply`.
+
+| Collection | Index |
+| --- | --- |
+| `floor_login_attempts` | `{ expiresAt: 1 }`, TTL 0 |
+
+`floor_write_log` is on the floor's local database. It is pruned by age, no index needed.
+
+### Read-Only Floor Risks
+
+Logout while offline does not end the cloud session. It ends at its own expiry.
+
+A user turned off in the cloud keeps floor access while the floor is offline, as before.
+
+Refuse mode breaks every write still listed above. Use log mode first.
+
+The login rate limit is new; the normal login still has none.
 
 ## What It Saves
 

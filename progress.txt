@@ -30729,3 +30729,36 @@ npm run check: 14 errors (13 baseline + env-dependent research-proxy.ts), 448 wa
 - npm run check: 14 errors (13 baseline + env research-proxy.ts), none new. Unit tests: 191/196 files
   in the full run; the 5 failing files (robot-arm-client x3, url-invariant, sonic) pass alone (load).
 - Not pushed, not merged, not deployed.
+================================================================================
+2026-12-11 — feat/floor-readonly-runner-sessions — Read-only floor: runner relay, sessions/login via cloud, write guard
+================================================================================
+- Decided by Alejandro and Jacob: nothing may rely on the iMac's Atlas write access; later its Atlas
+  login becomes read-only. 805c65ee on feat/floor-readonly-runner-sessions (based on feat/arm-floor-integration).
+- Runner: on the floor (floorEnabled) a step runner call the floor cannot answer (not ready, or a floor
+  error) is relayed to the cloud's same route over HTTPS (relay.ts, route-gate.ts): runner agent key,
+  same query/body, cloud status/body/retry-after passed back, long-poll = remaining wait + 15 s, 503 when
+  the cloud does not answer, 204 when the runner hung up. The route's direct-Atlas code never runs on the
+  floor. Events with earlier outbox entries still 503. Off the floor: routes exactly as before.
+- Sessions: hooks on the floor call POST /api/agent/floor/session {sessionId = SHA-256 of the token}
+  (cloud does expiry/renewal/inactive deletion via new auth.validateSessionId); kept copy for offline/slow
+  as Phase 3 Option B, plus one background check at a time while offline. Cloud unreachable with nothing
+  kept = no user but the cookie is kept. Offline = the newest cloud call got no answer (CloudClient.recentlyDown).
+- Login/logout on the floor relay to POST /api/agent/floor/login and /logout (floor key, POST only, 4 KB
+  bodies, password only to an https cloud). Cloud login = the login page's checks and wording, lastLoginAt,
+  failed-login notices, plus a new rate limit (15 min windows: 10/username, 30/client, 200/floor;
+  floor_login_attempts, TTL index declared in login-attempts.ts + ensure-indexes, NOT created). Offline
+  login refused ("Login Needs The Internet"); offline logout clears cookie + kept copy only.
+- FLOOR_ATLAS_WRITES=log|refuse (write-guard.ts): floor only, installed from hooks init; wraps the
+  driver Collection write methods (+ $out/$merge aggregates) under Mongoose; skips the local bims_floor
+  database; log -> local floor_write_log (pruned at 14 days) + console, refuse -> AtlasWriteRefused.
+  GET /api/agent/floor/writes?hours=N (agent key) sums by collection/op/source. Never loaded on Vercel.
+- Still writing Atlas from the floor process (listed in the design doc): Run page actions page-gate
+  declines (reagent Start online, control of cloud-owned runs, Recover with nothing held), every other
+  page, Movement Log/change log/audit rows. floor/* itself now writes only the local DB or calls the cloud.
+- Tests: read-only.test.ts (35: relay passthrough/timeouts/https, session route + floor validation
+  online/offline/slow/error, login/logout relay ok/bad password/offline/rate limit/401, route key
+  lockdown, write guard log/refuse/local untouched/off on Vercel/sink/summary/prune); route-gate.test.ts
+  updated (relay instead of service, outbox 503, body + key passthrough). Full unit run: 200/200 files,
+  2747 passed. npm run check: 14 errors (baseline), none in changed files.
+- Docs: "Read-Only Floor (2026-12-11)" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
+- Not pushed, not merged, not deployed. No database writes, no indexes created.
