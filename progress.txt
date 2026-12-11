@@ -30573,3 +30573,24 @@ and page text are unchanged.
   depth/config tests. The full unit run had 13 load-related timeouts (robot-arm-client.*, sonic); every one
   passed when rerun alone. npm run check: 14 errors (13 baseline plus the env-dependent research-proxy.ts),
   none in files touched here.
+
+================================================================================
+2026-12-11 — chore/audit-arm-ui — Robot Arm / Sonic UI audit: dead code, copied helpers, comment wording
+================================================================================
+Behaviour-preserving cleanup of code changed since d328b9bd (Robot Arm .svelte pages and components,
+$lib/robot-arm, move-log / fill-lot / reagent-choices / arm-wax-fill / ot2-arm-link server helpers, Sonic page).
+No visible text, layout or UI field changed.
+- Dead code: move-log-read.ts (readBesideSyncs) and its test were never called; move-types groupKindQuery and
+  moveSelectionQuery had no callers (tests now check buildMoveQuery directly); the Sonic page's unused
+  applyAction import and directUpload prop type. deviceOf lives in move-types so groupOfKind reuses it.
+- Copies merged: History and Teach > Teleop Sessions share statusColor / formatTime
+  ($lib/robot-arm/history-format.ts); the Run card and Calibrate > Stage build their Set-or-robot menu with
+  robotMenuItems ($lib/robot-arm/set-menu.ts); the Movement Log starts from ALL_SELECTED.
+- Needless casts dropped (RackStudio setRobotId, defaultReagentLotIdFor). Comments say Set / Robot Arm, not
+  "arm line" (Run, Stage, Movement Log, History, ot2-arm-link, arm-wax-fill).
+- Totals: 18 files, +83 / -181 over 3 commits.
+- Not done, listed for a later decision: RackStudio's heading shows "Robot Arm Line" (visible text) and the
+  rackLine / armLine identifiers; the Sonic +page.server.ts still has the presign / record actions the page no
+  longer calls (out of scope here); the Run / Stage robot menus and SetPicker repeat the same dropdown markup.
+npm run check: 14 errors (13 baseline + env-dependent research-proxy.ts), 448 warnings, none new. Unit tests:
+2548 pass; robot-arm-client.routes and sonic leave-one-out time out at 5 s under load (files not touched).
