@@ -28,9 +28,10 @@ import { BACKED_STAGE } from '$lib/server/services/bucket-service';
 import { noContent } from '$lib/server/step-program/http';
 import { readOnly, writable, type Doc, type FloorDb } from './db';
 import { addEntry, enqueueEvents, runScope, type Outbox } from './outbox';
-import { HEARTBEATS, type HeartbeatRelay } from './heartbeat';
+import { HEARTBEATS, str, type HeartbeatRelay } from './heartbeat';
 import type { CloudClient } from './cloud';
 import type { EventEmitter } from 'node:events';
+import type { RunnerControlAction } from '$lib/step-program/types';
 import { prefetchMaxAgeOf, CART_SNAPSHOT_CAP, CART_SNAPSHOT_SCHEMA } from '$lib/step-program/cart-check';
 import { getOwned, handOut, holds, ours, ownedHeartbeat, ownedQueued, reapOwned, recordOwnedEvents, type OwnedCtx } from './owned';
 
@@ -54,6 +55,9 @@ export interface FloorRuntime {
 const ownedOf = (rt: FloorRuntime): OwnedCtx | null => (rt.ownedCtx ? rt.ownedCtx() : null);
 
 const runsOf = (db: FloorDb) => readOnly(db, 'step_program_runs');
+
+/** True when the mirror can be read for carts (filled in this process; ready, for a mirror without `usable`). */
+const mirrorUsable = (rt: FloorRuntime): boolean => !!(rt.mirror?.usable?.() ?? rt.mirror?.ready());
 
 /** The local database when the mirror is ready to answer from, else null. */
 function mirrorDb(rt: FloorRuntime): FloorDb | null {
@@ -129,7 +133,7 @@ export async function floorCartSnapshot(rt: FloorRuntime, db: FloorDb, run: Doc,
 	let eligible: string[] = [];
 	let complete = true;
 	if (recordsCarts) {
-		if (!(rt.mirror?.usable?.() ?? rt.mirror?.ready())) return undefined;
+		if (!mirrorUsable(rt)) return undefined;
 		const rows = await readOnly(db, 'cartridge_records').find({ status: 'backing' }, { projection: { _id: 1 }, sort: { _id: 1 }, limit: CART_SNAPSHOT_CAP + 1 }).toArray();
 		complete = rows.length <= CART_SNAPSHOT_CAP;
 		const backed = rows.map((r) => String(r._id)).filter((b) => b && b.length <= 200);
@@ -188,7 +192,7 @@ export async function assignment(rt: FloorRuntime, deviceId: string, waitMs: num
 
 // ── control ─────────────────────────────────────────────────────────────────
 
-type Control = { seq: number; action: any };
+type Control = { seq: number; action: RunnerControlAction };
 
 /** Phase 3 control: from the floor's copy of a run it made (held, or ended by the floor). */
 async function controlOwned(own: OwnedCtx, deviceId: string, runId: string, afterSeq: number, waitMs: number, signal?: AbortSignal): Promise<Response | null> {
@@ -238,6 +242,32 @@ type Decision = { decision: 'fill' | 'skip'; reason: string | null };
 const notBackedReason = (barcode: string, status: string) => `Cartridge ${barcode} is at "${status}" — only backed carts (status backing) can be wax filled.`;
 const CHANGED = 'Barcode Changed Since The First Check';
 
+/** The first answer for a cart stands; a different barcode for the same cart is skipped. */
+const standingAnswer = (prior: Doc, barcode: string): Response =>
+	(prior.barcode ?? '') === barcode ? json({ decision: prior.decision, reason: prior.reason ?? null }) : json({ decision: 'skip', reason: CHANGED });
+
+/**
+ * Keeps the floor's decision and its cart_check outbox entry in one transaction,
+ * and answers it. A concurrent check of the same cart that answered first wins.
+ */
+async function recordCheck(rt: FloorRuntime, db: FloorDb, deviceId: string, runId: string, cart: number, barcode: string, d: Decision, epoch: number): Promise<Response> {
+	const checks = writable(db, CART_CHECKS);
+	const id = `${runId}:${cart}`;
+	const scope = runScope(runId);
+	try {
+		await db.withTransaction(async (session) => {
+			await checks.insertOne({ _id: id, runId, cart, barcode: barcode || null, decision: d.decision, reason: d.reason, decidedAt: new Date() }, { session });
+			await addEntry(db, session, { scope, kind: 'cart_check', epoch, payload: { deviceId, runId, cart, barcode, decision: d.decision, reason: d.reason } });
+		});
+	} catch (e) {
+		const again = await checks.findOne({ _id: id });
+		if (!again) throw e;
+		return standingAnswer(again, barcode);
+	}
+	rt.outbox?.added(scope);
+	return json(d);
+}
+
 /**
  * The floor's decision for this cart, or null when only the cloud can word it
  * (an unknown or non-backed cart, a bucket refusal, a reagent run).
@@ -270,38 +300,15 @@ async function checkCartOwned(rt: FloorRuntime, own: OwnedCtx, run: Doc, deviceI
 	const cart = Number(cartRaw);
 	if (!Number.isInteger(cart) || cart < 1 || cart > Number(run.carts)) throw new StepProgramError(400, 'Cart Out Of Range');
 	const barcode = typeof barcodeRaw === 'string' ? barcodeRaw.trim().slice(0, 200) : '';
-	const checks = writable(db, CART_CHECKS);
-	const id = `${runId}:${cart}`;
-	const prior = await checks.findOne({ _id: id });
-	if (prior) {
-		if ((prior.barcode ?? '') === barcode) return json({ decision: prior.decision, reason: prior.reason ?? null });
-		return json({ decision: 'skip', reason: CHANGED });
+	const prior = await writable(db, CART_CHECKS).findOne({ _id: `${runId}:${cart}` });
+	if (prior) return standingAnswer(prior, barcode);
+	if (barcode && recordsCartsOf(run) && !mirrorUsable(rt)) throw new StepProgramError(503, 'Floor Cannot Check Carts Yet');
+	let d = await decide(db, run, cart, barcode);
+	if (!d) {
+		const c = await readOnly(db, 'cartridge_records').findOne({ _id: barcode }, { projection: { _id: 1 } });
+		d = { decision: 'skip', reason: c ? 'Bucket Pass Past Backing' : 'Not A Backed Cart' };
 	}
-	let d: Decision | null = null;
-	if (!barcode) d = { decision: 'skip', reason: 'No Barcode Read' };
-	else if (!recordsCartsOf(run)) d = { decision: 'fill', reason: null };
-	else {
-		if (!(rt.mirror?.usable?.() ?? rt.mirror?.ready())) throw new StepProgramError(503, 'Floor Cannot Check Carts Yet');
-		d = await decide(db, run, cart, barcode);
-		if (!d) {
-			const c = await readOnly(db, 'cartridge_records').findOne({ _id: barcode }, { projection: { _id: 1 } });
-			d = { decision: 'skip', reason: c ? 'Bucket Pass Past Backing' : 'Not A Backed Cart' };
-		}
-	}
-	const scope = runScope(runId);
-	try {
-		await db.withTransaction(async (session) => {
-			await checks.insertOne({ _id: id, runId, cart, barcode: barcode || null, decision: d!.decision, reason: d!.reason, decidedAt: new Date() }, { session });
-			await addEntry(db, session, { scope, kind: 'cart_check', epoch: Number(run.lease?.epoch) || 0, payload: { deviceId, runId, cart, barcode, decision: d!.decision, reason: d!.reason } });
-		});
-	} catch (e) {
-		const again = await checks.findOne({ _id: id });
-		if (!again) throw e;
-		if ((again.barcode ?? '') === barcode) return json({ decision: again.decision, reason: again.reason ?? null });
-		return json({ decision: 'skip', reason: CHANGED });
-	}
-	rt.outbox?.added(scope);
-	return json(d);
+	return recordCheck(rt, db, deviceId, runId, cart, barcode, d, Number(run.lease?.epoch) || 0);
 }
 
 export async function checkCart(rt: FloorRuntime, deviceId: string, runId: string, cartRaw: number, barcodeRaw: string): Promise<Response | null> {
@@ -318,38 +325,37 @@ export async function checkCart(rt: FloorRuntime, deviceId: string, runId: strin
 	const cart = Number(cartRaw);
 	if (!Number.isInteger(cart) || cart < 1 || cart > Number(run.carts)) return null;
 	const barcode = typeof barcodeRaw === 'string' ? barcodeRaw.trim().slice(0, 200) : '';
-	const checks = writable(db, CART_CHECKS);
-	const id = `${runId}:${cart}`;
 
 	// The first answer for a cart stands: the floor's own, or the cloud's in the mirror.
-	const prior = (await checks.findOne({ _id: id })) ?? (run.cartOutcomes?.[cart - 1]?.decidedAt ? run.cartOutcomes[cart - 1] : null);
-	if (prior) {
-		if ((prior.barcode ?? '') === barcode) return json({ decision: prior.decision, reason: prior.reason ?? null });
-		return json({ decision: 'skip', reason: CHANGED });
-	}
+	const prior = (await writable(db, CART_CHECKS).findOne({ _id: `${runId}:${cart}` })) ?? (run.cartOutcomes?.[cart - 1]?.decidedAt ? run.cartOutcomes[cart - 1] : null);
+	if (prior) return standingAnswer(prior, barcode);
 
 	const d = await decide(db, run, cart, barcode);
 	if (!d) return null;
-	const scope = runScope(runId);
-	try {
-		await db.withTransaction(async (session) => {
-			await checks.insertOne({ _id: id, runId, cart, barcode: barcode || null, decision: d.decision, reason: d.reason, decidedAt: new Date() }, { session });
-			await addEntry(db, session, { scope, kind: 'cart_check', payload: { deviceId, runId, cart, barcode, decision: d.decision, reason: d.reason } });
-		});
-	} catch (e) {
-		// A concurrent check of the same cart answered first: its answer stands.
-		const again = await checks.findOne({ _id: id });
-		if (!again) throw e;
-		if ((again.barcode ?? '') === barcode) return json({ decision: again.decision, reason: again.reason ?? null });
-		return json({ decision: 'skip', reason: CHANGED });
-	}
-	rt.outbox.added(scope);
-	return json(d);
+	return recordCheck(rt, db, deviceId, runId, cart, barcode, d, 0);
 }
 
 // ── heartbeat ───────────────────────────────────────────────────────────────
 
-const str = (v: unknown, max = 120): string | null => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+/** Stores the runner's heartbeat on the floor (Start reads it: Runner Offline). */
+async function storeHeartbeat(db: FloorDb, deviceId: string, body: Record<string, any>, now: Date): Promise<void> {
+	await writable(db, HEARTBEATS).updateOne({ _id: deviceId }, { $set: { body, receivedAt: now } }, { upsert: true });
+}
+
+/** The newest control of a run the cloud owns, from the mirror, when the heartbeat's run summary is that run. */
+async function mirrorControl(db: FloorDb, deviceId: string, runId: string, body: Record<string, any>): Promise<(Control & { runId: string }) | undefined> {
+	const run = await runsOf(db).findOne({ _id: runId }, { projection: { deviceId: 1, status: 1, control: 1 } });
+	const summary = body.run && typeof body.run === 'object' ? body.run : {};
+	if (!run || run.deviceId !== deviceId || !isActive(run.status) || str(summary.runId, 64) !== runId) return undefined;
+	const c = newestControlAfter(run.control, 0);
+	return c ? { runId, ...c } : undefined;
+}
+
+/** The heartbeat answer: the cloud's cart list refresh for this run, and the control for the runner. */
+function heartbeatAnswer(rt: FloorRuntime, deviceId: string, runId: string | null, now: Date, control: (Control & { runId: string }) | undefined): Response {
+	const cartRefresh = rt.heartbeats.takeRefresh(deviceId, runId);
+	return json({ ok: true, serverTime: now.toISOString(), ...(cartRefresh ? { cartRefresh } : {}), ...(control ? { control } : {}) });
+}
 
 /**
  * Phase 3 heartbeat: always stored on the floor (Start reads it: Runner Offline),
@@ -360,7 +366,7 @@ const str = (v: unknown, max = 120): string | null => (typeof v === 'string' && 
 async function heartbeatOwned(rt: FloorRuntime, own: OwnedCtx, deviceId: string, body: Record<string, any>): Promise<Response | null> {
 	const db = own.db;
 	const now = new Date();
-	await writable(db, HEARTBEATS).updateOne({ _id: deviceId }, { $set: { body, receivedAt: now } }, { upsert: true });
+	await storeHeartbeat(db, deviceId, body, now);
 	const runId = str(body.runId, 64);
 	const mine = runId ? await getOwned(db, runId) : null;
 	const pendingRunIds = Array.isArray(body.pendingRunIds) ? body.pendingRunIds.map((v: unknown) => str(v, 64)).filter((v: string | null): v is string => !!v) : [];
@@ -369,16 +375,8 @@ async function heartbeatOwned(rt: FloorRuntime, own: OwnedCtx, deviceId: string,
 	rt.heartbeats.offer(deviceId, body);
 	let control: (Control & { runId: string }) | undefined;
 	if (holds(mine)) control = await ownedHeartbeat(own, deviceId, body, now);
-	else if (runId && !ours(mine)) {
-		const run = await runsOf(mirrorDb(rt)!).findOne({ _id: runId }, { projection: { deviceId: 1, status: 1, control: 1 } });
-		const summary = body.run && typeof body.run === 'object' ? body.run : {};
-		if (run && run.deviceId === deviceId && isActive(run.status) && str(summary.runId, 64) === runId) {
-			const c = newestControlAfter(run.control, 0);
-			if (c) control = { runId, ...c };
-		}
-	}
-	const cartRefresh = rt.heartbeats.takeRefresh(deviceId, runId);
-	return json({ ok: true, serverTime: now.toISOString(), ...(cartRefresh ? { cartRefresh } : {}), ...(control ? { control } : {}) });
+	else if (runId && !ours(mine)) control = await mirrorControl(mirrorDb(rt)!, deviceId, runId, body);
+	return heartbeatAnswer(rt, deviceId, runId, now, control);
 }
 
 export async function heartbeat(rt: FloorRuntime, deviceId: string, body: Record<string, any>): Promise<Response | null> {
@@ -387,20 +385,11 @@ export async function heartbeat(rt: FloorRuntime, deviceId: string, body: Record
 	const db = mirrorDb(rt);
 	if (!db || !isRunnerDeviceId(deviceId)) return null;
 	const now = new Date();
-	await writable(db, HEARTBEATS).updateOne({ _id: deviceId }, { $set: { body, receivedAt: now } }, { upsert: true });
+	await storeHeartbeat(db, deviceId, body, now);
 	rt.heartbeats.offer(deviceId, body);
 	const runId = str(body.runId, 64);
-	let control: (Control & { runId: string }) | undefined;
-	if (runId) {
-		const run = await runsOf(db).findOne({ _id: runId }, { projection: { deviceId: 1, status: 1, control: 1 } });
-		const summary = body.run && typeof body.run === 'object' ? body.run : {};
-		if (run && run.deviceId === deviceId && isActive(run.status) && str(summary.runId, 64) === runId) {
-			const c = newestControlAfter(run.control, 0);
-			if (c) control = { runId, ...c };
-		}
-	}
-	const cartRefresh = rt.heartbeats.takeRefresh(deviceId, runId);
-	return json({ ok: true, serverTime: now.toISOString(), ...(cartRefresh ? { cartRefresh } : {}), ...(control ? { control } : {}) });
+	const control = runId ? await mirrorControl(db, deviceId, runId, body) : undefined;
+	return heartbeatAnswer(rt, deviceId, runId, now, control);
 }
 
 // ── events ──────────────────────────────────────────────────────────────────
