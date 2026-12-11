@@ -30572,3 +30572,16 @@ What this deployment is for: Robot Arm Sets (pickers, per-Set data, Pi identity)
 - Tests: src/lib/server/floor/*.test.ts (68 new). Unit suite: 193 files, 2600 passed, 1 skipped (one run had a
   timing flake in robot-arm-client.routes.test.ts that passes alone). npm run check: 14 errors (13 baseline +
   the env-dependent research-proxy one), none new.
+
+================================================================================
+2026-12-11 — feat/floor-local-db — Local database switched on for the iMac floor BIMS
+================================================================================
+- MongoDB 8.0.5 on the iMac (newest that runs on macOS 13; brew's 8.0.40 needs macOS 15 and was removed).
+  Official tarball, sha256 checked, ~/bims-floor/mongo, bound to 127.0.0.1, replica set "floor" (host 127.0.0.1),
+  LaunchAgent com.brevitest.bims-floor-mongo. Installed by the Mac's Claude session with Alejandro's OK.
+- Floor BIMS code: git bundle of feat/floor-local-db @ 8c18d82c served over the Pi cable (not pushed to GitHub);
+  FLOOR_MONGODB_URI added to its .env; restarted while the arm and B07 were idle (Alejandro's OK).
+- Mirror ready in about 2-3 min: step_program_runs 0, cartridge_records 32 (backing), bucket_cycles 4 (open).
+  Outbox empty. Mirror reads through MONGODB_URI until Jacob makes the read-only Atlas login.
+- Cloud sees B07's heartbeat every ~45 s while idle, as designed.
+- Rollback: remove FLOOR_MONGODB_URI, git checkout 6fee53a5 in ~/bims-floor/app, kickstart com.brevitest.bims-floor.
