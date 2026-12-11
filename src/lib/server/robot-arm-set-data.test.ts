@@ -19,30 +19,20 @@ vi.mock('./robot-arm-set', () => ({
 	getRobotArmSet: async (ref: { setId?: string }) => (ref.setId === SET1._id ? SET1 : ref.setId === 's2' ? SET2 : null)
 }));
 
-const { ownsUnstampedRows, setDataFilter, setDataStamp, rowInSet, setR2Key, setR2KeyForId, setDataFilterFor, setDataStampFor } = await import('./robot-arm-set-data');
+const { setR2Key, setR2KeyForId, setDataFilterFor, setDataStampFor } = await import('./robot-arm-set-data');
+const { ownsUnstampedRows, setRowFilter, setIdStamp } = await import('./robot-arm-set-logs');
 
 describe('which rows a Set reads', () => {
-	it('Set 1 owns rows without setId; Set N does not; no Set row owns everything', () => {
+	it('Set 1 owns rows without setId; Set N does not', () => {
 		expect(ownsUnstampedRows(SET1)).toBe(true);
 		expect(ownsUnstampedRows(SET2)).toBe(false);
 		expect(ownsUnstampedRows({ ...SET2, legacy: { settingsId: null } } as never)).toBe(false);
-		expect(ownsUnstampedRows(null)).toBe(true);
 	});
 
 	it('filters: Set 1 = its id or none, Set N = its id, no Set = no filter', () => {
-		expect(setDataFilter(SET1)).toEqual({ setId: { $in: [SET1._id, null] } });
-		expect(setDataFilter(SET2)).toEqual({ setId: 's2' });
-		expect(setDataFilter(null)).toEqual({});
-	});
-
-	it('rowInSet matches the filter in memory', () => {
-		const legacy: { setId?: string } = {};
-		const one = { setId: SET1._id };
-		const two = { setId: 's2' };
-		expect([legacy, one, two].map((r) => rowInSet(r, SET1))).toEqual([true, true, false]);
-		expect([legacy, one, two].map((r) => rowInSet(r, SET2))).toEqual([false, false, true]);
-		expect([legacy, one, two].map((r) => rowInSet(r, null))).toEqual([true, true, true]);
-		expect(rowInSet(null, SET1)).toBe(false);
+		expect(setRowFilter(SET1)).toEqual({ setId: { $in: [SET1._id, null] } });
+		expect(setRowFilter(SET2)).toEqual({ setId: 's2' });
+		expect(setRowFilter(null)).toEqual({});
 	});
 
 	it('left out = the default Set', async () => {
@@ -54,9 +44,9 @@ describe('which rows a Set reads', () => {
 
 describe('stamping new rows', () => {
 	it('stamps the Set, or nothing with no Set row', async () => {
-		expect(setDataStamp(SET1)).toEqual({ setId: SET1._id });
-		expect(setDataStamp(SET2)).toEqual({ setId: 's2' });
-		expect(setDataStamp(null)).toEqual({});
+		expect(setIdStamp(SET1)).toEqual({ setId: SET1._id });
+		expect(setIdStamp(SET2)).toEqual({ setId: 's2' });
+		expect(setIdStamp(null)).toEqual({});
 		expect(await setDataStampFor()).toEqual({ setId: SET1._id });
 		expect(await setDataStampFor(null)).toEqual({});
 	});

@@ -23,9 +23,21 @@ export async function createSession(token: string, userId: string) {
 	return session;
 }
 
+/** The session id for a cookie token: its SHA-256, hex. The token itself is never stored. */
+export function sessionIdOfToken(token: string): string {
+	return encodeHexLowerCase(sha256(new TextEncoder().encode(token)));
+}
+
 export async function validateSessionToken(token: string) {
+	return validateSessionId(sessionIdOfToken(token));
+}
+
+/**
+ * validateSessionToken by the session id (the token's hash): expiry, renewal and
+ * inactive users exactly as for a cookie. The floor's session route uses it.
+ */
+export async function validateSessionId(sessionId: string) {
 	await connectDB();
-	const sessionId = encodeHexLowerCase(sha256(new TextEncoder().encode(token)));
 	// Session and its (fresh, never cached) user in one round trip (PERF-01 BM-06).
 	const [row] = await Session.aggregate([
 		{ $match: { _id: sessionId } },
@@ -68,7 +80,7 @@ export async function validateSessionToken(token: string) {
 	return { session, user };
 }
 
-export type SessionValidationResult = Awaited<ReturnType<typeof validateSessionToken>>;
+export type SessionValidationResult = Awaited<ReturnType<typeof validateSessionId>>;
 
 export async function invalidateSession(sessionId: string) {
 	await connectDB();

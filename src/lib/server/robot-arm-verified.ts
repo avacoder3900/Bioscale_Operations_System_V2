@@ -27,14 +27,20 @@
  * Pi calls: GET /sessions/active, GET /servos, POST /torque,
  *   POST /cameras/{name}/apriltags/detect, and (via writeAndPlay)
  *   POST /recordings/restore + POST /replay/start. No new Pi route.
+ *
+ * Per Robot Arm Set (2026-12-11): references, checks and runs go to the Pi,
+ * lease and rows of the Set picked on the arm pages. A run is stamped with
+ * its Set; Next and Stop act on that Set's arm, whatever is picked later.
+ * Left out, `set` is the default Set (today's behaviour).
  */
 import { archiveSuperseded } from '$lib/server/robot-arm-archive';
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmPose, RobotArmPoseCalibration, RobotArmVerifiedRun } from '$lib/server/db/models';
-import { setStamp, type RobotArmSetLike } from '$lib/server/robot-arm-set';
-import { setR2KeyForId } from '$lib/server/robot-arm-set-data';
-import { setLogFilter } from './robot-arm-set-logs';
-import { robotArm } from './robot-arm-client';
+import { getRobotArmSet, setStamp, type RobotArmSetLike } from '$lib/server/robot-arm-set';
+import { setR2KeyForId, type SetArg } from '$lib/server/robot-arm-set-data';
+import { setIdStamp, setRowFilter } from './robot-arm-set-logs';
+import { teachScope } from './robot-arm-teach-scope';
+import { armClientFor } from './robot-arm-client';
 import { detectTags, listTags, readServos, thumbnail, CALIBRATION_FRAMES, CHECK_FRAMES, CALIBRATION_AVERAGE, CHECK_AVERAGE, CALIBRATION_FRAMES_NO_STACK, CHECK_FRAMES_NO_STACK } from './robot-arm-vision';
 import {
 	AnimateError,
@@ -229,9 +235,10 @@ function poseCalibrationSummary(doc: any, o: { withThumb: boolean; currentGoals?
  * load these for every pose; `getPoseCalibration` fetches one with its
  * picture). `stale` is judged against the poses' current goals.
  */
-export async function listPoseCalibrations(o: { poseIds?: string[]; cameraName?: string | null } = {}): Promise<PoseCalibrationSummary[]> {
+export async function listPoseCalibrations(o: { poseIds?: string[]; cameraName?: string | null; set?: SetArg } = {}): Promise<PoseCalibrationSummary[]> {
 	await connectDB();
-	const q: Record<string, unknown> = { status: 'active' };
+	// One Set's references (a reference carries its pose's Set; Set 1 also reads those from before Sets).
+	const q: Record<string, unknown> = { status: 'active', ...setRowFilter(o.set) };
 	if (o.poseIds) q.poseId = { $in: o.poseIds };
 	if (o.cameraName) q.cameraName = o.cameraName;
 	const docs = (await RobotArmPoseCalibration.find(q).select('-thumbnailDataUrl').sort({ capturedAt: -1 }).lean()) as any[];
@@ -253,9 +260,9 @@ async function activeReference(poseId: string, cameraName: string): Promise<any 
 }
 
 /** The arm (torque on, cool enough) and its position; the common gate before anything reads the bus. */
-async function armNowIdle(): Promise<ArmNow> {
-	await requireIdle();
-	const now = await readArm();
+async function armNowIdle(set?: SetArg): Promise<ArmNow> {
+	await requireIdle(set);
+	const now = await readArm(set);
 	if (now.torqueOn === false) throw new AnimateError('Torque is off — press Torque on first.', 409);
 	return now;
 }
@@ -278,30 +285,30 @@ async function armNowIdle(): Promise<ArmNow> {
  */
 export async function calibratePose(
 	user: User,
-	o: { poseId: string; cameraName: string; note?: string | null }
+	o: { poseId: string; cameraName: string; note?: string | null; set?: SetArg }
 ): Promise<{ summary: PoseCalibrationSummary; warnings: string[] }> {
 	await connectDB();
 	if (!o.cameraName) throw new AnimateError('No camera selected.');
-	const poseDoc = (await RobotArmPose.findById(o.poseId).select('-lastPlay').lean()) as any;
+	const poseDoc = (await RobotArmPose.findOne({ _id: o.poseId, ...(await teachScope(o.set)).filter }).select('-lastPlay').lean()) as any;
 	if (!poseDoc) throw new AnimateError('Pose not found.', 404);
 	const pose = poseSummary(poseDoc);
-	const registry = (await listTags()).filter((t) => !t.archived);
+	const registry = (await listTags(o.set)).filter((t) => !t.archived);
 	if (!registry.length) throw new AnimateError('Register the AprilTags on the Vision tab first — none are in the registry.');
 
-	const now = await armNowIdle();
+	const now = await armNowIdle(o.set);
 	const off = worstOffset(now.positions, pose.positions);
 	if (!nearPose(now.positions, pose.positions)) {
 		throw new AnimateError(`The arm is not on "${friendlyName(pose.name)}" (a joint is ${Math.round(off)} steps from it; limit ${AT_POSE_STEPS}). Go to pose first, then capture.`, 409);
 	}
 
 	const servoErr = (e: unknown) => new AnimateError(`${e instanceof Error ? e.message : String(e)} — a reference needs the servos as well as the camera`, 502);
-	const before = await readServos().catch((e) => {
+	const before = await readServos(o.set).catch((e) => {
 		throw servoErr(e);
 	});
-	const det = await detectTags(o.cameraName, { includeFrame: true, registry, frames: CALIBRATION_FRAMES, average: CALIBRATION_AVERAGE, framesIfNoStack: CALIBRATION_FRAMES_NO_STACK });
+	const det = await detectTags(o.cameraName, { includeFrame: true, registry, frames: CALIBRATION_FRAMES, average: CALIBRATION_AVERAGE, framesIfNoStack: CALIBRATION_FRAMES_NO_STACK, set: o.set });
 	if (!det.available) throw new AnimateError(det.reason ?? 'the Pi could not detect tags', 502);
 	if (!det.frame) throw new AnimateError('the Pi did not return the frame it detected on', 502);
-	const servos = await readServos().catch((e) => {
+	const servos = await readServos(o.set).catch((e) => {
 		throw servoErr(e);
 	});
 	const unsteady = unsteadyJoints(before.steps, servos.steps, DEFAULT_STEP_TOLERANCES.steps);
@@ -439,13 +446,13 @@ interface CheckOutcome {
  * Read the encoders and detect the tags, compare both with `ref` under
  * `tol`. No motion. Shared by "Check now" and the verified run.
  */
-async function checkAgainst(ref: any, stepName: string, tol: StepTolerances): Promise<CheckOutcome> {
+async function checkAgainst(ref: any, stepName: string, tol: StepTolerances, set?: SetArg): Promise<CheckOutcome> {
 	const t0 = Date.now();
 	const warnings: string[] = [];
 	const target = mapToSteps(ref.jointSteps);
 	let residuals: Residuals | null = null;
 	try {
-		const now = await readServos();
+		const now = await readServos(set);
 		if (target) residuals = stepResiduals(now.steps, target, tol);
 		else warnings.push('This reference has no encoder reading — retake it.');
 	} catch (e) {
@@ -457,7 +464,7 @@ async function checkAgainst(ref: any, stepName: string, tol: StepTolerances): Pr
 	if (!tags.length) warnings.push('This reference has no tags.');
 	else {
 		try {
-			const det = await detectTags(ref.cameraName, { includeFrame: true, frames: CHECK_FRAMES, average: CHECK_AVERAGE, framesIfNoStack: CHECK_FRAMES_NO_STACK });
+			const det = await detectTags(ref.cameraName, { includeFrame: true, frames: CHECK_FRAMES, average: CHECK_AVERAGE, framesIfNoStack: CHECK_FRAMES_NO_STACK, set });
 			if (!det.available) warnings.push(`Camera check skipped: ${det.reason ?? 'no detection'}`);
 			else {
 				if (det.width !== ref.frameWidth || det.height !== ref.frameHeight) warnings.push(`The stream is ${det.width}×${det.height} but the reference was ${ref.frameWidth}×${ref.frameHeight} — retake the reference at the new resolution.`);
@@ -521,13 +528,13 @@ export interface PoseCheckResult {
  * reference? Run it with the arm sitting on the pose to see the real
  * jitter, then set the tolerances above it.
  */
-export async function checkPose(user: User, o: { poseId: string; cameraName: string }): Promise<PoseCheckResult> {
+export async function checkPose(user: User, o: { poseId: string; cameraName: string; set?: SetArg }): Promise<PoseCheckResult> {
 	await connectDB();
 	const ref = await activeReference(o.poseId, o.cameraName);
 	if (!ref) throw new AnimateError('This pose has no camera reference for that camera yet — Go to pose, then Capture reference.', 404);
-	await requireIdle();
+	await requireIdle(o.set);
 	const tol = tolerancesOf(ref);
-	const c = await checkAgainst(ref, friendlyName(ref.poseName), tol);
+	const c = await checkAgainst(ref, friendlyName(ref.poseName), tol, o.set);
 	await recordPoseCheck(ref, user, 'check', c, null);
 	await audit(user, 'robot_arm.verified.pose_check', 'robot_arm_pose_calibrations', String(ref._id), {
 		poseId: o.poseId,
@@ -657,34 +664,48 @@ function runSummary(doc: any, o: { snapshots: 'latest' | 'all' | 'none' } = { sn
 	};
 }
 
-async function loadRun(id: string): Promise<any> {
+/** A run by id; given a Set, only one of that Set's runs (Set 1 also those from before Sets). */
+async function loadRun(id: string, set?: SetArg): Promise<any> {
 	await connectDB();
-	const doc = (await RobotArmVerifiedRun.findById(id).lean()) as any;
+	const doc = (await RobotArmVerifiedRun.findOne({ _id: id, ...setRowFilter(set) }).lean()) as any;
 	if (!doc) throw new AnimateError('Verified run not found.', 404);
 	return doc;
 }
 
-export async function getVerifiedRun(id: string, snapshots: 'latest' | 'all' = 'all'): Promise<VerifiedRunSummary> {
-	return runSummary(await loadRun(id), { snapshots });
+/**
+ * The Set a run plays on: the one it was started on (its setId). A run
+ * without setId is Set 1's, the default Set. Null when its Set cannot be
+ * read right now: the caller decides (Next refuses, Stop uses the picked Set).
+ */
+export async function setOfVerifiedRun(doc: { setId?: unknown }, picked?: SetArg): Promise<SetArg | null> {
+	const id = typeof doc?.setId === 'string' && doc.setId ? doc.setId : null;
+	if (!id) return undefined;
+	if (picked && picked._id === id) return picked;
+	return (await getRobotArmSet({ setId: id })) ?? null;
+}
+
+/** One run, for the page; given a Set, only that Set's. */
+export async function getVerifiedRun(id: string, snapshots: 'latest' | 'all' = 'all', set?: SetArg): Promise<VerifiedRunSummary> {
+	return runSummary(await loadRun(id, set), { snapshots });
 }
 
 /** A run still marked running (one at a time: the arm is one arm); of one Robot Arm Set when `set` is given (robot-arm-set-logs). */
 export async function activeVerifiedRun(set?: RobotArmSetLike | null): Promise<VerifiedRunSummary | null> {
 	await connectDB();
-	const doc = (await RobotArmVerifiedRun.findOne({ status: 'running', ...setLogFilter(set) }).sort({ startedAt: -1 }).lean()) as any;
+	const doc = (await RobotArmVerifiedRun.findOne({ status: 'running', ...setRowFilter(set) }).sort({ startedAt: -1 }).lean()) as any;
 	return doc ? runSummary(doc, { snapshots: 'none' }) : null;
 }
 
-async function resolveSource(kind: PlayKind, id: string): Promise<{ name: string; keyframes: ResolvedKeyframe[]; rateHz: number }> {
+async function resolveSource(kind: PlayKind, id: string, set?: SetArg): Promise<{ name: string; keyframes: ResolvedKeyframe[]; rateHz: number }> {
 	if (kind === 'move_set') {
-		const r = await resolveMoveSet(id);
+		const r = await resolveMoveSet(id, set);
 		return { name: r.summary.name, keyframes: r.keyframes, rateHz: r.summary.rateHz || DEFAULT_RATE_HZ };
 	}
 	if (kind === 'sequence') {
-		const r = await resolveSequence(id);
+		const r = await resolveSequence(id, set);
 		return { name: r.summary.name, keyframes: r.keyframes, rateHz: DEFAULT_RATE_HZ };
 	}
-	const doc = (await RobotArmPose.findById(id).select('-lastPlay').lean()) as any;
+	const doc = (await RobotArmPose.findOne({ _id: id, ...(await teachScope(set)).filter }).select('-lastPlay').lean()) as any;
 	if (!doc) throw new AnimateError('Pose not found.', 404);
 	const p: PoseSummary = poseSummary(doc);
 	return { name: p.name, keyframes: resolveKeyframes([{ poseId: id, holdS: 1, durationS: 1, easing: 'ease' }], new Map([[id, p]])), rateHz: DEFAULT_RATE_HZ };
@@ -697,14 +718,15 @@ async function resolveSource(kind: PlayKind, id: string): Promise<{ name: string
  * chunks, and create the run record. Nothing moves yet — the page calls
  * `verifiedRunNext` straight after, and again after every chunk.
  */
-export async function startVerifiedRun(user: User, o: { kind: PlayKind; id: string; cameraName: string }): Promise<VerifiedRunSummary> {
+export async function startVerifiedRun(user: User, o: { kind: PlayKind; id: string; cameraName: string; set?: SetArg }): Promise<VerifiedRunSummary> {
 	await connectDB();
 	if (!o.cameraName) throw new AnimateError('No camera selected.');
-	const running = await RobotArmVerifiedRun.findOne({ status: 'running' }).select('_id name').lean();
+	// One run at a time per arm: the Set's own runs (every run when no Set is given).
+	const running = await RobotArmVerifiedRun.findOne({ status: 'running', ...setRowFilter(o.set) }).select('_id name').lean();
 	if (running) throw new AnimateError(`A verified run ("${(running as any).name}") is still marked running — stop it first.`, 409);
-	const src = await resolveSource(o.kind, o.id);
+	const src = await resolveSource(o.kind, o.id, o.set);
 	if (!src.keyframes.length) throw new AnimateError('Nothing to play — add poses first.');
-	const refs = await listPoseCalibrations({ poseIds: [...new Set(src.keyframes.filter((k) => !k.fire).map((k) => k.poseId))], cameraName: o.cameraName });
+	const refs = await listPoseCalibrations({ poseIds: [...new Set(src.keyframes.filter((k) => !k.fire).map((k) => k.poseId))], cameraName: o.cameraName, set: o.set });
 	const refByPose = new Map(refs.map((r) => [r.poseId, r]));
 	const problems: string[] = [];
 	// A fire step holds where the arm is; it is stored with the pose before it
@@ -737,13 +759,14 @@ export async function startVerifiedRun(user: User, o: { kind: PlayKind; id: stri
 	if (problems.length) throw new AnimateError(`Cannot start a verified run: ${problems.join('; ')}. Capture the reference (Go to pose → Capture), or turn verification off for that step.`, 409);
 	if (!steps.some((s) => s.verify)) throw new AnimateError('No step is verified — capture a reference for at least one pose, or use plain Play.', 409);
 	// The arm is checked before the first chunk (verifiedRunNext); here only "is it there".
-	await requireIdle();
+	await requireIdle(o.set);
 	const chunks = planChunks(steps.map((s) => s.verify));
 	const _id = generateId();
 	const now = new Date();
 	await RobotArmVerifiedRun.create({
 		_id,
-		...(await setStamp()),
+		// The Set it plays on; Next and Stop follow this, not the picker.
+		...(o.set === undefined ? await setStamp() : setIdStamp(o.set)),
 		kind: o.kind,
 		sourceId: o.id,
 		name: src.name,
@@ -801,9 +824,14 @@ function chunkKeyframes(doc: any, chunk: Chunk): ResolvedKeyframe[] {
  *
  * Each branch is a handful of Pi calls, so one request is a few seconds.
  */
-export async function verifiedRunNext(user: User, id: string): Promise<VerifiedRunSummary> {
+export async function verifiedRunNext(user: User, id: string, picked?: SetArg): Promise<VerifiedRunSummary> {
 	let doc = await loadRun(id);
 	if (doc.status !== 'running') return runSummary(doc);
+	// The run's own Set (its arm, lease and Pi), never the picked one if they differ.
+	const runSet = await setOfVerifiedRun(doc, picked);
+	// Never guess another arm: a Set that cannot be read now leaves the run as it is, to try again.
+	if (runSet === null) throw new AnimateError("The run's Robot Arm Set could not be read — try again.", 502);
+	const set: SetArg = runSet;
 	const chunks: Chunk[] = (doc.chunks ?? []).map((c: any) => ({ from: c.from, to: c.to, verifyStep: c.verifyStep ?? null }));
 	const cursor: RunCursor = { chunk: doc.cursor?.chunk ?? 0, phase: doc.cursor?.phase ?? 'play' };
 	const chunk = chunks[cursor.chunk];
@@ -814,7 +842,7 @@ export async function verifiedRunNext(user: User, id: string): Promise<VerifiedR
 
 	try {
 		if (cursor.phase === 'play') {
-			const now = await armNowIdle();
+			const now = await armNowIdle(set);
 			const warnings = requireCool(now);
 			const kfs = chunkKeyframes(doc, chunk);
 			const label = chunk.verifyStep != null ? `→ ${friendlyName(doc.steps[chunk.verifyStep].name)}` : `steps ${chunk.from + 1}–${chunk.to + 1}`;
@@ -826,7 +854,8 @@ export async function verifiedRunNext(user: User, id: string): Promise<VerifiedR
 				id: doc.sourceId,
 				lastPlay: false,
 				auditAction: 'robot_arm.verified.chunk_play',
-				auditExtra: { verifiedRunId: id, chunk: cursor.chunk, from: chunk.from, to: chunk.to, verifyStep: chunk.verifyStep }
+				auditExtra: { verifiedRunId: id, chunk: cursor.chunk, from: chunk.from, to: chunk.to, verifyStep: chunk.verifyStep },
+				set
 			});
 			await RobotArmVerifiedRun.updateOne(
 				{ _id: id, status: 'running' },
@@ -843,7 +872,7 @@ export async function verifiedRunNext(user: User, id: string): Promise<VerifiedR
 
 		if (cursor.phase === 'playing') {
 			const live = (doc.plays as any[]).find((p) => !p.endedAt && p.chunk === cursor.chunk);
-			const active = (await robotArm.getActive()).active;
+			const active = (await armClientFor(set).getActive()).active;
 			if (active && live && active.run_id !== live.runId) throw new AnimateError(`A ${active.kind} session (${active.run_id}) took the arm while the run was playing — stopped.`, 409);
 			if (active) {
 				// Still playing. Give up only if it is far past its own length.
@@ -870,16 +899,16 @@ export async function verifiedRunNext(user: User, id: string): Promise<VerifiedR
 		const ref = (await RobotArmPoseCalibration.findById(step.calibrationId).lean()) as any;
 		if (!ref) throw new AnimateError(`The reference for "${friendlyName(step.name)}" is gone.`, 404);
 		// Torque first (an older Pi replay drops it at the end), then let the arm stop swaying.
-		const now = await readArm().catch(() => null);
+		const now = await readArm(set).catch(() => null);
 		const torqueNote: string[] = [];
 		if (now && now.torqueOn === false) {
-			const t = await torqueBackOn();
+			const t = await torqueBackOn(set);
 			if (!t.ok) torqueNote.push(`Torque could not be turned back on before the check (${t.error}).`);
 			else await sleep(400);
 		}
 		await sleep(SETTLE_MS);
 		const tol: StepTolerances = step.tolerances ? tolerancesOf({ tolerances: step.tolerances }) : tolerancesOf(ref);
-		const c = await checkAgainst(ref, friendlyName(step.name), tol);
+		const c = await checkAgainst(ref, friendlyName(step.name), tol, set);
 		c.warnings.unshift(...torqueNote);
 		const result = {
 			step: step.index,
@@ -931,17 +960,21 @@ export async function verifiedRunNext(user: User, id: string): Promise<VerifiedR
 	}
 }
 
-/** Stop a run: stop whatever the Pi is playing, torque back on, mark it stopped. */
-export async function stopVerifiedRun(user: User, id: string): Promise<{ run: VerifiedRunSummary; torqueOn: boolean; error: string | null }> {
+/**
+ * Stop a run: stop whatever the Pi is playing, torque back on, mark it stopped.
+ * The stop goes to the run's own Set; if that Set cannot be read, to the picked one.
+ */
+export async function stopVerifiedRun(user: User, id: string, picked?: SetArg): Promise<{ run: VerifiedRunSummary; torqueOn: boolean; error: string | null }> {
 	const doc = await loadRun(id);
+	const set: SetArg = (await setOfVerifiedRun(doc, picked)) ?? picked;
 	let stoppedRunId: string | null = null;
 	let error: string | null = null;
 	try {
-		stoppedRunId = (await robotArm.stop()).stopped_run_id ?? null;
+		stoppedRunId = (await armClientFor(set).stop()).stopped_run_id ?? null;
 	} catch (e) {
 		error = (e as Error).message;
 	}
-	const t = await torqueBackOn();
+	const t = await torqueBackOn(set);
 	if (doc.status === 'running') {
 		await endRun(doc, 'stopped', { error: error ?? null });
 		await audit(user, 'robot_arm.verified.run_stop', 'robot_arm_verified_runs', id, { name: doc.name, stoppedRunId, torqueOn: t.ok, error: error ?? t.error });

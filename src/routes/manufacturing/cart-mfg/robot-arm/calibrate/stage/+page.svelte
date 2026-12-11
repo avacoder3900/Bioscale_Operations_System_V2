@@ -1,7 +1,8 @@
 <script lang="ts">
 	import ArmLinkChip from '$lib/components/robot-arm/ArmLinkChip.svelte';
+	import { robotMenuItems } from '$lib/robot-arm/set-menu';
 	/**
-	 * Stage Calibration Studio — the robot-arm line's own calibration studio.
+	 * Stage Calibration Studio — the Robot Arm's own calibration studio.
 	 *
 	 * Organised exactly like the Deck Calibration Studio (deck-calibration/
 	 * +page.svelte) — pickers · 2D plane with grid, click / box selection and an
@@ -64,18 +65,14 @@
 	const robotId = $derived(data.robotId as string | null);
 	// Robot Arm Sets (2026-12-10): the robot menu picks a Set; with no Set row it is the robot list as before.
 	const bySet = $derived(data.sets.length > 0);
-	const robotMenu = $derived(
-		bySet
-			? data.sets.map((s) => ({ value: s._id, name: s.name, on: s._id === data.setId }))
-			: data.robots.map((r: { _id: string; name: string }) => ({ value: r._id, name: r.name, on: r._id === robotId }))
-	);
+	const robotMenu = $derived(robotMenuItems(data.sets, data.setId, data.robots, robotId));
 	const robotName = $derived((data.robotName as string | null) ?? 'robot');
 	/**
-	 * The tube rack (slot 10) and tip rack (slot 11) have the ARM LINE's own pages
+	 * The tube rack (slot 10) and tip rack (slot 11) have the Robot Arm's own pages
 	 * (2026-11-19): robot-arm/calibrate/tube-rack and tip-rack, the Studio on the
-	 * arm line's offsets. Before, these links opened the normal Deck Calibration
+	 * Robot Arm's offsets. Before, these links opened the normal Deck Calibration
 	 * Studio, so teaching B07's tube rack for the arm moved B07's normal wax fill.
-	 * This page's own tube / tip loads ask for the arm line too (rackLine 'arm').
+	 * This page's own tube / tip loads ask for the Robot Arm's offsets too (rackLine 'arm').
 	 */
 	const armRackHref = (page: 'tube-rack' | 'tip-rack') =>
 		`/manufacturing/cart-mfg/robot-arm/calibrate/${page}${robotId ? `?robot=${encodeURIComponent(robotId)}` : ''}`;

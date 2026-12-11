@@ -1,7 +1,9 @@
 // Robot-arm webhook receiver.
 //
 // Robot-arm (Pi) POSTs every run event here as it fires, with body
-// `{ run_id, event }` and header `x-agent-api-key` matching AGENT_API_KEY.
+// `{ run_id, event }` and header `x-agent-api-key` matching AGENT_API_KEY, plus
+// the Pi's own signature once its identity is installed (bims_client.py,
+// $lib/server/arm-pi-auth). A Set in mode "signed" takes only the signature.
 // We upsert a RobotArmRun by its runId and append the event. Terminal
 // events flip status and stamp finalizedAt (sacred middleware then blocks
 // further mutations).
@@ -14,7 +16,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { connectDB } from '$lib/server/db/connection';
 import { RobotArmRun } from '$lib/server/db/models';
-import { requireAgentApiKey } from '$lib/server/api-auth';
+import { authenticateArmPi } from '$lib/server/arm-pi-auth';
 import { holdAfterReplayStop } from '$lib/server/robot-arm-animation';
 import { logPlayArrival } from '$lib/server/robot-arm-arrival';
 
@@ -73,7 +75,9 @@ function inferType(eventType: string): string | undefined {
 }
 
 export const POST: RequestHandler = async ({ request }) => {
-	requireAgentApiKey(request);
+	// The Pi's signature, or the agent key as before (never the shared arm key, which this route never took).
+	const caller = await authenticateArmPi(request, { sharedKey: false, agentKey: true });
+	if (!caller.ok) return json({ error: caller.error }, { status: caller.status });
 
 	const payload = (await request.json().catch(() => null)) as IncomingPayload | null;
 	if (!payload?.run_id || !payload?.event?.type) {

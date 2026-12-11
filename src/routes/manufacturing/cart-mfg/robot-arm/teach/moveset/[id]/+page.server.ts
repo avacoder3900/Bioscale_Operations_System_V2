@@ -4,7 +4,7 @@ import { requirePermission } from '$lib/server/permissions';
 import { deriveArmHolder } from '$lib/server/robot-arm-lock';
 import { duplicatePose, getMoveSet, listPoses, playMoveSet, playbackActive, readArm, saveToPi, solenoidStatus, updateMoveSet, updatePose } from '$lib/server/robot-arm-animation';
 import { friendlyName, stepCountLabel, type Keyframe } from '$lib/robot-arm/animation';
-import { failFrom, field, pickedSet, sharedAnimateActions, who } from '$lib/server/robot-arm-animate-actions';
+import { failFrom, field, sharedAnimateActions, who } from '$lib/server/robot-arm-animate-actions';
 import { armClientFor } from '$lib/server/robot-arm-client';
 import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
 import { activeVerifiedRun, listPoseCalibrations } from '$lib/server/robot-arm-verified';
@@ -32,14 +32,14 @@ export const load: PageServerLoad = async ({ locals, params, cookies }) => {
 		getMoveSet(params.id, set),
 		listPoses(set),
 		playbackActive(null, armOfSet).catch(() => null),
-		deriveArmHolder().catch(() => null),
-		listPoseCalibrations().catch(() => []),
-		activeVerifiedRun().catch(() => null),
+		deriveArmHolder(set).catch(() => null),
+		listPoseCalibrations({ set }).catch(() => []),
+		activeVerifiedRun(set).catch(() => null),
 		// GPIO status never touches the servo bus, so it is read even mid-play.
 		solenoidStatus(set)
 	]);
 	if (!moveSet) error(404, 'Move set not found');
-	const homeSteps = await homeStepsByCamera().catch(() => ({}));
+	const homeSteps = await homeStepsByCamera(set).catch(() => ({}));
 	// Never read the servo bus while a session owns it.
 	const arm = active ? null : await readArm(set).catch(() => null);
 	// Step PID (2026-11-19): each servo's gains now, shown as the placeholder of a blank box.
@@ -72,7 +72,7 @@ export const actions: Actions = {
 			return fail(400, { error: 'Keyframes could not be read.' });
 		}
 		try {
-			const m = await updateMoveSet(who(locals), params.id, { name: field(d, 'name'), notes: field(d, 'notes'), keyframes }, await pickedSet({ cookies }));
+			const m = await updateMoveSet(who(locals), params.id, { name: field(d, 'name'), notes: field(d, 'notes'), keyframes }, await selectedRobotArmSet(cookies));
 			return { success: `"${m.name}" saved with ${stepCountLabel(m.keyframes)}.` };
 		} catch (err) {
 			return failFrom(err);
@@ -84,7 +84,7 @@ export const actions: Actions = {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		try {
-			return { play: await playMoveSet(who(locals), params.id, await pickedSet({ cookies })) };
+			return { play: await playMoveSet(who(locals), params.id, await selectedRobotArmSet(cookies)) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -98,7 +98,7 @@ export const actions: Actions = {
 		const id = field(d, 'id');
 		if (!id) return fail(400, { error: 'Pose id missing.' });
 		try {
-			const p = await updatePose(who(locals), id, { name: field(d, 'name'), notes: field(d, 'notes') }, await pickedSet({ cookies }));
+			const p = await updatePose(who(locals), id, { name: field(d, 'name'), notes: field(d, 'notes') }, await selectedRobotArmSet(cookies));
 			return { success: `Renamed to "${p.name}".` };
 		} catch (err) {
 			return failFrom(err);
@@ -126,7 +126,7 @@ export const actions: Actions = {
 		const src = Array.isArray(keyframes) && Number.isInteger(step) ? keyframes[step] : undefined;
 		if (!src || src.fire || !src.poseId) return fail(400, { error: 'That step has no pose to duplicate.' });
 		try {
-			const set = await pickedSet({ cookies });
+			const set = await selectedRobotArmSet(cookies);
 			const p = await duplicatePose(who(locals), src.poseId, set);
 			const copy: Keyframe = { poseId: p._id, holdS: src.holdS, durationS: src.durationS, easing: src.easing, ...(src.offsets ? { offsets: [...src.offsets] } : {}) };
 			const m = await updateMoveSet(who(locals), params.id, {
@@ -145,7 +145,7 @@ export const actions: Actions = {
 		requirePermission(locals.user, 'manufacturing:write');
 		const d = await request.formData();
 		try {
-			const r = await saveToPi(who(locals), 'move_set', params.id, field(d, 'recordingName'), await pickedSet({ cookies }));
+			const r = await saveToPi(who(locals), 'move_set', params.id, field(d, 'recordingName'), await selectedRobotArmSet(cookies));
 			return { success: `Saved on the Pi as "${r.name}" (${r.frames} frames, ${r.durationS} s). Replay it from the Control tab.` };
 		} catch (err) {
 			return failFrom(err);

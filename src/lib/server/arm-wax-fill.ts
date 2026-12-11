@@ -1,8 +1,8 @@
 /**
- * Robot-arm wax fill line (/manufacturing/cart-mfg/robot-arm): the settings,
+ * Robot Arm wax fill (/manufacturing/cart-mfg/robot-arm): the settings,
  * calibration and page loads the Run tab and the Stage page share.
  *
- * The line runs as one Step Program run (Experimental, the only mode since
+ * A fill runs as one Step Program run (Experimental, the only mode since
  * 2026-12-10; $lib/server/step-program). The Python Protocol loop that used to
  * drive it from here (ARM-WAX-LOOP-B) is retired; its ArmWaxFillRun records
  * stay readable on the History page (loopView).
@@ -1046,7 +1046,7 @@ export interface ProtocolView {
 	declaresChannels: boolean;
 	/** The protocol declares vol_gate1…4, so Setup's gate volumes are sent to it. */
 	declaresGateVolumes: boolean;
-	/** Its aspirate_remainder default, µL (the arm line sends none, so this is what runs); null when it declares none. */
+	/** Its aspirate_remainder default, µL (the Robot Arm sends none, so this is what runs); null when it declares none. */
 	aspirateRemainder: number | null;
 	/** The protocol serves a whole loop in one run (declares cartridges + arm_scan_x/y/z — ARM-WAX-LOOP-B §5.3). */
 	declaresLoop: boolean;

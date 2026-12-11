@@ -80,7 +80,8 @@ export async function runnerAssignment(deviceId: string, waitMs: number, signal?
 		deadline,
 		signal,
 		check: async () => {
-			const r = (await StepProgramRun.findOne({ deviceId, status: 'queued' })
+			// floorHeld: null — the floor server hands out the runs it holds (LOCAL-FIRST-1-C Phase 3).
+			const r = (await StepProgramRun.findOne({ deviceId, status: 'queued', floorHeld: null })
 				.sort({ createdAt: 1 })
 				.select('_id programJson stamp tiprackRefilled controlSeq assignedAt fluid scanPresenceOnly skipTipCalError')
 				.lean()) as RunDoc | null;

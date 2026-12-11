@@ -180,8 +180,9 @@ export async function endRunInBims(
 	const action = opts.control ?? 'stop';
 	const set: Record<string, unknown> = { status, error: reason, endedAt: now };
 	if (opts.leaveCarts) set.leaveCarts = true;
+	// floorHeld: null — a run the floor server holds is ended by the floor, never here (LOCAL-FIRST-1-C Phase 3).
 	const ended = (await StepProgramRun.findOneAndUpdate(
-		{ _id: runId, status: { $in: [...ACTIVE_STATUSES] } },
+		{ _id: runId, status: { $in: [...ACTIVE_STATUSES] }, floorHeld: null },
 		{ $set: set, $inc: { controlSeq: 1 } },
 		{ new: true }
 	)

@@ -13,9 +13,13 @@
  * and curves with the pilot's positions), or a clean-up draft whose frames
  * are the overlay, so it can be split into steps and sent to Animate like any
  * recording.
+ *
+ * Per Robot Arm Set (2026-12-11): the recordings are on the picked Set's Pi
+ * (left out = the default Set), and a draft made here is that Set's.
  */
 import { AuditLog, generateId } from '$lib/server/db';
-import { robotArm, type RecordingMeta, type RecordingSidecar } from '$lib/server/robot-arm-client';
+import { armClientFor, type RecordingMeta, type RecordingSidecar } from '$lib/server/robot-arm-client';
+import type { SetArg } from '$lib/server/robot-arm-set-data';
 import {
 	CleanupError,
 	cleanSplit,
@@ -79,9 +83,9 @@ export function classifyRecording(r: RecordingMeta): RecordingChoice {
 	return { name: r.name, kind, modified: r.modified, sizeBytes: r.size_bytes, from };
 }
 
-export async function listRecordingChoices(): Promise<{ recordings: RecordingChoice[]; error: string | null }> {
+export async function listRecordingChoices(set?: SetArg): Promise<{ recordings: RecordingChoice[]; error: string | null }> {
 	try {
-		const r = await robotArm.listRecordings();
+		const r = await armClientFor(set).listRecordings();
 		const list = r.recordings.map(classifyRecording).sort((a, b) => b.modified.localeCompare(a.modified));
 		return { recordings: list, error: null };
 	} catch (err) {
@@ -105,9 +109,9 @@ function pair(smoothName: string, preciseName: string) {
 	if (smoothName === preciseName) throw new CleanupError('Pick two different recordings.');
 }
 
-async function readBoth(smoothName: string, preciseName: string): Promise<{ smooth: SourceRecording; precise: SourceRecording }> {
+async function readBoth(smoothName: string, preciseName: string, set?: SetArg): Promise<{ smooth: SourceRecording; precise: SourceRecording }> {
 	pair(smoothName, preciseName);
-	const [smooth, precise] = await Promise.all([readSourceRecording(smoothName), readSourceRecording(preciseName)]);
+	const [smooth, precise] = await Promise.all([readSourceRecording(smoothName, set), readSourceRecording(preciseName, set)]);
 	for (const r of [smooth, precise]) {
 		if (r.rawT.length > MAX_PREVIEW_FRAMES) {
 			throw new CleanupError(`"${r.name}" has ${r.rawT.length} frames; the overlay handles up to ${MAX_PREVIEW_FRAMES}.`);
@@ -125,8 +129,8 @@ function align(smooth: SourceRecording, precise: SourceRecording, options: Overl
 }
 
 /** Both recordings read, for the page to line up. */
-export async function previewOverlay(smoothName: string, preciseName: string): Promise<OverlayPreview> {
-	const { smooth, precise } = await readBoth(smoothName, preciseName);
+export async function previewOverlay(smoothName: string, preciseName: string, set?: SetArg): Promise<OverlayPreview> {
+	const { smooth, precise } = await readBoth(smoothName, preciseName, set);
 	const header = (smooth.header ?? {}) as Record<string, unknown>;
 	return JSON.parse(
 		JSON.stringify({
@@ -165,9 +169,9 @@ function parseOptions(raw: string): OverlayOptions {
 	}
 }
 
-async function compute(smoothName: string, preciseName: string, rawOptions: string) {
+async function compute(smoothName: string, preciseName: string, rawOptions: string, set?: SetArg) {
 	const options = parseOptions(rawOptions);
-	const { smooth, precise } = await readBoth(smoothName, preciseName);
+	const { smooth, precise } = await readBoth(smoothName, preciseName, set);
 	const a = align(smooth, precise, options);
 	const result = applyOverlay({ t: smooth.rawT, goal: smooth.rawGoal }, a, options);
 	return { options, smooth, precise, fit: Math.round(a.fit * 10) / 10, result };
@@ -184,11 +188,11 @@ export interface OverlaySaved {
 /** Write the overlay to the Pi as a new recording. */
 export async function saveOverlayToPi(
 	user: User,
-	o: { smoothName: string; preciseName: string; options: string; name: string }
+	o: { smoothName: string; preciseName: string; options: string; name: string; set?: SetArg }
 ): Promise<OverlaySaved> {
 	const name = cleanRecordingName(o.name);
 	if (!name) throw new CleanupError('Name: letters, numbers, spaces, - _ . only (max 100).');
-	const { options, smooth, precise, fit, result } = await compute(o.smoothName, o.preciseName, o.options);
+	const { options, smooth, precise, fit, result } = await compute(o.smoothName, o.preciseName, o.options, o.set);
 	const now = new Date();
 	const out = composeOverlayRecording(smooth.rawT, result.goal, {
 		smoothHeader: smooth.header,
@@ -211,7 +215,7 @@ export async function saveOverlayToPi(
 		overlay: { ...options, fit }
 	};
 	try {
-		await robotArm.restoreRecording({ name, jsonl: out.jsonl, meta });
+		await armClientFor(o.set).restoreRecording({ name, jsonl: out.jsonl, meta });
 	} catch (err) {
 		const msg = (err as Error).message ?? '';
 		if (msg.includes('robot-arm 409')) throw new CleanupError(`"${name}" already exists on the Pi. Pick another name.`, 409);
@@ -241,10 +245,10 @@ export async function saveOverlayToPi(
 /** The overlay as a new clean-up draft (split into steps like any recording). Returns the draft id. */
 export async function overlayToCleanup(
 	user: User,
-	o: { smoothName: string; preciseName: string; options: string; thresholdSteps: unknown; pauseS: unknown }
+	o: { smoothName: string; preciseName: string; options: string; thresholdSteps: unknown; pauseS: unknown; set?: SetArg }
 ): Promise<string> {
 	const split = cleanSplit(o.thresholdSteps, o.pauseS);
-	const { options, smooth, precise, fit, result } = await compute(o.smoothName, o.preciseName, o.options);
+	const { options, smooth, precise, fit, result } = await compute(o.smoothName, o.preciseName, o.options, o.set);
 	const overlay: CleanupOverlayInfo = { ...options, preciseName: precise.name, fit };
 	const source: SourceRecording = {
 		...smooth,
@@ -260,6 +264,7 @@ export async function overlayToCleanup(
 		split,
 		overlay,
 		title: `${stem(smooth.name)} + ${stem(precise.name)}`,
-		smoothing: SMOOTHING_OFF
+		smoothing: SMOOTHING_OFF,
+		set: o.set
 	});
 }

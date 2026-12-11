@@ -19,7 +19,7 @@
  *
  * Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): a trash row carries the `setId` of
  * the item it holds (none for an item from before Sets, which is Set 1's), so
- * each Set's trash lists filter by it (setDataFilter). A Set N item's R2 copy
+ * each Set's trash lists filter by it (setRowFilter). A Set N item's R2 copy
  * goes under `<setId>/`; Set 1 keeps today's keys. Existing copies never move.
  */
 import { createHash } from 'node:crypto';

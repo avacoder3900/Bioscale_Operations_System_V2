@@ -18,12 +18,7 @@
  * show (the horizon), so a busy device's rows never seem to stop early.
  */
 import { FIRE_KINDS } from './move-log';
-import { MOVE_DEVICES, MOVE_GROUPS, deviceOn, groupOn, type MoveDevice, type MoveSelection } from './move-types';
-
-/** Missing or unknown device = the arm, as the server query reads it. */
-export function deviceOf(d: string | null | undefined): MoveDevice {
-	return d === 'ot2' || d === 'link' || d === 'gpio' || d === 'video' ? d : 'arm';
-}
+import { MOVE_DEVICES, MOVE_GROUPS, deviceOf, deviceOn, groupOn, type MoveDevice, type MoveSelection } from './move-types';
 
 /** What a row needs for the filter. goalKeys null = the row has no goals. */
 export interface MoveFacts {

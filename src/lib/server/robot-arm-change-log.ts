@@ -16,7 +16,7 @@
 import { connectDB } from './db/connection';
 import { OpentronProtocol, OpentronsRobot, RobotArmChange } from './db/models';
 import { setStamp, type RobotArmSetLike } from './robot-arm-set';
-import { andFilter, setIdStamp, setLogFilter } from './robot-arm-set-logs';
+import { andFilter, setIdStamp, setRowFilter } from './robot-arm-set-logs';
 import { AUDIT_CHANGE_ACTIONS, changesFromAudit, type AuditNames, type AuditRowLike } from '$lib/robot-arm/change-from-audit';
 import {
 	changeLine,
@@ -111,7 +111,7 @@ export async function logArmChange(user: ArmUser, e: ArmChangeInput, opts: { id?
 /** Newest first; one Robot Arm Set's rows when `set` is given (robot-arm-set-logs). */
 export async function listArmChanges(o: { limit?: number; set?: RobotArmSetLike | null } = {}): Promise<ArmChangeRow[]> {
 	await connectDB();
-	const rows = await RobotArmChange.find(setLogFilter(o.set))
+	const rows = await RobotArmChange.find(setRowFilter(o.set))
 		.sort({ at: -1 })
 		.limit(Math.min(Math.max(o.limit ?? 200, 1), 1000))
 		.select('at page hardware key target oldValue newValue unit source line note changedBy details')
@@ -130,7 +130,7 @@ export async function listArmChanges(o: { limit?: number; set?: RobotArmSetLike 
 /** The newest logged value for a key (and target): what the arm is meant to be set to. Of one Robot Arm Set when `set` is given. */
 export async function lastLoggedValue(key: string, target: string | null = null, set?: RobotArmSetLike | null): Promise<{ newValue: unknown; at: Date } | null> {
 	await connectDB();
-	const row = (await RobotArmChange.findOne(andFilter({ key, target, source: { $ne: 'test' } }, setLogFilter(set)))
+	const row = (await RobotArmChange.findOne(andFilter({ key, target, source: { $ne: 'test' } }, setRowFilter(set)))
 		.sort({ at: -1 })
 		.select('newValue at')
 		.lean()) as { newValue?: unknown; at?: Date } | null;

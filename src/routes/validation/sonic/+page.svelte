@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { applyAction, deserialize, enhance } from '$app/forms';
+	import { deserialize, enhance } from '$app/forms';
 	import { goto, invalidateAll } from '$app/navigation';
 	import type { ActionResult } from '@sveltejs/kit';
 
@@ -16,10 +16,8 @@
 		data: {
 			spus: Array<{ id: string; udi: string; status: string }>;
 			recent: Recording[];
-			/** True when the browser sends the file straight to the R2 Worker (no 4.5 MB cap). */
-			directUpload: boolean;
 			maxBytes: number;
-			/** Files up to this size go through the form action even when directUpload is on. */
+			/** Files up to this size (less a margin) go through the form action; bigger ones go up in parts. */
 			proxyMaxBytes: number;
 			assays: Array<{ key: string; label: string }>;
 			refCounts: Record<string, number>;

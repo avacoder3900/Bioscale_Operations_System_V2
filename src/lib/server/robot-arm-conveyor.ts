@@ -7,16 +7,22 @@
  *
  * Action names carry a `conveyor` prefix so they can be spread into a page's
  * own actions object without colliding.
+ *
+ * Per Robot Arm Set (2026-12-11): the belt is the one on the picked Set's Pi
+ * (SET_COOKIE). The default pulse is saved on that Set's Setup (Set 1 keeps
+ * 'default'), and audit rows name that Set's Pi ('robot-arm-pi' for Set 1).
  */
 import { error, fail, type RequestEvent } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';
 import { AuditLog, generateId } from '$lib/server/db';
 import { ArmWaxFillSettings } from '$lib/server/db/models';
 import { requirePermission } from '$lib/server/permissions';
-import { robotArm, type ConveyorStatus } from '$lib/server/robot-arm-client';
+import { armClientFor, type ArmClient, type ConveyorStatus } from '$lib/server/robot-arm-client';
 import { logArmChange } from '$lib/server/robot-arm-change-log';
+import { selectedRobotArmSet, setKeysFor } from '$lib/server/robot-arm-set';
+import type { SetArg } from '$lib/server/robot-arm-set-data';
+import { pickedArm } from '$lib/server/robot-arm-set-picker';
 
-const ARM_DEVICE_ID = 'robot-arm-pi';
 // Mirrors conveyor.py; the Pi is the enforcement point.
 const PULSE_MIN_MS = 10;
 const PULSE_MAX_MS = 600000;
@@ -51,37 +57,40 @@ function conveyorMessage(err: unknown): string {
 async function audit(
 	user: { _id: string; username: string },
 	action: string,
-	details: Record<string, unknown>
+	details: Record<string, unknown>,
+	set: SetArg
 ) {
 	await connectDB();
 	await AuditLog.create({
 		_id: generateId(),
 		tableName: 'robot_arm_gpio',
-		recordId: ARM_DEVICE_ID,
+		recordId: (await setKeysFor(set)).deviceEventId,
 		action,
 		newData: { ...details, userId: user._id },
 		changedBy: user.username
 	});
 }
 
-async function readStatus(): Promise<{ status: ConveyorStatus | null; statusError: string | null }> {
+async function readStatus(arm: ArmClient): Promise<{ status: ConveyorStatus | null; statusError: string | null }> {
 	try {
-		return { status: await robotArm.conveyorStatus(), statusError: null };
+		return { status: await arm.conveyorStatus(), statusError: null };
 	} catch (err) {
 		return { status: null, statusError: conveyorMessage(err) };
 	}
 }
 
-/** Never throws for a down Pi: the panel shows the error instead. */
-export async function loadConveyor(): Promise<ConveyorView> {
+/** Never throws for a down Pi: the panel shows the error instead. `set` left out = the default Set. */
+export async function loadConveyor(set?: SetArg): Promise<ConveyorView> {
 	const [st, settings] = await Promise.all([
-		readStatus(),
-		connectDB().then(
-			() =>
-				ArmWaxFillSettings.findById('default').select('conveyorPulseMs').lean() as Promise<{
-					conveyorPulseMs?: number;
-				} | null>
-		)
+		readStatus(armClientFor(set ?? undefined)),
+		connectDB()
+			.then(() => setKeysFor(set))
+			.then(
+				(keys) =>
+					ArmWaxFillSettings.findById(keys.settingsId).select('conveyorPulseMs').lean() as Promise<{
+						conveyorPulseMs?: number;
+					} | null>
+			)
 	]);
 	return {
 		...st,
@@ -98,27 +107,28 @@ function requireWriter(locals: App.Locals) {
 }
 
 export const conveyorActions = {
-	conveyorStatus: async ({ locals }: RequestEvent) => {
+	conveyorStatus: async ({ locals, cookies }: RequestEvent) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:read');
-		return readStatus();
+		return readStatus((await pickedArm(cookies)).arm);
 	},
 
-	conveyorPulse: async ({ request, locals }: RequestEvent) => {
+	conveyorPulse: async ({ request, locals, cookies }: RequestEvent) => {
 		const user = requireWriter(locals);
 		const data = await request.formData();
 		const ms = parseMs(data.get('pulse_ms'), PULSE_MIN_MS, PULSE_MAX_MS);
 		const delay = parseMs(data.get('delay_ms') || '0', 0, DELAY_MAX_MS);
 		if (ms === null) return fail(400, { error: `Pulse must be ${PULSE_MIN_MS}-${PULSE_MAX_MS} ms` });
 		if (delay === null) return fail(400, { error: `Delay must be 0-${DELAY_MAX_MS} ms` });
+		const { set, arm } = await pickedArm(cookies);
 		try {
-			const status = await robotArm.conveyorPulse({ ms, delay_ms: delay });
+			const status = await arm.conveyorPulse({ ms, delay_ms: delay });
 			await audit(user, 'robot_arm.conveyor.pulse', {
 				pin: status.pin,
 				ms,
 				delay_ms: delay,
 				simulated: status.simulated
-			});
+			}, set ?? undefined);
 			return { status };
 		} catch (err) {
 			const msg = (err as Error).message ?? '';
@@ -127,14 +137,15 @@ export const conveyorActions = {
 	},
 
 	// Always allowed, even with nothing running: a stop must never be refused.
-	conveyorStop: async ({ locals }: RequestEvent) => {
+	conveyorStop: async ({ locals, cookies }: RequestEvent) => {
 		const user = requireWriter(locals);
+		const { set, arm } = await pickedArm(cookies);
 		try {
-			const status = await robotArm.conveyorStop();
+			const status = await arm.conveyorStop();
 			await audit(user, 'robot_arm.conveyor.stop', {
 				pin: status.pin,
 				was_running: status.stopped ?? null
-			});
+			}, set ?? undefined);
 			return { status };
 		} catch (err) {
 			return fail(502, { error: conveyorMessage(err) });
@@ -142,17 +153,20 @@ export const conveyorActions = {
 	},
 
 	// Shared default pulse, for everyone: only written when Save is pressed.
-	conveyorSaveDefault: async ({ request, locals }: RequestEvent) => {
+	conveyorSaveDefault: async ({ request, locals, cookies }: RequestEvent) => {
 		const user = requireWriter(locals);
 		const data = await request.formData();
 		const ms = parseMs(data.get('default_ms'), PULSE_MIN_MS, PULSE_MAX_MS);
 		if (ms === null) return fail(400, { error: `Default must be ${PULSE_MIN_MS}-${PULSE_MAX_MS} ms` });
 		await connectDB();
-		const before = (await ArmWaxFillSettings.findById('default').select('conveyorPulseMs').lean()) as {
+		// The picked Set's Setup: Set 1 keeps 'default'.
+		const set = await selectedRobotArmSet(cookies);
+		const settingsId = (await setKeysFor(set ?? undefined)).settingsId;
+		const before = (await ArmWaxFillSettings.findById(settingsId).select('conveyorPulseMs').lean()) as {
 			conveyorPulseMs?: number;
 		} | null;
 		await ArmWaxFillSettings.updateOne(
-			{ _id: 'default' },
+			{ _id: settingsId },
 			{
 				$set: {
 					conveyorPulseMs: ms,
@@ -164,22 +178,23 @@ export const conveyorActions = {
 		await AuditLog.create({
 			_id: generateId(),
 			tableName: 'arm_wax_fill_settings',
-			recordId: 'default',
+			recordId: settingsId,
 			action: 'robot_arm.conveyor.default',
 			oldData: { conveyorPulseMs: before?.conveyorPulseMs ?? DEFAULT_PULSE_MS },
 			newData: { conveyorPulseMs: ms, userId: user._id },
 			changedBy: user.username
 		});
-		await logArmChange(user, { page: 'teach', hardware: 'conveyor', key: 'conveyor.default_ms', oldValue: before?.conveyorPulseMs ?? DEFAULT_PULSE_MS, newValue: ms, unit: 'ms', source: 'ui' });
+		await logArmChange(user, { page: 'teach', hardware: 'conveyor', key: 'conveyor.default_ms', oldValue: before?.conveyorPulseMs ?? DEFAULT_PULSE_MS, newValue: ms, unit: 'ms', source: 'ui' }, { set });
 		return { savedDefaultMs: ms };
 	},
 
 	// One write: drive BCM 22 low. Touches no pulse state on the Pi.
-	conveyorForceOff: async ({ locals }: RequestEvent) => {
+	conveyorForceOff: async ({ locals, cookies }: RequestEvent) => {
 		const user = requireWriter(locals);
+		const { set, arm } = await pickedArm(cookies);
 		try {
-			const status = await robotArm.conveyorForceOff();
-			await audit(user, 'robot_arm.conveyor.force_off', { pin: status.pin });
+			const status = await arm.conveyorForceOff();
+			await audit(user, 'robot_arm.conveyor.force_off', { pin: status.pin }, set ?? undefined);
 			return { status };
 		} catch (err) {
 			return fail(502, { error: conveyorMessage(err) });

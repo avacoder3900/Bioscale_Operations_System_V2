@@ -8,7 +8,8 @@
  * Setup, Home, lease, Pi). With no Set row the menu stays today's robot list.
  */
 import { fail, type Cookies } from '@sveltejs/kit';
-import { getRobotArmSet, SET_COOKIE, type RobotArmSetLike } from './robot-arm-set';
+import { armClientFor, type ArmClient } from './robot-arm-client';
+import { getRobotArmSet, selectedRobotArmSet, SET_COOKIE, type RobotArmSetLike } from './robot-arm-set';
 
 /** A year: the pick stays until the operator picks another Set. */
 const SET_COOKIE_MAX_AGE_S = 365 * 24 * 60 * 60;
@@ -18,10 +19,15 @@ export interface SetMenuItem {
 	name: string;
 }
 
+/** A Set's name as menus show it: its own name, else "Set <number>". */
+export function setLabel(s: Pick<RobotArmSetLike, 'name' | 'number'>): string {
+	return s.name || `Set ${s.number}`;
+}
+
 /** The menu's Sets, by number, and the picked one. Empty `sets` = no Set row: the page shows its robot list. */
 export function setMenu(sets: RobotArmSetLike[], picked: RobotArmSetLike | null): { sets: SetMenuItem[]; setId: string | null } {
 	return {
-		sets: sets.map((s) => ({ _id: String(s._id), name: s.name || `Set ${s.number}` })),
+		sets: sets.map((s) => ({ _id: String(s._id), name: setLabel(s) })),
 		setId: picked ? String(picked._id) : null
 	};
 }
@@ -42,6 +48,15 @@ export async function rememberSet(cookies: Cookies, rawSetId: unknown): Promise<
 		maxAge: SET_COOKIE_MAX_AGE_S
 	});
 	return { ok: true, set };
+}
+
+/**
+ * The Set this browser picked (SET_COOKIE) and its Pi client. With no Set row
+ * `set` is null and `arm` is robotArm: the default Set, with today's env fallback.
+ */
+export async function pickedArm(cookies: { get(name: string): string | undefined }): Promise<{ set: RobotArmSetLike | null; arm: ArmClient }> {
+	const set = await selectedRobotArmSet(cookies);
+	return { set, arm: armClientFor(set ?? undefined) };
 }
 
 /** The switchSet action: remember the picked Set for this browser. */

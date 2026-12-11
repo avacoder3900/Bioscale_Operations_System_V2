@@ -9,10 +9,11 @@
  * references and play history stay with the source. Nothing plays: the
  * operator checks the copy on the new arm before using it.
  */
-import { connectDB, AuditLog, generateId } from '$lib/server/db';
+import { connectDB, generateId } from '$lib/server/db';
 import { RobotArmMoveSet, RobotArmPose } from '$lib/server/db/models';
-import { AnimateError, getMoveSet, listMoveSets } from './robot-arm-animation';
+import { AnimateError, audit, getMoveSet, listMoveSets } from './robot-arm-animation';
 import { getRobotArmSet, type RobotArmSetLike } from './robot-arm-set';
+import { setLabel } from './robot-arm-set-picker';
 import { teachScope } from './robot-arm-teach-scope';
 import type { Keyframe } from '$lib/robot-arm/animation';
 
@@ -29,8 +30,6 @@ export interface ImportResult {
 	poses: { from: string; to: string; name: string }[];
 	from: { setId: string; setName: string; _id: string; name: string };
 }
-
-const setName = (s: RobotArmSetLike) => s.name || `Set ${s.number}`;
 
 /** The first of "<name>", "<name> Copy", "<name> Copy 2", … not in `taken` (lower case); adds it to `taken`. */
 export function freeImportName(name: string, taken: Set<string>): string {
@@ -52,21 +51,9 @@ export async function importChoices(picked: RobotArmSetLike | null, sets: RobotA
 	for (const s of sets) {
 		if (String(s._id) === String(picked._id)) continue;
 		const moveSets = (await listMoveSets(s)).filter((m) => !m.archived).map((m) => ({ _id: m._id, name: m.name }));
-		out.push({ setId: String(s._id), setName: setName(s), moveSets });
+		out.push({ setId: String(s._id), setName: setLabel(s), moveSets });
 	}
 	return out;
-}
-
-async function audit(user: User, action: string, tableName: string, recordId: string, newData: Record<string, unknown>) {
-	await AuditLog.create({
-		_id: generateId(),
-		tableName,
-		recordId,
-		action,
-		newData: { ...newData, userId: user._id },
-		changedBy: user.username,
-		changedAt: new Date()
-	});
 }
 
 /** Copy move set `moveSetId` of Set `fromSetId` into `into`, with its own copy of each pose it uses. */
@@ -121,7 +108,7 @@ export async function importMoveSet(user: User, input: { fromSetId: unknown; mov
 		throw err;
 	}
 
-	const fromRef = { setId: String(from._id), setName: setName(from), _id: src._id, name: src.name };
+	const fromRef = { setId: String(from._id), setName: setLabel(from), _id: src._id, name: src.name };
 	for (const p of poses) {
 		await audit(user, 'robot_arm.animate.pose_import', 'robot_arm_poses', p.to, { name: p.name, setId: String(into._id), from: { setId: fromRef.setId, _id: p.from } });
 	}

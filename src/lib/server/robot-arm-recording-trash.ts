@@ -8,7 +8,8 @@
  * today's keys; existing copies never move (each row keeps its r2Key).
  */
 import { resolveSet, type RobotArmSetLike } from './robot-arm-set';
-import { setDataFilter, setDataStamp, setR2Key, type SetArg } from './robot-arm-set-data';
+import { setR2Key, type SetArg } from './robot-arm-set-data';
+import { setIdStamp, setRowFilter } from './robot-arm-set-logs';
 
 export const RECORDING_TRASH_PREFIX = 'robot-arm/deleted-recordings';
 
@@ -21,8 +22,8 @@ export function recordingTrashKey(set: RobotArmSetLike | null, id: string): stri
 export async function recordingTrashFor(set?: SetArg): Promise<{
 	key: (id: string) => string;
 	stamp: { setId?: string };
-	filter: ReturnType<typeof setDataFilter>;
+	filter: Record<string, unknown>;
 }> {
 	const s = await resolveSet(set);
-	return { key: (id) => recordingTrashKey(s, id), stamp: setDataStamp(s), filter: setDataFilter(s) };
+	return { key: (id) => recordingTrashKey(s, id), stamp: setIdStamp(s), filter: setRowFilter(s) };
 }

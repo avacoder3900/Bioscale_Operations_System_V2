@@ -78,16 +78,15 @@ const BY_ID = new Map(MOVE_GROUPS.map((g) => [g.id, g]));
 
 export const moveGroup = (id: string | null | undefined): MoveGroup | null => (id ? (BY_ID.get(id) ?? null) : null);
 
-/** The group a row's kind falls in. Arm kinds are all named; an unnamed OT-2 kind is Other. */
-export function groupOfKind(device: string | null | undefined, kind: string): MoveGroup | null {
-	const d: MoveDevice = device === 'ot2' || device === 'link' || device === 'gpio' || device === 'video' ? device : 'arm';
-	return MOVE_GROUPS.find((g) => g.device === d && g.kinds.includes(kind)) ?? (d === 'ot2' ? BY_ID.get('ot2:other')! : null);
+/** Missing or unknown device = the arm, as the server query reads it. */
+export function deviceOf(d: string | null | undefined): MoveDevice {
+	return d === 'ot2' || d === 'link' || d === 'gpio' || d === 'video' ? d : 'arm';
 }
 
-/** Mongo condition on `kind` for a group: its kinds, or for Other every OT-2 kind no group names. */
-export function groupKindQuery(g: MoveGroup): { $in: string[] } | { $nin: string[] } {
-	if (g.kinds.length) return { $in: g.kinds };
-	return { $nin: MOVE_GROUPS.filter((x) => x.device === g.device).flatMap((x) => x.kinds) };
+/** The group a row's kind falls in. Arm kinds are all named; an unnamed OT-2 kind is Other. */
+export function groupOfKind(device: string | null | undefined, kind: string): MoveGroup | null {
+	const d = deviceOf(device);
+	return MOVE_GROUPS.find((g) => g.device === d && g.kinds.includes(kind)) ?? (d === 'ot2' ? BY_ID.get('ot2:other')! : null);
 }
 
 /*
@@ -160,15 +159,6 @@ export function legacyMoveSelection(o: { device?: string | null; group?: string 
 export function toggleChip<T>(picked: T[] | null, all: T[], item: T): T[] | null {
 	const base = picked ?? all;
 	return normalize(base.includes(item) ? base.filter((x) => x !== item) : [...base, item], all);
-}
-
-/** The selection's query string parts, commas left readable ("devices=arm,ot2"). */
-export function moveSelectionQuery(sel: MoveSelection): string[] {
-	const out: string[] = [];
-	if (sel.devices) out.push(`devices=${sel.devices.join(',')}`);
-	if (sel.groups) out.push(`groups=${sel.groups.join(',')}`);
-	if (sel.servos) out.push(`servos=${sel.servos.join(',')}`);
-	return out;
 }
 
 /** Is a device's chip on, and is a group's (its device on too)? */

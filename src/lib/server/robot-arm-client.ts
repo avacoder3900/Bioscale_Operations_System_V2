@@ -22,7 +22,7 @@
 import { env } from '$env/dynamic/private';
 import { connectDB } from './db/connection';
 import { RobotArmEndpoint } from './db/models';
-import { getRobotArmSet, setKeys, type RobotArmSetLike } from './robot-arm-set';
+import { getRobotArmSet, LEGACY_SET_KEYS, setKeys, type RobotArmSetLike } from './robot-arm-set';
 import { currentArmActor, recordArmMove, recordArmReading } from './robot-arm-move-log';
 import { generateId } from './db/utils';
 import { signArmRequestNow } from './arm-signing';
@@ -89,7 +89,6 @@ export interface ArmTarget {
 
 /** Cache key used when no Robot Arm Set row exists yet (before the seed runs). */
 export const LEGACY_ARM_KEY = 'legacy';
-const LEGACY_ENDPOINT_ID = 'tunnel';
 
 /**
  * The target for a Set, or today's behaviour when `set` is null:
@@ -103,7 +102,7 @@ const LEGACY_ENDPOINT_ID = 'tunnel';
 export function armTarget(set: RobotArmSetLike | null): ArmTarget {
 	const apiKey = env.ROBOT_ARM_API_KEY || null;
 	const envFunnel = env.ROBOT_ARM_BASE_URL || null;
-	if (!set) return { key: LEGACY_ARM_KEY, setId: null, endpointId: LEGACY_ENDPOINT_ID, funnelUrl: envFunnel, apiKey };
+	if (!set) return { key: LEGACY_ARM_KEY, setId: null, endpointId: LEGACY_SET_KEYS.endpointId, funnelUrl: envFunnel, apiKey };
 	const legacyEndpoint = set.legacy?.endpointId || null;
 	const ownFunnel = set.armPi?.funnelUrl || null;
 	const lanUrl = floorLanUrl(set.armPi?.lanUrl);
@@ -372,6 +371,10 @@ async function readServosTimedAt(t: ArmTarget): Promise<TimedReading> {
 	}
 }
 
+/**
+ * The servos' own registers (GET /servos/state, 2026-11-10): goal register, current, error flags, gains.
+ * Null when the Pi lacks the route (404), the bus is busy, or the read fails — never throws.
+ */
 async function readServoRegistersAt(t: ArmTarget): Promise<{ raw: unknown; error: string | null }> {
 	try {
 		return { raw: await armFetchJson<unknown>(t, '/servos/state', { timeoutMs: 2500 }), error: null };
@@ -380,6 +383,10 @@ async function readServoRegistersAt(t: ArmTarget): Promise<{ raw: unknown; error
 	}
 }
 
+/**
+ * Fast samples of the servos taken on the Pi (GET /servos/trace, 2026-11-11): positions and load
+ * at up to `hz` for `ms`, stopping early if a play is waiting. Never throws.
+ */
 async function readServoTraceAt(t: ArmTarget, ms: number, hz: number): Promise<{ raw: unknown; error: string | null }> {
 	try {
 		return { raw: await armFetchJson<unknown>(t, `/servos/trace?ms=${ms}&hz=${hz}`, { timeoutMs: ms + 8000 }), error: null };
@@ -388,6 +395,7 @@ async function readServoTraceAt(t: ArmTarget, ms: number, hz: number): Promise<{
 	}
 }
 
+/** One play's in-play samples from the Pi (GET /replay/measured/{runId}, 2026-11-11). Never throws. */
 async function readReplayMeasuredAt(t: ArmTarget, runId: string): Promise<{ raw: unknown; error: string | null }> {
 	try {
 		return { raw: await armFetchJson<unknown>(t, `/replay/measured/${encodeURIComponent(runId)}`, { timeoutMs: 10000 }), error: null };
@@ -1341,41 +1349,6 @@ export function armClientFor(set?: RobotArmSetLike | null): ArmClient {
 /** robotArm.fetch: a JSON call to Set 1's Pi, with the Movement Log around moves. */
 export function robotArmFetch<T>(path: string, opts: FetchOptions = {}): Promise<T> {
 	return robotArm.fetch<T>(path, opts);
-}
-
-/** robotArm.fetchRaw: status, headers and body passed through as-is (the OT-2 proxy). */
-export function robotArmFetchRaw(path: string, opts: FetchOptions = {}): Promise<ArmRawResponse> {
-	return robotArm.fetchRaw(path, opts);
-}
-
-/** robotArm.fetchBytes: raw bytes (camera JPEGs). */
-export function robotArmFetchBytes(path: string, opts: { timeoutMs?: number } = {}): Promise<{ bytes: ArrayBuffer; contentType: string }> {
-	return robotArm.fetchBytes(path, opts);
-}
-
-export function readServosTimed(): Promise<TimedReading> {
-	return robotArm.readServosTimed();
-}
-
-/**
- * The servos' own registers (GET /servos/state, 2026-11-10): goal register, current, error flags, gains.
- * Null when the Pi lacks the route (404), the bus is busy, or the read fails — never throws.
- */
-export function readServoRegisters(): Promise<{ raw: unknown; error: string | null }> {
-	return robotArm.readServoRegisters();
-}
-
-/**
- * Fast samples of the servos taken on the Pi (GET /servos/trace, 2026-11-11): positions and load
- * at up to `hz` for `ms`, stopping early if a play is waiting. Never throws.
- */
-export function readServoTrace(ms: number, hz: number): Promise<{ raw: unknown; error: string | null }> {
-	return robotArm.readServoTrace(ms, hz);
-}
-
-/** One play's in-play samples from the Pi (GET /replay/measured/{runId}, 2026-11-11). Never throws. */
-export function readReplayMeasured(runId: string): Promise<{ raw: unknown; error: string | null }> {
-	return robotArm.readReplayMeasured(runId);
 }
 
 /** The route the last successful request to Set 1's Pi used, for display/logs. */

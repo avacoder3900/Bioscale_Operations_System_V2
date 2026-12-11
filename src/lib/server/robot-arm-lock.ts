@@ -19,7 +19,7 @@
 
 import { RobotArmRun } from '$lib/server/db/models';
 import type { RobotArmSetLike } from '$lib/server/robot-arm-set';
-import { setLogFilter } from '$lib/server/robot-arm-set-logs';
+import { setRowFilter } from '$lib/server/robot-arm-set-logs';
 
 // Mirrors STALE_THRESHOLD_MS in capture-station.ts rather than inventing a
 // second expiry rule — but an arm run is a long-lived operation, not a 30s
@@ -91,7 +91,7 @@ export async function deriveArmHolder(set?: RobotArmSetLike | null): Promise<Arm
 	const run = await RobotArmRun.findOne({
 		status: { $in: ['pending', 'running'] },
 		finalizedAt: { $in: [null, undefined] },
-		...setLogFilter(set)
+		...setRowFilter(set)
 	})
 		.select('_id runId type status triggeredBy startedAt createdAt')
 		.sort({ createdAt: -1 })

@@ -20,8 +20,14 @@ const h = vi.hoisted(() => ({
 	slot: 'b14' as string | null,
 	/** Stored rack offset rows by `${line}:${loadName}`; absent = never taught on that line. */
 	rackRows: new Map<string, { x: number; y: number; z: number }>(),
-	calls: [] as { fn: string; args: unknown[] }[]
+	calls: [] as { fn: string; args: unknown[] }[],
+	/** Robot Arm Sets by their Opentron (setForRobot); a robot in none answers null. */
+	sets: new Map<string, { _id: string; number: number }>(),
+	/** The Set each animation was resolved in. */
+	animationSets: [] as unknown[]
 }));
+
+vi.mock('$lib/server/robot-arm-set', () => ({ setForRobot: async (robotId: string) => h.sets.get(robotId) ?? null }));
 
 const kf = [{ poseId: 'p1', positions: [0, 0, 0, 0, 0, 0], holdS: 0, durationS: 1, easing: 'ease' }];
 
@@ -81,12 +87,14 @@ vi.mock('$lib/server/opentrons/maintenance-records', () => ({
 	}
 }));
 vi.mock('$lib/server/robot-arm-animation', () => ({
-	resolveMoveSet: async (id: string) => {
+	resolveMoveSet: async (id: string, set?: unknown) => {
+		h.animationSets.push(set);
 		const m = h.moveSets.get(id);
 		if (!m) throw new Error('Move set not found.');
 		return { summary: { _id: id, archived: false, ...m }, keyframes: kf };
 	},
-	resolveSequence: async (id: string) => {
+	resolveSequence: async (id: string, set?: unknown) => {
+		h.animationSets.push(set);
 		const s = h.sequences.get(id);
 		if (!s) throw new Error('Sequence not found.');
 		return { summary: { _id: id, archived: false, ...s }, keyframes: kf, items: [] };
@@ -135,6 +143,8 @@ function reagentCal(): any {
 
 beforeEach(() => {
 	h.calls = [];
+	h.sets = new Map();
+	h.animationSets = [];
 	h.missingLabware = '';
 	h.tipUnavailable = false;
 	h.reagentRtp = { cal_x: 11, cal_y: 12, z_cal: 40.8, max_tip_adjust: 5, use_tip_calibration: true };
@@ -206,6 +216,21 @@ describe('resolveCompileInputs arm rates (§14.13)', () => {
 		const i = await resolveCompileInputs(ROBOT, OPTIONS);
 		expect(i.arm.fail).toBeNull();
 		expect(i.arm.withdraw.rateHz).toBe(20);
+	});
+});
+
+describe('the run reads its own Robot Arm Set (2026-12-11)', () => {
+	it("resolves every animation in the robot's Set's Teach library", async () => {
+		const set2 = { _id: 's2', number: 2 };
+		h.sets.set('robot-b14', set2);
+		await resolveCompileInputs(ROBOT, OPTIONS);
+		await resolveReagentCompileInputs(ROBOT, REAGENT_OPTIONS);
+		expect(h.animationSets).toEqual([set2, set2, set2, set2, set2, set2]);
+	});
+
+	it('a robot in no Set reads every Set\'s library, as before Sets', async () => {
+		await resolveCompileInputs(ROBOT, OPTIONS);
+		expect(h.animationSets).toEqual([null, null, null]);
 	});
 });
 

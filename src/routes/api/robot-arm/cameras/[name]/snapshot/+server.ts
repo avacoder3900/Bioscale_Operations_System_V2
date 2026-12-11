@@ -15,8 +15,7 @@
  */
 import { error } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
-import { armClientFor } from '$lib/server/robot-arm-client';
-import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
+import { pickedArm } from '$lib/server/robot-arm-set-picker';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ locals, params, cookies }) => {
@@ -28,7 +27,7 @@ export const GET: RequestHandler = async ({ locals, params, cookies }) => {
 
 	try {
 		// The camera of the Robot Arm Set picked on the Robot Arm pages.
-		const robotArm = armClientFor((await selectedRobotArmSet(cookies)) ?? undefined);
+		const robotArm = (await pickedArm(cookies)).arm;
 		const { bytes, contentType } = await robotArm.getCameraSnapshot(name);
 		return new Response(bytes, {
 			headers: {

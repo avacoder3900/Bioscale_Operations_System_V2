@@ -20,7 +20,9 @@ export const POST: RequestHandler = async ({ locals, cookies }) => {
 	requirePermission(locals.user, 'manufacturing:write');
 	await connectDB();
 	try {
-		const r = await stopArm({ _id: locals.user._id, username: locals.user.username }, (await selectedRobotArmSet(cookies)) ?? undefined);
+		// A Set that cannot be read never blocks a stop: it goes to the default Set's arm, as before Sets.
+		const set = await selectedRobotArmSet(cookies).catch(() => null);
+		const r = await stopArm({ _id: locals.user._id, username: locals.user.username }, set ?? undefined);
 		return json({ ok: true, torqueOn: r.torqueOn, stoppedRunId: r.stoppedRunId, message: r.message }, { headers: { 'Cache-Control': 'no-store' } });
 	} catch (err) {
 		return json({ ok: false, error: (err as Error).message }, { status: 502 });

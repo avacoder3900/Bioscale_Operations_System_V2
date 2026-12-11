@@ -15,12 +15,14 @@
  *
  * Since 2026-10-23 this depth IS the tags' distance in every check, so the
  * mode is audit-logged like any other arm setting.
+ *
+ * Per Robot Arm Set (2026-12-11): the camera on the picked Set's Pi.
  */
 import { error, json } from '@sveltejs/kit';
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
-import { robotArm } from '$lib/server/robot-arm-client';
 import { logArmChange } from '$lib/server/robot-arm-change-log';
+import { pickedArm } from '$lib/server/robot-arm-set-picker';
 import type { RequestHandler } from './$types';
 // Body parsing and the mode/fps tables live in ./body.ts: SvelteKit only
 // allows request handlers (and `_`-prefixed names) as exports from a
@@ -29,12 +31,12 @@ import { parseDepthConfigBody } from './body';
 
 const NOT_INSTALLED = 'The Pi has no depth config route yet (services/robot-arm/scripts/install_vision_quality.py).';
 
-export const GET: RequestHandler = async ({ locals }) => {
+export const GET: RequestHandler = async ({ locals, cookies }) => {
 	if (!locals.user) error(401, 'Not authenticated');
 	requirePermission(locals.user, 'manufacturing:read');
 	const headers = { 'Cache-Control': 'no-store' };
 	try {
-		const r = await robotArm.getDepthConfig();
+		const r = await (await pickedArm(cookies)).arm.getDepthConfig();
 		return json({ ...r, installed: true }, { headers });
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
@@ -44,14 +46,15 @@ export const GET: RequestHandler = async ({ locals }) => {
 	}
 };
 
-export const POST: RequestHandler = async ({ locals, request }) => {
+export const POST: RequestHandler = async ({ locals, request, cookies }) => {
 	if (!locals.user) error(401, 'Not authenticated');
 	requirePermission(locals.user, 'manufacturing:write');
 	const body = parseDepthConfigBody(await request.json().catch(() => null));
 	const headers = { 'Cache-Control': 'no-store' };
+	const { set, arm } = await pickedArm(cookies);
 	let r;
 	try {
-		r = await robotArm.setDepthConfig(body);
+		r = await arm.setDepthConfig(body);
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
 		if (/robot-arm 404/.test(msg)) return json({ installed: false, reason: NOT_INSTALLED }, { headers });
@@ -65,12 +68,12 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 			tableName: 'robot_arm_depth',
 			recordId: 'stream',
 			action: 'robot_arm.depth.config',
-			newData: { userId: locals.user._id, requested: body, mode: r.mode, width: r.width, height: r.height, fps: r.fps, persisted: r.persisted, changed: !!r.changed },
+			newData: { userId: locals.user._id, ...(set ? { setId: set._id } : {}), requested: body, mode: r.mode, width: r.width, height: r.height, fps: r.fps, persisted: r.persisted, changed: !!r.changed },
 			changedBy: locals.user.username,
 			changedAt: new Date()
 		});
 		if (r.changed) {
-			await logArmChange({ _id: locals.user._id, username: locals.user.username }, { page: 'calibrate.arm', hardware: 'depth', key: 'depth.mode', newValue: r.mode, source: 'ui', note: `${r.width}x${r.height} ${r.fps} fps` });
+			await logArmChange({ _id: locals.user._id, username: locals.user.username }, { page: 'calibrate.arm', hardware: 'depth', key: 'depth.mode', newValue: r.mode, source: 'ui', note: `${r.width}x${r.height} ${r.fps} fps` }, { set });
 		}
 	} catch (err) {
 		console.warn('[arm-depth] config change not audit-logged:', err instanceof Error ? err.message : err);

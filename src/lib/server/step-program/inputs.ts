@@ -18,7 +18,7 @@
  * failure is a StepProgramError(409) with a short Title Case reason.
  */
 import { getCalibration, getSettings, type AnimationRef } from '$lib/server/arm-wax-fill';
-import { setForRobot } from '$lib/server/robot-arm-set';
+import { setForRobot, type RobotArmSetLike } from '$lib/server/robot-arm-set';
 import { calibrationRtpValues } from '$lib/server/opentrons/calibration-rtps';
 import { bimsNextTipIndex, rackLineForSchema, rackLoadNamesFor } from '$lib/server/opentrons/run-lifecycle-records';
 import { findRackOffset, rackOffsetRtpValues, RACK_RTP, type RackLine, type RackSlot } from '$lib/server/services/deck-calibration/rack-offsets';
@@ -51,12 +51,16 @@ export function animationRateHz(kind: AnimationRef['kind'], summary: unknown): n
 	return r > 0 ? r : DEFAULT_RATE_HZ;
 }
 
-/** One animation of ArmWaxFillSettings, resolved, with its own rateHz filled. */
-export async function resolveAnimation(ref: AnimationRef | null, what: string): Promise<ArmAnimationInput & { rateHz: number }> {
+/**
+ * One animation of ArmWaxFillSettings, resolved, with its own rateHz filled.
+ * `set`: the run's Robot Arm Set (its robot's Set), whose Teach library it is
+ * read from; null (a robot in no Set) or left out reads every Set's, as before Sets.
+ */
+export async function resolveAnimation(ref: AnimationRef | null, what: string, set?: RobotArmSetLike | null): Promise<ArmAnimationInput & { rateHz: number }> {
 	if (!ref) return refuse(`${what} Animation Not Chosen`);
 	let r;
 	try {
-		r = ref.kind === 'sequence' ? await resolveSequence(ref.id) : await resolveMoveSet(ref.id);
+		r = ref.kind === 'sequence' ? await resolveSequence(ref.id, set) : await resolveMoveSet(ref.id, set);
 	} catch (e) {
 		return refuse(`${what} Animation Not Found: ${e instanceof Error ? e.message : String(e)}`);
 	}
@@ -68,9 +72,9 @@ export async function resolveAnimation(ref: AnimationRef | null, what: string): 
 type ArmAnimations = { grab: ArmAnimationInput & { rateHz: number }; withdraw: ArmAnimationInput & { rateHz: number }; fail: (ArmAnimationInput & { rateHz: number }) | null };
 
 /** The grab / withdraw / fail animations of ArmWaxFillSettings, shared by both fills. */
-async function resolveArmAnimations(settings: Awaited<ReturnType<typeof getSettings>>): Promise<ArmAnimations & { rateSource: string }> {
-	const [grab, withdraw] = [await resolveAnimation(settings.grabAnimation, 'Grab'), await resolveAnimation(settings.withdrawAnimation, 'Withdraw')];
-	const fail = settings.failAnimation ? await resolveAnimation(settings.failAnimation, 'Fail') : null;
+async function resolveArmAnimations(settings: Awaited<ReturnType<typeof getSettings>>, set: RobotArmSetLike | null): Promise<ArmAnimations & { rateSource: string }> {
+	const [grab, withdraw] = [await resolveAnimation(settings.grabAnimation, 'Grab', set), await resolveAnimation(settings.withdrawAnimation, 'Withdraw', set)];
+	const fail = settings.failAnimation ? await resolveAnimation(settings.failAnimation, 'Fail', set) : null;
 	const rateOf = (a: ArmAnimationInput & { rateHz: number }) => `${a.name} ${a.rateHz} Hz (${a.kind === 'move_set' ? 'move set rateHz' : 'sequence, default rate'})`;
 	const rateSource = `per animation: grab ${rateOf(grab)}; withdraw ${rateOf(withdraw)}${fail ? `; fail ${rateOf(fail)}` : ''}; arm.rateHz = the grab's`;
 	return { grab, withdraw, fail, rateSource };
@@ -156,7 +160,8 @@ export async function resolveCompileInputs(robot: { _id: string; name?: string; 
 	if (!slot) refuse('Robot Has No Slot Name');
 
 	// The Setup of the robot's Set ('default' for Set 1 and for a robot in no Set).
-	const settings = await getSettings(await setForRobot(robotId));
+	const set = await setForRobot(robotId);
+	const settings = await getSettings(set);
 	if (settings.robotId !== robotId) refuse('Robot Is Not The Arm Line Robot');
 	if (!settings.channels.a && !settings.channels.b && !settings.channels.c) refuse('No Channel Selected');
 
@@ -198,7 +203,7 @@ export async function resolveCompileInputs(robot: { _id: string; name?: string; 
 	// First tip: the BIMS tip cursor, exactly as a protocol-mode start sends bims_next_tip_index.
 	const tip = await bimsNextTipIndex(robotId, tipName, false);
 
-	const { grab, withdraw, fail, rateSource } = await resolveArmAnimations(settings);
+	const { grab, withdraw, fail, rateSource } = await resolveArmAnimations(settings, set);
 
 	const holes = [...calibration.holes].sort((a, b) => a.index - b.index);
 	const sources: Record<string, string> = {
@@ -269,7 +274,8 @@ export async function resolveReagentCompileInputs(
 	if (!slot) refuse('Robot Has No Slot Name');
 
 	// The Setup of the robot's Set ('default' for Set 1 and for a robot in no Set).
-	const settings = await getSettings(await setForRobot(robotId));
+	const set = await setForRobot(robotId);
+	const settings = await getSettings(set);
 	if (settings.robotId !== robotId) refuse('Robot Is Not The Arm Line Robot');
 	if (!settings.channels.a && !settings.channels.b && !settings.channels.c) refuse('No Channel Selected');
 
@@ -297,7 +303,7 @@ export async function resolveReagentCompileInputs(
 
 	const { tuberack, tiprack, offsetSources } = await resolveRacks(robotId, 'reagent', REAGENT_STAGE_PY_SCHEMA, REAGENT_STAGE_PY_DECLARED);
 	const tip = await bimsNextTipIndex(robotId, tiprack.loadName, false);
-	const { grab, withdraw, fail, rateSource } = await resolveArmAnimations(settings);
+	const { grab, withdraw, fail, rateSource } = await resolveArmAnimations(settings, set);
 
 	const sources: Record<string, string> = {
 		cart: `arm_wax_fill_calibrations.reagent.cartLocation (${robotId})`,

@@ -29,6 +29,8 @@ export interface RobotArmSetLike {
 		/** The Pi's Ed25519 public key (base64), once its own key is installed ($lib/server/arm-pi-auth). */
 		publicKey?: string | null;
 		keyId?: string | null;
+		/** 'signed' = only a valid signature lets this Set's Pi in ($lib/server/arm-pi-auth). Missing = 'either'. */
+		authMode?: 'either' | 'signed' | null;
 	};
 	cameras?: { name: string }[];
 	controls?: { kind: string; name: string; gpio?: number | null; pin?: number | null }[];

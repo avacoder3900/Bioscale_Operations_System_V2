@@ -14,17 +14,18 @@
  *
  * Per Robot Arm Set (2026-12-10): a test runs against the picked Set's Pi,
  * the tests that move the arm hold that Set's motion lease while they move
- * it, and the run is logged with the Set's setId. The tests that read data
- * not yet kept per Set (Home, tag calibrations, camera presets) run only on
- * the default Set and are skipped on another.
+ * it, and the run is logged with the Set's setId. Home, the tag
+ * calibrations and the camera presets are the Set's own (2026-12-11), so
+ * every test runs on every Set.
  */
 import { env } from '$env/dynamic/private';
 import { connectDB } from './db/connection';
 import { ArmWaxFillSettings, RobotArmCameraPreset, RobotArmEndpoint, RobotArmTagCalibration, RobotArmTestRun, RobotArmUnitRun } from './db/models';
-import { getRobotArmSet, setKeys, setStamp, type RobotArmSetLike } from './robot-arm-set';
+import { setKeys, setStamp, type RobotArmSetLike } from './robot-arm-set';
+import { setDataFilterFor } from './robot-arm-set-data';
 import { armClientFor, armTarget, type ArmClient, type ServoState } from './robot-arm-client';
 import { claimArmMotion, releaseArmMotion } from './robot-arm-motion';
-import { setIdStamp, setLogFilter } from './robot-arm-set-logs';
+import { setIdStamp, setRowFilter } from './robot-arm-set-logs';
 import { readArm, requireCool, requireIdle, type ArmNow } from './robot-arm-animation';
 import { checkHome, returnToHome } from './robot-arm-vision';
 import { lastLoggedValue, logArmChange } from './robot-arm-change-log';
@@ -51,11 +52,10 @@ import { shouldRetryHome } from '$lib/robot-arm/home-calibration';
 
 type User = { _id: string; username: string };
 
-/** The Set a test run is for: its Pi client, the Set (undefined = the default Set), and whether it is the default Set. */
+/** The Set a test run is for: its Pi client and the Set (undefined = the default Set). */
 interface TestCtx {
 	client: ArmClient;
 	set: RobotArmSetLike | null | undefined;
-	isDefault: boolean;
 	user: User;
 }
 
@@ -114,9 +114,6 @@ async function withLease(c: TestCtx, label: string, fn: () => Promise<Outcome>):
 		await releaseArmMotion(owner, 0, c.set);
 	}
 }
-
-/** A test that reads data only the default Set has so far. */
-const NOT_PER_SET = skipped('Not Kept Per Set Yet');
 
 function positionsOf(list: ServoState[]): number[] {
 	const out: number[] = [];
@@ -228,8 +225,7 @@ async function droop(c: TestCtx): Promise<Outcome> {
 }
 
 async function returnHome(c: TestCtx): Promise<Outcome> {
-	// Return Home and its Home are the default Set's until Home is read per Set.
-	if (!c.isDefault) return NOT_PER_SET;
+	// The Set's own Return Home, Home and lease.
 	const now = await readyToMove(c);
 	// Shoulder lift (servo 2) off home by the test's offset, away from its end.
 	const sid = 2;
@@ -241,13 +237,13 @@ async function returnHome(c: TestCtx): Promise<Outcome> {
 	let attempt = 1;
 	// One runId for the loop, so its attempts share one hold on the arm-motion lease.
 	const runId = crypto.randomUUID();
-	let last = await returnToHome(c.user, { attempt, runId });
+	let last = await returnToHome(c.user, { attempt, runId, set: c.set });
 	let clawClosed = last.clawClosed ?? null;
 	for (;;) {
 		const r = shouldRetryHome({ verdict: last.home.verdict, elapsedMs: Date.now() - t0, residualMax: last.home.residualMax ?? null, clawClosed, limitMs: L.homeLoopMs });
 		if (!r.retry) break;
 		attempt++;
-		last = await returnToHome(c.user, { attempt, runId });
+		last = await returnToHome(c.user, { attempt, runId, set: c.set });
 		if (last.clawClosed != null) clawClosed = last.clawClosed;
 	}
 	const elapsedMs = Date.now() - t0;
@@ -257,8 +253,7 @@ async function returnHome(c: TestCtx): Promise<Outcome> {
 }
 
 async function homeCheck(c: TestCtx): Promise<Outcome> {
-	if (!c.isDefault) return NOT_PER_SET;
-	const r = await checkHome(c.user, { kind: 'check' });
+	const r = await checkHome(c.user, { kind: 'check', set: c.set });
 	const markers = (r.vision?.markers ?? []).map((m) => ({ name: m.name, status: m.status, offMm: m.offMm, offDeg: m.offDeg }));
 	const measured = { verdict: r.home.verdict, residualMax: r.home.residualMax ?? null, residuals: r.residuals, markers, warnings: r.warnings };
 	if (r.home.verdict === 'home') {
@@ -269,10 +264,9 @@ async function homeCheck(c: TestCtx): Promise<Outcome> {
 }
 
 async function depthSanity(c: TestCtx): Promise<Outcome> {
-	// Tag calibrations are not kept per Set yet: only the default Set's camera is compared with them.
-	if (!c.isDefault) return NOT_PER_SET;
+	// The Set's own tag calibration (Set 1 also those from before Sets).
 	await connectDB();
-	const doc = (await RobotArmTagCalibration.findOne({ status: 'active' }).sort({ capturedAt: -1 }).select('cameraName tags').lean()) as any;
+	const doc = (await RobotArmTagCalibration.findOne({ status: 'active', ...(await setDataFilterFor(c.set)) }).sort({ capturedAt: -1 }).select('cameraName tags').lean()) as any;
 	if (!doc) return skipped('No Active Calibration');
 	const fixed = (doc.tags ?? []).filter((t: any) => t.role === 'fixed' && typeof t.depthMm === 'number' && t.depthMm > 0);
 	if (!fixed.length) return skipped('Calibration Has No Fixed Tag With Depth');
@@ -285,10 +279,9 @@ async function depthSanity(c: TestCtx): Promise<Outcome> {
 }
 
 async function cameraPresetReadback(c: TestCtx): Promise<Outcome> {
-	// Camera presets are not kept per Set yet.
-	if (!c.isDefault) return NOT_PER_SET;
+	// The Set's own presets (Set 1 also those from before Sets).
 	await connectDB();
-	const preset = (await RobotArmCameraPreset.findOne({ archivedAt: null, lastAppliedAt: { $ne: null } }).sort({ lastAppliedAt: -1 }).lean()) as any;
+	const preset = (await RobotArmCameraPreset.findOne({ archivedAt: null, lastAppliedAt: { $ne: null }, ...(await setDataFilterFor(c.set)) }).sort({ lastAppliedAt: -1 }).lean()) as any;
 	if (!preset) return skipped('No Preset Has Been Applied');
 	const values: Record<string, number> = preset.values instanceof Map ? Object.fromEntries(preset.values) : { ...(preset.values ?? {}) };
 	let controls;
@@ -510,11 +503,9 @@ async function runOne(def: ArmTestDef, c: TestCtx): Promise<Outcome> {
 	}
 }
 
-/** The run's Set: given (the picked one), or left out = the default Set through robotArm. */
-async function testCtx(user: User, set: RobotArmSetLike | null | undefined): Promise<TestCtx> {
-	if (set === undefined) return { client: armClientFor(undefined), set, isDefault: true, user };
-	const def = set ? await getRobotArmSet() : null;
-	return { client: armClientFor(set), set, isDefault: !set || !def || def._id === set._id, user };
+/** The run's Set: given (the picked one), or left out = the default Set. */
+function testCtx(user: User, set: RobotArmSetLike | null | undefined): TestCtx {
+	return { client: armClientFor(set), set, user };
 }
 
 /**
@@ -527,7 +518,7 @@ export async function runArmTest(user: User, key: string, set?: RobotArmSetLike 
 	const t0 = Date.now();
 	let out: Outcome;
 	try {
-		out = await runOne(def, await testCtx(user, set));
+		out = await runOne(def, testCtx(user, set));
 	} catch (err) {
 		out = { status: 'error', message: (err as Error)?.message ?? String(err) };
 	}
@@ -547,7 +538,7 @@ export async function runArmTest(user: User, key: string, set?: RobotArmSetLike 
 /** Newest first; one Robot Arm Set's runs when `set` is given (robot-arm-set-logs). */
 export async function listArmTestRuns(o: { limit?: number; set?: RobotArmSetLike | null } = {}): Promise<ArmTestRunRow[]> {
 	await connectDB();
-	const rows = await RobotArmTestRun.find(setLogFilter(o.set))
+	const rows = await RobotArmTestRun.find(setRowFilter(o.set))
 		.sort({ at: -1 })
 		.limit(Math.min(Math.max(o.limit ?? 200, 1), 1000))
 		.select('at key title hardware status message expected measured durationMs ranBy')
@@ -558,7 +549,7 @@ export async function listArmTestRuns(o: { limit?: number; set?: RobotArmSetLike
 /** The newest run per test, keyed by test key; of one Robot Arm Set when `set` is given. */
 export async function latestArmTestRuns(set?: RobotArmSetLike | null): Promise<Record<string, ArmTestRunRow>> {
 	await connectDB();
-	const match = setLogFilter(set);
+	const match = setRowFilter(set);
 	const rows = (await RobotArmTestRun.aggregate([
 		...(Object.keys(match).length ? [{ $match: match }] : []),
 		{ $sort: { at: -1 } },

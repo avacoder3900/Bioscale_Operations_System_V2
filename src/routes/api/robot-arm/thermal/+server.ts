@@ -28,23 +28,25 @@
  * Reading /servos touches the serial bus, which is why it is here (a 30 s
  * browser poll) and not in the layout load. It fails soft too: a 503 while
  * the follower is disconnected just means no servo row.
+ *
+ * Per Robot Arm Set (2026-12-11): the picked Set's Pi; its episodes go under
+ * that Set's Pi device id ('robot-arm-pi' for Set 1, setKeys).
  */
 import { error, json } from '@sveltejs/kit';
 import { connectDB, DeviceEvent } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
-import { robotArm, robotArmFetch, type ArmThermal, type ServoState } from '$lib/server/robot-arm-client';
+import { armClientFor, type ArmThermal, type ServoState } from '$lib/server/robot-arm-client';
+import { selectedRobotArmSet, setKeys } from '$lib/server/robot-arm-set';
 import type { RequestHandler } from './$types';
-
-const ARM_DEVICE_ID = 'robot-arm-pi';
 const THERMAL_EVENT = 'robot_arm.thermal';
 /** Same-level heartbeat floor while hot/critical. */
 const HEARTBEAT_MS = 10 * 60 * 1000;
 /** A level change still waits this long after the previous row (flapping around a threshold). */
 const CHANGE_DEDUPE_MS = 30_000;
 
-async function logEpisode(t: ArmThermal): Promise<void> {
+async function logEpisode(t: ArmThermal, deviceId: string): Promise<void> {
 	await connectDB();
-	const last = (await DeviceEvent.findOne({ deviceId: ARM_DEVICE_ID, eventType: THERMAL_EVENT })
+	const last = (await DeviceEvent.findOne({ deviceId, eventType: THERMAL_EVENT })
 		.sort({ createdAt: -1 })
 		.select('eventData createdAt')
 		.lean()) as { eventData?: { level?: string }; createdAt?: Date } | null;
@@ -55,7 +57,7 @@ async function logEpisode(t: ArmThermal): Promise<void> {
 	const write = changed ? age > CHANGE_DEDUPE_MS && (serious || lastLevel !== 'ok') : serious && age > HEARTBEAT_MS;
 	if (!write) return;
 	await DeviceEvent.create({
-		deviceId: ARM_DEVICE_ID,
+		deviceId,
 		eventType: THERMAL_EVENT,
 		success: !serious,
 		errorMessage: serious ? `Pi ${t.level}: ${t.temp_c ?? '?'} °C${t.now.length ? ` (${t.now.join(', ')})` : ''}` : null,
@@ -75,13 +77,15 @@ async function logEpisode(t: ArmThermal): Promise<void> {
 	});
 }
 
-export const GET: RequestHandler = async ({ locals }) => {
+export const GET: RequestHandler = async ({ locals, cookies }) => {
 	if (!locals.user) error(401, 'Not authenticated');
 	requirePermission(locals.user, 'manufacturing:read');
 	const headers = { 'Cache-Control': 'no-store' };
+	const set = await selectedRobotArmSet(cookies);
+	const robotArm = armClientFor(set ?? undefined);
 	const [thermalResult, healthResult] = await Promise.allSettled([
 		robotArm.getThermal({ timeoutMs: 3000 }),
-		robotArmFetch<ServoState[]>('/servos', { timeoutMs: 4000 })
+		robotArm.fetch<ServoState[]>('/servos', { timeoutMs: 4000 })
 	]);
 
 	const servos: ServoState[] | null =
@@ -104,7 +108,7 @@ export const GET: RequestHandler = async ({ locals }) => {
 	}
 	const thermal: ArmThermal = thermalResult.value;
 	try {
-		await logEpisode(thermal);
+		await logEpisode(thermal, setKeys(set).deviceEventId);
 	} catch (err) {
 		console.warn('[arm-thermal] episode not logged:', err instanceof Error ? err.message : err);
 	}

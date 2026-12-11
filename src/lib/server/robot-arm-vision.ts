@@ -29,7 +29,8 @@ import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmTag, RobotArmTagCalibration } from '$lib/server/db/models';
 import { armClientFor, type AprilTagDetectResponse } from './robot-arm-client';
 import { resolveSet } from './robot-arm-set';
-import { setDataFilter, setDataStamp, setR2Key, type SetArg } from './robot-arm-set-data';
+import { setR2Key, type SetArg } from './robot-arm-set-data';
+import { setIdStamp, setRowFilter } from './robot-arm-set-logs';
 import { logArmChange } from './robot-arm-change-log';
 import { claimArmMotion, releaseArmMotion } from './robot-arm-motion';
 import { getHome, positionsToSteps } from './robot-arm-home';
@@ -127,7 +128,7 @@ function tagSummary(d: any): TagSummary {
 
 export async function listTags(set?: SetArg): Promise<TagSummary[]> {
 	await connectDB();
-	const rows = await RobotArmTag.find({ ...setDataFilter(await resolveSet(set)) }).sort({ archivedAt: 1, tagId: 1 }).lean();
+	const rows = await RobotArmTag.find({ ...setRowFilter(await resolveSet(set)) }).sort({ archivedAt: 1, tagId: 1 }).lean();
 	return (rows as any[]).map(tagSummary);
 }
 
@@ -188,16 +189,16 @@ export async function createTag(user: User, input: TagInput, set?: SetArg) {
 	await connectDB();
 	const s = await resolveSet(set);
 	const t = cleanTagInput(input);
-	await assertFree(t.tagId, t.name, undefined, setDataFilter(s));
+	await assertFree(t.tagId, t.name, undefined, setRowFilter(s));
 	const _id = generateId();
-	await RobotArmTag.create({ _id, ...setDataStamp(s), ...t, createdBy: { _id: user._id, username: user.username } });
+	await RobotArmTag.create({ _id, ...setIdStamp(s), ...t, createdBy: { _id: user._id, username: user.username } });
 	await audit('robot_arm.tag.create', 'robot_arm_tags', _id, user, t);
 	return { _id, ...t };
 }
 
 export async function updateTag(user: User, id: string, input: TagInput, set?: SetArg) {
 	await connectDB();
-	const inSet = setDataFilter(await resolveSet(set));
+	const inSet = setRowFilter(await resolveSet(set));
 	const before = (await RobotArmTag.findOne({ _id: id, ...inSet }).lean()) as any;
 	if (!before) throw new Error('Tag not found.');
 	const t = cleanTagInput(input);
@@ -212,7 +213,7 @@ export async function updateTag(user: User, id: string, input: TagInput, set?: S
 
 export async function setTagArchived(user: User, id: string, archived: boolean, set?: SetArg) {
 	await connectDB();
-	const inSet = setDataFilter(await resolveSet(set));
+	const inSet = setRowFilter(await resolveSet(set));
 	const doc = (await RobotArmTag.findOne({ _id: id, ...inSet }).lean()) as any;
 	if (!doc) throw new Error('Tag not found.');
 	if (!archived) await assertFree(doc.tagId, doc.name, id, inSet);
@@ -490,7 +491,7 @@ function calibrationSummary(doc: any, o: { withThumb: boolean }): CalibrationSum
 export async function homeStepsByCamera(set?: SetArg): Promise<Record<string, (number | null)[]>> {
 	await connectDB();
 	const s = await resolveSet(set);
-	const docs = (await RobotArmTagCalibration.find({ status: 'active', ...setDataFilter(s) }).select('cameraName jointSteps servos').lean()) as any[];
+	const docs = (await RobotArmTagCalibration.find({ status: 'active', ...setRowFilter(s) }).select('cameraName jointSteps servos').lean()) as any[];
 	// One shared Home (Calibrate → Home, 2026-12-04): every camera draws the same marker.
 	const shared = await savedHomeSteps(s);
 	const out: Record<string, (number | null)[]> = {};
@@ -507,7 +508,7 @@ export async function homeStepsByCamera(set?: SetArg): Promise<Record<string, (n
 /** Active calibration per camera (with thumbnails) and the recent history (without). */
 export async function loadCalibrations(set?: SetArg): Promise<{ active: CalibrationSummary[]; history: CalibrationSummary[] }> {
 	await connectDB();
-	const inSet = setDataFilter(await resolveSet(set));
+	const inSet = setRowFilter(await resolveSet(set));
 	// History = retired calibrations, now in the R2 trash (30 days); their list fields are kept on the trash row.
 	const [active, history] = await Promise.all([
 		RobotArmTagCalibration.find({ status: 'active', ...inSet }).sort({ capturedAt: -1 }).lean(),
@@ -696,12 +697,12 @@ export async function saveCalibration(
 	const _id = generateId();
 	const now = new Date();
 	// One active calibration per camera per Set: only this Set's are superseded.
-	const previous = (await RobotArmTagCalibration.find({ cameraName: o.cameraName, status: 'active', ...setDataFilter(s) }).select('_id homing').lean()) as any[];
+	const previous = (await RobotArmTagCalibration.find({ cameraName: o.cameraName, status: 'active', ...setRowFilter(s) }).select('_id homing').lean()) as any[];
 	// Home settings are about the arm, not the picture: keep them across recalibrations.
 	const homing = homingOf(previous[0]);
 	await RobotArmTagCalibration.create({
 		_id,
-		...setDataStamp(s),
+		...setIdStamp(s),
 		cameraName: o.cameraName,
 		status: 'active',
 		capturedAt: now,
@@ -752,7 +753,7 @@ export async function saveCalibration(
  */
 export async function updateHoming(user: User, id: string, input: { baseRangeDeg?: number | null; gripperOpenSteps?: number | null }, set?: SetArg): Promise<HomingSettings> {
 	await connectDB();
-	const doc = (await RobotArmTagCalibration.findOne({ _id: id, status: 'active', ...setDataFilter(await resolveSet(set)) }).select('homing').lean()) as any;
+	const doc = (await RobotArmTagCalibration.findOne({ _id: id, status: 'active', ...setRowFilter(await resolveSet(set)) }).select('homing').lean()) as any;
 	if (!doc) throw new Error('That calibration is no longer active — reload the page.');
 	const deg = Number(input.baseRangeDeg);
 	if (!Number.isFinite(deg) || deg <= 0 || deg > 180) throw new Error('Servo 1 range must be between 0 and 180 degrees either side of home.');
@@ -774,7 +775,7 @@ export async function updateHoming(user: User, id: string, input: { baseRangeDeg
 /** Retire the active calibration for a camera without replacing it. */
 export async function retireCalibration(user: User, id: string, set?: SetArg): Promise<boolean> {
 	await connectDB();
-	const res = await RobotArmTagCalibration.updateOne({ _id: id, status: 'active', ...setDataFilter(await resolveSet(set)) }, { $set: { status: 'superseded', supersededAt: new Date(), supersededBy: null } });
+	const res = await RobotArmTagCalibration.updateOne({ _id: id, status: 'active', ...setRowFilter(await resolveSet(set)) }, { $set: { status: 'superseded', supersededAt: new Date(), supersededBy: null } });
 	if (res.modifiedCount) {
 		await audit('robot_arm.vision.retire', 'robot_arm_tag_calibrations', id, user, {});
 		await archiveSuperseded(user, 'tag_calibration', [id], tagCalibrationMeta);
@@ -811,7 +812,7 @@ export interface HomeCheckResult {
 
 async function loadActive(cameraName: string | null | undefined, set: SetArg): Promise<any> {
 	await connectDB();
-	const q: Record<string, unknown> = { status: 'active', ...setDataFilter(await resolveSet(set)) };
+	const q: Record<string, unknown> = { status: 'active', ...setRowFilter(await resolveSet(set)) };
 	if (cameraName) q.cameraName = cameraName;
 	const doc = (await RobotArmTagCalibration.findOne(q).sort({ capturedAt: -1 }).lean()) as any;
 	if (!doc) throw new Error('no vision calibration yet — park the arm at home and calibrate the tags first');
