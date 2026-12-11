@@ -4,6 +4,7 @@
  * armLink: {up, rttMs, clockOffsetMs}, state, runId} → {ok, serverTime}.
  * AGENT_API_KEY. On the floor server with its local database, the floor answers
  * first (LOCAL-FIRST-1-C).
+ * What the floor cannot answer is relayed to the cloud; the floor never writes Atlas here.
  */
 import { json } from '@sveltejs/kit';
 import { requireAgentApiKey } from '$lib/server/api-auth';

@@ -4,6 +4,7 @@
  * 204 when no run is queued for this device within waitMs. AGENT_API_KEY.
  * The request's abort signal ends the wait (and closes its change stream).
  * On the floor server with its local database, the floor answers first (LOCAL-FIRST-1-C).
+ * What the floor cannot answer is relayed to the cloud; the floor never writes Atlas here.
  */
 import { json } from '@sveltejs/kit';
 import { requireAgentApiKey } from '$lib/server/api-auth';

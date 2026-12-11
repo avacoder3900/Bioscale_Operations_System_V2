@@ -6,7 +6,7 @@ import { applyRoutePolicy } from '$lib/server/route-policy';
 import { uploadFile } from '$lib/server/box';
 import { env } from '$env/dynamic/private';
 import { withArmActor } from '$lib/server/robot-arm-move-log';
-import { floorEnabled, floorRunsEnabled } from '$lib/server/floor/config';
+import { floorEnabled } from '$lib/server/floor/config';
 
 const PUBLIC_PATHS = ['/login', '/invite/accept'];
 
@@ -16,6 +16,10 @@ const PUBLIC_PATHS = ['/login', '/invite/accept'];
  */
 export const init: ServerInit = () => {
 	if (!floorEnabled()) return;
+	// FLOOR_ATLAS_WRITES=log|refuse: every Atlas write this process makes is logged or refused (floor only).
+	void import('$lib/server/floor/write-guard')
+		.then((m) => m.installWriteGuardFromEnv())
+		.catch((e) => console.warn('[floor] write guard not installed:', e instanceof Error ? e.message : e));
 	void import('$lib/server/floor/runtime')
 		.then((m) => m.floorRuntime())
 		.catch((e) => console.warn('[floor] start failed:', e instanceof Error ? e.message : e));
@@ -28,14 +32,15 @@ const handleAuth: Handle = async ({ event, resolve }) => {
 		event.locals.user = null;
 		event.locals.session = null;
 	} else {
-		// LOCAL-FIRST-1-C Phase 3 (floor only, FLOOR_OWNS_RUNS=1): a session the floor saw stays valid while the internet is down.
-		const { session, user } = floorRunsEnabled()
-			? ((await (await import('$lib/server/floor/sessions')).floorValidateSession(sessionToken, auth.validateSessionToken)) as auth.SessionValidationResult)
-			: await auth.validateSessionToken(sessionToken);
+		// The floor (lab iMac) asks the cloud's session route, never the Session collection (Read-Only
+		// Floor, 2026-12-11); a session it saw stays valid while the internet is down (Phase 3, Option B).
+		const floor = floorEnabled() ? await (await import('$lib/server/floor/sessions')).floorValidateSession(sessionToken) : null;
+		const { session, user } = floor ? (floor as auth.SessionValidationResult) : await auth.validateSessionToken(sessionToken);
 
 		if (session) {
 			auth.setSessionTokenCookie(event, sessionToken, session.expiresAt);
-		} else {
+		} else if (!floor?.unknown) {
+			// A floor that could not reach the cloud keeps the cookie for when it answers again.
 			auth.deleteSessionTokenCookie(event);
 		}
 

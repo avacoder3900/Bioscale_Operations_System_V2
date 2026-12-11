@@ -17,6 +17,8 @@ import mongoose, { type Model } from 'mongoose';
 import '../src/lib/server/db/models/index.js';
 // BIMS API v1 keeps its rate-limit model beside its code (TTL index on expiresAt).
 import '../src/lib/server/bims-api/rate-limit.js';
+// The floor login rate limit's counters (TTL index on expiresAt).
+import '../src/lib/server/floor/login-attempts.js';
 
 const uri = process.env.MONGODB_URI;
 if (!uri) {

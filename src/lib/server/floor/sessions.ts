@@ -17,7 +17,7 @@
 import { sha256 } from '@oslojs/crypto/sha2';
 import { encodeHexLowerCase } from '@oslojs/encoding';
 import { writable, type Doc, type FloorDb } from './db';
-import { within } from './cloud';
+import { within, type CloudClient } from './cloud';
 
 export const SESSIONS = 'floor_sessions';
 /** A cloud check slower than this uses the kept session (the cloud may be half up). */
@@ -72,9 +72,64 @@ export async function validateOnFloor(db: FloorDb | null, token: string, validat
 	return r;
 }
 
-/** hooks.server.ts: the floor's check when Phase 3 is on; the cloud's check otherwise. */
-export async function floorValidateSession(token: string, validate: (t: string) => Promise<Result>): Promise<Result> {
+/** Keeps a session the cloud just made or vouched for (a login on the floor), so it works offline at once. */
+export async function keepSession(db: FloorDb | null, id: string, expiresAt: Date, user: Doc, now = new Date()): Promise<void> {
+	if (!db) return;
+	await writable(db, SESSIONS)
+		.replaceOne({ _id: id }, { _id: id, userId: String(user._id), expiresAt, user: keptUser(user), keptAt: now }, { upsert: true })
+		.catch((e) => console.warn('[floor sessions] not kept:', e instanceof Error ? e.message : e));
+}
+
+/** Drops the kept copy (logout on the floor). */
+export async function dropKept(db: FloorDb | null, id: string): Promise<void> {
+	if (db) await writable(db, SESSIONS).deleteOne({ _id: id }).catch(() => {});
+}
+
+/** A floor check whose answer is not known (cloud down, nothing kept): no user, and the cookie is left alone. */
+export type FloorSessionResult = Result & { unknown?: true };
+
+/**
+ * The cloud's session check over HTTPS (POST /api/agent/floor/session, floor key):
+ * the session id only, never the token. Throws when the cloud gives no usable
+ * answer, so the kept copy is used.
+ */
+export function cloudSessionCheck(cloud: CloudClient): (token: string) => Promise<Result> {
+	return async (token) => {
+		const ans = await cloud.floorPost('session', { sessionId: sessionIdOf(token) });
+		if (ans.status !== 200) throw new Error(`Cloud Session Check ${ans.status ?? 'No Answer'}`);
+		const b = (ans.body ?? {}) as { session?: { id?: string; userId?: string; expiresAt?: string } | null; user?: Doc | null };
+		if (!b.session || !b.user) return { session: null, user: null };
+		return { session: { _id: String(b.session.id), userId: String(b.session.userId ?? b.user._id), expiresAt: new Date(String(b.session.expiresAt)) }, user: keptUser(b.user) };
+	};
+}
+
+/** Only one background cloud check at a time while the floor thinks the cloud is down. */
+let probing = false;
+
+/**
+ * hooks.server.ts on the floor (Read-Only Floor, 2026-12-11): every session is
+ * checked by the cloud's session route, never the Session collection; the kept
+ * copy covers the cloud being offline or slow (Phase 3, Option B). While a kept
+ * copy is used offline, one background check at a time keeps it honest.
+ */
+export async function floorValidateSession(token: string): Promise<FloorSessionResult> {
 	const rt = (await import('./runtime')).floorRuntime();
-	if (!rt?.cfg.ownsRuns) return validate(token);
-	return validateOnFloor(rt.local(), token, validate, rt.cloudOnline());
+	if (!rt) return { session: null, user: null, unknown: true };
+	const db = rt.local();
+	const check = cloudSessionCheck(rt.cloud);
+	// Offline only when the newest cloud call got no answer (any route): a quiet minute is not offline.
+	const online = !rt.cloud.recentlyDown();
+	try {
+		const r = await validateOnFloor(db, token, check, online);
+		if (!online && (r.session as Doc | null)?.keptOnFloor && db && !probing) {
+			probing = true;
+			void validateOnFloor(db, token, check, true)
+				.catch(() => {})
+				.finally(() => (probing = false));
+		}
+		return r;
+	} catch (e) {
+		console.warn('[floor sessions] cloud check failed, nothing kept:', e instanceof Error ? e.message.slice(0, 120) : e);
+		return { session: null, user: null, unknown: true };
+	}
 }

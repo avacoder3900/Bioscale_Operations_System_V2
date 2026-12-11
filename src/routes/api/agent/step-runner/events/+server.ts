@@ -5,6 +5,7 @@
  * once; the answer carries the newest operator control. AGENT_API_KEY.
  * On the floor server with its local database, the batch goes into the floor's
  * outbox and is forwarded here in order (LOCAL-FIRST-1-C).
+ * What the floor cannot answer is relayed to the cloud; the floor never writes Atlas here.
  */
 import { json } from '@sveltejs/kit';
 import { requireAgentApiKey } from '$lib/server/api-auth';
@@ -18,7 +19,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	requireAgentApiKey(request);
 	try {
 		const body = await readJsonBody(request);
-		const floor = await floorEvents(String(body.deviceId ?? ''), String(body.runId ?? ''), body.events);
+		const floor = await floorEvents(String(body.deviceId ?? ''), String(body.runId ?? ''), body.events, body);
 		if (floor) return floor;
 		const r = await runnerEvents(String(body.deviceId ?? ''), String(body.runId ?? ''), body.events as RunnerEvent[]);
 		return json(r);

@@ -48,6 +48,14 @@ const queryOf = (query: Record<string, string | number>) => new URLSearchParams(
 export class CloudClient {
 	/** When the cloud last answered anything (any status): the floor's "online" signal. */
 	lastAnswerAt = 0;
+	/** When a call last got no answer at all (network, timeout). */
+	lastFailAt = 0;
+	private lastCallFailed = false;
+
+	/** True when the newest call got no answer and that was within `windowMs`: the cloud is thought down. */
+	recentlyDown(windowMs = 60_000): boolean {
+		return this.lastCallFailed && this.now() - this.lastFailAt <= windowMs;
+	}
 
 	constructor(
 		private readonly cfg: Pick<FloorConfig, 'cloudUrl' | 'agentKey'> & { syncKey?: string },
@@ -64,6 +72,7 @@ export class CloudClient {
 				signal: AbortSignal.timeout(CLOUD_TIMEOUT_MS)
 			});
 			this.lastAnswerAt = this.now();
+			this.lastCallFailed = false;
 			const text = await res.text();
 			let parsed: unknown = null;
 			if (text) {
@@ -76,6 +85,8 @@ export class CloudClient {
 			const error = isOk(res.status) ? null : String((parsed as { error?: unknown })?.error ?? `HTTP ${res.status}`).slice(0, 300);
 			return { status: res.status, body: parsed, error };
 		} catch (e) {
+			this.lastFailAt = this.now();
+			this.lastCallFailed = true;
 			return { status: null, body: null, error: e instanceof Error ? e.message.slice(0, 300) : String(e).slice(0, 300) };
 		}
 	}

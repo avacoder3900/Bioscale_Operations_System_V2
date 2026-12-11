@@ -2,6 +2,7 @@ import { fail, redirect } from '@sveltejs/kit';
 import { connectDB, User } from '$lib/server/db';
 import bcrypt from 'bcryptjs';
 import { generateSessionToken, createSession, setSessionTokenCookie } from '$lib/server/auth';
+import { floorEnabled } from '$lib/server/floor/config';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals }) => {
@@ -19,6 +20,15 @@ export const actions: Actions = {
 
 		if (!username || !password) {
 			return fail(400, { error: 'Username and password are required' });
+		}
+
+		// The floor (lab iMac) never reads or writes users and sessions in Atlas: the cloud checks the login.
+		if (floorEnabled()) {
+			const { floorAuthCtx, floorLogin } = await import('$lib/server/floor/login-relay');
+			const r = await floorLogin(await floorAuthCtx(), username, password, event.getClientAddress?.() ?? '');
+			if (!r.ok) return fail(r.status, { error: r.error });
+			setSessionTokenCookie(event, r.token, r.expiresAt);
+			redirect(302, '/');
 		}
 
 		try {
