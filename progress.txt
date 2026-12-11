@@ -30957,3 +30957,28 @@ signed Floor Write API instead of writing Atlas. Off the floor every path is the
   each passes alone. npm run check: 14 errors (baseline), none new.
 - Docs: "Floor Write API Wave 2" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
 - Not pushed, not deployed, no database writes, no indexes created.
+
+================================================================================
+2026-12-11 — master — Floor Write API merged and deployed; floor indexes created
+================================================================================
+- Merged feat/floor-api-all into master (f6a77a8c). It carries the Floor Write API foundation
+  (feat/floor-api), settings/records (feat/floor-api-settings), motion/opentron (feat/floor-api-motion,
+  merge 73616aee) and runs + logs (feat/floor-api-runs, merge f91013b5).
+- Conflict fixes: Stop/torque/conveyor audit rows use motion's auditRow() helper (floor/motion-writes.ts).
+  The robot-control gate in step-program/service.ts now applies only to the cloud writer
+  (`!w.transactional`), so the floor's own API Start/Control is never refused by the floor-alive check.
+  Stop is still always allowed.
+- Checks: npm run check gives 13 errors on master (baseline) and 14 on the integration worktree (plus the
+  env-dependent research-proxy error). Full unit run: 213/218 files pass; the 5 load-timeout files
+  (robot-arm-client.{floor,routes,set}, sonic, sonic/workflow) all pass alone. Every +server.ts exports
+  only handlers.
+- ensure-indexes --apply created the 9 missing indexes on the new floor collections (floor_leases,
+  floor_parked_entries, floor_requests, floor_liveness, floor_login_attempts, floor_api_nonces,
+  floor_api_requests, floor_api_history, floor_api_rate). The other 194 models were already OK.
+- Nothing is switched on yet. No floor device key is registered, so Set 1 robotControl stays 'anywhere' and
+  FLOOR_ATLAS_WRITES is unset on the Mac.
+Deployment: production — https://vercel.com/alejandro-valdezs-projects/bioscale-operations-system-mongodb/HwM85kk2z3P3mUWKWH2YFrPNSYVU
+Source: branch master @ commit f6a77a8c
+Retrieve this exact code: git checkout master at commit f6a77a8c
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Floor Write API (signed device calls, runs/logs/motion/settings permissions)
