@@ -31079,3 +31079,10 @@ What this deployment is for: browser-tab titles for every page
   borrows the main checkout's older node_modules, which adds missing-module errors elsewhere (zod,
   @xyflow/svelte, @modelcontextprotocol/server), so the Vercel branch build is the real gate.
 - Not tested yet: a real photo through the reader (needs the preview and a part in hand).
+
+Deployment: preview — https://bioscale-operations-system-mongodb-wdnykr3co-brevitest.vercel.app
+  (build: https://vercel.com/brevitest/bioscale-operations-system-mongodb/9oX5EupA9i2W7CgBFpZk5ZicUat2)
+Source: branch test/wi-photo-part-extraction @ commit db5691db6
+Retrieve this exact code: git checkout test/wi-photo-part-extraction at commit db5691db6
+  (or: git log test/wi-photo-part-extraction --oneline to find it if the branch has since moved on)
+What this deployment is for: testing Read Serial Number From Photo on Build SPUs with real part photos
