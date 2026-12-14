@@ -30982,3 +30982,45 @@ Source: branch master @ commit f6a77a8c
 Retrieve this exact code: git checkout master at commit f6a77a8c
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: Floor Write API (signed device calls, runs/logs/motion/settings permissions)
+
+================================================================================
+2026-12-14 — feat/floor-api-w3 — Floor Write API wave 3: every remaining floor write through the API
+================================================================================
+- Built on the lab iMac by four area branches merged into feat/floor-api-w3: foundation (-a4),
+  Opentron maintenance and labware (-a1), calibration and scanner (-a2), Robot Arm (-a3), plus one
+  integration commit.
+- Foundation:
+  - per-permission `audit: false` (motion.floorHeartbeat no longer writes an AuditLog row per call; the
+    floor_liveness row and nonce/rate checks stay)
+  - per-permission maxBodyBytes (default 64 KB, cap 1 MB, 413 on a streamed body past the limit)
+  - helpers.restoreById plus settings.restorePose/MoveSet/Sequence/PoseCalibration (R2-trash Restore on the
+    floor; purge stays cloud cron only, purgedAt reserved)
+  - helpers.updateById { allowFinalized } (the sacred annotation opt-in)
+  - floor/runtime-ref.ts: one cached import of floor/runtime for every caller, which fixes the restart 500s
+    "Cannot access 'KEY' before initialization"
+  - StepProgramError moved to step-program/errors.ts (re-exported by service.ts), so http.ts no longer
+    imports service.ts
+  - floor-switch-scan.test.ts flags direct writes not behind the floor switch in the wave 3 areas
+- Opentron: opentron.saveLabware, registerRobot, updateRobot, robotProtocol, createProtocol,
+  updateProtocol, recordDeployment, restartServer, runRecordStatus, appendDirectCalls. LPC offsets reuse
+  settings.create/updateLabwareOffset; audit rows go through logs.appendAudit. On the floor, labware delete
+  is refused (no archive fields) and proxy transport is forced to 'direct'.
+- Calibration and scanner: settings.applyDeckEdits, publishDeckVersion, rollbackDeckVersion,
+  recordDeckSync, resolveWellIssues, setDefaultScannerPositionSet, archiveScannerPositionSet (the hard
+  deleteOne is now an archive), opentron.tipCalibrationJob, opentron.sweepControl.
+  OpentronsScannerPositionSet gains archivedAt/archivedBy; archived sets are hidden from lists and sweeps.
+- Robot Arm: runs.openFillLot (the Run page's Setup reagent lot pick) and runs.applyBatchNote (Batch Note on
+  a running reagent run). The Control tab's connection-log write on page load is skipped on the floor.
+- Left, with reasons in the scan allow-list:
+  - the Protocol mode Run Wizard (opentrons/run-lifecycle-records.ts, about 45 bulk writes; needs its own
+    design and approval)
+  - tip-cursor clearManualTip (cloud only)
+  - the arm Pi's own POSTs (tunnel, ot2-commands, webhook; the Pi points at the cloud)
+  - Equipment decks/trays inventory
+  - appendLinkSamples has no floor caller (the link monitor posts to the cloud)
+- Checks: npm run check 13 errors (baseline 13, same files). vitest: floor-api, floor, step-program,
+  opentrons, deck-calibration, manufacturing, cart-mfg/robot-arm, api/robot-arm, api/agent, lib/opentrons
+  give 97/97 files; robot-arm*/arm-* give 36/36 files. Every changed +server.ts exports only handlers (plus
+  the `config` already on master).
+- Docs: "Floor Write API Wave 3: Foundation / Opentron Maintenance And Labware / Calibration And Scanner /
+  Robot Arm" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
