@@ -89,8 +89,6 @@
 	const cycleErrors = $derived(data.roadmap.milestones.filter((m: any) => m.cycleError));
 </script>
 
-<svelte:head><title>Roadmap — Kanban</title></svelte:head>
-
 <div class="space-y-4">
 	{#if errorMsg && !showNew}
 		<div class="rounded border border-red-500/50 bg-red-900/20 p-2 text-xs text-red-300">{errorMsg}</div>

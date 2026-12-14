@@ -9,8 +9,6 @@
 	const doneCount = $derived(data.spawned.filter((t: any) => t.status === 'done').length);
 </script>
 
-<svelte:head><title>{data.plan.title} — Plans</title></svelte:head>
-
 <div class="space-y-4">
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<div>

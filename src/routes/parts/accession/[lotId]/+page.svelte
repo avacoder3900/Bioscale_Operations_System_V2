@@ -20,10 +20,6 @@
 	}
 </script>
 
-<svelte:head>
-	<title>Lot {lot.lotNumber || lot.lotId} — ROG</title>
-</svelte:head>
-
 <div class="max-w-5xl mx-auto p-6 space-y-6">
 	<!-- Header -->
 	<div class="flex items-center justify-between">

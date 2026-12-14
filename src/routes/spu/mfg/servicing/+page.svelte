@@ -240,10 +240,6 @@
 	});
 </script>
 
-<svelte:head>
-	<title>SPU Servicing</title>
-</svelte:head>
-
 {#if toast}
 	<div
 		role="status"

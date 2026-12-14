@@ -7,6 +7,7 @@
 	import { enhance } from '$app/forms';
 	import GridBackground from '$lib/components/ui/GridBackground.svelte';
 	import AskBimsWidget from '$lib/components/ask-bims/AskBimsWidget.svelte';
+	import { pageTitle } from '$lib/page-titles';
 
 	interface Props {
 		children: Snippet;
@@ -220,9 +221,12 @@
 	function closeMenu() {
 		menuOpen = false;
 	}
+
+	// Every tab title comes from src/lib/page-titles.ts; pages don't set their own <title>.
+	let tabTitle = $derived($page.error ? 'Error' : pageTitle($page.route.id, $page.data, $page.params));
 </script>
 
-<svelte:head><link rel="icon" href={favicon} /></svelte:head>
+<svelte:head><title>{tabTitle}</title><link rel="icon" href={favicon} /></svelte:head>
 <GridBackground>
 	<div class="min-h-screen">
 		<!-- Header — hidden on /cv routes (CV has its own layout header) -->

@@ -157,10 +157,6 @@
 	const hasGrid = $derived(wellNumbers.length > 0 && channels.length > 0);
 </script>
 
-<svelte:head>
-	<title>Magnetometer Sweep Profiles</title>
-</svelte:head>
-
 <div class="space-y-6">
 	<a
 		href="/validation/magnetometer"

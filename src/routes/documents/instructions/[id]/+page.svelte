@@ -316,10 +316,6 @@
 	}
 </script>
 
-<svelte:head>
-	<title>{data.workInstruction.documentNumber} | Work Instructions</title>
-</svelte:head>
-
 <div class="space-y-6">
 	<!-- Header -->
 	<div class="flex items-start justify-between">

@@ -5,8 +5,6 @@
 		new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
 </script>
 
-<svelte:head><title>Plans — Kanban</title></svelte:head>
-
 <div class="space-y-4">
 	<p class="text-xs tron-text-muted">
 		Immortalized strategy documents — each filed verbatim from a finalized Claude-app workshop via

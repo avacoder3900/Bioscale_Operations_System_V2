@@ -67,10 +67,6 @@
 	}
 </script>
 
-<svelte:head>
-	<title>Upload Document | SPU Documents</title>
-</svelte:head>
-
 <div class="space-y-6">
 	<div>
 		<h1 class="tron-heading text-2xl font-bold">Upload Document</h1>

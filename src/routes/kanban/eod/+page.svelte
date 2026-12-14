@@ -13,8 +13,6 @@
 		new Date(`${d}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 </script>
 
-<svelte:head><title>EOD check-in — Kanban</title></svelte:head>
-
 <div class="space-y-4">
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<div>

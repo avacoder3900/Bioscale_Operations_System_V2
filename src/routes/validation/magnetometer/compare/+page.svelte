@@ -33,8 +33,6 @@
 	}
 </script>
 
-<svelte:head><title>Magnetometer — SPU comparison</title></svelte:head>
-
 <div class="p-6 space-y-6">
 	<header class="flex flex-wrap items-baseline justify-between gap-3">
 		<div>

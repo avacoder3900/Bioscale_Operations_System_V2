@@ -11,10 +11,6 @@
 	let message = $state('');
 </script>
 
-<svelte:head>
-	<title>Temperature Probe Settings | Bioscale</title>
-</svelte:head>
-
 <div class="space-y-8">
 	<!-- Header -->
 	<div class="flex items-center justify-between">

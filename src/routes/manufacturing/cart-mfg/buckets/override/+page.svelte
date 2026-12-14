@@ -63,8 +63,6 @@
 	};
 </script>
 
-<svelte:head><title>Master Override — Buckets</title></svelte:head>
-
 <div class="mx-auto max-w-3xl space-y-4">
 	<nav class="text-xs text-[var(--color-tron-text-secondary)]">
 		<a href="/manufacturing/cart-mfg/buckets" class="hover:text-[var(--color-tron-cyan)]">Buckets</a>

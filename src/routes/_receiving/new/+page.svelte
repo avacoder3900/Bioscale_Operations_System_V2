@@ -196,10 +196,6 @@
 	}
 </script>
 
-<svelte:head>
-	<title>New Receiving | Bioscale</title>
-</svelte:head>
-
 <div class="mx-auto p-6 {step === 3 && isIp && !inspectionResultData ? 'max-w-7xl' : 'max-w-4xl'}">
 	<div class="mb-6">
 		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->

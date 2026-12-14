@@ -14,8 +14,6 @@
 		m.kind === 'experiment' ? `Exp ${m.experimentRef ?? ''}`.trim() : 'EOD';
 </script>
 
-<svelte:head><title>Journal — Kanban</title></svelte:head>
-
 <div class="space-y-4">
 	<p class="text-xs tron-text-muted">
 		Digests of spoken end-of-day and experiment memos from the Voicenotes app. Claude writes them from the

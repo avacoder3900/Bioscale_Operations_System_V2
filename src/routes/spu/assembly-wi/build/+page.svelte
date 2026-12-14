@@ -422,8 +422,6 @@
 	};
 </script>
 
-<svelte:head><title>Build SPUs · BIMS</title></svelte:head>
-
 {#snippet who()}
 	<input type="hidden" name="operatorName" value={operator?.name ?? ''} />
 	<input type="hidden" name="badge" value={operator?.badgeCode ?? ''} />

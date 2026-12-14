@@ -35,10 +35,6 @@
 	});
 </script>
 
-<svelte:head>
-	<title>WI v{data.version.version} · {data.wiTitle ?? ''}</title>
-</svelte:head>
-
 <div class="mx-auto max-w-7xl space-y-6 p-6">
 	<header class="flex items-start justify-between gap-4">
 		<div>

@@ -94,8 +94,6 @@
 	};
 </script>
 
-<svelte:head><title>Cleaning Calendar | BIMS</title></svelte:head>
-
 <div class="p-4 sm:p-6 space-y-5">
 	<!-- Cleaning is reached from the Kanban tab bar (right of Roadmap), so carry
 	     that bar through to this page for anyone who can see the board. -->

@@ -105,10 +105,6 @@
 	}
 </script>
 
-<svelte:head>
-	<title>Agent Activity Dashboard - Bioscale Operations</title>
-</svelte:head>
-
 <div class="p-6 max-w-7xl mx-auto">
 	<!-- Header -->
 	<div class="mb-8">

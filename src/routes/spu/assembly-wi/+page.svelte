@@ -144,8 +144,6 @@
 	}
 </script>
 
-<svelte:head><title>SPU Assembly Work Instruction · BIMS</title></svelte:head>
-
 <div class="space-y-6">
 	<!-- ═══ Header ═══ -->
 	<div class="flex flex-wrap items-start justify-between gap-4">

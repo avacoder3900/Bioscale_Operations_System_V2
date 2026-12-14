@@ -156,10 +156,6 @@
 	}
 </script>
 
-<svelte:head>
-	<title>ROG — Part Receiving</title>
-</svelte:head>
-
 <div class="max-w-6xl mx-auto p-6 text-[var(--color-tron-text)]">
 	<!-- Header -->
 	<div class="flex items-start justify-between mb-4 gap-4">

@@ -14,8 +14,6 @@
 	const scannedCount = $derived(new Set(scanned.split(/[\s,;]+/).filter(Boolean)).size);
 </script>
 
-<svelte:head><title>{a.email || a.accountId} · App accounts · BIMS</title></svelte:head>
-
 <div class="space-y-6">
 	<div>
 		<a href="/app-accounts" class="text-xs text-[var(--color-tron-text-secondary)] hover:text-[var(--color-tron-cyan)]">&larr; Back to App accounts</a>
