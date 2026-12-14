@@ -10,5 +10,8 @@ import { logs } from './logs';
 import { sessions } from './sessions';
 import { settings } from './settings';
 import { records } from './records';
+// Wave 3 (2026-12-11), area 1: Opentron maintenance and labware, filed under 'opentron'.
+import { opentronLab } from './opentron-lab';
+opentron.push(...opentronLab);
 
 export const PERMISSIONS_BY_GROUP: Readonly<Record<PermissionGroup, readonly FloorPermission[]>> = { runs, motion, opentron, logs, sessions, settings, records };

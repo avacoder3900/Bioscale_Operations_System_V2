@@ -28,13 +28,15 @@ import {
 	LabwareDefinition,
 	OpentronsRobot,
 	OpentronProtocol,
-	AuditLog,
 	generateId
 } from '$lib/server/db';
 import { runVerb, type ExpectedWells, type UploadedProtocolResult, type ProcessType, type Line } from '$lib/opentrons/ot2-protocol';
 import { assembleProtocolUpload, uploadAssembledProtocol } from './proxy';
 import { serverTransport } from './transport';
 import { armLinePins, applyPinsToDefs, isArmStageProtocol } from './arm-line-pins';
+// Floor Write API wave 3 (2026-12-11): on the floor the entry is opentron.robotProtocol (sameType),
+// the re-sync's audit row logs.appendAudit; off the floor, as before.
+import { auditRow, floorWriteHttp, onFloor } from './floor-writes';
 
 export type FreshProtocol = {
 	opentronsProtocolId: string;
@@ -162,6 +164,26 @@ export async function recordResyncUpload(
 	uploadedBy?: string
 ): Promise<void> {
 	await connectDB();
+	if (onFloor()) {
+		await floorWriteHttp('opentron.robotProtocol', {
+			target: { id: robotId },
+			data: {
+				replace: 'sameType',
+				entryId: generateId(),
+				entry: {
+					opentronsProtocolId: uploaded.opentronsProtocolId,
+					protocolName: fileName,
+					protocolType: processType,
+					parametersSchema: uploaded.parametersSchema ?? null,
+					analysisStatus: uploaded.analysisStatus,
+					labwareDefinitions: uploaded.labwareDefinitions ?? null,
+					pipettesRequired: uploaded.pipettesRequired ?? null,
+					uploadedBy: uploadedBy ?? `run-start auto-resync (${username})`
+				}
+			}
+		});
+		return;
+	}
 	await OpentronsRobot.updateOne({ _id: robotId }, { $pull: { protocols: { protocolType: processType } } });
 	await OpentronsRobot.updateOne(
 		{ _id: robotId },
@@ -196,13 +218,11 @@ export async function auditResync(
 	line: Line
 ): Promise<void> {
 	await connectDB();
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName: 'opentrons_robots',
 		recordId: robotId,
 		action: 'run_start_auto_resync',
 		newData: { processType, from, to, reason, line },
-		changedAt: new Date(),
 		changedBy: username
 	});
 }

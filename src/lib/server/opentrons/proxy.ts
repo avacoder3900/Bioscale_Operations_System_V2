@@ -20,6 +20,7 @@ import { gateOt2Call } from '$lib/server/robot-control';
 import { setForRobot } from '$lib/server/robot-arm-set';
 import { isHardenedRobot, rolloutNote } from '$lib/server/services/deck-calibration/rollout';
 import { runVerb, PRE_ANALYZED_FIELD, type ProtocolUploadBundle } from '$lib/opentrons/ot2-protocol';
+import { floorEnabled } from '$lib/server/floor/config';
 
 const DEFAULT_PORT = 31950;
 
@@ -50,6 +51,9 @@ async function viaArmLink(
 }
 
 function resolveTransport(): Ot2Transport {
+	// The floor (lab Mac) is on the robots' LAN and writes no queue rows to Atlas
+	// (Floor Write API wave 3, 2026-12-11): it always calls the robot directly.
+	if (floorEnabled()) return 'direct';
 	const mode = (process.env.OT2_TRANSPORT ?? 'auto').toLowerCase();
 	if (mode === 'direct' || mode === 'bridge') return mode;
 	return process.env.VERCEL ? 'bridge' : 'direct';
@@ -304,12 +308,17 @@ export async function forwardResponse(res: Response): Promise<{ data: unknown; s
 	return { data, status: res.status };
 }
 
-/** Save last known health to robot record */
+/**
+ * Save last known health to robot record. Not on the floor (Floor Write API wave 3,
+ * 2026-12-11): it runs on the health badge's GET poll, and a read never writes there;
+ * nothing reads these fields back but the record itself.
+ */
 export async function updateRobotHealth(
 	robotId: string,
 	isHealthy: boolean,
 	snapshot?: Record<string, unknown>
 ): Promise<void> {
+	if (floorEnabled()) return;
 	await OpentronsRobot.updateOne(
 		{ _id: robotId },
 		{

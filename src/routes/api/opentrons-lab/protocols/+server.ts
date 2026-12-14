@@ -7,6 +7,8 @@ import type { RequestHandler } from './$types';
 import { connectDB, OpentronProtocol, generateId } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
 import crypto from 'crypto';
+// Floor Write API wave 3 (2026-12-11): on the floor, opentron.createProtocol; off it, as before.
+import { floorWriteHttp, onFloor } from '$lib/server/opentrons/floor-writes';
 
 export const GET: RequestHandler = async ({ locals }) => {
 	if (!locals.user) return json({ error: 'Unauthorized' }, { status: 401 });
@@ -47,6 +49,24 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			error: 'Duplicate protocol file already exists',
 			existingId: (existing as any)._id,
 		}, { status: 409 });
+	}
+
+	if (onFloor()) {
+		const id = generateId();
+		await floorWriteHttp('opentron.createProtocol', {
+			data: {
+				id,
+				protocolName,
+				description,
+				processType,
+				fileName: file.name,
+				fileHash,
+				fileContent,
+				tags: tags ? tags.split(',').map((t) => t.trim()) : []
+			}
+		});
+		const made = await OpentronProtocol.findById(id).lean();
+		return json({ data: JSON.parse(JSON.stringify(made ?? { _id: id, protocolName })) }, { status: 201 });
 	}
 
 	const protocol = await OpentronProtocol.create({
