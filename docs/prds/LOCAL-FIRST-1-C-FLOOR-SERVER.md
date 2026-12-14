@@ -1169,3 +1169,31 @@ Left as it is:
 - `run-lifecycle-records.ts`: the protocol-mode Run Wizard (wax, reagent, diluent). Its cart, fill lot and equipment writes are many records per action. It needs its own design and approval.
 - `run-lifecycle.ts` createAndStartRun and pollRunStatus: nothing calls them.
 - A body over 64 KB is refused: a large labware definition, protocol .py or analysis cannot be saved from the floor until a permission can raise its limit.
+
+### Floor Write API Wave 3: Calibration And Scanner
+
+On the floor, the Deck Calibration Studio, the scanner position sets and the scanner routes write only through the Floor Write API. Off the floor nothing changed.
+
+New permissions, in `permissions/calibration.ts` (appended to their groups in `permissions/index.ts`):
+
+| Permission | Does | Per Minute |
+| --- | --- | --- |
+| `settings.applyDeckEdits` | Apply / Align on one labware definition: new hole positions computed from the stored ones, one `deck_calibration_edits` row per hole | 60 |
+| `settings.publishDeckVersion` | Freeze the stored definition as the next `deck_versions` row | 30 |
+| `settings.rollbackDeckVersion` | Copy an old version forward as a new one | 10 |
+| `settings.recordDeckSync` | Sync: the robot's protocol entry and each version's `publishedToRobots` | 30 |
+| `settings.resolveWellIssues` | Mark or reopen a reagent run's well-tracker entries | 60 |
+| `settings.setDefaultScannerPositionSet` | The default set, clearing the robot's other defaults in the same call | 30 |
+| `settings.archiveScannerPositionSet` | Delete of a set: archived, title freed, never removed | 30 |
+| `opentron.tipCalibrationJob` | A `calibrate_tip` bridge job, with the stored tip rack definition, or its expiry | 20 |
+| `opentron.sweepControl` | Pause, Resume, Cancel, Abandon, the stranded close, a log line, and the expiry of the sweep's jobs | 120 |
+
+None is queueable. Tip calibrator saves and set edits use the wave 2 `settings.*TipCalibratorFixture` and `settings.*ScannerPositionSet`. Audit rows go as `logs.appendAudit`.
+
+Scanner position sets have `archivedAt` and `archivedBy`. Lists, the set page and sweeps skip archived sets.
+
+Left as is:
+
+- A finalized reagent run's well-tracker stamp is refused on the floor (Run Finalized). The page uses the `allowFinalized` opt-in, which the helpers do not have.
+- Robot uploads, maintenance runs and the daemon's sweep progress (`src/lib/server/opentrons/**`, `api/agent/ot2/**`) belong to other areas.
+- Decks And Trays (Equipment) is not robot calibration.

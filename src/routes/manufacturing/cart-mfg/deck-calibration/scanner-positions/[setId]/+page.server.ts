@@ -15,6 +15,8 @@ import {
 	generateId
 } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
+import { floorAuditRow, onFloor } from '$lib/server/floor/api-write';
+import { archiveSetOnFloor, floorErrorOf, setDefaultOnFloor, updateSetOnFloor } from '$lib/server/services/deck-calibration/scanner-sets-floor';
 import type { PageServerLoad, Actions } from './$types';
 
 export const config = { maxDuration: 60 };
@@ -36,7 +38,8 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 
 	await connectDB();
 	const set = (await OpentronsScannerPositionSet.findById(params.setId).lean()) as any;
-	if (!set) svelteError(404, 'Position set not found');
+	// An archived set (the floor's Delete, Floor Write API wave 3) is gone for the page.
+	if (!set || set.archivedAt) svelteError(404, 'Position set not found');
 
 	const robot = (await OpentronsRobot.findById(set.robotId)
 		.select('_id name ip port robotSide robotModel')
@@ -58,6 +61,18 @@ export const actions: Actions = {
 		await connectDB();
 		const set = await OpentronsScannerPositionSet.findById(params.setId);
 		if (!set) return fail(404, { error: 'Position set not found' });
+
+		// The floor (Floor Write API wave 3): settings.setDefaultScannerPositionSet clears the others in the same call.
+		if (onFloor()) {
+			try {
+				await setDefaultOnFloor(String(set._id), String(set.robotId), true);
+			} catch (e) {
+				const [status, error] = floorErrorOf(e);
+				return fail(status, { error });
+			}
+			await floorAuditRow({ tableName: 'opentrons_scanner_position_sets', recordId: String(set._id), action: 'set_default', newData: { isDefault: true } });
+			return { success: true };
+		}
 
 		await OpentronsScannerPositionSet.updateMany(
 			{ robotId: set.robotId, isDefault: true, _id: { $ne: set._id } },
@@ -99,6 +114,19 @@ export const actions: Actions = {
 		if (!set) return fail(404, { error: 'Position set not found' });
 
 		const oldTitle = set.title;
+		// The floor (Floor Write API wave 3): settings.updateScannerPositionSet, after the same unique-title check.
+		if (onFloor()) {
+			const dupe = await OpentronsScannerPositionSet.findOne({ robotId: set.robotId, title, _id: { $ne: set._id } }).select('_id').lean();
+			if (dupe) return fail(409, { error: 'Title already in use for this robot' });
+			try {
+				await updateSetOnFloor(String(set._id), { title, updatedBy: { _id: locals.user._id, username: locals.user.username } });
+			} catch (e) {
+				const [status, error] = floorErrorOf(e);
+				return fail(status, { error });
+			}
+			await floorAuditRow({ tableName: 'opentrons_scanner_position_sets', recordId: String(set._id), action: 'rename', oldData: { title: oldTitle }, newData: { title } });
+			return { success: true };
+		}
 		try {
 			await OpentronsScannerPositionSet.updateOne(
 				{ _id: set._id },
@@ -135,6 +163,18 @@ export const actions: Actions = {
 		await connectDB();
 		const set = (await OpentronsScannerPositionSet.findById(params.setId).lean()) as any;
 		if (!set) return fail(404, { error: 'Position set not found' });
+
+		// The floor (Floor Write API wave 3): Delete archives the set (settings.archiveScannerPositionSet); nothing is removed.
+		if (onFloor()) {
+			try {
+				await archiveSetOnFloor(params.setId);
+			} catch (e) {
+				const [status, error] = floorErrorOf(e);
+				return fail(status, { error });
+			}
+			await floorAuditRow({ tableName: 'opentrons_scanner_position_sets', recordId: params.setId, action: 'archive', oldData: { robotId: set.robotId, title: set.title, positionCount: set.positionCount } });
+			throw redirect(303, '/manufacturing/cart-mfg/deck-calibration/barcode-positions');
+		}
 
 		await OpentronsScannerPositionSet.deleteOne({ _id: params.setId });
 

@@ -9,6 +9,8 @@ import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { requirePermission } from '$lib/server/permissions';
 import { connectDB, OpentronsScannerPositionSet, AuditLog, generateId } from '$lib/server/db';
+import { floorAuditRow, onFloor } from '$lib/server/floor/api-write';
+import { createSetOnFloor, floorRecordId, throwFloorError, setDefaultOnFloor } from '$lib/server/services/deck-calibration/scanner-sets-floor';
 
 export const GET: RequestHandler = async ({ url, locals }) => {
 	if (!locals.user) error(401, 'Not authenticated');
@@ -17,7 +19,8 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 	const robotId = url.searchParams.get('robotId')?.trim();
 	await connectDB();
 
-	const query = robotId ? { robotId } : {};
+	// Archived sets (the floor's Delete, Floor Write API wave 3) are not listed.
+	const query = robotId ? { robotId, archivedAt: null } : { archivedAt: null };
 	const sets = await OpentronsScannerPositionSet.find(query)
 		.sort({ isDefault: -1, title: 1 })
 		.lean();
@@ -43,6 +46,24 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		error(400, 'positionCount must be an integer between 1 and 96');
 
 	await connectDB();
+
+	// The floor (Floor Write API wave 3): the set, then its default flag, through the API.
+	if (onFloor()) {
+		const dupe = await OpentronsScannerPositionSet.findOne({ robotId, title }).select('_id').lean();
+		if (dupe) error(409, `A position set named "${title}" already exists for this robot`);
+		const _id = floorRecordId();
+		const now = new Date();
+		const who = { _id: locals.user._id, username: locals.user.username };
+		try {
+			await createSetOnFloor({ _id, robotId, title, positionCount, positions: [], isDefault: false, pipetteMount, ...(pipetteName ? { pipetteName } : {}), ...(notes ? { notes } : {}), calibratedBy: who, calibratedAt: now, updatedBy: who });
+			if (isDefault) await setDefaultOnFloor(_id, robotId, true);
+		} catch (e) {
+			throwFloorError(e);
+		}
+		await floorAuditRow({ tableName: 'opentrons_scanner_position_sets', recordId: _id, action: 'create', newData: { robotId, title, positionCount, isDefault, pipetteMount, pipetteName } });
+		const created = await OpentronsScannerPositionSet.findById(_id).lean();
+		return json(JSON.parse(JSON.stringify(created)), { status: 201 });
+	}
 
 	// If this set is being marked default, clear other defaults for the same robot.
 	if (isDefault) {

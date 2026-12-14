@@ -21,6 +21,7 @@ import { requirePermission } from '$lib/server/permissions';
 import { connectDB, OpentronsScannerSweepRun, Ot2BridgeCommand, AuditLog, generateId } from '$lib/server/db';
 import { getRobot, robotGet } from '$lib/server/opentrons/proxy';
 import { closeMaintenanceRun } from '$lib/server/opentrons/maintenance';
+import { floorWrite, FloorWriteError, onFloor } from '$lib/server/floor/api-write';
 
 // Cancel may relay the maintenance-run close through the command bridge,
 // which can take tens of seconds when the daemon is slow to claim.
@@ -28,6 +29,25 @@ export const config = { maxDuration: 60 };
 
 // A tailnet sweep with no daemon report after this long is stranded (see GET).
 const TAILNET_UNREPORTED_MS = 30 * 60_000;
+
+/**
+ * The floor (Floor Write API wave 3, 2026-12-11): one opentron.sweepControl call on
+ * this sweep. The cloud re-checks the sweep's state and writes the change, its log
+ * lines and the expiry of its bridge jobs in one call.
+ */
+async function sweepControl(id: string, data: Record<string, unknown>): Promise<void> {
+	try {
+		await floorWrite('opentron.sweepControl', { target: { id }, data });
+	} catch (e) {
+		error(e instanceof FloorWriteError ? e.status : 502, e instanceof Error ? e.message : 'Sweep Control Not Sent');
+	}
+}
+
+/** The sweep's live queue jobs (read), for a cancel or a stranded close on the floor. */
+async function liveSweepJobs(id: string, statuses: string[]): Promise<string[]> {
+	const rows = (await Ot2BridgeCommand.find({ kind: 'sweep', status: { $in: statuses }, 'payload.sweepRunId': id }).select('_id').limit(20).lean()) as any[];
+	return rows.map((r) => String(r._id));
+}
 
 function pickSnapshot(doc: any) {
 	return {
@@ -78,7 +98,11 @@ export const GET: RequestHandler = async ({ params, locals }) => {
 		// /bridge, or never started there — fail it visibly. A daemon that starts
 		// it later gets a 409 from the jobs progress route and stops.
 		const age = Date.now() - new Date(doc.createdAt ?? doc.startedAt).getTime();
-		if (!doc.bridgeLastReportAt && age > TAILNET_UNREPORTED_MS) {
+		if (!doc.bridgeLastReportAt && age > TAILNET_UNREPORTED_MS && onFloor()) {
+			// The floor: the same close through opentron.sweepControl; a poll never fails for it.
+			await floorWrite('opentron.sweepControl', { target: { id: params.id }, data: { action: 'stranded' } }).catch((e) => console.warn('[sweep] stranded close not sent:', e instanceof Error ? e.message : e));
+			doc = (await OpentronsScannerSweepRun.findById(params.id).lean()) as any;
+		} else if (!doc.bridgeLastReportAt && age > TAILNET_UNREPORTED_MS) {
 			const now = new Date();
 			doc = (await OpentronsScannerSweepRun.findOneAndUpdate(
 				{ _id: params.id, status: 'running', bridgeLastReportAt: { $exists: false } },
@@ -104,7 +128,13 @@ export const GET: RequestHandler = async ({ params, locals }) => {
 			.sort({ createdAt: -1 }).select('status createdAt ttlMs').lean() as any;
 		const overdue = cmd?.status === 'pending'
 			&& Date.now() - new Date(cmd.createdAt).getTime() > (cmd.ttlMs ?? 120_000);
-		if (cmd && (cmd.status === 'expired' || cmd.status === 'failed' || overdue)) {
+		if (cmd && (cmd.status === 'expired' || cmd.status === 'failed' || overdue) && onFloor()) {
+			// The floor: the overdue job's expiry and the sweep's close in one opentron.sweepControl call.
+			await floorWrite('opentron.sweepControl', { target: { id: params.id }, data: { action: 'stranded', ...(overdue ? { commandIds: [String(cmd._id)] } : {}) } }).catch((e) =>
+				console.warn('[sweep] stranded close not sent:', e instanceof Error ? e.message : e)
+			);
+			doc = (await OpentronsScannerSweepRun.findById(params.id).lean()) as any;
+		} else if (cmd && (cmd.status === 'expired' || cmd.status === 'failed' || overdue)) {
 			const now = new Date();
 			if (overdue) {
 				await Ot2BridgeCommand.updateOne(
@@ -140,6 +170,46 @@ export const POST: RequestHandler = async ({ params, request, locals }) => {
 		error(409, `Sweep is already ${doc.status} — no control action accepted.`);
 	}
 	const tailnetRun = doc.line === 'tailnet';
+
+	// The floor (Floor Write API wave 3): every control goes through opentron.sweepControl.
+	if (onFloor()) {
+		if (action === 'abandon' && tailnetRun) {
+			const reason = (typeof body?.error === 'string' && body.error.trim() ? body.error.trim() : 'bridge submit failed').slice(0, 500);
+			await sweepControl(params.id, { action: 'abandon', jobId: body?.jobId?.toString() ?? '', reason });
+		} else if (action === 'cancel') {
+			const commandIds = tailnetRun ? [] : await liveSweepJobs(params.id, ['pending', 'claimed']);
+			await sweepControl(params.id, { action: 'cancel', commandIds });
+			// Step 3 as below: close the robot's open maintenance run (the wedge fallback), logged through the API.
+			const robot = tailnetRun ? null : await getRobot(doc.robotId);
+			const logLine = (level: 'info' | 'warn', message: string) =>
+				floorWrite('opentron.sweepControl', { target: { id: params.id }, data: { action: 'log', log: { level, message: message.slice(0, 1000) } } }).catch((e) =>
+					console.warn('[cancel] log line not sent:', e instanceof Error ? e.message : e)
+				);
+			if (robot) {
+				try {
+					const cr = await robotGet(robot as any, '/maintenance_runs/current_run');
+					if (cr.ok) {
+						const cb: any = await cr.json();
+						const runId = cb?.data?.id;
+						if (runId) {
+							await closeMaintenanceRun(robot as any, runId).catch((e) => {
+								console.warn('[cancel] closeMaintenanceRun failed:', e instanceof Error ? e.message : e);
+							});
+							await logLine('info', `Closed OT-2 maintenance run ${runId} on cancel.`);
+						}
+					}
+				} catch (e) {
+					console.warn('[cancel] OT-2 cleanup error:', e instanceof Error ? e.message : e);
+					await logLine('warn', `OT-2 cleanup on cancel failed: ${e instanceof Error ? e.message : String(e)}`);
+				}
+			}
+		} else if (action === 'pause' || action === 'resume') {
+			await sweepControl(params.id, { action });
+		} else {
+			error(400, "action must be one of 'cancel', 'pause', 'resume'");
+		}
+		return json(pickSnapshot(await OpentronsScannerSweepRun.findById(params.id).lean()));
+	}
 
 	if (action === 'abandon' && tailnetRun) {
 		// The prepare wrote this run; the browser could not hand the job to the

@@ -59,6 +59,8 @@ import {
 } from '$lib/server/db';
 import { getRobot, bridgeDeviceIdForRobot } from '$lib/server/opentrons/proxy';
 import { bridgeJobGate, isTailnetLineRequest } from '$lib/server/opentrons/bridge-token';
+import { FloorWriteError, auditRow, floorWriteNow, floorWritesOn } from '$lib/server/floor/motion-writes';
+import { floorRecordId } from '$lib/server/services/deck-calibration/scanner-sets-floor';
 import {
 	TIP_PROFILE,
 	asTipProfile,
@@ -118,6 +120,16 @@ const noReading = (
 
 const JOB_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
 
+/** The floor: queue the calibrate_tip job through the Floor Write API (not queued offline). */
+async function enqueueOnFloor(id: string, enqueue: Record<string, unknown>): Promise<{ _id: string }> {
+	try {
+		await floorWriteNow('opentron.tipCalibrationJob', { target: { id }, data: { enqueue } });
+	} catch (e) {
+		error(e instanceof FloorWriteError ? e.status : 502, e instanceof Error ? e.message : 'Tip Calibration Not Sent');
+	}
+	return { _id: id };
+}
+
 /**
  * The completion half, shared by both lines: turn the daemon's result body into
  * the wizard's ProbeResponse and audit a real reading. Never fills `probed` in
@@ -142,8 +154,7 @@ async function completeProbe(
 			calibratorSource
 		);
 	}
-	await AuditLog.create({
-		_id: generateId(),
+	const row = {
 		tableName: ctx.audit.tableName,
 		recordId: ctx.audit.recordId,
 		action: 'calibrate_tip',
@@ -158,7 +169,10 @@ async function completeProbe(
 		},
 		changedAt: new Date(),
 		changedBy: ctx.username
-	});
+	};
+	// The floor (Floor Write API wave 3): logs.appendAudit, queued when offline.
+	if (floorWritesOn()) await auditRow(row);
+	else await AuditLog.create({ _id: generateId(), ...row });
 	// No fixture write here — the page persists the taught point via
 	// its saveCalibrator action once the operator accepts this reading.
 	return {
@@ -324,15 +338,31 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		);
 	}
 
-	const cmd = await Ot2BridgeCommand.create({
-		_id: generateId(),
-		robotId: String(robot._id),
-		deviceId,
-		kind: 'calibrate_tip',
-		payload: calibratePayload,
-		ttlMs: COMMAND_TTL_MS,
-		requestedBy: user.username
-	});
+	// The floor (Floor Write API wave 3): the job goes up as opentron.tipCalibrationJob, sent now
+	// (it moves the pipette). The cloud puts the tip rack's stored definition in it.
+	const onFloor = floorWritesOn();
+	const cmd = onFloor
+		? await enqueueOnFloor(floorRecordId(), {
+				robotId: String(robot._id),
+				deviceId,
+				tiprackId: String(tipDef._id),
+				payload: {
+					pipetteMount: mount,
+					profile: tipProfile,
+					calibrator: { x: calX, y: calY, z: zCal },
+					tipWell,
+					...(studioRunId && studioPipetteId ? { runId: studioRunId, pipetteId: studioPipetteId } : {})
+				}
+			})
+		: await Ot2BridgeCommand.create({
+				_id: generateId(),
+				robotId: String(robot._id),
+				deviceId,
+				kind: 'calibrate_tip',
+				payload: calibratePayload,
+				ttlMs: COMMAND_TTL_MS,
+				requestedBy: user.username
+			});
 
 	const deadline = Date.now() + WAIT_TIMEOUT_MS;
 	while (Date.now() < deadline) {
@@ -364,7 +394,9 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		await sleep(POLL_INTERVAL_MS);
 	}
 
-	await Ot2BridgeCommand.updateOne(
+	if (onFloor) {
+		await floorWriteNow('opentron.tipCalibrationJob', { target: { id: cmd._id }, data: { expire: { reason: 'BIMS gave up waiting for the bridge daemon' } } }).catch(() => {});
+	} else await Ot2BridgeCommand.updateOne(
 		{ _id: cmd._id, status: { $in: ['pending', 'claimed'] } },
 		{ $set: { status: 'expired', error: 'BIMS gave up waiting for the bridge daemon', completedAt: new Date() } }
 	).catch(() => {});

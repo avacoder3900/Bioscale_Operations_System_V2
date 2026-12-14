@@ -12,6 +12,8 @@ import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { requirePermission } from '$lib/server/permissions';
 import { connectDB, OpentronsScannerPositionSet, AuditLog, generateId } from '$lib/server/db';
+import { floorAuditRow, onFloor } from '$lib/server/floor/api-write';
+import { throwFloorError, positionsWith, positionsWithout, updateSetOnFloor } from '$lib/server/services/deck-calibration/scanner-sets-floor';
 
 export const PUT: RequestHandler = async ({ params, locals, request }) => {
 	if (!locals.user) error(401, 'Not authenticated');
@@ -39,6 +41,20 @@ export const PUT: RequestHandler = async ({ params, locals, request }) => {
 	const now = new Date();
 	const idx = (existing.positions ?? []).findIndex((p: any) => p.slotIndex === slotIndex);
 	const oldEntry = idx >= 0 ? existing.positions[idx] : null;
+
+	// The floor (Floor Write API wave 3): the whole positions array, through settings.updateScannerPositionSet.
+	if (onFloor()) {
+		try {
+			await updateSetOnFloor(params.id, {
+				positions: positionsWith(existing.positions, { slotIndex, x, y, z, ...(testScanBarcode !== undefined ? { testScanBarcode, testScannedAt: now } : {}) }),
+				updatedBy: { _id: locals.user._id, username: locals.user.username }
+			});
+		} catch (e) {
+			throwFloorError(e);
+		}
+		await floorAuditRow({ tableName: 'opentrons_scanner_position_sets', recordId: params.id, action: 'save_position', oldData: oldEntry ? JSON.parse(JSON.stringify(oldEntry)) : null, newData: { slotIndex, x, y, z, testScanBarcode } });
+		return json(JSON.parse(JSON.stringify(await OpentronsScannerPositionSet.findById(params.id).lean())));
+	}
 
 	if (idx >= 0) {
 		await OpentronsScannerPositionSet.updateOne(
@@ -98,6 +114,17 @@ export const DELETE: RequestHandler = async ({ params, locals }) => {
 	await connectDB();
 	const existing = await OpentronsScannerPositionSet.findById(params.id);
 	if (!existing) error(404, 'Position set not found');
+
+	// The floor (Floor Write API wave 3): the positions array without the slot.
+	if (onFloor()) {
+		try {
+			await updateSetOnFloor(params.id, { positions: positionsWithout(existing.positions, slotIndex), updatedBy: { _id: locals.user._id, username: locals.user.username } });
+		} catch (e) {
+			throwFloorError(e);
+		}
+		await floorAuditRow({ tableName: 'opentrons_scanner_position_sets', recordId: params.id, action: 'clear_position', oldData: { slotIndex } });
+		return json({ ok: true });
+	}
 
 	await OpentronsScannerPositionSet.updateOne(
 		{ _id: params.id },

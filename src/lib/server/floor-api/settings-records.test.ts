@@ -13,6 +13,7 @@ import { getPermission, permissionNames } from './registry';
 import { recordPermissions, pushUpdate, pushedOnto } from './record-permissions';
 import { settablePaths } from './mongoose-zod';
 import { forbiddenIn } from './forbidden-calls.test';
+import { calibrationSettings } from './permissions/calibration';
 import type { FloorPermission } from './define';
 import { RobotArmPose } from '../db/models/robot-arm-pose';
 import { RobotArmTagCalibration } from '../db/models/robot-arm-tag-calibration';
@@ -112,7 +113,9 @@ describe('the wave 2 permissions are registered', () => {
 	it('every one is in the registry, in its group', () => {
 		const names = permissionNames();
 		for (const n of expected) expect(names, n).toContain(n);
-		for (const n of names.filter((x) => /^(settings|records)\./.test(x))) expect(expected, n).toContain(n);
+		// Wave 3 Area 2's settings.* live in permissions/calibration.ts (calibration-scanner.test.ts).
+		const wave3 = new Set(calibrationSettings.map((p) => p.name));
+		for (const n of names.filter((x) => /^(settings|records)\./.test(x) && !wave3.has(x))) expect(expected, n).toContain(n);
 	});
 
 	it('only pure records of something done are queueable', () => {
