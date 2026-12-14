@@ -47,6 +47,7 @@ export type BuildLike = {
 	status?: string | null;
 	completedSteps?: { stepId: string; how?: string | null }[];
 	confirmations?: { sectionNumber: number }[];
+	finalChecks?: { sectionNumber: number }[];
 	scans?: BuildScanLike[];
 	answers?: { stepId: string; answer: string }[];
 	serials?: { stepId: string; field: string; serial: string }[];
@@ -336,6 +337,31 @@ export function sectionConfirmed(section: WiSection, build: BuildLike): boolean 
 	// Builds from before second-operator confirmation: "Confirm section" wrote every step as how 'section'.
 	const how = new Map((build.completedSteps ?? []).map((c) => [c.stepId, c.how ?? null]));
 	return section.steps.every((st) => how.has(st._id)) && section.steps.some((st) => how.get(st._id) === 'section');
+}
+
+/**
+ * The final sub-assembly: the last one on the WI, when there is one before it.
+ * It can only be confirmed once every earlier sub-assembly has been checked again.
+ */
+export function finalSubassembly(wi: WiLike): WiSection | null {
+	const subs = wi.sections.filter((s) => s.type === 'subassembly');
+	return subs.length > 1 ? subs[subs.length - 1] : null;
+}
+
+/** The sub-assemblies checked again before the final one is confirmed: every one before it. */
+export function sectionsToCheck(wi: WiLike): WiSection[] {
+	const subs = wi.sections.filter((s) => s.type === 'subassembly');
+	return subs.slice(0, -1);
+}
+
+/** Checked: the check is on the build and the sub-assembly is still confirmed. */
+export function sectionChecked(section: WiSection, build: BuildLike): boolean {
+	return (build.finalChecks ?? []).some((c) => c.sectionNumber === section.number) && sectionConfirmed(section, build);
+}
+
+/** Earlier sub-assemblies still to check before the final one can be confirmed. */
+export function checksLeft(wi: WiLike, build: BuildLike): WiSection[] {
+	return sectionsToCheck(wi).filter((s) => !sectionChecked(s, build));
 }
 
 /** Parts recorded / needed, for a section or the whole WI. */

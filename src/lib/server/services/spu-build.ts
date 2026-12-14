@@ -11,6 +11,10 @@ import {
 	bucketLabel,
 	buildLabel,
 	buildProgress,
+	checksLeft,
+	finalSubassembly,
+	sectionChecked,
+	sectionsToCheck,
 	deducts,
 	doneStepIds,
 	findStepForPart,
@@ -449,7 +453,7 @@ export async function changeSerial(input: { buildId: string; stepId: string; fie
 	const r = await SpuBuild.updateOne(
 		{ _id: build._id, status: { $ne: 'cancelled' }, serials: { $elemMatch: { stepId: input.stepId, field: input.field } } },
 		{
-			$pull: { serials: { stepId: input.stepId, field: input.field }, completedSteps: { stepId: { $in: sectionStepIds } }, confirmations: { sectionNumber: rec.sectionNumber } },
+			$pull: { serials: { stepId: input.stepId, field: input.field }, completedSteps: { stepId: { $in: sectionStepIds } }, confirmations: { sectionNumber: rec.sectionNumber }, finalChecks: { sectionNumber: rec.sectionNumber } },
 			$set: { lastActivityAt: now, lastActivityBy: op.name },
 			$push: { corrections: { _id: generateId(), kind: 'change_serial', stepId: input.stepId, sectionNumber: rec.sectionNumber, stepNumber: rec.stepNumber, summary: `Cleared the ${rec.field} serial number ${rec.serial} on ${where}`, reason, operator: operatorDoc(op), at: now } }
 		}
@@ -882,11 +886,13 @@ export async function finishStep(input: { buildId: string; sectionNumber: number
 	);
 	if (!r.modifiedCount) return warn(`Step ${step.stepNumber} was just finished at another station.`);
 	await audit('UPDATE', build, op, { operation: 'spu_build_step_done', step: `${tabLabel(section)} step ${step.stepNumber}`, by: by.name, badge: by.badgeCode });
-	const fresh = await SpuBuild.findById(build._id).select('scans answers serials completedSteps confirmations').lean() as any;
+	const fresh = await SpuBuild.findById(build._id).select('scans answers serials completedSteps confirmations finalChecks').lean() as any;
 	const next = fresh ? currentStep(section, fresh, wi) : null;
+	const unchecked = fresh && finalSubassembly(wi)?.number === section.number ? checksLeft(wi, fresh) : [];
+	const then = unchecked.length ? `check ${listOf(unchecked.map(tabLabel))}, then scan a second operator's badge to confirm it.` : `scan a second operator's badge to confirm it.`;
 	return {
 		kind: 'ok',
-		message: `Step ${step.stepNumber} finished by ${by.name}.${next ? ` Next: step ${next.stepNumber}.` : ` Every step in ${tabLabel(section)} is finished — scan a second operator's badge to confirm it.`}`,
+		message: `Step ${step.stepNumber} finished by ${by.name}.${next ? ` Next: step ${next.stepNumber}.` : ` Every step in ${tabLabel(section)} is finished — ${then}`}`,
 		next: next?.stepNumber ?? null
 	};
 }
@@ -928,6 +934,12 @@ export async function completeSection(input: { buildId: string; sectionNumber: n
 	// Every step finished (parts scanned, serials typed, question answered, badge scanned).
 	const waiting = section.steps.find((st: WiStep) => stepNeed(st, build, wi) != null);
 	if (waiting) throw new BuildError(`${label} isn't finished: step ${waiting.stepNumber}, ${whatStepNeeds(waiting, build, wi)}.`);
+
+	// The final sub-assembly waits for the check of every sub-assembly before it.
+	if (finalSubassembly(wi)?.number === section.number) {
+		const unchecked = checksLeft(wi, build);
+		if (unchecked.length) throw new BuildError(`${label} can't be confirmed yet: check ${listOf(unchecked.map(tabLabel))} first.`);
+	}
 
 	// Setup has no badges: the operator's own confirmation marks every step done (how 'section').
 	if (section.type === 'setup') {
@@ -977,7 +989,56 @@ export async function completeSection(input: { buildId: string; sectionNumber: n
 		const step = from?.steps.find((st: any) => st.branch?.noSectionId === section._id);
 		if (from && step) return { kind: 'ok', message: `${label} confirmed complete. Back to ${tabLabel(from)} step ${step.stepNumber}.`, openSection: from.number };
 	}
+	// Everything confirmed but a check is missing (a sub-assembly was reopened after the final one was confirmed).
+	const nowBuild = { ...build, confirmations: [...(build.confirmations ?? []), { sectionNumber: section.number }] };
+	const final = finalSubassembly(wi);
+	const unchecked = checksLeft(wi, nowBuild);
+	if (final && unchecked.length && sectionConfirmed(final, nowBuild)) {
+		return { kind: 'ok', message: `${label} confirmed complete. Check ${listOf(unchecked.map(tabLabel))} on the ${tabLabel(final)} tab to complete ${buildLabel(build)}.`, openSection: final.number };
+	}
 	return { kind: 'ok', message: `${label} confirmed complete on ${buildLabel(build)}.` };
+}
+
+/** "Sub-Assembly 1, Sub-Assembly 2 and Sub-Assembly 3". */
+function listOf(names: string[]): string {
+	return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * The check of an earlier sub-assembly before the final one is confirmed: the
+ * operator looks the finished sub-assembly over again and it is recorded
+ * against them (build.finalChecks). Only a confirmed sub-assembly can be
+ * checked, and the check is cleared whenever that sub-assembly is opened again.
+ */
+export async function checkSection(input: { buildId: string; sectionNumber: number }, op: BuildOperator): Promise<BuildOutcome & { completed?: boolean; udi?: string | null; spuId?: string | null }> {
+	const build = await loadOpenBuild(input.buildId);
+	const wi = await requireWi();
+	const section = sectionOrThrow(wi, input.sectionNumber);
+	const label = tabLabel(section);
+	const final = finalSubassembly(wi);
+	if (!final || !sectionsToCheck(wi).some((s) => s.number === section.number)) throw new BuildError(`${label} has no check to record.`);
+	if (!sectionConfirmed(section, build)) throw new BuildError(`${label} isn't confirmed complete yet. Confirm it before checking it.`);
+	if (sectionChecked(section, build)) return warn(`${label} is already checked on ${buildLabel(build)}.`);
+
+	const now = new Date();
+	// A check left behind by an older confirmation is replaced, never doubled.
+	await SpuBuild.updateOne({ _id: build._id, status: 'in_progress' }, { $pull: { finalChecks: { sectionNumber: section.number } } });
+	const r = await SpuBuild.updateOne(
+		{ _id: build._id, status: 'in_progress', 'finalChecks.sectionNumber': { $ne: section.number } },
+		{
+			$push: { finalChecks: { sectionNumber: section.number, checkedBy: operatorDoc(op), at: now } },
+			$set: { lastActivityAt: now, lastActivityBy: op.name }
+		}
+	);
+	if (!r.modifiedCount) return warn(`${label} was just checked on ${buildLabel(build)}.`);
+	await audit('UPDATE', build, op, { operation: 'spu_build_final_check', section: label, before: tabLabel(final) });
+	// A build whose final sub-assembly was confirmed before this check existed closes on its last check.
+	if (await completeBuildIfDone(build, wi, op, now)) {
+		return { kind: 'ok', message: `${label} checked. ${buildLabel(build)} is complete — on to SPU Validation.`, completed: true, udi: build.udi ?? null, spuId: build.spuId ?? null };
+	}
+	const fresh = await SpuBuild.findById(build._id).select('completedSteps confirmations finalChecks').lean() as any;
+	const left = fresh ? checksLeft(wi, fresh) : [];
+	return { kind: 'ok', message: `${label} checked by ${op.name}.${left.length ? ` Still to check: ${listOf(left.map(tabLabel))}.` : ` ${tabLabel(final)} can be confirmed once its steps are finished.`}` };
 }
 
 // ── Yes/No questions ───────────────────────────────────────────────────────
@@ -1045,7 +1106,7 @@ export async function changeAnswer(input: { buildId: string; stepId: string; rea
 	const r = await SpuBuild.updateOne(
 		{ _id: build._id, status: { $ne: 'cancelled' }, 'answers.stepId': input.stepId },
 		{
-			$pull: { answers: { stepId: input.stepId }, completedSteps: { stepId: { $in: sectionStepIds } }, confirmations: { sectionNumber: rec.sectionNumber } },
+			$pull: { answers: { stepId: input.stepId }, completedSteps: { stepId: { $in: sectionStepIds } }, confirmations: { sectionNumber: rec.sectionNumber }, finalChecks: { sectionNumber: rec.sectionNumber } },
 			$set: { lastActivityAt: now, lastActivityBy: op.name },
 			$push: { corrections: { _id: generateId(), kind: 'change_answer', stepId: input.stepId, sectionNumber: rec.sectionNumber, stepNumber: rec.stepNumber, summary: `Cleared the ${rec.answer === 'yes' ? 'Yes' : 'No'} answer on ${where}`, reason, operator: operatorDoc(op), at: now } }
 		}
@@ -1060,10 +1121,11 @@ export async function changeAnswer(input: { buildId: string; stepId: string; rea
 }
 
 async function completeBuildIfDone(build: any, wi: any, op: BuildOperator, now: Date): Promise<boolean> {
-	const after = await SpuBuild.findById(build._id).select('completedSteps status answers serials confirmations').lean() as any;
+	const after = await SpuBuild.findById(build._id).select('completedSteps status answers serials confirmations finalChecks').lean() as any;
 	const { done, total } = buildProgress(wi, after);
 	if (total === 0 || done < total) return false;
 	if (!requiredSections(wi, after).every((sec: any) => sectionConfirmed(sec, after))) return false;
+	if (checksLeft(wi, after).length) return false;
 	const closed = await SpuBuild.updateOne({ _id: build._id, status: 'in_progress' }, { $set: { status: 'completed', completedAt: now } });
 	if (closed.modifiedCount) {
 		await audit('UPDATE', build, op, { operation: 'spu_build_complete', steps: total });
@@ -1255,7 +1317,7 @@ export async function undoScan(input: { buildId: string; scanId: string; reason:
 		{ _id: build._id, 'scans._id': scan._id },
 		{
 			$set: { ...undoneFields(op, reason, ret, now), lastActivityAt: now, lastActivityBy: op.name },
-			...(build.status !== 'cancelled' ? { $pull: { completedSteps: { stepId: { $in: sectionStepIds } } } } : {}),
+			...(build.status !== 'cancelled' ? { $pull: { completedSteps: { stepId: { $in: sectionStepIds } }, finalChecks: { sectionNumber: home?.number ?? scan.sectionNumber } } } : {}),
 			$push: { corrections: { _id: generateId(), kind: 'undo_scan', scanId: scan._id, stepId: scan.stepId, sectionNumber: scan.sectionNumber, stepNumber: scan.stepNumber, summary, reason, operator: operatorDoc(op), at: now } }
 		}
 	);
@@ -1293,7 +1355,7 @@ export async function reopenSection(input: { buildId: string; sectionNumber: num
 	const r = await SpuBuild.updateOne(
 		{ _id: build._id, status: { $ne: 'cancelled' }, $or: [{ 'completedSteps.stepId': { $in: ids } }, { 'confirmations.sectionNumber': section.number }] },
 		{
-			$pull: { completedSteps: { stepId: { $in: ids } }, confirmations: { sectionNumber: section.number } },
+			$pull: { completedSteps: { stepId: { $in: ids } }, confirmations: { sectionNumber: section.number }, finalChecks: { sectionNumber: section.number } },
 			$set: { lastActivityAt: now, lastActivityBy: op.name },
 			$push: { corrections: { _id: generateId(), kind: 'reopen_section', sectionNumber: section.number, summary: `Reopened ${label}`, reason, operator: operatorDoc(op), at: now } }
 		}

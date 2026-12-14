@@ -134,6 +134,13 @@ const confirmationSchema = new Schema({
 	at: { type: Date, default: Date.now }
 }, { _id: false });
 
+// The check of an earlier sub-assembly made before the final sub-assembly is confirmed.
+const finalCheckSchema = new Schema({
+	sectionNumber: { type: Number, required: true },
+	checkedBy: { type: operatorSchema, required: true },
+	at: { type: Date, default: Date.now }
+}, { _id: false });
+
 const correctionSchema = new Schema({
 	_id: { type: String, default: () => generateId() },
 	kind: { type: String, enum: ['undo_scan', 'reopen_step', 'reopen_section', 'reopen_build', 'cancel_build', 'change_answer', 'change_serial'], required: true },
@@ -173,6 +180,7 @@ const spuBuildSchema = new Schema({
 	serials: { type: [serialSchema], default: [] },
 	partPhotos: { type: [partPhotoSchema], default: [] },
 	confirmations: { type: [confirmationSchema], default: [] },
+	finalChecks: { type: [finalCheckSchema], default: [] },
 	corrections: { type: [correctionSchema], default: [] },
 	spuId: { type: String, default: null },         // the Spu record created when the build started
 	udi: { type: String, default: null }            // that SPU's UDI (BT-M01-0000-0260) — the build's name

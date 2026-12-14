@@ -13,6 +13,7 @@ import {
 	handleScan,
 	loadBoard,
 	completeSection,
+	checkSection,
 	finishStep,
 	partScanOptions,
 	recordWithoutScan,
@@ -297,6 +298,17 @@ export const actions: Actions = {
 		const sectionNumber = num(form.get('sectionNumber'));
 		if (!buildId || sectionNumber == null) return fail(400, { error: 'Section reference missing. Reload the page.' });
 		return respond(async () => completeSection({ buildId, sectionNumber, verifierBadge: str(form.get('verifierBadge')) }, await operatorFrom(form, locals)));
+	},
+
+	// The check of an earlier sub-assembly, required before the final sub-assembly is confirmed.
+	checkSection: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const form = await request.formData();
+		const buildId = str(form.get('buildId'));
+		const sectionNumber = num(form.get('sectionNumber'));
+		if (!buildId || sectionNumber == null) return fail(400, { error: 'Section reference missing. Reload the page.' });
+		return respond(async () => checkSection({ buildId, sectionNumber }, await operatorFrom(form, locals)));
 	},
 
 	// ── corrections ──

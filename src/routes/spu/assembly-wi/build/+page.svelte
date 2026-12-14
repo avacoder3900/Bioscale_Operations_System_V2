@@ -6,6 +6,10 @@
 	import {
 		buildProgress,
 		buildStatus,
+		checksLeft,
+		finalSubassembly,
+		sectionChecked,
+		sectionsToCheck,
 		answerFor,
 		currentStep,
 		requiredSections,
@@ -116,6 +120,12 @@
 		if (c) return { operator: c.confirmedBy, verifier: c.verifiedBy, completedAt: c.at };
 		return section.steps.map((st: any) => doneFor.get(st._id)).find(Boolean) ?? null;
 	});
+	// The final sub-assembly is confirmed only after every earlier sub-assembly is checked again.
+	const finalSection = $derived<any | null>(finalSubassembly(wiLike));
+	const onFinal = $derived(Boolean(active && section && finalSection && section.number === finalSection.number));
+	const toCheck = $derived<any[]>(onFinal ? sectionsToCheck(wiLike) : []);
+	const uncheckedLeft = $derived<any[]>(onFinal && active ? checksLeft(wiLike, active) : []);
+	const checkRec = (n: number) => (active?.finalChecks ?? []).find((c: any) => c.sectionNumber === n) ?? null;
 	const sectionPartsLeft = $derived(active && section ? partsProgress([section], active).total - partsProgress([section], active).scanned : 0);
 
 	// Every recorded or undone scan across the builds on the board, newest event first.
@@ -819,6 +829,34 @@
 						{#if !section.steps.length}
 							<p class="text-sm text-[var(--color-tron-text-secondary)]">No steps in this section.</p>
 						{/if}
+						{#if onFinal && toCheck.length}
+							<section class="rounded-lg border px-5 py-4 {uncheckedLeft.length ? 'border-amber-500/50 bg-amber-900/10' : 'border-green-500/40 bg-green-900/10'}">
+								<h4 class="font-semibold text-[var(--color-tron-text)]">Sub-Assembly Checks Before {tabLabel(section)}</h4>
+								<div class="mt-3 flex flex-col gap-2">
+									{#each toCheck as s (s.number)}
+										{@const checked = sectionChecked(s, active)}
+										{@const rec = checked ? checkRec(s.number) : null}
+										<div class="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-tron-border)] pt-2">
+											<span class="text-sm font-semibold text-[var(--color-tron-text)]">{tabLabel(s)} <span class="font-normal text-[var(--color-tron-text-secondary)]">{s.title}</span></span>
+											{#if checked}
+												<span class="text-sm font-semibold text-green-300">Checked By {rec?.checkedBy?.name} · {fmt(rec?.at)}</span>
+											{:else if !sectionConfirmed(s, active)}
+												<span class="rounded-full border px-2.5 py-0.5 text-xs font-semibold {toneClass.idle}">Not Confirmed</span>
+											{:else if canAct}
+												<form method="POST" action="?/checkSection" use:enhance={actionEnhance}>
+													{@render who()}
+													<input type="hidden" name="buildId" value={active._id} />
+													<input type="hidden" name="sectionNumber" value={s.number} />
+													<button type="submit" disabled={busy} class="min-h-11 rounded bg-amber-400 px-4 font-semibold text-black hover:opacity-90 disabled:opacity-50">Mark {tabLabel(s)} Checked</button>
+												</form>
+											{:else}
+												<span class="rounded-full border px-2.5 py-0.5 text-xs font-semibold {toneClass.idle}">Not Checked</span>
+											{/if}
+										</div>
+									{/each}
+								</div>
+							</section>
+						{/if}
 						{#each section.steps as step (step._id)}
 							{@const parts = partsOf(step)}
 							{@const left = parts.filter((m) => !scanFor.has(scanKey(step._id, m._id))).length}
@@ -1124,6 +1162,8 @@
 													Finish step {current.stepNumber} above before confirming {tabLabel(section)}.
 												{/if}
 											</p>
+										{:else if uncheckedLeft.length}
+											<p class="text-sm font-semibold text-amber-300">Check {uncheckedLeft.map((s) => tabLabel(s)).join(', ')} above before confirming {tabLabel(section)}.</p>
 										{:else if section.type === 'setup'}
 											<p class="text-sm text-[var(--color-tron-text)]">Confirm {tabLabel(section)} once every step above is done.</p>
 											<button type="submit" disabled={busy} class="min-h-12 rounded bg-green-500 px-5 font-semibold text-black hover:opacity-90 disabled:opacity-50">Confirm {tabLabel(section)} Complete</button>

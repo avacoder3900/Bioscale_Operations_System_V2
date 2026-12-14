@@ -5,6 +5,10 @@ import {
 	bucketLabel,
 	buildProgress,
 	buildStatus,
+	checksLeft,
+	finalSubassembly,
+	sectionChecked,
+	sectionsToCheck,
 	currentStep,
 	deducts,
 	partsLeft,
@@ -315,5 +319,35 @@ describe('DHR serial numbers', () => {
 		expect(stepNeed(step, railScanned, rail)?.kind).toBe('parts'); // screws still to scan, in parallel
 		const all = { scans: [...railScanned.scans, { stepId: 'r1', materialId: 'scr' }] };
 		expect(stepNeed(step, all, rail)).toEqual({ kind: 'serial', fields: ['Linear Rail Assembly'] });
+	});
+});
+
+describe('checks before the final sub-assembly', () => {
+	const sub = (number: number) => ({ number, type: 'subassembly', steps: [{ _id: `c${number}`, stepNumber: 1 }] });
+	const five: WiLike = { sections: [{ number: 0, type: 'setup', steps: [{ _id: 'c0', stepNumber: 1 }] }, sub(1), sub(2), sub(3), { _id: 'p', number: 9, type: 'procedure', steps: [{ _id: 'cp', stepNumber: 1 }] }] };
+	const confirmed = (...n: number[]) => n.map((sectionNumber) => ({ sectionNumber }));
+
+	it('takes the last sub-assembly as the final one and checks every sub-assembly before it', () => {
+		expect(finalSubassembly(five)?.number).toBe(3);
+		expect(sectionsToCheck(five).map((s) => s.number)).toEqual([1, 2]);
+	});
+
+	it('has nothing to check on a work instruction with a single sub-assembly', () => {
+		expect(finalSubassembly(wi)).toBeNull();
+		expect(sectionsToCheck(wi)).toEqual([]);
+		expect(checksLeft(wi, {})).toEqual([]);
+	});
+
+	it('leaves a sub-assembly unchecked until its check is recorded', () => {
+		const build = { confirmations: confirmed(1, 2), finalChecks: confirmed(1) };
+		expect(sectionChecked(five.sections[1], build)).toBe(true);
+		expect(checksLeft(five, build).map((s) => s.number)).toEqual([2]);
+		expect(checksLeft(five, { ...build, finalChecks: confirmed(1, 2) })).toEqual([]);
+	});
+
+	it('does not count a check on a sub-assembly that is no longer confirmed', () => {
+		const build = { confirmations: confirmed(2), finalChecks: confirmed(1, 2) };
+		expect(sectionChecked(five.sections[1], build)).toBe(false);
+		expect(checksLeft(five, build).map((s) => s.number)).toEqual([1]);
 	});
 });

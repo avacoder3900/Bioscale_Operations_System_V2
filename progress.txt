@@ -31086,3 +31086,24 @@ Source: branch test/wi-photo-part-extraction @ commit db5691db6
 Retrieve this exact code: git checkout test/wi-photo-part-extraction at commit db5691db6
   (or: git log test/wi-photo-part-extraction --oneline to find it if the branch has since moved on)
 What this deployment is for: testing Read Serial Number From Photo on Build SPUs with real part photos
+
+================================================================================
+2026-12-14 — test/wi-photo-part-extraction — check of earlier sub-assemblies before the final one
+================================================================================
+- Build SPUs: the final sub-assembly (the last one on the WI, Sub-Assembly 5 today) can no longer be
+  confirmed until every sub-assembly before it (1-4) has been checked again. The final sub-assembly's
+  tab shows "Sub-Assembly Checks Before Sub-Assembly 5" above its steps: one row per earlier
+  sub-assembly with Mark <Sub-Assembly> Checked, recorded against the operator (name, time). A
+  sub-assembly has to be confirmed before it can be checked.
+- Rules in $lib/spu-build/progress.ts: finalSubassembly(), sectionsToCheck(), sectionChecked(),
+  checksLeft(). Nothing is hard-coded to 1-4: it follows the WI's sub-assembly list.
+- SpuBuild gains finalChecks[] (sectionNumber, checkedBy, at). spu-build.ts: checkSection() + AuditLog
+  operation spu_build_final_check; completeSection() refuses the final sub-assembly while checks are
+  missing, and completeBuildIfDone() will not close a build with one missing. A check is cleared when
+  its sub-assembly is opened again (reopen section, undo scan, change serial, change answer), so it
+  has to be redone. New action ?/checkSection (spu:write). No index change.
+- Files: models/spu-build.ts, services/spu-build.ts, spu-build/progress.ts (+ .test.ts),
+  routes/spu/assembly-wi/build/+page.server.ts, +page.svelte.
+- Checks: vitest progress 27/27 (4 new), part-photo-reader 4/4. npm run check: 209 errors, unchanged,
+  none in the changed files (borrowed node_modules, see above).
+- Not tested yet: the flow in a browser on a real build.
