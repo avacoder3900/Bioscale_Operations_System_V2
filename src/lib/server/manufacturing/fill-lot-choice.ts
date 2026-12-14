@@ -26,6 +26,8 @@ import {
 	NON_CALIBRATED_REAGENT_LOT
 } from '$lib/server/db';
 import { defaultReagentLotIdFor, findLastTodayDeckOnFillLot, findResearchReagentLots, findTodayOpenFillLots } from './reagent-choices';
+// Floor Write API Wave 3 (2026-12-11): on the floor the arm Setup's fill lot and Batch Note go to the cloud as runs.*.
+import { floorWrite, onFloor } from '$lib/server/floor/api-write';
 
 // ── shared with the wizard ────────────────────────────────────────────────
 
@@ -129,6 +131,13 @@ export function batchNoteEntryFrom(n: { noteId: string; body: string; author: { 
 export async function applyBatchNoteToRun(reagentRunId: string, filledBarcodes: string[], entry: BatchNoteEntry): Promise<number> {
 	const rb = (await ReagentBatchRecord.findById(reagentRunId).select('cartridgesFilled').lean()) as any;
 	if (!rb) return 0;
+	if (onFloor()) {
+		const r = await floorWrite<{ cartridgeCount: number }>('runs.applyBatchNote', {
+			target: { id: reagentRunId },
+			data: { noteId: entry._id, body: entry.body, savedAt: new Date(entry.createdAt).toISOString(), barcodes: [...new Set(filledBarcodes)] }
+		});
+		return r?.cartridgeCount ?? 0;
+	}
 	const ids: string[] = (rb.cartridgesFilled ?? []).map((c: any) => String(c.cartridgeId)).filter((id: string) => filledBarcodes.includes(id));
 	await writeBatchNote(reagentRunId, ids, entry);
 	return ids.length;
@@ -211,11 +220,23 @@ export async function resolveFillLotPick(
 	if (!pick) return { choice: { fillLotDay: today, ...NO_FILL_LOT }, changed: true };
 	// The wizard picks the assay before the fill lot; a non-calibrated lot is opened for the run's assay.
 	if (nonCalibrated && !ctx.isResearch && !ctx.assayTypeId) return { error: 'Choose An Assay' };
-	const opened = await openDayFillLot(pick, nonCalibrated ? (ctx.assayTypeId ?? '') : '', '', ctx.actor);
+	const opened = onFloor() ? await openFillLotOnFloor(pick, nonCalibrated ? (ctx.assayTypeId ?? '') : '') : await openDayFillLot(pick, nonCalibrated ? (ctx.assayTypeId ?? '') : '', '', ctx.actor);
 	if ('error' in opened) return { error: opened.error };
 	const r = await fillLotRunFields(String(opened.fillLot._id));
 	if ('error' in r) return { error: r.error };
 	return { choice: { fillLotDay: today, ...r.fields }, changed: true };
+}
+
+/** openDayFillLot on the floor: runs.openFillLot (the cloud joins or opens it, as the acting user). */
+async function openFillLotOnFloor(reagentLotId: string, assayId: string): Promise<{ fillLot: Record<string, any>; reused: boolean } | { error: string }> {
+	if (!reagentLotId) return { error: 'Pick a reagent lot, or "Non-calibrated reagent lot chemicals"' };
+	try {
+		const r = await floorWrite<{ fillLot: Record<string, any>; reused: boolean }>('runs.openFillLot', { data: { reagentLotId, assayId, name: '' } });
+		if (!r?.fillLot?._id) return { error: 'Fill Lot Not Opened' };
+		return r;
+	} catch (err) {
+		return { error: err instanceof Error ? err.message : 'Fill Lot Not Opened' };
+	}
 }
 
 /**

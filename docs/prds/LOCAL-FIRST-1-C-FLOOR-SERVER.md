@@ -1197,3 +1197,26 @@ Left as is:
 - A finalized reagent run's well-tracker stamp is refused on the floor (Run Finalized). The page uses the `allowFinalized` opt-in, which the helpers do not have.
 - Robot uploads, maintenance runs and the daemon's sweep progress (`src/lib/server/opentrons/**`, `api/agent/ot2/**`) belong to other areas.
 - Decks And Trays (Equipment) is not robot calibration.
+
+### Floor Write API Wave 3: Robot Arm
+
+Most of the Robot Arm pages already wrote through the API after Wave 2. Wave 3 closes what was left.
+
+| Permission | Does | Queued | Per Minute |
+| --- | --- | --- | --- |
+| `runs.openFillLot` | Setup's reagent lot pick: joins today's fill lot, or opens it with one insert whose id comes from the request | No | 20 |
+| `runs.applyBatchNote` | Save Note during an arm reagent run: the run's reagent_prep note replaced, the note added to each cart the runner reported filled | No | 30 |
+
+Both are in `permissions/arm-runs.ts`, group `runs`, and check the acting user's `manufacturing:write` again.
+
+Cart records stay add-only. A re-saved note can leave the earlier one on a cart until the run ends; the cloud's end write then puts the run's note on every cart.
+
+The Control tab's connection log row is a page-load write. The floor skips it; the cloud's Control tab still writes it.
+
+Left as they are:
+
+- The arm Pi's own POSTs (tunnel, webhook, ot2-commands) and the iMac link monitor go to Vercel, not the floor. `logs.appendLinkSamples` has no floor caller: its only callers carry an agent key and no user session.
+- The Movement Log sync and the thermal poll already write through `logs.*` as the user.
+- Restore and Delete For Good from the R2 trash, and the daily purge, stay off the floor.
+
+Larger bodies needed: `records.createCleanup` (the raw frames of a recording, about 70 KB a minute at 30 Hz), `records.updateCleanup`, `settings.createPoseCalibration` and `settings.createTagCalibration` (a 480 px JPEG thumbnail).
