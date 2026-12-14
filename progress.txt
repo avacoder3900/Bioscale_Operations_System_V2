@@ -31024,3 +31024,9 @@ What this deployment is for: Floor Write API (signed device calls, runs/logs/mot
   the `config` already on master).
 - Docs: "Floor Write API Wave 3: Foundation / Opentron Maintenance And Labware / Calibration And Scanner /
   Robot Arm" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
+
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/5SEt3bavifDWPUEzVdFajaPM2J6j
+Source: branch master @ commit 9033cb5a
+Retrieve this exact code: git checkout master at commit 9033cb5a
+What this deployment is for: Floor Write API wave 3 (all floor writes through the API)
+- ensure-indexes (report): 203 models checked, 203 ok. No index or other database change was needed.
