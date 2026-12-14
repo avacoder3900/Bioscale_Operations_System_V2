@@ -31030,3 +31030,25 @@ Source: branch master @ commit 9033cb5a
 Retrieve this exact code: git checkout master at commit 9033cb5a
 What this deployment is for: Floor Write API wave 3 (all floor writes through the API)
 - ensure-indexes (report): 203 models checked, 203 ok. No index or other database change was needed.
+
+================================================================================
+2026-12-14 — feat/tab-titles — Every browser tab named: most specific first, with record ids
+================================================================================
+- Why: ~200 pages set no <title>, so tabs showed the bare URL and a crowded tab strip was unreadable.
+- New src/lib/page-titles.ts: one entry per route id (243 pages) → parts joined with " · ", most
+  specific first ("Run · Robot Arm · Cart Mfg"). Detail pages swap the generic noun for the record's
+  readable id from page.data (UDI, lot number, document number, robot name, bucket nickname…), falling
+  back to the noun when it isn't loaded. Robot Arm history/[id] deliberately shows no run id (Alejandro).
+  Unlisted routes get a title from their URL. Titles approved item by item by Alejandro 2026-12-14.
+- Root +layout.svelte renders <title> (or "Error" on an error page). The 43 per-page <title> tags were
+  removed so the list is the only source.
+- src/lib/page-titles.test.ts fails if a +page.svelte is added or removed without updating the list.
+- Checks: npm run check 14 errors, none in changed files (assembly/[sessionId], magnetometer/[sessionId],
+  AskBimsWidget, research-proxy, r2 — all pre-existing). vitest page-titles 6/6. vite build ok.
+  Note: the shared node_modules lacks @audio/decode-aac (now in package.json) — run npm install there.
+
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/ofdrwh2tzz7xbj9aU1haHdtrLF6Q
+Source: branch master @ commit e272d117
+Retrieve this exact code: git checkout master at commit e272d117
+What this deployment is for: browser-tab titles for every page
+- Live check: /login serves <title>Log In</title>.
