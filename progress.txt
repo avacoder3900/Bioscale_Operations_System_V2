@@ -31052,3 +31052,30 @@ Source: branch master @ commit e272d117
 Retrieve this exact code: git checkout master at commit e272d117
 What this deployment is for: browser-tab titles for every page
 - Live check: /login serves <title>Log In</title>.
+
+================================================================================
+2026-12-14 — test/wi-photo-part-extraction — Build SPUs: read a part's serial number and printed numbers from a photo
+================================================================================
+- Why: operators type each DHR serial number by hand off small labels (stepper motor, boards). Test
+  branch so the read quality can be judged on real parts before it goes near master.
+- Build SPUs (/spu/assembly-wi/build): every open "<Field> Serial Number" box on a step with dhrFields
+  gets "Read Serial Number From Photo". The photo is shrunk in the browser (2400 px JPEG, under Vercel's
+  4.5 MB body limit), stored R2-first (makeDeviceWiImageStore, key spu-build/<buildId>/<stepId>/…) and
+  read by Claude vision. The serial read is put in the box; the operator still presses Record, so
+  recordSerial() and Spu.parts are untouched and nothing the model reads is recorded on its own.
+  Every other printed number (P/N, model, lot, date code, ratings) is listed under the field as chips;
+  clicking one puts it in the box. Photos and reads stay visible on the step after the serial is recorded.
+- New src/lib/server/services/part-photo-reader.ts: one messages.create call with a JSON-schema
+  structured output (serialNumber, serialConfidence, numbers[], notes), model claude-opus-5-5 (override
+  with PART_PHOTO_MODEL), 40 s timeout. normalizePartPhotoRead() drops anything malformed; a serial over
+  64 characters is listed, not offered. Uses the existing ANTHROPIC_API_KEY.
+- SpuBuild gains partPhotos[] (photo url, status read/unreadable/failed, the read, operator). A failed
+  read still keeps the photo and tells the operator to type the serial. spu-build.ts: partPhotoTarget()
+  + recordPartPhoto(), AuditLog operation spu_build_part_photo. New action ?/readPartPhoto
+  (spu:write); the build page's maxDuration is now 60 s. No index change.
+- Files: models/spu-build.ts, services/spu-build.ts, services/part-photo-reader.ts (+ .test.ts),
+  routes/spu/assembly-wi/build/+page.server.ts, +page.svelte.
+- Checks: vitest part-photo-reader 4/4. npm run check: no errors in the changed files; the worktree
+  borrows the main checkout's older node_modules, which adds missing-module errors elsewhere (zod,
+  @xyflow/svelte, @modelcontextprotocol/server), so the Vercel branch build is the real gate.
+- Not tested yet: a real photo through the reader (needs the preview and a part in hand).

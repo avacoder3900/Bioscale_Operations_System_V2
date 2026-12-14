@@ -99,6 +99,33 @@ const serialSchema = new Schema({
 	recordedAt: { type: Date, default: Date.now }
 }, { _id: false });
 
+// A photo of a part taken for a step's DHR field, with what was read off it
+// (part-photo-reader). The read is a suggestion only: the serial number of record
+// is the `serials` row the operator records after checking it against the part.
+const partPhotoSchema = new Schema({
+	_id: { type: String, default: () => generateId() },
+	stepId: { type: String, required: true },
+	sectionNumber: { type: Number, default: null },
+	stepNumber: { type: Number, default: null },
+	field: { type: String, required: true },         // the dhrFields entry the photo was taken for
+	partNumber: { type: String, default: null },
+	partDefinitionId: { type: String, default: null },
+	url: { type: String, required: true },
+	storage: { type: String, enum: ['r2', 'mongo'], default: 'r2' },
+	contentType: { type: String, default: null },
+	size: { type: Number, default: null },
+	// 'read' = markings found; 'unreadable' = photo looked at, nothing legible; 'failed' = reader error (readError)
+	status: { type: String, enum: ['read', 'unreadable', 'failed'], required: true },
+	serialNumber: { type: String, default: null },
+	serialConfidence: { type: String, enum: ['high', 'medium', 'low', null], default: null },
+	numbers: { type: [new Schema({ label: { type: String, default: '' }, value: { type: String, required: true } }, { _id: false })], default: [] },
+	notes: { type: String, default: '' },
+	readError: { type: String, default: null },
+	model: { type: String, default: null },
+	operator: { type: operatorSchema, required: true },
+	uploadedAt: { type: Date, default: Date.now }
+}, { _id: false });
+
 // A section confirmed complete: the builder (confirmedBy) plus a second operator's badge (verifiedBy).
 const confirmationSchema = new Schema({
 	sectionNumber: { type: Number, required: true },
@@ -144,6 +171,7 @@ const spuBuildSchema = new Schema({
 	scans: { type: [scanSchema], default: [] },
 	answers: { type: [answerSchema], default: [] },
 	serials: { type: [serialSchema], default: [] },
+	partPhotos: { type: [partPhotoSchema], default: [] },
 	confirmations: { type: [confirmationSchema], default: [] },
 	corrections: { type: [correctionSchema], default: [] },
 	spuId: { type: String, default: null },         // the Spu record created when the build started

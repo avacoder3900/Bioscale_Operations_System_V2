@@ -18,6 +18,8 @@ import {
 	recordWithoutScan,
 	recordSerial,
 	changeSerial,
+	partPhotoTarget,
+	recordPartPhoto,
 	registerBucket,
 	reopenSection,
 	startBuild,
@@ -25,6 +27,8 @@ import {
 	type BuildOperator,
 	type BuildOutcome
 } from '$lib/server/services/spu-build';
+import { makeDeviceWiImageStore } from '$lib/server/services/device-assembly-wi-images';
+import { PART_PHOTO_MAX_BYTES, PART_PHOTO_TYPES, PartPhotoReadError, readPartPhoto, type PartPhotoType } from '$lib/server/services/part-photo-reader';
 import type { Actions, PageServerLoad } from './$types';
 
 // Build several SPUs at once against the SPU Assembly WI: one bucket per SPU.
@@ -228,6 +232,41 @@ export const actions: Actions = {
 		return respond(async () => recordSerial({ buildId, sectionNumber, stepId, field, serial: str(form.get('serial')) }, await operatorFrom(form, locals)));
 	},
 
+	// A photo of the part for one of a step's serial numbers: kept on the build and read for
+	// its serial number and other printed numbers. The operator still records the serial.
+	readPartPhoto: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const form = await request.formData();
+		const buildId = str(form.get('buildId'));
+		const sectionNumber = num(form.get('sectionNumber'));
+		const stepId = str(form.get('stepId'));
+		const field = str(form.get('field'));
+		const file = form.get('photo');
+		if (!buildId || sectionNumber == null || !stepId || !field) return fail(400, { error: 'Step reference missing. Reload the page.' });
+		if (!(file instanceof File) || !file.size) return fail(400, { error: 'Pick a photo of the part first.' });
+		const type = file.type as PartPhotoType;
+		if (!PART_PHOTO_TYPES.includes(type)) return fail(400, { error: 'The photo has to be a JPEG, PNG or WebP image.' });
+		if (file.size > PART_PHOTO_MAX_BYTES) return fail(400, { error: 'That photo is too large. Retake it or pick a smaller one.' });
+		return respond(async () => {
+			const op = await operatorFrom(form, locals);
+			const target = await partPhotoTarget({ buildId, sectionNumber, stepId, field });
+			const buf = Buffer.from(await file.arrayBuffer());
+			const store = makeDeviceWiImageStore({ wiId: null, uploadedBy: op.user.username, keyPrefix: `spu-build/${buildId}/${stepId}/${Date.now()}` });
+			const stored = await store(buf, type, 0);
+			const base = { url: stored.url, storage: stored.storage as 'r2' | 'mongo', contentType: type, size: buf.length };
+			try {
+				const read = await readPartPhoto(buf, type, { field: target.field, partName: target.material?.name ?? null, partNumber: target.material?.partNumber ?? null });
+				const outcome = await recordPartPhoto(target, { ...base, status: read.readable ? 'read' : 'unreadable', serialNumber: read.serialNumber, serialConfidence: read.serialConfidence, numbers: read.numbers, notes: read.notes, readError: null, model: read.model }, op);
+				return { ...outcome, numbers: read.numbers, serialConfidence: read.serialConfidence, notes: read.notes };
+			} catch (e) {
+				if (!(e instanceof PartPhotoReadError)) console.error('[spu-build] readPartPhoto', e);
+				const readError = e instanceof PartPhotoReadError ? e.message : 'It could not be read.';
+				return recordPartPhoto(target, { ...base, status: 'failed', serialNumber: null, serialConfidence: null, numbers: [], notes: '', readError, model: null }, op);
+			}
+		});
+	},
+
 	changeSerial: async ({ request, locals }) => {
 		requirePermission(locals.user, 'spu:write');
 		await connectDB();
@@ -291,3 +330,6 @@ export const actions: Actions = {
 		return respond(async () => cancelBuild({ buildId, reason: reasonFrom(form), returnParts }, await operatorFrom(form, locals)));
 	}
 };
+
+// readPartPhoto stores the photo and waits on the reader (40 s cap); the default is 30 s.
+export const config = { maxDuration: 60 };

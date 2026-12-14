@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { enhance } from '$app/forms';
-	import { goto } from '$app/navigation';
+	import { deserialize, enhance } from '$app/forms';
+	import { goto, invalidateAll } from '$app/navigation';
 	import { onMount, tick } from 'svelte';
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import {
@@ -237,6 +237,69 @@
 			// Build finished: the SPU now needs validating, so land on SPU Validation with it in view.
 			const udi = (result.data?.udi as string | null | undefined) ?? '';
 			void goto(udi ? `/validation?spu=${encodeURIComponent(udi)}` : '/validation');
+		}
+	}
+
+	// ── part photos ───────────────────────────────────────────────────────────
+	// A photo of the part is read for its serial number; the operator checks it and presses Record.
+	// Kept off `busy` so a scan made while a photo is being read is not held up.
+	let photoBusy = $state<string | null>(null);
+	const photosFor = (stepId: string, field: string) =>
+		(active?.partPhotos ?? []).filter((p: any) => p.stepId === stepId && p.field === field).sort((a: any, b: any) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
+
+	/** Phone photos are 5-12 MB; shrink to a 2400 px JPEG so the upload stays under the server's body limit. */
+	async function shrinkPhoto(file: File): Promise<Blob> {
+		try {
+			const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+			const scale = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+			if (scale === 1 && file.size <= 3_000_000 && /^image\/(jpeg|png|webp)$/.test(file.type)) return file;
+			const canvas = document.createElement('canvas');
+			canvas.width = Math.round(bmp.width * scale);
+			canvas.height = Math.round(bmp.height * scale);
+			canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+			bmp.close();
+			const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.9));
+			return blob ?? file;
+		} catch {
+			return file; // not decodable here (e.g. HEIC on desktop): the server says so
+		}
+	}
+
+	function fillSerial(key: string, value: string) {
+		const box = document.querySelector<HTMLInputElement>(`[data-serial-block="${CSS.escape(key)}"] input[name="serial"]`);
+		if (!box) return;
+		box.value = value.slice(0, 64);
+		box.focus({ preventScroll: true });
+	}
+
+	async function readPhoto(e: Event, step: any, field: string) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		input.value = '';
+		if (!file || !active || !section || photoBusy) return;
+		const key = `${step._id}:${field}`;
+		photoBusy = key;
+		msgTop = false;
+		try {
+			const fd = new FormData();
+			fd.set('operatorName', operator?.name ?? '');
+			fd.set('badge', operator?.badgeCode ?? '');
+			fd.set('buildId', active._id);
+			fd.set('sectionNumber', String(section.number));
+			fd.set('stepId', step._id);
+			fd.set('field', field);
+			fd.set('photo', await shrinkPhoto(file), 'part.jpg');
+			const res = await fetch('?/readPartPhoto', { method: 'POST', body: fd, headers: { 'x-sveltekit-action': 'true' } });
+			const result = deserialize(await res.text());
+			await invalidateAll();
+			applyResult(result);
+			const serial = result.type === 'success' ? (result.data?.serialNumber as string | null | undefined) : null;
+			await tick();
+			if (serial) fillSerial(key, serial);
+		} catch {
+			msg = { kind: 'warn', text: 'The photo did not upload. Check the connection and try again.' };
+		} finally {
+			photoBusy = null;
 		}
 	}
 
@@ -924,7 +987,7 @@
 													</form>
 												{/if}
 											{:else if isCurrent && serialReady(step, active, f)}
-												<form method="POST" action="?/recordSerial" use:enhance={actionEnhance} class="mt-2 flex flex-wrap items-end gap-2">
+												<form method="POST" action="?/recordSerial" use:enhance={actionEnhance} data-serial-block="{step._id}:{f}" class="mt-2 flex flex-wrap items-end gap-2">
 													{@render who()}
 													<input type="hidden" name="buildId" value={active._id} />
 													<input type="hidden" name="sectionNumber" value={section.number} />
@@ -934,10 +997,38 @@
 														<input name="serial" type="text" autocomplete="off" required maxlength="64" data-serial-ready="1" class="min-h-12 w-full rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg)] px-4 font-mono text-lg text-[var(--color-tron-text)] focus:border-[var(--color-tron-cyan)] focus:outline-none" />
 													</label>
 													<button type="submit" disabled={busy} class="min-h-12 rounded bg-[var(--color-tron-cyan)] px-5 font-semibold text-black hover:opacity-90 disabled:opacity-50">Record</button>
+													<label class="flex min-h-12 cursor-pointer items-center rounded border border-[var(--color-tron-cyan)]/60 px-5 font-semibold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 {photoBusy ? 'pointer-events-none opacity-50' : ''}">
+														{photoBusy === `${step._id}:${f}` ? 'Reading Photo' : 'Read Serial Number From Photo'}
+														<input type="file" accept="image/*" class="sr-only" disabled={Boolean(photoBusy)} onchange={(e) => readPhoto(e, step, f)} />
+													</label>
 												</form>
 											{:else}
 												<p class="mt-2 text-sm text-[var(--color-tron-text-secondary)]">{f}: not entered yet{#if !serialReady(step, active, f)} · scan {materialForField(step, f)?.name ?? 'its part'} first{/if}</p>
 											{/if}
+											{#each photosFor(step._id, f) as p, i (p._id)}
+												<div class="mt-2 flex flex-wrap items-start gap-3 rounded border border-[var(--color-tron-border)] px-3 py-2 text-sm">
+													<button type="button" onclick={() => (lightbox = { url: p.url, caption: `${f} · ${p.operator?.name ?? ''} · ${fmt(p.uploadedAt)}` })} class="shrink-0"><img src={p.url} alt="{f} Photo" loading="lazy" class="h-16 w-16 rounded object-cover" /></button>
+													<div class="min-w-0 flex-1">
+														<p class="font-semibold text-[var(--color-tron-text)]">Numbers Read From Photo <span class="font-normal text-[var(--color-tron-text-secondary)]">{p.operator?.name} · {fmt(p.uploadedAt)}</span></p>
+														{#if p.status === 'failed'}
+															<p class="text-amber-200">{p.readError ?? 'Not read.'}</p>
+														{:else if !p.serialNumber && !(p.numbers ?? []).length}
+															<p class="text-amber-200">Nothing readable on this photo.</p>
+														{:else}
+															<div class="mt-1 flex flex-wrap gap-2">
+																{#each [...(p.serialNumber ? [{ label: `Serial Number${p.serialConfidence && p.serialConfidence !== 'high' ? ` (${p.serialConfidence} confidence)` : ''}`, value: p.serialNumber }] : []), ...(p.numbers ?? [])] as n}
+																	{#if i === 0 && !rec && isCurrent && serialReady(step, active, f)}
+																		<button type="button" onclick={() => fillSerial(`${step._id}:${f}`, n.value)} class="rounded border border-[var(--color-tron-border)] px-2.5 py-1 text-left hover:border-[var(--color-tron-cyan)]"><span class="text-[var(--color-tron-text-secondary)]">{n.label}:</span> <span class="font-mono font-semibold text-[var(--color-tron-text)]">{n.value}</span></button>
+																	{:else}
+																		<span class="rounded border border-[var(--color-tron-border)] px-2.5 py-1"><span class="text-[var(--color-tron-text-secondary)]">{n.label}:</span> <span class="font-mono font-semibold text-[var(--color-tron-text)]">{n.value}</span></span>
+																	{/if}
+																{/each}
+															</div>
+														{/if}
+														{#if p.notes}<p class="mt-1 text-amber-200">{p.notes}</p>{/if}
+													</div>
+												</div>
+											{/each}
 										{/each}
 									</div>
 								{/if}

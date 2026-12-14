@@ -379,6 +379,58 @@ export async function recordSerial(input: { buildId: string; sectionNumber: numb
 	return { kind: 'ok', message: `${field} serial number ${serial} recorded on ${buildLabel(build)}.${left.length ? ` Still needed: ${left.join(', ')}.` : next && next._id !== step._id ? ` Next: step ${next.stepNumber}.` : ''}` };
 }
 
+// ── part photos ─────────────────────────────────────────────────────────────
+//
+// A photo of the part, taken for one of a step's DHR fields. The route stores
+// the image and reads it (part-photo-reader); the build keeps the photo and
+// the read. Recording the serial number itself stays with recordSerial().
+
+export type PartPhotoTarget = { build: any; section: any; step: WiStep; field: string; material: WiMaterial | null };
+
+/** Check a photo has somewhere to go before it is stored or read. */
+export async function partPhotoTarget(input: { buildId: string; sectionNumber: number; stepId: string; field: string }): Promise<PartPhotoTarget> {
+	const build = await loadOpenBuild(input.buildId);
+	const wi = await requireWi();
+	const section = sectionOrThrow(wi, input.sectionNumber);
+	const step = findStep(section, { stepId: input.stepId }) as WiStep | null;
+	if (!step) throw new BuildError('That step is no longer in this section. Reload the page.');
+	const field = (step.dhrFields ?? []).find((f) => f === input.field);
+	if (!field) throw new BuildError(`Step ${step.stepNumber} has no "${input.field}" serial number to photograph. Reload the page.`);
+	return { build, section, step, field, material: materialForField(step, field) ?? null };
+}
+
+export type PartPhotoInput = {
+	url: string;
+	storage: 'r2' | 'mongo';
+	contentType: string;
+	size: number;
+	status: 'read' | 'unreadable' | 'failed';
+	serialNumber: string | null;
+	serialConfidence: 'high' | 'medium' | 'low' | null;
+	numbers: { label: string; value: string }[];
+	notes: string;
+	readError: string | null;
+	model: string | null;
+};
+
+export async function recordPartPhoto(target: PartPhotoTarget, photo: PartPhotoInput, op: BuildOperator): Promise<BuildOutcome & { photoId?: string; serialNumber?: string | null }> {
+	const { build, section, step, field, material } = target;
+	const _id = generateId();
+	const now = new Date();
+	const r = await SpuBuild.updateOne(
+		{ _id: build._id, status: 'in_progress' },
+		{
+			$push: { partPhotos: { _id, stepId: step._id, sectionNumber: section.number, stepNumber: step.stepNumber, field, partNumber: material?.partNumber ?? null, partDefinitionId: material?.partDefinitionId ?? null, ...photo, operator: operatorDoc(op), uploadedAt: now } },
+			$set: { lastActivityAt: now, lastActivityBy: op.name }
+		}
+	);
+	if (!r.modifiedCount) throw new BuildError(`${buildLabel(build)} is no longer in progress. The photo was not kept.`);
+	await audit('UPDATE', build, op, { operation: 'spu_build_part_photo', step: `${tabLabel(section)} step ${step.stepNumber}`, field, photoId: _id, url: photo.url, status: photo.status, serialRead: photo.serialNumber, numbersRead: photo.numbers.length, model: photo.model });
+	if (photo.status === 'failed') return { kind: 'warn', message: `Photo saved. ${photo.readError ?? 'It could not be read.'} Type the ${field} serial number.`, photoId: _id };
+	if (!photo.serialNumber) return { kind: 'warn', message: `Photo saved. No serial number found on it${photo.numbers.length ? `, ${photo.numbers.length} other number${photo.numbers.length === 1 ? '' : 's'} read` : ''}. Type the ${field} serial number.`, photoId: _id };
+	return { kind: 'ok', message: `Read ${photo.serialNumber} from the photo. Check it against the part, then press Record.`, photoId: _id, serialNumber: photo.serialNumber };
+}
+
 export async function changeSerial(input: { buildId: string; stepId: string; field: string; reason: string }, op: BuildOperator): Promise<BuildOutcome> {
 	const reason = cleanReason(input.reason);
 	const build = await SpuBuild.findById(input.buildId).lean() as any;
