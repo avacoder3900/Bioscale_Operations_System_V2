@@ -37,6 +37,8 @@ export const saveLabware = definePermission({
 	group: 'opentron',
 	queueable: false,
 	rateLimit: { perMin: 30 },
+	// Large labware definitions, protocol files and analysis results.
+	maxBodyBytes: 1024 * 1024,
 	target: 'required',
 	schema: z.strictObject({
 		namespace: text(100).min(1),
@@ -143,6 +145,8 @@ export const robotProtocol = definePermission({
 	group: 'opentron',
 	queueable: false,
 	rateLimit: { perMin: 30 },
+	// Large labware definitions, protocol files and analysis results.
+	maxBodyBytes: 1024 * 1024,
 	target: 'required',
 	operators: ['$pull'],
 	schema: z.strictObject({
@@ -200,6 +204,8 @@ export const createProtocol = definePermission({
 	group: 'opentron',
 	queueable: false,
 	rateLimit: { perMin: 20 },
+	// Large labware definitions, protocol files and analysis results.
+	maxBodyBytes: 1024 * 1024,
 	target: 'none',
 	schema: z.strictObject({
 		id: recordId,
@@ -241,6 +247,8 @@ export const recordDeployment = definePermission({
 	group: 'opentron',
 	queueable: false,
 	rateLimit: { perMin: 30 },
+	// Large labware definitions, protocol files and analysis results.
+	maxBodyBytes: 1024 * 1024,
 	target: 'required',
 	schema: z.strictObject({
 		/** From a completed analysis only. */

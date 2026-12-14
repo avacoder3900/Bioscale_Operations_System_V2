@@ -19,7 +19,7 @@
  * It can also flag a call that is not a database write (`.create(` on something else);
  * such a file goes in ALLOWED with the reason.
  *
- * ALLOWED: file -> reason. Seeded (2026-12-11) with the files the area agents were
+ * ALLOWED: file -> reason. Pruned after the wave 3 areas merged; seeded (2026-12-11) with the files the area agents were
  * converting at the time, "wave 3 pending: <area>"; the coordinator prunes them after
  * the merges. A stale entry (the file passes now, or is gone) fails the last test, so
  * the list only ever shrinks to what is really left.
@@ -53,41 +53,14 @@ const FLOOR_SWITCH =
 	/\b(floorEnabled|floorRunsEnabled|isFloorServer|onFloor|floorApi|floorWrite|floorWriteNow|floorWritesOn|floorAudit|floorAuditRow|floorRecord|floorRecordLater|createRecord|updateRecord|saveRecord|floorLog|floorAppendMoves|floorDeviceEvent|floorChuteScan|floorCloseChuteWarning|floorRuntimeRef)\b/;
 
 const ALLOWED: Record<string, string> = Object.fromEntries([
-	['src/lib/server/opentrons/lpc-offsets.ts', 'wave 3 pending: opentron'],
-	['src/lib/server/opentrons/protocol-freshness.ts', 'wave 3 pending: opentron'],
-	['src/lib/server/opentrons/proxy.ts', 'wave 3 pending: opentron'],
-	['src/lib/server/opentrons/relay.ts', 'wave 3 pending: opentron'],
-	['src/lib/server/opentrons/run-lifecycle-records.ts', 'wave 3 pending: opentron'],
-	['src/lib/server/opentrons/run-lifecycle.ts', 'wave 3 pending: opentron'],
-	['src/lib/server/opentrons/tip-cursor.ts', 'wave 3 pending: opentron'],
-	['src/routes/api/opentrons-lab/labware/+server.ts', 'wave 3 pending: opentron'],
-	['src/routes/api/opentrons-lab/protocols/+server.ts', 'wave 3 pending: opentron'],
-	['src/routes/api/opentrons-lab/protocols/[protocolId]/+server.ts', 'wave 3 pending: opentron'],
-	['src/routes/api/opentrons-lab/protocols/[protocolId]/deploy/+server.ts', 'wave 3 pending: opentron'],
-	['src/routes/api/opentrons-lab/robots/+server.ts', 'wave 3 pending: opentron'],
-	['src/routes/api/opentrons-lab/robots/[id]/+server.ts', 'wave 3 pending: opentron'],
-	['src/routes/api/opentrons-lab/robots/[id]/bridge-token/+server.ts', 'wave 3 pending: opentron'],
-	['src/routes/api/opentrons-lab/robots/[id]/direct-calls/+server.ts', 'wave 3 pending: opentron'],
-	['src/routes/api/opentrons-lab/robots/[id]/info/+server.ts', 'wave 3 pending: opentron'],
-	['src/routes/api/opentrons-lab/robots/[id]/protocols/+server.ts', 'wave 3 pending: opentron'],
-	['src/routes/api/opentrons-lab/robots/[id]/restart-server/+server.ts', 'wave 3 pending: opentron'],
-	['src/routes/api/opentrons-lab/robots/[id]/verb/+server.ts', 'wave 3 pending: opentron'],
-	['src/routes/api/robot-arm/ot2-commands/+server.ts', 'wave 3 pending: robot arm'],
-	['src/routes/api/robot-arm/tunnel/+server.ts', 'wave 3 pending: robot arm'],
-	['src/routes/api/robot-arm/webhook/+server.ts', 'wave 3 pending: robot arm'],
-	['src/routes/api/scanner-position-sets/+server.ts', 'wave 3 pending: deck calibration/scanner'],
-	['src/routes/api/scanner-position-sets/[id]/+server.ts', 'wave 3 pending: deck calibration/scanner'],
-	['src/routes/api/scanner-position-sets/[id]/deck-position/+server.ts', 'wave 3 pending: deck calibration/scanner'],
-	['src/routes/api/scanner-position-sets/[id]/positions/[slotIndex]/+server.ts', 'wave 3 pending: deck calibration/scanner'],
-	['src/routes/api/scanner/calibrate-tip/+server.ts', 'wave 3 pending: deck calibration/scanner'],
-	['src/routes/api/scanner/sweep/[id]/+server.ts', 'wave 3 pending: deck calibration/scanner'],
-	['src/routes/equipment/decks-trays/+page.server.ts', 'wave 3 pending: deck calibration/scanner'],
-	['src/routes/equipment/decks-trays/deck/+page.server.ts', 'wave 3 pending: deck calibration/scanner'],
-	['src/routes/equipment/decks-trays/tray/+page.server.ts', 'wave 3 pending: deck calibration/scanner'],
-	['src/routes/manufacturing/cart-mfg/deck-calibration/+page.server.ts', 'wave 3 pending: deck calibration/scanner'],
-	['src/routes/manufacturing/cart-mfg/deck-calibration/barcode-positions/+page.server.ts', 'wave 3 pending: deck calibration/scanner'],
-	['src/routes/manufacturing/cart-mfg/deck-calibration/scanner-positions/[setId]/+page.server.ts', 'wave 3 pending: deck calibration/scanner'],
-	['src/routes/opentrons/devices/[robotId]/edit/+page.server.ts', 'wave 3 pending: opentron']
+	['src/lib/server/opentrons/run-lifecycle-records.ts', 'Protocol mode Run Wizard (wax/reagent/diluent): multi-record bulk writes; needs its own permission design and approval (PRD wave 3 Opentron). Refused on the floor in refuse mode; run Protocol mode from the cloud BIMS'],
+	['src/lib/server/opentrons/tip-cursor.ts', 'setManualNextTip/recordStudioTipPickup reach the floor only through runs.nextTip / opentron.studioTipPickup at their callers; clearManualTip runs only in the cloud (step-program runner, Protocol mode)'],
+	['src/routes/api/robot-arm/ot2-commands/+server.ts', "the arm Pi's own POST (Pi signature); the Pi points at the cloud, not the floor (Phase 5 not approved)"],
+	['src/routes/api/robot-arm/tunnel/+server.ts', "the arm Pi's own POST (Pi signature); the Pi points at the cloud, not the floor (Phase 5 not approved)"],
+	['src/routes/api/robot-arm/webhook/+server.ts', "the arm Pi's own POST (Pi signature); the Pi points at the cloud, not the floor (Phase 5 not approved)"],
+	['src/routes/equipment/decks-trays/+page.server.ts', 'deck/tray inventory (Equipment), not robot calibration; out of wave 3 scope, edit it in the cloud BIMS'],
+	['src/routes/equipment/decks-trays/deck/+page.server.ts', 'deck/tray inventory (Equipment, still a hard deleteOne), not robot calibration; out of wave 3 scope, edit it in the cloud BIMS'],
+	['src/routes/equipment/decks-trays/tray/+page.server.ts', 'deck/tray inventory (Equipment, still a hard deleteOne), not robot calibration; out of wave 3 scope, edit it in the cloud BIMS'],
 ] as [string, string][]);
 
 const isCode = (name: string) => name.endsWith('.ts') && !name.endsWith('.test.ts') && !name.endsWith('.d.ts');

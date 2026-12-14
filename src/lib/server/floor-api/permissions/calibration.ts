@@ -294,6 +294,8 @@ export function calibrationPermissions(m: CalibrationModels): { settings: FloorP
 		group: 'settings',
 		queueable: false,
 		rateLimit: { perMin: 30 },
+		// Large labware definitions, protocol files and analysis results.
+		maxBodyBytes: 1024 * 1024,
 		target: 'required',
 		schema: z.strictObject({
 			processType: z.enum(['wax-filling', 'reagent-filling']),
@@ -358,9 +360,8 @@ export function calibrationPermissions(m: CalibrationModels): { settings: FloorP
 			const runId = ctx.target!.id;
 			const d = ctx.data;
 			const run = await mustFind(ctx, m.ReagentBatchRecord, runId, ['wellIssues', 'finalizedAt'], 'Run Not Found');
-			// The page writes this stamp with the sacred opt-in (allowFinalized); the helpers have
-			// no such option yet, so a finalized run is refused here (Area 4 gap, wave 3).
-			if (run.finalizedAt) throw new FloorApiError(409, 'Run Finalized');
+			// Only the resolved stamp changes, so a finalized run takes it with the sacred opt-in,
+			// as the page does off the floor; the audit row below is that opt-in's required record.
 			const ids = new Set(d.issueIds);
 			let touched = 0;
 			const wellIssues = ((run.wellIssues ?? []) as any[]).map((w) => {
@@ -370,7 +371,7 @@ export function calibrationPermissions(m: CalibrationModels): { settings: FloorP
 					? { ...w, resolvedAt: null, resolvedBy: null, resolvedNote: null }
 					: { ...w, resolvedAt: ctx.now, resolvedBy: by(ctx), ...(d.note ? { resolvedNote: d.note } : {}) };
 			});
-			if (touched) await ctx.helpers.updateById(m.ReagentBatchRecord, runId, { $set: { wellIssues } });
+			if (touched) await ctx.helpers.updateById(m.ReagentBatchRecord, runId, { $set: { wellIssues } }, { allowFinalized: true });
 			await ctx.helpers.audit(d.reopen ? 'reagent_well_issues_reopened' : 'reagent_well_issues_resolved', {
 				tableName: 'reagent_batch_records',
 				recordId: runId,

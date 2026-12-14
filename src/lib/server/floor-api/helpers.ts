@@ -51,7 +51,11 @@ export interface FloorApiHelpers {
 	 * of every changed field goes to floor_api_history. 404 when the record is not
 	 * there, 409 when it is archived.
 	 */
-	updateById(model: ModelLike, id: string, update: Doc, opts?: { history?: true }): Promise<{ id: string; changed: boolean }>;
+	/**
+	 * `allowFinalized` (wave 3): the sacred opt-in (db/middleware/sacred.ts) for a write that only
+	 * annotates a finalized record, such as a well issue's resolved stamp. The caller's audit row is required.
+	 */
+	updateById(model: ModelLike, id: string, update: Doc, opts?: { history?: true; allowFinalized?: true }): Promise<{ id: string; changed: boolean }>;
 	/** Archives one record (archivedAt/archivedBy); never deletes. Already archived: `archived: false`. */
 	archiveById(model: ModelLike, id: string): Promise<{ id: string; archived: boolean }>;
 	/**
@@ -185,14 +189,14 @@ export function createHelpers(c: HelperCtx): FloorApiHelpers {
 			return { id, inserted: true };
 		},
 
-		async updateById(model, id, update) {
+		async updateById(model, id, update, uOpts) {
 			assertRecordId(id);
 			const { update: normal, paths } = checkUpdate(update, c.operators);
 			const projection = projectionOf(rootsOf(paths));
 			const before = await model.findOne({ _id: id }, projection, { ...opts, lean: true });
 			if (!before) throw new FloorApiError(404, 'Record Not Found');
 			if (before.archivedAt) throw new FloorApiError(409, 'Record Archived');
-			const after = await model.findOneAndUpdate({ _id: id }, normal, { ...opts, returnDocument: 'after', lean: true, runValidators: true, strict: 'throw', projection });
+			const after = await model.findOneAndUpdate({ _id: id }, normal, { ...opts, ...(uOpts?.allowFinalized === true ? { allowFinalized: true } : {}), returnDocument: 'after', lean: true, runValidators: true, strict: 'throw', projection });
 			if (!after) throw new FloorApiError(404, 'Record Not Found');
 			const b: Doc = {};
 			const a: Doc = {};

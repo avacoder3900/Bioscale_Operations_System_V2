@@ -36,8 +36,9 @@ export interface RecordKind {
 	schema?: SchemaLike;
 	/** Top-level fields (or dotted paths) these permissions never write. */
 	omit?: readonly string[];
-	create?: { perMin?: number; queueable?: boolean };
-	update?: { perMin?: number };
+	/** `maxBodyBytes` (wave 3): the request body limit when the doc is large (default 64 KB, at most 1 MB). */
+	create?: { perMin?: number; queueable?: boolean; maxBodyBytes?: number };
+	update?: { perMin?: number; maxBodyBytes?: number };
 	save?: { perMin?: number };
 	/** `statuses`: the retired statuses archive may set first; `statusField` defaults to 'status'. */
 	archive?: { perMin?: number; statuses?: readonly string[]; statusField?: string };
@@ -96,6 +97,7 @@ export function recordPermissions(k: RecordKind): FloorPermission[] {
 				group: k.group,
 				queueable: k.create.queueable === true,
 				rateLimit: { perMin: k.create.perMin ?? 60 },
+				...(k.create.maxBodyBytes ? { maxBodyBytes: k.create.maxBodyBytes } : {}),
 				target: 'none',
 				schema: z.strictObject({ id: recordId, doc }),
 				handler: async (ctx) => ctx.helpers.insertOne(k.model, { ...defined(ctx.data.doc as Record<string, unknown>), _id: ctx.data.id })
@@ -110,6 +112,7 @@ export function recordPermissions(k: RecordKind): FloorPermission[] {
 				group: k.group,
 				queueable: false,
 				rateLimit: { perMin: k.update.perMin ?? 60 },
+				...(k.update.maxBodyBytes ? { maxBodyBytes: k.update.maxBodyBytes } : {}),
 				target: 'required',
 				schema: z.strictObject({ set: set.optional(), push: push.optional() }),
 				handler: async (ctx: FloorApiCtx<any>) => ctx.helpers.updateById(k.model, ctx.target!.id, updateOf(ctx.data.set, pushUpdate(ctx.data.push)))

@@ -52,7 +52,7 @@ export const settings: FloorPermission[] = [
 		noun: 'TagCalibration',
 		model: RobotArmTagCalibration,
 		omit: ['lastCheck', 'homeStopRunId'],
-		create: { perMin: 30 },
+		create: { perMin: 30, maxBodyBytes: 256 * 1024 },
 		update: { perMin: 60 },
 		archive: { perMin: 60, statuses: ['superseded'] }
 	}),
@@ -64,7 +64,7 @@ export const settings: FloorPermission[] = [
 		noun: 'PoseCalibration',
 		model: RobotArmPoseCalibration,
 		omit: ['lastCheck'],
-		create: { perMin: 30 },
+		create: { perMin: 30, maxBodyBytes: 256 * 1024 },
 		update: { perMin: 60 },
 		archive: { perMin: 60, statuses: ['superseded'] },
 		// Restored with its pose (wave 3); `status` puts back what the R2 copy had.

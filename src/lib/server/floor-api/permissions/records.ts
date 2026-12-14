@@ -52,7 +52,7 @@ export const createArchiveEntry = definePermission({
 
 export const records: FloorPermission[] = [
 	// Clean-up / overlay drafts: create, Save, Re-split, the Send To Animate link (update), Delete (archive, status 'archived').
-	...recordPermissions({ group: 'records', noun: 'Cleanup', model: RobotArmRecordingCleanup, create: { perMin: 20 }, update: { perMin: 120 }, archive: { perMin: 30, statuses: ['archived'] } }),
+	...recordPermissions({ group: 'records', noun: 'Cleanup', model: RobotArmRecordingCleanup, create: { perMin: 20, maxBodyBytes: 1024 * 1024 }, update: { perMin: 120, maxBodyBytes: 512 * 1024 }, archive: { perMin: 30, statuses: ['archived'] } }),
 	// Recording trash: a recording deleted from the Pi (already in R2) is a record of something done; Recover is an update.
 	...recordPermissions({ group: 'records', noun: 'DeletedRecording', model: RobotArmDeletedRecording, create: { perMin: 60, queueable: true }, update: { perMin: 60 } }),
 	// Maintenance tests: one immutable row per test run, a record of something done.

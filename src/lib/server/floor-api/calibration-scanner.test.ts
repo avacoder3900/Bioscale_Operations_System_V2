@@ -180,7 +180,7 @@ describe('settings.recordDeckSync', () => {
 });
 
 describe('settings.resolveWellIssues', () => {
-	it('stamps the named entries only; a finalized run is refused until the helpers can annotate one', async () => {
+	it('stamps the named entries only, on a finalized run too (the sacred annotation opt-in)', async () => {
 		const { m, run, Audit } = setup();
 		m.ReagentBatchRecord.docs.set('run1', { _id: 'run1', wellIssues: [{ _id: 'w1', well: 1 }, { _id: 'w2', well: 2 }] });
 		const r = await run('settings.resolveWellIssues', { target: 'run1', data: { issueIds: ['w2'], reopen: false, note: 'fixed', deckLoadName: 'd', robotId: 'r04' } });
@@ -190,7 +190,11 @@ describe('settings.resolveWellIssues', () => {
 		expect(w[1]).toMatchObject({ resolvedBy: { _id: 'u1', username: 'alice' }, resolvedNote: 'fixed' });
 		expect(Audit.rows()[0]).toMatchObject({ action: 'reagent_well_issues_resolved', recordId: 'run1' });
 		m.ReagentBatchRecord.docs.set('run2', { _id: 'run2', finalizedAt: NOW, wellIssues: [{ _id: 'w1' }] });
-		await expect(run('settings.resolveWellIssues', { target: 'run2', data: { issueIds: ['w1'], reopen: true, deckLoadName: 'd', robotId: 'r' } })).rejects.toMatchObject({ status: 409 });
+		m.ReagentBatchRecord.docs.get('run2')!.wellIssues[0].resolvedAt = NOW;
+		const r2 = await run('settings.resolveWellIssues', { target: 'run2', data: { issueIds: ['w1'], reopen: true, deckLoadName: 'd', robotId: 'r' } });
+		expect(r2.touched).toBe(1);
+		expect(m.ReagentBatchRecord.docs.get('run2')!.wellIssues[0]).toMatchObject({ resolvedAt: null, resolvedBy: null });
+		expect(m.ReagentBatchRecord.docs.get('run2')!.finalizedAt).toBe(NOW);
 	});
 });
 

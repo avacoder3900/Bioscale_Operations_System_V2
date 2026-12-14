@@ -27,6 +27,8 @@ export class FakeModel implements ModelLike {
 	docs = new Map<string, Doc>();
 	filters: Doc[] = [];
 	ops: string[] = [];
+	/** The options each findOneAndUpdate was called with. */
+	updateOptions: Doc[] = [];
 	collection: { collectionName: string };
 	schema: { path(p: string): unknown; pathType(p: string): string };
 
@@ -51,8 +53,9 @@ export class FakeModel implements ModelLike {
 		return d ? clone(d) : null;
 	}
 
-	async findOneAndUpdate(filter: Doc, update: Doc): Promise<Doc | null> {
+	async findOneAndUpdate(filter: Doc, update: Doc, options: Doc = {}): Promise<Doc | null> {
 		this.ops.push('findOneAndUpdate');
+		this.updateOptions.push({ ...options });
 		const d = this.hit(filter);
 		if (!d) return null;
 		for (const [op, args] of Object.entries(update)) {

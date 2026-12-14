@@ -166,6 +166,30 @@ describe('maxBodyBytes', () => {
 	});
 });
 
+// ── updateById's sacred annotation opt-in ───────────────────────────────────
+
+describe('updateById allowFinalized', () => {
+	it('passes the sacred opt-in only when the permission asks for it', async () => {
+		const Run = new FakeModel('reagent_batch_records');
+		Run.docs.set('r1', { _id: 'r1', note: 'a' });
+		const h = createHelpers({
+			session: 's',
+			device: 'imac',
+			actor: { verified: true, userId: 'u1', username: 'alice' },
+			requestId: 'req-0123456789',
+			permission: 'settings.resolveWellIssues',
+			operators: [],
+			now: new Date(NOW),
+			AuditLog: new FakeModel('audit_log'),
+			History: new FakeModel('floor_api_history')
+		});
+		await h.updateById(Run, 'r1', { $set: { note: 'b' } });
+		await h.updateById(Run, 'r1', { $set: { note: 'c' } }, { allowFinalized: true });
+		expect(Run.updateOptions[0].allowFinalized).toBeUndefined();
+		expect(Run.updateOptions[1].allowFinalized).toBe(true);
+	});
+});
+
 // ── b) restoreById and restore<Noun> ────────────────────────────────────────
 
 describe('restoreById', () => {
