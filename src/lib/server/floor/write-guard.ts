@@ -18,6 +18,7 @@ import mongoose from 'mongoose';
 import { env } from '$env/dynamic/private';
 import { FLOOR_DB_NAME, floorEnabled } from './config';
 import { writable, type FloorDb } from './db';
+import { floorRuntimeModule, floorRuntimeRef } from './runtime-ref';
 
 export type GuardMode = 'log' | 'refuse';
 
@@ -244,7 +245,7 @@ type Holder = { [SINK]?: WriteLogSink };
 export async function installWriteGuardFromEnv(e: Env = env): Promise<GuardMode | null> {
 	const mode = guardModeOf(e);
 	if (!mode) return null;
-	const [{ floorRuntime }, { currentArmActor }] = await Promise.all([import('./runtime'), import('$lib/server/robot-arm-move-log')]);
+	const [{ floorRuntime }, { currentArmActor }] = await Promise.all([floorRuntimeModule(e), import('$lib/server/robot-arm-move-log')]);
 	const g = globalThis as Holder;
 	const sink = (g[SINK] ??= new WriteLogSink(() => floorRuntime(e)?.local() ?? null));
 	installWriteGuard(mode, { record: (r) => sink.record(r), source: () => currentArmActor()?.from ?? null });
@@ -260,7 +261,7 @@ export async function writeSummary(hoursRaw: unknown, e: Env = env): Promise<Wri
 	const hours = Number.isFinite(n) && n > 0 ? Math.min(n, WRITE_LOG_DAYS * 24) : 24;
 	const sink = (globalThis as Holder)[SINK];
 	await sink?.flush();
-	const db = (await import('./runtime')).floorRuntime(e)?.local() ?? null;
+	const db = (await floorRuntimeRef(e))?.local() ?? null;
 	if (!db) return { enabled: true, mode, hours, unsaved: sink?.pending ?? 0 };
 	return { enabled: true, mode, hours, ...(await summarizeWrites(db, hours)), unsaved: sink?.pending ?? 0 };
 }

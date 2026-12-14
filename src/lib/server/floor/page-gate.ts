@@ -17,6 +17,7 @@
  */
 import { floorRunsEnabled } from './config';
 import { within } from './cloud';
+import { floorRuntimeRef } from './runtime-ref';
 import type { StepRunView } from '$lib/server/step-program/service';
 import type { RunnerControlAction } from '$lib/step-program/types';
 import type { Runtime } from './runtime';
@@ -30,7 +31,7 @@ const LIVE_ONLINE_MS = 20_000;
 
 async function runtime(): Promise<Runtime | null> {
 	if (!floorRunsEnabled()) return null;
-	const rt = (await import('./runtime')).floorRuntime();
+	const rt = await floorRuntimeRef();
 	return rt?.ownedCtx() ? rt : null;
 }
 

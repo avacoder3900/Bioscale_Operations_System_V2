@@ -13,7 +13,8 @@
  * Every field is optional and may be null: whether one is required is the
  * model's own validation (create and runValidators run it). Dates travel as ISO
  * strings and become Dates. Never included: _id, archivedAt/archivedBy (only
- * archiveById writes them), __v, and the timestamps when the schema keeps them.
+ * archiveById / restoreById write them), restoredAt/restoredBy (restoreById only),
+ * purgedAt (the cloud's purge cron only), __v, and the timestamps when the schema keeps them.
  */
 import { z } from 'zod';
 
@@ -25,7 +26,7 @@ export const MAX_STRING = 60_000;
 export const MAX_ARRAY = 20_000;
 export const MAX_PUSH = 500;
 const MAP_KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
-const ALWAYS_OMIT = new Set(['_id', '__v', 'archivedAt', 'archivedBy']);
+const ALWAYS_OMIT = new Set(['_id', '__v', 'archivedAt', 'archivedBy', 'restoredAt', 'restoredBy', 'purgedAt']);
 
 const isoDate = z.iso.datetime({ offset: true }).transform((s) => new Date(s));
 

@@ -53,15 +53,9 @@ import { batchNoteEntryFrom, todaysBatchNote } from '$lib/server/manufacturing/f
 import { HELD_BY_THE_FLOOR, floorHeldControl } from '$lib/server/floor/cloud-leases';
 import { saveRecord } from '$lib/server/floor/record-writes';
 
-export class StepProgramError extends Error {
-	constructor(
-		public status: number,
-		message: string
-	) {
-		super(message);
-		this.name = 'StepProgramError';
-	}
-}
+// Its own module since wave 3 (errors.ts), so http.ts need not load this file; re-exported for every caller.
+import { StepProgramError } from './errors';
+export { StepProgramError, isStepProgramError } from './errors';
 
 type User = { _id: string; username: string };
 

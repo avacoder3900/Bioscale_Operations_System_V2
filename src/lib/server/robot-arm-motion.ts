@@ -52,7 +52,7 @@ export interface FloorLeaseStore {
 }
 
 async function liveFloorStore(): Promise<FloorLeaseStore> {
-	const [{ floorRuntime }, { writable, readOnly }, { OWNED }] = await Promise.all([import('./floor/runtime'), import('./floor/db'), import('./floor/owned')]);
+	const [{ floorRuntime }, { writable, readOnly }, { OWNED }] = await Promise.all([import('./floor/runtime-ref').then((m) => m.floorRuntimeModule()), import('./floor/db'), import('./floor/owned')]);
 	const rt = floorRuntime();
 	let db = rt?.local() ?? null;
 	if (rt && !db) {

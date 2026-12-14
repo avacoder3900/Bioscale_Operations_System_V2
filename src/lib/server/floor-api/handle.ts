@@ -3,7 +3,7 @@
  *
  * Order of checks, each refusal answered before anything is written:
  *
- *   1. body at most 64 KB
+ *   1. body at most the permission's maxBodyBytes (64 KB unless it names more; never over 1 MB)
  *   2. signature: a known, enabled device (floor_devices), its key id, 60 s window,
  *      the signature over method, path, time, nonce, key id, device and body
  *   3. nonce not seen before (floor_api_nonces, insert-only; a repeat is a replay)
@@ -15,19 +15,22 @@
  *      (queueable permissions only) whose session has since ended is taken with the
  *      claimed user, recorded as actorVerified: false. Otherwise 401 Session Expired.
  *   9. the handler, the per-call AuditLog row and the stored result in ONE transaction
+ *      (a permission with audit: false writes no per-call AuditLog row; everything else is the same)
  *
  * Signature and permission refusals answer 401 Unauthorized / 403 Forbidden only and
  * log one line (reason, device, permission; never a key, signature or session id).
  */
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { FloorApiError, PERMISSION_NAME_RE, type FloorActor, type FloorPermission } from './define';
+import { DEFAULT_MAX_BODY_BYTES, FloorApiError, MAX_BODY_BYTES_CAP, PERMISSION_NAME_RE, maxBodyBytesOf, type FloorActor, type FloorPermission } from './define';
 import { RECORD_ID_RE, createHelpers, type ModelLike } from './helpers';
 import { FLOOR_API_HEADERS, FLOOR_API_MAX_SKEW_S, checkFloorApiHeaderShapes, verifyFloorApiSignature } from './signing';
 
 type Doc = Record<string, any>;
 
-export const MAX_BODY_BYTES = 64 * 1024;
+/** The default body limit (a permission may name its own, up to MAX_BODY_BYTES_CAP). */
+export const MAX_BODY_BYTES = DEFAULT_MAX_BODY_BYTES;
+export { MAX_BODY_BYTES_CAP };
 export const MAX_RESULT_BYTES = 16 * 1024;
 export const REQUEST_KEEP_MS = 14 * 86_400_000;
 /** A queued request's claimed time may be this old at most (the outbox's longest wait). */
@@ -131,6 +134,34 @@ export async function rateLimited(deps: Pick<FloorApiDeps, 'counter' | 'log'>, d
 	return count > perm.rateLimit.perMin ? Math.max(1, Math.ceil((end - nowMs) / 1000)) : null;
 }
 
+/**
+ * The body, read no further than `limit` bytes: null when it is longer (a body with no
+ * or a false content-length cannot make the handler hold more than the limit).
+ */
+export async function readBodyUpTo(request: Request, limit: number): Promise<Uint8Array | null> {
+	if (!request.body) return new Uint8Array(await request.arrayBuffer());
+	const reader = request.body.getReader();
+	const parts: Uint8Array[] = [];
+	let total = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		total += value.byteLength;
+		if (total > limit) {
+			await reader.cancel().catch(() => {});
+			return null;
+		}
+		parts.push(value);
+	}
+	const out = new Uint8Array(total);
+	let at = 0;
+	for (const p of parts) {
+		out.set(p, at);
+		at += p.byteLength;
+	}
+	return out;
+}
+
 export function createFloorApiHandler(deps: FloorApiDeps) {
 	const warned = new Map<string, { at: number; held: number }>();
 	/** One line per reason per minute, with a count of the lines held back. */
@@ -175,16 +206,23 @@ export function createFloorApiHandler(deps: FloorApiDeps) {
 		const permLabel = PERMISSION_NAME_RE.test(permissionName) ? permissionName : '?';
 		if (request.method !== 'POST') return fail(405, 'Method Not Allowed');
 
-		// 1. Body.
-		const declared = Number(request.headers.get('content-length'));
-		if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return fail(413, 'Body Too Large');
-		let body: Uint8Array;
+		// 1. Body. The limit is the named permission's own (an unknown name gets the default);
+		// nothing about the permission is trusted yet, only its size limit is looked up.
+		let limit = MAX_BODY_BYTES;
 		try {
-			body = new Uint8Array(await request.arrayBuffer());
+			limit = permLabel === '?' ? MAX_BODY_BYTES : maxBodyBytesOf(deps.getPermission(permissionName));
+		} catch {
+			limit = MAX_BODY_BYTES;
+		}
+		const declared = Number(request.headers.get('content-length'));
+		if (Number.isFinite(declared) && declared > limit) return fail(413, 'Body Too Large');
+		let body: Uint8Array | null;
+		try {
+			body = await readBodyUpTo(request, limit);
 		} catch {
 			return fail(400, 'Body Not Readable');
 		}
-		if (body.byteLength > MAX_BODY_BYTES) return fail(413, 'Body Too Large');
+		if (!body || body.byteLength > limit) return fail(413, 'Body Too Large');
 
 		// 2. Device and signature.
 		const shape = checkFloorApiHeaderShapes(h);
@@ -272,19 +310,22 @@ export function createFloorApiHandler(deps: FloorApiDeps) {
 				})) ?? null;
 				const json = JSON.stringify(out);
 				if (json === undefined || json.length > MAX_RESULT_BYTES) throw new Error(`floor-api: ${perm.name} result too large or not JSON`);
-				await helpers.audit(`floor_api.${perm.name}`, {
-					tableName: 'floor_api_requests',
-					recordId: requestId,
-					newData: {
-						device: device._id,
-						permission: perm.name,
-						targetId: env.data.target?.id ?? null,
-						userId: actor.userId,
-						actorVerified: actor.verified,
-						...(actor.verified ? {} : { claimedAt: actor.claimedAt })
-					},
-					reason: actor.verified ? undefined : 'Queued Request Sent After The Session Ended'
-				});
+				// audit: false (motion.floorHeartbeat): the permission's own row is the record; no per-call row.
+				if (perm.audit !== false) {
+					await helpers.audit(`floor_api.${perm.name}`, {
+						tableName: 'floor_api_requests',
+						recordId: requestId,
+						newData: {
+							device: device._id,
+							permission: perm.name,
+							targetId: env.data.target?.id ?? null,
+							userId: actor.userId,
+							actorVerified: actor.verified,
+							...(actor.verified ? {} : { claimedAt: actor.claimedAt })
+						},
+						reason: actor.verified ? undefined : 'Queued Request Sent After The Session Ended'
+					});
+				}
 				const kept = JSON.parse(json);
 				await deps.models.Request.create(
 					[{ _id: requestId, device: device._id, permission: perm.name, contentHash: hash, result: kept, at: now, expiresAt: new Date(nowMs + REQUEST_KEEP_MS) }],

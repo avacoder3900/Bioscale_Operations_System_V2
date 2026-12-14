@@ -74,8 +74,18 @@ const FLOOR_ARCHIVE: Record<ArchiveKind, { permission: string; status?: string }
 	cleanup: { permission: 'records.archiveCleanup', status: 'archived' }
 };
 const FLOOR_RELATED: Record<string, ArchiveKind> = { poseCalibrations: 'pose_calibration' };
+/**
+ * Restore on the floor (Floor Write API wave 3): the item archived in place comes back in place
+ * (restoreById), its open trash rows closed. Kinds with no restore permission are refused there.
+ */
+const FLOOR_RESTORE: Partial<Record<ArchiveKind, string>> = {
+	pose: 'settings.restorePose',
+	move_set: 'settings.restoreMoveSet',
+	sequence: 'settings.restoreSequence',
+	pose_calibration: 'settings.restorePoseCalibration'
+};
 
-/** Restore and Delete For Good put back or remove what the floor only archives: not available there yet. */
+/** Delete For Good removes what the floor only archives: never on the floor (the cloud's purge cron only). */
 function refuseOnFloor(what: string): void {
 	if (onFloor()) throw new ArchiveError(`${what} Is Not Available On The Floor.`, 409);
 }
@@ -293,7 +303,7 @@ export async function listArchived(kind: ArchiveKind, filter: Record<string, unk
 
 /** Put an archived item back from R2, under its old id. */
 export async function restoreFromR2(user: User, kind: ArchiveKind, itemId: string): Promise<{ name: string }> {
-	refuseOnFloor('Restore');
+	if (onFloor()) return restoreOnFloor(user, kind, itemId);
 	await connectDB();
 	const entry = (await RobotArmArchiveEntry.findOne({ kind, itemId, restoredAt: null, purgedAt: null }).sort({ archivedAt: -1 }).lean()) as any;
 	if (!entry) throw new ArchiveError('That item is no longer in the archive.', 404);
@@ -321,6 +331,55 @@ export async function restoreFromR2(user: User, kind: ArchiveKind, itemId: strin
 		action: 'robot_arm.archive.restore',
 		newData: { kind, itemId, name: entry.name, userId: user._id },
 		changedBy: user.username
+	});
+	return { name: entry.name };
+}
+
+/**
+ * restoreFromR2 on the floor (Floor Write API wave 3). The floor archives in place, so the item is
+ * still in Mongo with archivedAt set: its camera references (from the R2 copy's list) and then the
+ * item are restored in place, one call each, and the item's call closes its open trash rows. An item
+ * archived off the floor is only in R2 (deleted from Mongo): that restore stays off the floor.
+ * Nothing is written to Mongo here; the R2 copies go only after the restore went through.
+ */
+async function restoreOnFloor(user: User, kind: ArchiveKind, itemId: string): Promise<{ name: string }> {
+	const permission = FLOOR_RESTORE[kind];
+	if (!permission) throw new ArchiveError('Restore Is Not Available On The Floor.', 409);
+	await connectDB();
+	const open = (await RobotArmArchiveEntry.find({ kind, itemId, restoredAt: null, purgedAt: null }).sort({ archivedAt: -1 }).select('_id name r2Key').lean()) as any[];
+	const entry = open[0];
+	if (!entry) throw new ArchiveError('That item is no longer in the archive.', 404);
+	const live = (await MODEL[kind].findById(itemId).select('archivedAt').lean()) as any;
+	if (!live) throw new ArchiveError(`"${entry.name}" Was Deleted Off The Floor: Restore It From The Cloud BIMS.`, 409);
+	if (!live.archivedAt) throw new ArchiveError(`"${entry.name}" already exists.`, 409);
+	let copy: { related?: Record<string, any[]> } = {};
+	if (kind === 'pose') {
+		try {
+			copy = JSON.parse((await downloadViaWorker(entry.r2Key)).toString('utf8'));
+		} catch (err) {
+			throw new ArchiveError(`Could not read "${entry.name}" from R2: ${(err as Error).message}`, 502);
+		}
+	}
+	let related = 0;
+	for (const [key, docs] of Object.entries(copy.related ?? {})) {
+		const relKind = FLOOR_RELATED[key];
+		const relPermission = relKind ? FLOOR_RESTORE[relKind] : undefined;
+		if (!relKind || !relPermission) continue;
+		for (const d of docs ?? []) {
+			const cur = (await MODEL[relKind].findById(String(d._id)).select('archivedAt').lean()) as any;
+			if (!cur?.archivedAt) continue;
+			await floorWrite(relPermission, { target: { id: String(d._id) }, data: d.status === 'active' || d.status === 'superseded' ? { status: d.status } : {} });
+			related++;
+		}
+	}
+	const closing = open.slice(0, 10);
+	await floorWrite(permission, { target: { id: itemId }, data: { entryIds: closing.map((r) => String(r._id)) } });
+	for (const r of closing) await deleteViaWorker(r.r2Key).catch(() => {});
+	await floorAudit({
+		tableName: 'robot_arm_archive_entries',
+		recordId: String(entry._id),
+		action: 'robot_arm.archive.restore',
+		details: { kind, itemId, name: entry.name, related, restoredInPlace: true, userId: user._id }
 	});
 	return { name: entry.name };
 }

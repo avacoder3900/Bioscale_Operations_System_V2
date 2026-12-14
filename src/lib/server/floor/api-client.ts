@@ -24,6 +24,7 @@ import { parseFloorDeviceKey, signFloorApiRequest, type FloorDeviceKeyFile } fro
 import { CLOUD_TIMEOUT_MS, isOk, isPermanent, type FetchLike } from './cloud';
 import { secureCloudUrl } from './relay';
 import type { SendResult } from './outbox';
+import { floorRuntimeRef } from './runtime-ref';
 
 export const FLOOR_API_PATH = '/api/agent/floor/api';
 export const NEEDS_INTERNET = 'Needs The Internet';
@@ -167,7 +168,7 @@ export function liveDeviceKey(): FloorDeviceKeyFile {
 }
 
 async function liveDeps(): Promise<ApiClientDeps | null> {
-	const rt = (await import('./runtime')).floorRuntime();
+	const rt = await floorRuntimeRef();
 	if (!rt) return null;
 	return {
 		cloudUrl: rt.cfg.cloudUrl,

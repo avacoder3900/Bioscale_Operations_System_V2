@@ -3,11 +3,11 @@
  * the +server.ts files: a route file may export only request handlers.
  */
 import { json } from '@sveltejs/kit';
-import { StepProgramError } from './service';
+import { StepProgramError, isStepProgramError } from './errors';
 
 /** A StepProgramError becomes {error} with its status; anything else is logged and a 500. */
 export function stepRunnerError(e: unknown, route: string): Response {
-	if (e instanceof StepProgramError) return json({ error: e.message }, { status: e.status });
+	if (isStepProgramError(e)) return json({ error: e.message }, { status: e.status });
 	// SvelteKit's error() from requireAgentApiKey: let it through as its own status.
 	const status = (e as { status?: number })?.status;
 	const body = (e as { body?: { message?: string } })?.body;

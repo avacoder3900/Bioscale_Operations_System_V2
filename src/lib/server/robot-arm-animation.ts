@@ -168,11 +168,6 @@ async function updateTeach(kind: TeachKind, id: string, set: Record<string, unkn
 	await TEACH_MODEL[kind].updateOne({ _id: id }, { ...(Object.keys(set).length ? { $set: set } : {}), ...(push ? { $push: push } : {}) });
 }
 
-/** Restoring a record archived in place (archivedAt cleared) has no Floor Write API permission yet. */
-function refuseRestoreOnFloor(): void {
-	if (onFloor()) throw new AnimateError('Restore Is Not Available On The Floor.', 409);
-}
-
 /** A trash entry's Set (meta.setId), so each Set's Deleted list shows its own; nothing for a row from before Step 6. */
 const setMeta = (doc: { setId?: unknown } | null | undefined): { setId?: string } => (doc?.setId ? { setId: String(doc.setId) } : {});
 /** A Duplicate stays on its source's Set; a caller without a Set keeps the source's (or gets the default's). */
@@ -697,8 +692,9 @@ export async function setPoseArchived(user: User, id: string, archived: boolean,
 		const legacy = (await RobotArmPose.findOne({ _id: id, ...scope.filter, archivedAt: { $ne: null } }).select('name').lean()) as any;
 		if (!legacy) throw new AnimateError('Pose not found in the archive.', 404);
 		await assertPoseNameFree(legacy.name, scope, id);
-		refuseRestoreOnFloor();
-		await RobotArmPose.updateOne({ _id: id }, { $set: { archivedAt: null } });
+		// On the floor: settings.restorePose (Floor Write API wave 3); off the floor as before.
+		if (onFloor()) await floorWrite('settings.restorePose', { target: { id }, data: {} });
+		else await RobotArmPose.updateOne({ _id: id }, { $set: { archivedAt: null } });
 		await audit(user, 'robot_arm.animate.pose_restore', 'robot_arm_poses', id, { name: legacy.name, legacy: true });
 		return;
 	}
@@ -1063,8 +1059,9 @@ export async function setMoveSetArchived(user: User, id: string, archived: boole
 		// Archived before the R2 trash (archivedAt in Mongo): restore in place.
 		const legacy = (await RobotArmMoveSet.findOne({ _id: id, ...scope.filter, archivedAt: { $ne: null } }).select('name').lean()) as any;
 		if (!legacy) throw new AnimateError('Move set not found.', 404);
-		refuseRestoreOnFloor();
-		await RobotArmMoveSet.updateOne({ _id: id }, { $set: { archivedAt: null } });
+		// On the floor: settings.restoreMoveSet (Floor Write API wave 3); off the floor as before.
+		if (onFloor()) await floorWrite('settings.restoreMoveSet', { target: { id }, data: {} });
+		else await RobotArmMoveSet.updateOne({ _id: id }, { $set: { archivedAt: null } });
 		await audit(user, 'robot_arm.animate.move_set_restore', 'robot_arm_move_sets', id, { name: legacy.name, legacy: true });
 		return;
 	}
@@ -1302,8 +1299,9 @@ export async function setSequenceArchived(user: User, id: string, archived: bool
 		// Archived before the R2 trash (archivedAt in Mongo): restore in place.
 		const legacy = (await RobotArmSequence.findOne({ _id: id, ...scope.filter, archivedAt: { $ne: null } }).select('name').lean()) as any;
 		if (!legacy) throw new AnimateError('Sequence not found.', 404);
-		refuseRestoreOnFloor();
-		await RobotArmSequence.updateOne({ _id: id }, { $set: { archivedAt: null } });
+		// On the floor: settings.restoreSequence (Floor Write API wave 3); off the floor as before.
+		if (onFloor()) await floorWrite('settings.restoreSequence', { target: { id }, data: {} });
+		else await RobotArmSequence.updateOne({ _id: id }, { $set: { archivedAt: null } });
 		await audit(user, 'robot_arm.animate.sequence_restore', 'robot_arm_sequences', id, { name: legacy.name, legacy: true });
 		return;
 	}

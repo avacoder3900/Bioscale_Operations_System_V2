@@ -101,7 +101,12 @@ describe('the wave 2 permissions are registered', () => {
 		'records.createDeletedRecording',
 		'records.updateDeletedRecording',
 		'records.createTestRun',
-		'records.createArchiveEntry'
+		'records.createArchiveEntry',
+		// Wave 3 foundation: Restore from the R2 trash, in place.
+		'settings.restorePose',
+		'settings.restoreMoveSet',
+		'settings.restoreSequence',
+		'settings.restorePoseCalibration'
 	];
 
 	it('every one is in the registry, in its group', () => {

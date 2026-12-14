@@ -12,6 +12,7 @@ import { secureCloudUrl } from './relay';
 import { dropKept, keepSession, sessionIdOf } from './sessions';
 import type { CloudClient } from './cloud';
 import type { FloorDb } from './db';
+import { floorRuntimeRef } from './runtime-ref';
 
 export const LOGIN_OFFLINE = 'Login Needs The Internet';
 export const LOGIN_UNAVAILABLE = 'Login Not Available';
@@ -26,7 +27,7 @@ export interface FloorAuthCtx {
 
 /** The running floor's cloud client and local database; null when the floor is off. */
 export async function floorAuthCtx(): Promise<FloorAuthCtx | null> {
-	const rt = (await import('./runtime')).floorRuntime();
+	const rt = await floorRuntimeRef();
 	return rt ? { cloud: rt.cloud, cloudUrl: rt.cfg.cloudUrl, db: rt.local() } : null;
 }
 
