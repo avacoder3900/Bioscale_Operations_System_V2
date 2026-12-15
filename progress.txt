@@ -31082,6 +31082,46 @@ text-sizes.ts (status.arm.set = 16px). npm run check: 13 errors (master baseline
 none in these files.
 
 ================================================================================
+2026-12-15 — feat/cv-tailscale-watchdog — CV stations logged out of Tailscale; watchdog installed on both
+================================================================================
+A tablet on Post Mortem Inspect showed "Station ...: WebSocket error". The page opens
+wss://<station>.ts.net/ws straight from the tablet, so it needs the Pi on the tailnet. Both
+CV Pis were offline on Tailscale (CV 1 last seen 16 days ago, CV 2 17 hours ago) while
+their Wi-Fi, internet, camera, scanner, and agent were fine (found on 192.168.1.104 / .253).
+
+Root cause: Tailscale node key expiry (180-day default). journalctl -u tailscaled on both:
+"server reports new node key has expired" -> NeedsLogin. Power cycling cannot fix that; it
+needs an approval with the tailnet account, then Disable Key Expiry on both machines.
+
+Built services/bims-capture-agent/tailscale-watchdog/ (script + systemd service/timer +
+install.sh), modeled on the arm Pi's funnel-watchdog. Every 2 min, one action per run, mildest
+first: rejoin saved Wi-Fi (no route 2 min); try other saved Wi-Fi in range (no internet
+5 min); restart tailscaled (internet but tailnet down 4 min); reboot after 30 min (max once
+per 2 h, 3 per outage, not while the camera is being watched, never when logged out).
+Logged out: tailscale login with /etc/bims/tailscale-authkey if present; otherwise logs it.
+Warns 14 days before key expiry. install.sh makes the journal persistent so a reboot's
+cause stays visible. Tested every branch against stub nmcli/tailscale/ip/systemctl
+(DRY_RUN). Installed on both Pis 11:05 CST; both correctly report "logged out".
+RUNBOOK.md: new "Station offline on Tailscale" failure mode. No app code changed
+(npm run check not affected).
+
+UPDATE (same day, 12:30 CST): both stations approved on Tailscale and back online (key expiry
+2027-06-13, so Disable Key Expiry is still not set). Added a yellow BIMS warning on the station
+pages only (Post Mortem Inspect, Reagent Inspect, Capture), chosen by the user:
+  - watchdog POSTs {state, online, keyExpiry} to new POST /api/cv/stations/[id]/tailscale
+    (STATION_AGENT_KEY, plain internet, so it works while logged out) on change + every 10 min;
+    audit entry only when state/online changes (like the heartbeat, no per-call audit).
+  - CaptureStation.tailscale subdoc; src/lib/server/cv-station-tailscale.ts builds the lines:
+    "Is Logged Out Of Tailscale", "Is Off Tailscale", "Tailscale Login Expires In N Days"
+    (<= 14 days), "Tailscale Watchdog Not Reporting" (agent up, no report for 20 min).
+  - CvStationTailscaleBanner.svelte at the top of the three pages.
+Unit tests: cv-station-tailscale.test.ts 5 passed. npm run check: 14 errors, same 14 on master
+without this change (baseline is 14, not 13), none in touched files. Updated watchdog installed
+on both Pis; they get HTTP 404 until this branch is on production. Both station.env BIMS_URL =
+production.
+
+
+================================================================================
 2026-12-15 — feat/heat-shield-strip-batch — Heat Shield Strips page: cut 7 strips per Cricut batch
 ================================================================================
 PT-SPU-108 (3M 427 foil tape) is now tracked in inches (2160 in = one roll, unit cost 0.0963, 3M / Uline /
@@ -31119,3 +31159,4 @@ lists PT-SPU-108 8 in and has a Verify Heat Shield button that shows on-hand 216
 Undo to reset, nothing saved). Heat Shield Strips page = tape on hand + Cricut Directions For Cutting.
 Next once approved: wire the same button into Build SPUs step 4 so it deducts 8 in per SPU for real.
 npm run check: 13 errors, baseline.
+
