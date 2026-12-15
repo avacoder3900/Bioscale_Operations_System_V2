@@ -31173,6 +31173,32 @@ Renamed: page/nav Cut Heat Shields, step button Cut More Heat Shields. npm run c
 none in touched files.
 
 ================================================================================
+2026-12-15 — feat/sonic-imm6c — Sonic review page, Started By, step timing from the start beep, compare playback
+================================================================================
+- Review page: Title Case / no hint text across the page, SonicReview, SonicCompare, RecordingNav;
+  Test Window → closed "Correct Window" (Mark Unusable inside); step-band colour key; Started By
+  BIMS/Cartridge (started-by.ts: a remote start for the unit after its previous recording, <= 24 h
+  before the upload); "Loudness And Frequency By Step" table (48 steps, data-export stepMetrics).
+  How To Record names the apps: Voice Memos (iOS), Auphonic Edit (Android, untested on a phone).
+- Step timing (root causes found on the overnight WAVs): oscillation landmarks absorbed the home
+  after each oscillation (no silence between them, only a 2–3 dB drop; KIND_FACTOR oscillate 1.2 had
+  learned that), started early on a small move before them, and step 3 sat on a sound before the
+  start beep. Fix: beeps.ts (600 Hz buzzer, analysis.beeps, ANALYSIS_VERSION 4); frame-resolution
+  stretches; nothing before the start beep is a step; with a beep the 5 oscillations are found in turn
+  from it (fw 110 offsets 26.8 s, then gaps 47.1/6.05/25.4/25.7 s, window −3.5/+4 s): start = first
+  ≥ 6 dB jump into a level that holds 0.8× the model, end = level fall nearest model × 1.025;
+  out-of-order landmarks between them are predicted. Oscillate factor 1.2 → 1.025.
+- SonicCompare playback: hidden <audio preload="none"> never loaded after a src change, so the
+  metadata wait never ended; preload="auto" (+ a superseded clip no longer clears the new one).
+- Re-analysis since 2026-12-09: full pass 116/116 + --window-only pass 116/116, 0 failed.
+- Verified against an independent 10 ms envelope on 106 local overnight WAVs (scratchpad verify.py):
+  clean subset start error median −0.05..−0.11 s, p90 ≤ 0.25 s (before: −0.2..−0.8, p90 up to 1.6);
+  ends p90 0.23–0.52 s (before +1.0..+2.3 s late); W1 start p90 over all 6.06 → 0.66 s; step 3 after
+  the start beep 14 → 103 of 106. Not yet confirmed by a person (Adjust Step Timing).
+- Commits bea3a86f, b32e4ce9. npm run check 14 errors = baseline; vitest sonic 100 pass (1 skipped).
+  Not pushed; on localhost:5180 (wt-arm-ui fast-forwarded).
+
+================================================================================
 2026-12-15 — feat/sonic-imm6c — Sonic: Start Sonic Test (idle only), How To Record per device, re-analysis done
 ================================================================================
 - Start SPU Sonic Test card (blue Start Sonic Test, own Unit select) calls startSonicRun with the
