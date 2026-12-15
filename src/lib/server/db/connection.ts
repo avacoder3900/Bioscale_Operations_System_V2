@@ -31,26 +31,30 @@ const CONNECT_OPTS: mongoose.ConnectOptions = {
 	// Serverless: don't pin idle sockets open (Atlas reaps them, leaving a stale
 	// pool entry). Recycle anything idle past a minute.
 	minPoolSize: 0,
-	maxIdleTimeMS: 60000
+	maxIdleTimeMS: 60000,
+	// Names this process in Atlas's connection list ($currentOp), so a connection
+	// build-up can be traced to the floor iMac, Vercel or a workstation.
+	appName: process.env.VERCEL
+		? `bims-vercel-${process.env.VERCEL_ENV ?? 'unknown'}`
+		: process.env.BIMS_ROLE === 'floor'
+			? 'bims-floor'
+			: 'bims-local'
 };
 
-// Register once at module load (not per-connect) to avoid a listener leak.
-// If the connection drops or errors, clear the cached promise so the next
-// connectDB() reconnects instead of reusing a dead handle / awaiting a settled
-// promise forever.
-mongoose.connection.on('disconnected', () => {
-	connPromise = null;
-});
-mongoose.connection.on('error', () => {
-	connPromise = null;
-});
+// NEVER call mongoose.connect() again because the connection reads 'disconnected'.
+// The driver's client reconnects by itself, and mongoose.connect() does not close
+// the client it replaces: the old one keeps its pool and its monitoring sockets on
+// all three nodes for the life of the process. This file used to clear connPromise
+// on 'disconnected'; the always-on floor BIMS leaked a client per network drop until
+// the cluster hit its 1,500-connection limit (2026-12-15).
 
 export async function connectDB(): Promise<typeof mongoose> {
 	// 1 = connected → reuse immediately, no await.
 	if (mongoose.connection.readyState === 1) return mongoose;
 
-	// A connect is already in flight (this request or a concurrent one) →
-	// await the same promise rather than starting another.
+	// In flight: await the same attempt. Settled but not connected right now: the
+	// client is recovering, and the caller's query waits for a server
+	// (serverSelectionTimeoutMS) or fails on its own.
 	if (connPromise) return connPromise;
 
 	const uri = process.env.MONGODB_URI;
@@ -65,8 +69,8 @@ export async function connectDB(): Promise<typeof mongoose> {
 			return m;
 		})
 		.catch((err) => {
-			// Reset so the NEXT request retries from scratch instead of every
-			// future caller awaiting this one rejected promise.
+			// The FIRST connect failed (the driver has closed that client). Reset so
+			// the next request retries instead of awaiting this rejected promise.
 			connPromise = null;
 			throw err;
 		});

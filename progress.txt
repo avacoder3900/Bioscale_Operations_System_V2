@@ -31052,3 +31052,25 @@ Source: branch master @ commit e272d117
 Retrieve this exact code: git checkout master at commit e272d117
 What this deployment is for: browser-tab titles for every page
 - Live check: /login serves <title>Log In</title>.
+
+================================================================================
+2026-12-15 — fix/mongo-connection-leak — Atlas at its 1,500-connection limit: connectDB leaked a client per disconnect
+================================================================================
+- Symptom: Atlas alert 08:08Z (connections 100%); BIMS production 5xx from about 05:26Z, more than half of requests
+  by 10:00Z ("Client network socket disconnected before secure TLS connection was established").
+- Measured 15:18-15:25Z ($currentOp + serverStatus, read only): all 3 nodes at 1,494-1,500 of 1,500. About
+  1,370-1,390 per node were one kind of client from the lab's public IP: Node 20.20.2, Mongoose 9.2.3, not Vercel.
+  That matches the floor BIMS on the iMac (com.brevitest.bims-floor). Vercel BIMS held 32-46 per node.
+- Root cause: src/lib/server/db/connection.ts cleared its cached promise on 'disconnected', so the next connectDB()
+  called mongoose.connect() again. Mongoose replaces its MongoClient without closing the old one, which keeps its
+  pool and its monitoring sockets on every node until the process exits. Vercel instances are recycled; the floor
+  process is not. A full cluster causes more disconnects, so it fed itself.
+- Fix: connect once; a settled connection is left to the driver to recover. Only a failed FIRST connect is retried.
+  appName is now bims-vercel-<env> / bims-floor / bims-local so $currentOp names the process.
+- Tests: connection.test.ts (3; the leak test fails on the old code with 6 clients). Local 3-node replica set, 8
+  outages with a request during each: old code 37 sockets on one node and rising, 21-31 left after disconnect();
+  new code at most 12, 0 left. npm run check: 13 errors (baseline).
+- Other users of the cluster checked: brevitest-research-v2 and bioscale-app/business cache one client (no leak);
+  brevitest-research v1 had no traffic in 12 h.
+- STILL NEEDED: restart the floor BIMS on the iMac to free the connections, and put this commit on it. Merging to
+  master does not update the iMac.
