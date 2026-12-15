@@ -373,18 +373,40 @@
 
 	<div class="tron-card p-6">
 		<h2 class="tron-heading mb-3 text-lg font-semibold">How To Record</h2>
-		<ol class="list-decimal space-y-1 pl-5 text-sm">
-			<li>Plug The iMM-6C Into The Phone</li>
-			<li>Control Center: Choose iMM-6C, Input Level All The Way Up</li>
-			<li>Voice Memos Settings: Lossless, Mono</li>
-			<li>Microphone On The Table, Pointed At The Cartridge Slot</li>
-			<li>As Close To The SPU As Possible Without Touching</li>
-			<li>Same Spot Every Time</li>
-			<li>One SPU Per Recording</li>
-			<li>Start Recording, Then Scan The SONIC Barcode Or Press Start Sonic Test</li>
-			<li>Hands Off Until The Stage Settles, Then Stop</li>
-			<li>Upload The Memo Without Editing It</li>
-		</ol>
+		<div class="grid gap-4 md:grid-cols-3">
+			<div>
+				<h3 class="mb-1 text-sm font-semibold">iPhone</h3>
+				<ol class="list-decimal space-y-1 pl-5 text-sm">
+					<li>Plug The iMM-6C Into The Phone</li>
+					<li>Control Center: Choose iMM-6C, Input Level All The Way Up</li>
+					<li>Voice Memos Settings: Lossless, Mono</li>
+					<li>Share The Memo Without Editing It</li>
+				</ol>
+			</div>
+			<div>
+				<h3 class="mb-1 text-sm font-semibold">Laptop With Audacity</h3>
+				<ol class="list-decimal space-y-1 pl-5 text-sm">
+					<li>Install Audacity From audacityteam.org</li>
+					<li>Plug The iMM-6C Into The Laptop</li>
+					<li>Sound Settings: iMM-6C Input Volume All The Way Up</li>
+					<li>Audio Setup: Recording Device iMM-6C, 1 (Mono) Recording Channel</li>
+					<li>Project Rate: 48000 Hz</li>
+					<li>File, Export Audio: WAV, Without Editing It</li>
+				</ol>
+			</div>
+			<div>
+				<h3 class="mb-1 text-sm font-semibold">Every Recording</h3>
+				<ol class="list-decimal space-y-1 pl-5 text-sm">
+					<li>Microphone On The Table, Pointed At The Cartridge Slot</li>
+					<li>As Close To The SPU As Possible Without Touching</li>
+					<li>Same Spot Every Time</li>
+					<li>One SPU Per Recording</li>
+					<li>Start Recording, Then Scan The SONIC Barcode Or Press Start Sonic Test</li>
+					<li>Hands Off Until The Stage Settles, Then Stop</li>
+					<li>Upload The Recording Below</li>
+				</ol>
+			</div>
+		</div>
 	</div>
 
 	<div class="tron-card space-y-4 p-6">
