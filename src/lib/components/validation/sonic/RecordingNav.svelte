@@ -43,14 +43,14 @@
 	const shown = $derived(onlyTodo ? items.filter((r) => todo(r) || r.id === currentId) : items);
 
 	const icon: Record<NavItem['status'], string> = {
-		'needs-analysis': '… analyze',
-		'needs-trim': '⚠ trim',
-		verified: '✓',
-		unusable: '✗ unusable'
+		'needs-analysis': 'Not Analyzed',
+		'needs-trim': 'No Test Window',
+		verified: 'Analyzed',
+		unusable: 'Unusable'
 	};
 	const day = (iso: string | null) => (iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
 	const label = (r: NavItem) =>
-		`${r.udi} · ${day(r.at)} · ${icon[r.status]}${r.status === 'verified' && r.anomalies != null ? ` (${r.anomalies} anomal${r.anomalies === 1 ? 'y' : 'ies'})` : ''}`;
+		`${r.udi} · ${day(r.at)} · ${icon[r.status]}${r.status === 'verified' && r.anomalies != null ? ` · ${r.anomalies} Anomal${r.anomalies === 1 ? 'y' : 'ies'}` : ''}`;
 
 	function open(id: string) {
 		if (id && id !== currentId) goto(`/validation/sonic/${id}`);
@@ -58,7 +58,7 @@
 </script>
 
 <div class="tron-card flex flex-wrap items-center gap-2 p-3 text-sm">
-	<button type="button" disabled={!prev} onclick={() => prev && open(prev.id)} title={prev ? label(prev) : 'This is the first recording'} class="rounded border border-[var(--color-tron-border)] px-3 disabled:opacity-40" style="min-height: 44px;">◀ Previous</button>
+	<button type="button" disabled={!prev} onclick={() => prev && open(prev.id)} title={prev ? label(prev) : ''} class="rounded border border-[var(--color-tron-border)] px-3 disabled:opacity-40" style="min-height: 44px;">◀ Previous</button>
 	<select
 		value={currentId}
 		onchange={(e) => open((e.currentTarget as HTMLSelectElement).value)}
@@ -70,20 +70,20 @@
 			<option value={r.id}>{label(r)}</option>
 		{/each}
 	</select>
-	<button type="button" disabled={!next} onclick={() => next && open(next.id)} title={next ? label(next) : 'This is the last recording'} class="rounded border border-[var(--color-tron-border)] px-3 disabled:opacity-40" style="min-height: 44px;">Next ▶</button>
+	<button type="button" disabled={!next} onclick={() => next && open(next.id)} title={next ? label(next) : ''} class="rounded border border-[var(--color-tron-border)] px-3 disabled:opacity-40" style="min-height: 44px;">Next ▶</button>
 	<label class="inline-flex items-center gap-2 px-1" style="min-height: 44px;">
 		<input type="checkbox" bind:checked={onlyTodo} class="h-5 w-5" />
-		<span class="text-xs">Only ones to trim</span>
+		<span class="text-xs">Only Without Test Window</span>
 	</label>
 	<button
 		type="button"
 		disabled={!nextTodo}
 		onclick={() => nextTodo && open(nextTodo.id)}
-		title={nextTodo ? label(nextTodo) : 'Every other recording is trimmed and verified (or marked unusable)'}
+		title={nextTodo ? label(nextTodo) : ''}
 		class="rounded bg-[var(--color-tron-orange)] px-4 font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40"
 		style="min-height: 44px;"
 	>
-		Next to trim → <span class="font-normal">({todoCount} left)</span>
+		Next Without Test Window · {todoCount}
 	</button>
-	<span class="tron-text-muted w-full text-xs">Recording {idx >= 0 ? idx + 1 : '—'} of {items.length}, newest first.</span>
+	<span class="tron-text-muted w-full text-xs">Recording {idx >= 0 ? idx + 1 : '—'} of {items.length}</span>
 </div>

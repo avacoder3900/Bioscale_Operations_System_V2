@@ -396,12 +396,14 @@
 					{#if recordDevice === 'iOS'}
 						<li>Plug The iMM-6C Into The Phone</li>
 						<li>Control Center: Choose iMM-6C, Input Level All The Way Up</li>
+						<li>Record With Voice Memos</li>
 						<li>Voice Memos Settings: Lossless, Mono</li>
 						<li>Share The Memo Without Editing It</li>
 					{:else if recordDevice === 'Android'}
+						<li>Install Auphonic Edit From Google Play</li>
 						<li>Plug The iMM-6C Into The Phone</li>
-						<li>Recorder App Format: WAV, 48000 Hz, Mono</li>
-						<li>Noise Reduction Off</li>
+						<li>Record With Auphonic Edit</li>
+						<li>Auphonic Settings: WAV, 48000 Hz, Mono</li>
 						<li>Share The File Without Editing It</li>
 					{:else}
 						<li>Install Audacity From audacityteam.org</li>

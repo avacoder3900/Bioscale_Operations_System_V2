@@ -60,7 +60,7 @@
 	const locStep = $derived(loc ? steps.find((s) => s.index === loc.index) ?? null : null);
 	const locText = $derived(
 		!loc
-			? 'no step placement for this recording'
+			? 'No Step Placement'
 			: loc.extra < 0
 				? `${(-loc.extra).toFixed(1)} s before step ${loc.index}`
 				: loc.extra > 0
@@ -70,8 +70,7 @@
 
 	// ---- which recordings
 	const defaultPick = () => {
-		const refs = others.filter((o) => o.reference).map((o) => o.id);
-		return new Set(refs.length ? refs : others.slice(0, 6).map((o) => o.id));
+		return new Set(others.slice(0, 6).map((o) => o.id));
 	};
 	let chosen = $state<Set<string>>(defaultPick());
 	let showPicker = $state(false);
@@ -214,40 +213,37 @@
 
 <div class="space-y-2 rounded border border-[var(--color-tron-border)] p-3">
 	<div class="flex flex-wrap items-center gap-3">
-		<h4 class="font-semibold">Same moment on other SPUs</h4>
+		<h4 class="font-semibold">Same Moment On Other SPUs</h4>
 		<span class="tron-text-muted text-xs">{locText}</span>
 	</div>
 
 	{#if !others.length}
-		<p class="tron-text-muted text-sm">No other verified SONIC recordings with step placement yet.</p>
+		<p class="tron-text-muted text-sm">No Other Recordings</p>
 	{:else}
 		<div class="flex flex-wrap items-center gap-2 text-sm">
 			<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 40px;" onclick={() => (showPicker = !showPicker)}>
-				Recordings: {chosen.size} of {others.length} {showPicker ? '▲' : '▼'}
+				Recordings: {chosen.size} Of {others.length} {showPicker ? '▲' : '▼'}
 			</button>
 			<button type="button" disabled={!loc} class="rounded bg-[var(--color-tron-orange)] px-4 font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40" style="min-height: 40px;" onclick={playAll}>
-				▶ Play this one, then each in turn
+				Play All In Turn
 			</button>
 			{#if nowId}
-				<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 40px;" onclick={stop}>■ Stop</button>
+				<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 40px;" onclick={stop}>Stop</button>
 			{/if}
-			<span class="tron-text-muted text-xs">clip = start → start + {(P + Q).toFixed(1)} s (Pre + Post)</span>
 		</div>
 
 		{#if showPicker}
 			<div class="space-y-2 rounded bg-[var(--color-tron-bg-secondary)] p-2">
 				<div class="flex flex-wrap gap-3 text-xs">
-					<button type="button" class="underline" style="min-height: 32px;" onclick={() => setChosen(others.map((o) => o.id))}>all</button>
-					<button type="button" class="underline" style="min-height: 32px;" onclick={() => setChosen([])}>none</button>
-					<button type="button" class="underline" style="min-height: 32px;" onclick={() => setChosen(others.filter((o) => o.reference).map((o) => o.id))}>★ references only</button>
+					<button type="button" class="underline" style="min-height: 32px;" onclick={() => setChosen(others.map((o) => o.id))}>All</button>
+					<button type="button" class="underline" style="min-height: 32px;" onclick={() => setChosen([])}>None</button>
 				</div>
 				<div class="grid max-h-56 grid-cols-1 gap-x-4 overflow-y-auto text-sm sm:grid-cols-2 lg:grid-cols-3">
 					{#each others as o (o.id)}
 						<label class="flex items-center gap-2" style="min-height: 32px;">
 							<input type="checkbox" checked={chosen.has(o.id)} onchange={() => toggle(o.id)} />
 							<span class="font-mono">{o.udi}</span>
-							{#if o.reference}<span title="reference recording" class="text-[var(--color-tron-yellow,#facc15)]">★</span>{/if}
-							<span class="tron-text-muted text-xs">{day(o.at)}{o.confirmed ? ' · timing confirmed' : ''}</span>
+							<span class="tron-text-muted text-xs">{day(o.at)}{o.confirmed ? ' · Timing Confirmed' : ''}</span>
 						</label>
 					{/each}
 				</div>
@@ -257,7 +253,7 @@
 
 	<table class="w-full text-left text-xs">
 		<thead class="text-[var(--color-tron-text-secondary)]">
-			<tr><th class="py-1">SPU</th><th>same moment</th><th>clip start (s)</th><th>adjust</th><th></th></tr>
+			<tr><th class="py-1">SPU</th><th>Same Moment</th><th>Clip Start (s)</th><th>Adjust (s)</th><th></th></tr>
 		</thead>
 		<tbody>
 			{#each rows as r (r.id)}
@@ -265,12 +261,11 @@
 				<tr class="border-t border-[var(--color-tron-border)]/40 {nowId === r.id ? 'bg-[var(--color-tron-orange)]/10' : ''}">
 					<td class="py-1">
 						<span class="font-mono">{r.udi}</span>
-						{#if r.id === HERE}<span class="tron-text-muted"> (this one)</span>{/if}
-						{#if r.rec?.reference}<span class="text-[var(--color-tron-yellow,#facc15)]"> ★</span>{/if}
+						{#if r.id === HERE}<span class="tron-text-muted"> This Recording</span>{/if}
 					</td>
 					<td class="font-mono">
 						{#if r.mapped == null}<span class="tron-text-muted">—</span>{:else}{fmt(r.mapped)}{/if}
-						{#if r.outside}<span class="text-[var(--color-tron-orange)]" title="Outside that recording's verified window"> ⚠</span>{/if}
+						{#if r.outside}<span class="text-[var(--color-tron-orange)]" title="Outside Window"> Outside Window</span>{/if}
 					</td>
 					<td>
 						{#if st != null}
@@ -283,7 +278,7 @@
 								<button type="button" class="mr-1 rounded border border-[var(--color-tron-border)] px-2" style="min-height: 32px;" onclick={() => nudge(r, d)}>{d > 0 ? '+' : '−'}{Math.abs(d)}</button>
 							{/each}
 							{#if shift[r.id]}
-								<button type="button" class="underline" style="min-height: 32px;" title="Back to the mapped start" onclick={() => resetShift(r)}>↺ {shift[r.id] > 0 ? '+' : ''}{shift[r.id]} s</button>
+								<button type="button" class="underline" style="min-height: 32px;" title="Back To Mapped Start" onclick={() => resetShift(r)}>↺ {shift[r.id] > 0 ? '+' : ''}{shift[r.id]} s</button>
 							{/if}
 						{/if}
 					</td>

@@ -10,6 +10,8 @@ import { planSteps as toPlanSteps } from '$lib/server/sonic/timeline';
 import { expectedDurations } from '$lib/server/sonic/landmarks';
 import type { PlanStep } from '$lib/sonic-placement';
 import { suggestWindow } from '$lib/server/sonic/window';
+import { stepMetrics } from '$lib/server/sonic/data-export';
+import { startedByFor } from '$lib/server/sonic/started-by';
 import type { PageServerLoad } from './$types';
 
 /**
@@ -136,6 +138,26 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			: null
 	};
 
+	// Loudness and frequency of each placed step (the 48-step plan on this recording).
+	const steps =
+		fp && wa?.steps?.length
+			? (wa.steps as any[]).map((st) => {
+					const m = stepMetrics(fp, st, wa.anomalies ?? []);
+					return {
+						index: m.index,
+						label: m.label,
+						t0: m.t0,
+						t1: m.t1,
+						durationS: m.durationS,
+						meanDb: m.level.meanDb,
+						maxDb: m.level.maxDb,
+						domHz: m.medianDomHz,
+						anomalies: m.anomalies.length
+					};
+				})
+			: [];
+	const started = await startedByFor(s);
+
 	// Navigation between recordings (same list and order as /validation/sonic): a
 	// light projection — no fingerprints or analysis bodies.
 	const navRows = (await ValidationSession.find({ type: 'sonic', 'results.0.rawData.assay': { $in: ['SONIC', null] } })
@@ -203,6 +225,8 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			analysis: p.analysis ? JSON.parse(JSON.stringify(p.analysis)) : null
 		},
 		charts,
+		steps,
+		startedBy: started.startedBy,
 		tickS: TICK_S
 	};
 };

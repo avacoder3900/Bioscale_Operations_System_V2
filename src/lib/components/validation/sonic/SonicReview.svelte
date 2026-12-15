@@ -353,15 +353,15 @@
 	<audio bind:this={audio} src={audioSrc} preload="auto" controls class="h-10 w-full" onplay={() => { playing = true; cancelAnimationFrame(raf); raf = requestAnimationFrame(tick); }} onpause={() => { playing = false; cursor = audio?.currentTime ?? cursor; }} onseeked={() => (cursor = audio?.currentTime ?? cursor)}></audio>
 
 	<div class="flex flex-wrap items-center gap-2 text-xs">
-		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={() => zoom(0.5)}>Zoom in</button>
-		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={() => zoom(2)}>Zoom out</button>
+		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={() => zoom(0.5)}>Zoom In</button>
+		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={() => zoom(2)}>Zoom Out</button>
 		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={() => pan(-1)}>◀</button>
 		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={() => pan(1)}>▶</button>
-		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={viewAll}>Whole recording</button>
+		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={viewAll}>Whole Recording</button>
 		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={viewWindow}>Window</button>
 		<span class="tron-text-muted ml-auto">
-			cursor <b class="font-mono">{fmt(cursor)}</b>
-			{#if stepOfCursor}· step <b>{stepOfCursor.index}</b> {stepOfCursor.label}{/if}
+			Cursor <b class="font-mono">{fmt(cursor)}</b>
+			{#if stepOfCursor}· Step <b>{stepOfCursor.index}</b> {stepOfCursor.label}{/if}
 		</span>
 	</div>
 
@@ -455,11 +455,12 @@
 			{/each}
 		</svg>
 	</div>
-	<p class="tron-text-muted text-xs">
-		Top: spectrogram (50 Hz–{Math.round(spectroTopHz / 1000)} kHz, 50 ms). Middle: loudness. Bottom: the 48 steps
-		({mappedSteps?.length ? 'fitted to this recording' : 'approximate until the window is verified'}; yellow = oscillation, blue = move, purple = repeat, grey = wait).
-		Drag the green handles to trim; click anywhere to place the cursor and the listening moment.
-	</p>
+	<div class="flex flex-wrap items-center gap-3 text-xs">
+		{#each [['Oscillation', kindColor.oscillate], ['Move', kindColor.move], ['Repeat', kindColor.repeat], ['Wait', 'rgba(148, 163, 184, 0.35)']] as [name, color] (name)}
+			<span class="inline-flex items-center gap-1"><span class="inline-block h-3 w-5 rounded-sm" style="background: {color}"></span>{name}</span>
+		{/each}
+		<span class="tron-text-muted">{mappedSteps?.length ? 'Steps Fitted' : 'Steps Approximate'}</span>
+	</div>
 
 	<!-- step timing (landmarks) -->
 	<div class="tron-card space-y-3 p-4">
@@ -468,30 +469,30 @@
 			{#if !placement}
 				<span class="tron-text-muted text-xs">No Step Timing</span>
 			{:else if placement.confirmed}
-				<span class="rounded bg-[var(--color-tron-green)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-green)]">confirmed{placement.by ? ` by ${placement.by}` : ''}{placement.at ? ` · ${new Date(placement.at).toLocaleString()}` : ''}</span>
+				<span class="rounded bg-[var(--color-tron-green)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-green)]">Confirmed{placement.by ? ` By ${placement.by}` : ''}{placement.at ? ` · ${new Date(placement.at).toLocaleString()}` : ''}</span>
 			{:else}
-				<span class="rounded bg-[var(--color-tron-orange)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-orange)]">estimated from the sound — not yet confirmed</span>
+				<span class="rounded bg-[var(--color-tron-orange)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-orange)]">Estimated</span>
 			{/if}
 			{#if placement}
 				<span class="tron-text-muted text-xs">
-					{placement.estimates.filter((l) => l.found !== false).length} of {placement.estimates.length} landmarks found in the sound ·
-					{placement.measuredFrom ? `real step durations measured from ${placement.measuredFrom} other recordings` : 'step durations from the default speed factors (no measured timeline yet)'}
+					{placement.estimates.filter((l) => l.found !== false).length} of {placement.estimates.length} landmarks found ·
+					{placement.measuredFrom ? `durations from ${placement.measuredFrom} recordings` : 'default durations'}
 				</span>
 			{/if}
 			{#if placement && !adjusting}
-				<button type="button" disabled={working} class="ml-auto rounded bg-[var(--color-tron-cyan)] px-4 font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40" style="min-height: 44px;" onclick={startAdjusting}>Adjust step timing</button>
+				<button type="button" disabled={working} class="ml-auto rounded bg-[var(--color-tron-cyan)] px-4 font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40" style="min-height: 44px;" onclick={startAdjusting}>Adjust Step Timing</button>
 			{/if}
 		</div>
 		{#if adjusting && placement}
-			<p class="text-xs">
-				The boxes on the timeline are the landmarks — the loud steps (oscillations, long moves). <b class="text-[var(--color-tron-orange)]">Orange dashed</b> = the analysis' estimate,
-				<b class="text-[var(--color-tron-red)]">red</b> = only predicted (no matching sound found), <b class="text-[var(--color-tron-green)]">green</b> = adjusted by you.
-				Drag an edge or the box, or type the times below; the steps between them move with it. Grey bars under the waveform are the loud stretches the analysis detected.
-			</p>
+			<div class="flex flex-wrap gap-3 text-xs">
+				<span class="text-[var(--color-tron-orange)]">Estimate</span>
+				<span class="text-[var(--color-tron-red)]">Predicted</span>
+				<span class="text-[var(--color-tron-green)]">Adjusted</span>
+			</div>
 			<div class="max-h-80 overflow-y-auto">
 				<table class="w-full text-left text-xs">
 					<thead class="sticky top-0 bg-[var(--color-tron-bg-secondary)] text-[var(--color-tron-text-secondary)]">
-						<tr><th class="py-1">step</th><th>landmark</th><th>estimate</th><th>start (s)</th><th>end (s)</th><th>length</th><th></th></tr>
+						<tr><th class="py-1">Step</th><th>Landmark</th><th>Estimate</th><th>Start (s)</th><th>End (s)</th><th>Length (s)</th><th></th></tr>
 					</thead>
 					<tbody>
 						{#each edit as l (l.step)}
@@ -499,13 +500,13 @@
 							<tr class="border-t border-[var(--color-tron-border)]/40">
 								<td class="py-1 font-mono">{l.step}</td>
 								<td>{stepByIndex.get(l.step)?.short ?? ''}</td>
-								<td class="font-mono {est?.found === false ? 'text-[var(--color-tron-red)]' : 'tron-text-muted'}">{est ? `${fmt(est.t0)}–${fmt(est.t1)}${est.found === false ? ' (predicted)' : ''}` : '—'}</td>
+								<td class="font-mono {est?.found === false ? 'text-[var(--color-tron-red)]' : 'tron-text-muted'}">{est ? `${fmt(est.t0)}–${fmt(est.t1)}` : '—'}</td>
 								<td><input type="number" step="0.05" value={l.t0} onchange={(e) => setLm(l.step, { t0: Number((e.currentTarget as HTMLInputElement).value) })} class="tron-input w-24 {l.source === 'user' ? 'text-[var(--color-tron-green)]' : ''}" style="min-height: 36px;" /></td>
 								<td><input type="number" step="0.05" value={l.t1} onchange={(e) => setLm(l.step, { t1: Number((e.currentTarget as HTMLInputElement).value) })} class="tron-input w-24 {l.source === 'user' ? 'text-[var(--color-tron-green)]' : ''}" style="min-height: 36px;" /></td>
-								<td class="font-mono">{(l.t1 - l.t0).toFixed(2)} s</td>
+								<td class="font-mono">{(l.t1 - l.t0).toFixed(2)}</td>
 								<td class="whitespace-nowrap">
-									<button type="button" title="Hear it (1 s either side)" class="px-2 text-[var(--color-tron-orange)]" style="min-height: 36px;" onclick={() => playRange(l.t0 - 1, l.t1 + 1)}>▶</button>
-									<button type="button" title="Back to the estimate" disabled={l.source !== 'user'} class="px-2 disabled:opacity-30" style="min-height: 36px;" onclick={() => revertLm(l.step)}>↺</button>
+									<button type="button" title="Play" class="px-2 text-[var(--color-tron-orange)]" style="min-height: 36px;" onclick={() => playRange(l.t0 - 1, l.t1 + 1)}>▶</button>
+									<button type="button" title="Back To Estimate" disabled={l.source !== 'user'} class="px-2 disabled:opacity-30" style="min-height: 36px;" onclick={() => revertLm(l.step)}>↺</button>
 								</td>
 							</tr>
 						{/each}
@@ -514,20 +515,20 @@
 			</div>
 			<div class="flex flex-wrap gap-2 text-sm">
 				<button type="button" disabled={working} class="rounded bg-[var(--color-tron-green)] px-4 font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40" style="min-height: 44px;" onclick={() => { onSavePlacement?.(edit.map((l) => ({ step: l.step, t0: l.t0, t1: l.t1 }))); adjusting = false; }}>
-					Save &amp; confirm step timing{changedCount ? ` (${changedCount} adjusted)` : ''}
+					Save And Confirm Step Timing
 				</button>
-				<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 44px;" onclick={() => (edit = (placement?.estimates ?? []).map((l) => ({ ...l })))}>Reset all to estimates</button>
+				<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 44px;" onclick={() => (edit = (placement?.estimates ?? []).map((l) => ({ ...l })))}>Reset All To Estimates</button>
 				<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 44px;" onclick={() => (adjusting = false)}>Cancel</button>
 				{#if placement.confirmed}
-					<button type="button" disabled={working} class="ml-auto rounded border border-[var(--color-tron-red)] px-3 text-[var(--color-tron-red)] disabled:opacity-40" style="min-height: 44px;" onclick={() => { onResetPlacement?.(); adjusting = false; }}>Discard saved timing</button>
+					<button type="button" disabled={working} class="ml-auto rounded border border-[var(--color-tron-red)] px-3 text-[var(--color-tron-red)] disabled:opacity-40" style="min-height: 44px;" onclick={() => { onResetPlacement?.(); adjusting = false; }}>Discard Saved Timing</button>
 				{/if}
 			</div>
 		{/if}
 	</div>
 
-	<!-- trim & verify -->
-	<div class="tron-card space-y-3 p-4">
-		<h3 class="tron-heading font-semibold">Test Window</h3>
+	<!-- trim & verify: the window is placed automatically; this corrects it -->
+	<details class="tron-card space-y-3 p-4">
+		<summary class="tron-heading cursor-pointer font-semibold" style="min-height: 32px;">Correct Window</summary>
 		<div class="flex flex-wrap items-end gap-3 text-sm">
 			<label class="flex flex-col">
 				<span class="tron-text-muted text-xs">Start (s)</span>
@@ -540,7 +541,7 @@
 			</label>
 			<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 44px;" onclick={() => (endS = Math.max(Math.round(cursor * 10) / 10, startS + 1))}>End At Cursor</button>
 			<span class="tron-text-muted text-xs">
-				length <b class="font-mono">{fmt(lengthS)}</b> · plan modelled at {fmt(planTotalS)} (real units run shorter)
+				Length <b class="font-mono">{fmt(lengthS)} s</b> · Plan {fmt(planTotalS)} s
 			</span>
 		</div>
 		<div class="flex flex-wrap gap-2 text-sm">
@@ -562,7 +563,7 @@
 				{:else}Marked unusable by {review.by}{review.reason ? `: ${review.reason}` : ''}.{/if}
 			</p>
 		{/if}
-	</div>
+	</details>
 
 	<!-- anomaly listener -->
 	<div class="tron-card space-y-3 p-4">
@@ -570,7 +571,7 @@
 			<h3 class="tron-heading font-semibold">Listen</h3>
 					</div>
 		<div class="flex flex-wrap items-end gap-3 text-sm">
-			<span>moment <b class="font-mono">{listenAt == null ? '—' : fmt(listenAt)}</b>{#if selected} · {selected.id} ({selected.kind}, step {selected.step ?? '—'}){/if}</span>
+			<span>Moment <b class="font-mono">{listenAt == null ? '—' : fmt(listenAt)}</b>{#if selected} · {selected.id} · {selected.kind} · Step {selected.step ?? '—'}{/if}</span>
 			<label class="flex flex-col">
 				<span class="tron-text-muted text-xs">Pre (s)</span>
 				<input type="number" step="0.1" min="0" max="30" bind:value={pre} class="tron-input w-24" style="min-height: 44px;" />
@@ -590,14 +591,14 @@
 
 		{#if anomalies.length}
 			<div class="flex items-center gap-2 text-xs">
-				<span class="tron-text-muted">Sort:</span>
-				<button type="button" class="underline {sortBy === 'time' ? 'font-bold' : ''}" style="min-height: 32px;" onclick={() => (sortBy = 'time')}>time</button>
-				<button type="button" class="underline {sortBy === 'severity' ? 'font-bold' : ''}" style="min-height: 32px;" onclick={() => (sortBy = 'severity')}>severity</button>
+				<span class="tron-text-muted">Sort</span>
+				<button type="button" class="underline {sortBy === 'time' ? 'font-bold' : ''}" style="min-height: 32px;" onclick={() => (sortBy = 'time')}>Time</button>
+				<button type="button" class="underline {sortBy === 'severity' ? 'font-bold' : ''}" style="min-height: 32px;" onclick={() => (sortBy = 'severity')}>Severity</button>
 			</div>
 			<div class="max-h-96 overflow-y-auto">
 				<table class="w-full text-left text-xs">
 					<thead class="sticky top-0 bg-[var(--color-tron-bg-secondary)] text-[var(--color-tron-text-secondary)]">
-						<tr><th class="py-1">#</th><th>time</th><th>step</th><th>kind</th><th>frequency</th><th class="text-right">Δ dB</th><th>severity</th><th></th></tr>
+						<tr><th class="py-1">#</th><th>Time (s)</th><th>Step</th><th>Kind</th><th>Frequency (Hz)</th><th class="text-right">Δ (dB)</th><th>Severity</th><th></th></tr>
 					</thead>
 					<tbody>
 						{#each listed as a (a.id)}
@@ -606,7 +607,7 @@
 								<td class="font-mono">{fmt(a.t)}</td>
 								<td title={a.stepLabel ?? ''}>{a.step ?? '—'}</td>
 								<td title={a.note}>{a.kind}</td>
-								<td>{a.fLo}–{a.fHi} Hz</td>
+								<td>{a.fLo}–{a.fHi}</td>
 								<td class="text-right">{a.deltaDb > 0 ? '+' : ''}{a.deltaDb}</td>
 								<td style="color: {sevColor[a.severity]}">{a.severity}</td>
 								<td><button type="button" class="text-[var(--color-tron-orange)] underline" style="min-height: 32px;" onclick={(e) => { e.stopPropagation(); pick(a); playClip(); }}>▶</button></td>
