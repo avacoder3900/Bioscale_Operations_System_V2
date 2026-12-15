@@ -120,7 +120,7 @@
 		tiny: '12px', // A custom labware definition isn't on this robot — re-upload the protocol bundled with its labware (the Opentrons app does this automatically; the cloud import does not).,
 		//   Cable / Wi-Fi ‹rtt› ms, Queue
 		small: '13px', // Unknown error, DRY RUN, Arm Unreachable
-		body: '16px', // ‹Set name› / No Set Chosen, • ‹name›, ‹error› (Set picker on Teach, Calibrate, Maintenance), ‹displayStatus›, ‹visibleError›, Why it failed, Cart Mfg, ‹label›, Maintenance, Status,
+		body: '16px', // ‹Set name› / No Set Chosen, • ‹name›, ‹error› (Set picker on Teach, Calibrate, Maintenance; ARM STATUS has its own size), ‹displayStatus›, ‹visibleError›, Why it failed, Cart Mfg, ‹label›, Maintenance, Status,
 		//   Cannot reach the robot-arm Pi: ‹error›
 		label: '16px', // ▶ Resume / Play, ⏸ Pause, ■ Stop, Robot Arm
 		title: '18px' // not used anywhere now
@@ -295,6 +295,7 @@
 					armReachable={data.arm.reachable}
 					thermal={data.thermal}
 					{cableLink}
+					setPicker={data.setPicker}
 				/>
 				<RobotArmCameraPanel
 					cameras={data.cameras}

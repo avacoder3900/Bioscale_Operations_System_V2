@@ -14,6 +14,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import type { ArmThermal } from '$lib/server/robot-arm-client';
 	import ChuteScanWarning from './robot-arm/ChuteScanWarning.svelte';
+	import SetPicker from './robot-arm/SetPicker.svelte';
 	import PiThermalChip from './robot-arm/PiThermalChip.svelte';
 	import ReturnHomeControl from './robot-arm/ReturnHomeControl.svelte';
 	import StopArmControl from './robot-arm/StopArmControl.svelte';
@@ -46,7 +47,8 @@
 		lastConnected = null,
 		armReachable = false,
 		thermal = null,
-		cableLink = null
+		cableLink = null,
+		setPicker = null
 	}: {
 		preflight?: Preflight | null;
 		preflightError?: string | null;
@@ -58,6 +60,8 @@
 		thermal?: ArmThermal | null;
 		/** During a step run: the runner's cable link to the arm, the link the run uses (2026-12-09). */
 		cableLink?: { up: boolean | null; rttMs: number | null; robotName: string | null; seenAt: string } | null;
+		/** The Set menu, the same one as on Teach, Calibrate, Maintenance, Run and Stage (2026-12-15). */
+		setPicker?: { sets: { _id: string; name: string }[]; setId: string | null } | null;
 	} = $props();
 
 	let refreshing = $state(false);
@@ -222,6 +226,10 @@
 			</button>
 		</div>
 	</div>
+
+	{#if setPicker && setPicker.sets.length > 0}
+		<div class="mt-1"><SetPicker sets={setPicker.sets} setId={setPicker.setId} size="var(--status-arm-set, 16px)" /></div>
+	{/if}
 
 	{#if panelState === 'cable'}
 		<div

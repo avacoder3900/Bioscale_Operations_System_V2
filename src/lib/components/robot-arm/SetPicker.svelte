@@ -3,15 +3,18 @@
 	 * The Robot Arm Set picker on the Teach, Calibrate and Maintenance tabs (2026-12-10).
 	 * Looks like the robot menu on the Run card. Picking posts to /api/robot-arm/set
 	 * (the same cookie as Run's switchSet), then every load re-reads the picked Set.
-	 * Text size: var(--arm-text-body), set on the Robot Arm layout.
+	 * Also in the ARM STATUS card (2026-12-15): both copies read and write the same cookie,
+	 * so a pick in one shows in the other and in the Run and Stage robot menus.
+	 * Text size: var(--arm-text-body) by default, or the `size` prop (a CSS length).
 	 */
 	import { invalidateAll } from '$app/navigation';
 
 	interface Props {
 		sets: { _id: string; name: string }[];
 		setId: string | null;
+		size?: string;
 	}
-	let { sets, setId }: Props = $props();
+	let { sets, setId, size = 'var(--arm-text-body)' }: Props = $props();
 
 	let open = $state(false);
 	let switching = $state(false);
@@ -44,7 +47,7 @@
 	}
 </script>
 
-<div class="flex flex-wrap items-center gap-2 text-[length:var(--arm-text-body)]">
+<div class="flex flex-wrap items-center gap-2" style="font-size: {size}">
 	<div class="relative" onfocusout={(e) => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) open = false; }}>
 		<button type="button" onclick={() => (open = !open)} disabled={switching}
 			title="Switch Set" aria-haspopup="menu" aria-expanded={open}
@@ -58,7 +61,7 @@
 				{#each sets as s (s._id)}
 					{@const on = s._id === setId}
 					<button type="button" role="menuitem" disabled={switching} onclick={() => pick(s._id)}
-						class="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[length:var(--arm-text-body)] hover:bg-[var(--color-tron-bg-tertiary)] {on ? 'text-[var(--color-tron-cyan)]' : ''}"
+						class="flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-[var(--color-tron-bg-tertiary)] {on ? 'text-[var(--color-tron-cyan)]' : ''}"
 						style={on ? '' : 'color: var(--color-tron-text)'}>
 						<span class="w-3 shrink-0">{on ? '•' : ''}</span>
 						<span class="truncate">{s.name}</span>
