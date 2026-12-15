@@ -420,7 +420,8 @@
 					<li>As Close To The SPU As Possible Without Touching</li>
 					<li>Same Spot Every Time</li>
 					<li>One SPU Per Recording</li>
-					<li>Start Recording, Then Scan The SONIC Barcode Or Press Start Sonic Test</li>
+					<li>Start Recording</li>
+					<li>Start The Sonic Test: Press Start Sonic Test Below, Or Insert The SONIC Cartridge</li>
 					<li>Hands Off Until The Stage Settles, Then Stop</li>
 					<li>Upload The Recording Below</li>
 				</ol>
