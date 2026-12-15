@@ -31113,3 +31113,9 @@ Block Magnet Arrangement). The Cricut: Heat Shield tab is hidden, step 4 "Verify
 loses its Yes/No question, its text points at the Heat Shield Strips page instead of the tab, it lists
 SBA-SPU-005 x1 per SPU and has a Heat Shield Strips button. The strips page titles the steps "Cricut Directions
 For Cutting". Open question: when this goes live the 21 Cricut steps still need a home other than a WI tab.
+Then (Alejandro's call): no strip part. SBA-SPU-005, Cut 7 Strips, the strip preview route and the batch
+deduction are removed. Each SPU uses 8 in of PT-SPU-108 directly: in ?preview=heat-shield, Sub-Assembly 2 step 4
+lists PT-SPU-108 8 in and has a Verify Heat Shield button that shows on-hand 2160 in -> 2152 in (page only,
+Undo to reset, nothing saved). Heat Shield Strips page = tape on hand + Cricut Directions For Cutting.
+Next once approved: wire the same button into Build SPUs step 4 so it deducts 8 in per SPU for real.
+npm run check: 13 errors, baseline.

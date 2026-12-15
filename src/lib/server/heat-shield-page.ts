@@ -1,36 +1,15 @@
-import { STRIPS_PER_CUT } from '$lib/server/services/heat-shield-strips';
-import type { ComponentView, HeatShieldPageData } from '$lib/heat-shield/types';
-
-// Shapes the Heat Shield Strips page data, for the real page and its preview.
-
-export function componentView(part: any, perStrip: number): ComponentView {
-	return {
-		id: String(part._id),
-		partNumber: part.partNumber,
-		name: part.name,
-		unit: part.unitOfMeasure ?? 'ea',
-		inventoryCount: part.inventoryCount ?? 0,
-		perStrip,
-		perCut: perStrip * STRIPS_PER_CUT
-	};
-}
-
-export function serialize(data: HeatShieldPageData): HeatShieldPageData {
-	return JSON.parse(JSON.stringify(data));
-}
+import { TAPE_PER_SPU, isCricutSection } from '$lib/server/services/heat-shield-strips';
 
 export const PREVIEW_PARAM = 'heat-shield';
-const PREVIEW_STRIP_ID = 'preview-SBA-SPU-005';
-
-const isCricutSection = (s: any) => s.type === 'procedure' && /heat shield/i.test(`${s.title ?? ''} ${s.tabLabel ?? ''}`);
 
 /**
  * Work instruction preview (?preview=heat-shield): the SPU WI as it will read once the
- * heat shield is folded into Sub-Assembly 2. The Cricut tab is gone (its steps live on
- * the Heat Shield Strips page), "Verify Heat Shield on Heater Block" loses its Yes/No
- * question and takes one SBA-SPU-005 strip per SPU. Works on a copy; nothing is saved.
+ * heat shield is part of Sub-Assembly 2. The Cricut tab is gone (its steps are on the
+ * Heat Shield Strips page), and "Verify Heat Shield on Heater Block" loses its Yes/No
+ * question, lists 8 in of the foil tape per SPU and gets a Verify Heat Shield button.
+ * Works on a copy of the WI; nothing is saved.
  */
-export function withStripPreview(wi: any, stock: Record<string, any>): any {
+export function withHeatShieldPreview(wi: any, stock: Record<string, any>, tape: any | null): any {
 	if (!wi) return wi;
 	const copy = structuredClone(wi);
 	const cricutIds = new Set(copy.sections.filter(isCricutSection).map((s: any) => s._id));
@@ -38,27 +17,31 @@ export function withStripPreview(wi: any, stock: Record<string, any>): any {
 
 	const section = copy.sections.find((s: any) => s.type === 'subassembly' && s.steps.some((st: any) => /heat shield/i.test(st.title ?? '')));
 	const step = section?.steps.find((st: any) => /heat shield/i.test(st.title ?? ''));
-	if (!step) return copy;
+	if (!step || !tape) return copy;
+
 	if (step.branch && cricutIds.has(step.branch.noSectionId)) step.branch = null;
 	step.instructionsHtml = String(step.instructionsHtml ?? '')
 		.replace(/before the build, using the Cricut: Heat Shield tab\./, 'before the build, using a strip cut on the Heat Shield Strips page.')
 		.replace(/prepare a new one per the Cricut: Heat Shield tab before continuing\./, 'tape a new strip onto it before continuing.');
-	step.heatShieldStrips = true;
+
+	const tapeId = String(tape._id);
+	const unit = tape.unitOfMeasure ?? 'in';
 	step.materials = [
 		...(step.materials ?? []),
 		{
-			_id: 'preview-heat-shield-strip',
+			_id: 'preview-heat-shield-tape',
 			kind: 'part',
-			partNumber: 'SBA-SPU-005',
-			partDefinitionId: PREVIEW_STRIP_ID,
-			name: 'Aluminum Heat Shield Strip',
-			quantity: 1,
-			unit: 'ea',
+			partNumber: tape.partNumber,
+			partDefinitionId: tapeId,
+			name: tape.name,
+			quantity: TAPE_PER_SPU,
+			unit,
 			deductFromInventory: true,
 			notes: '',
 			rawText: ''
 		}
 	];
-	stock[PREVIEW_STRIP_ID] = { inventoryCount: 0, name: 'Aluminum Heat Shield Strip', partNumber: 'SBA-SPU-005', unitOfMeasure: 'ea' };
+	step.heatShieldVerify = { materialId: 'preview-heat-shield-tape', quantity: TAPE_PER_SPU, unit, onHand: tape.inventoryCount ?? 0 };
+	stock[tapeId] = { inventoryCount: tape.inventoryCount ?? 0, name: tape.name, partNumber: tape.partNumber, unitOfMeasure: unit };
 	return copy;
 }

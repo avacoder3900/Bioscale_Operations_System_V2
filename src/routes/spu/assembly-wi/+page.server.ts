@@ -33,7 +33,8 @@ import {
 import { makeDeviceWiImageStore } from '$lib/server/services/device-assembly-wi-images';
 import { pullMaterialsForStep, getRecentPulls } from '$lib/server/services/device-assembly-wi-pulls';
 import type { Actions, PageServerLoad } from './$types';
-import { PREVIEW_PARAM, withStripPreview } from '$lib/server/heat-shield-page';
+import { PREVIEW_PARAM, withHeatShieldPreview } from '$lib/server/heat-shield-page';
+import { loadTape } from '$lib/server/services/heat-shield-strips';
 
 const MAX_DOCX_BYTES = 40 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
@@ -66,7 +67,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		: [];
 
 	const previewHeatShield = url.searchParams.get('preview') === PREVIEW_PARAM;
-	const shownWi = previewHeatShield ? withStripPreview(wi, stock) : wi;
+	const shownWi = previewHeatShield ? withHeatShieldPreview(wi, stock, await loadTape()) : wi;
 
 	const recentRevisions = wi ? [...wi.revisions].sort((a: any, b: any) => b.version - a.version).slice(0, 8) : [];
 

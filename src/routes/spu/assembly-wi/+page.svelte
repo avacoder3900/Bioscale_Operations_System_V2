@@ -27,6 +27,8 @@
 		replaceState(url, $page.state);
 	}
 	let editMode = $state(false);
+	// ?preview=heat-shield: Verify Heat Shield is shown on the page only, nothing is saved.
+	let heatShieldVerified = $state<Record<string, boolean>>({});
 	let showUpload = $state(!data.wi);
 	let showFrontMatter = $state(false);
 	let lightbox = $state<{ url: string; caption: string } | null>(null);
@@ -561,7 +563,9 @@
 													</td>
 													<td class="py-1 pr-2 text-right text-[var(--color-tron-text)]">{m.kind === 'part' ? `${m.quantity} ${m.unit}` : m.quantity > 1 ? `${m.quantity} ${m.unit}` : '—'}</td>
 													<td class="py-1 pr-2 text-right">
-														{#if stock}
+														{#if stock && step.heatShieldVerify?.materialId === m._id && heatShieldVerified[step._id]}
+															<span class="text-[var(--color-tron-text-secondary)] line-through">{stock.inventoryCount}</span> <span class="text-green-300">{stock.inventoryCount - m.quantity}</span>
+														{:else if stock}
 															<span class={stock.inventoryCount <= 0 ? 'text-red-300' : stock.inventoryCount < (m.quantity ?? 1) * 5 ? 'text-amber-300' : 'text-green-300'}>{stock.inventoryCount}</span>
 														{:else}<span class="text-[var(--color-tron-text-secondary)]">—</span>{/if}
 													</td>
@@ -603,8 +607,18 @@
 								</div>
 							{/if}
 
-							{#if step.heatShieldStrips}
-								<a href="/spu/heat-shield/preview" class="mt-3 inline-block rounded border border-[var(--color-tron-cyan)]/40 px-3 py-1 text-sm text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">Heat Shield Strips</a>
+							{#if step.heatShieldVerify}
+								{@const v = step.heatShieldVerify}
+								<div class="mt-3 flex flex-wrap items-center gap-3">
+									{#if heatShieldVerified[step._id]}
+										<span class="rounded-full border border-green-500/40 bg-green-900/20 px-3 py-1 text-sm font-semibold text-green-300">Heat Shield Verified</span>
+										<span class="font-mono text-sm text-[var(--color-tron-text)]">{v.onHand} {v.unit} → <span class="text-green-300">{v.onHand - v.quantity} {v.unit}</span></span>
+										<button type="button" onclick={() => (heatShieldVerified[step._id] = false)} class="rounded border border-[var(--color-tron-border)] px-3 py-1 text-sm text-[var(--color-tron-text-secondary)] hover:text-[var(--color-tron-text)]">Undo</button>
+									{:else}
+										<button type="button" onclick={() => (heatShieldVerified[step._id] = true)} class="rounded bg-[var(--color-tron-cyan)] px-4 py-2 font-semibold text-black hover:opacity-90">Verify Heat Shield</button>
+									{/if}
+									<a href="/spu/heat-shield" class="rounded border border-[var(--color-tron-cyan)]/40 px-3 py-1 text-sm text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">Heat Shield Strips</a>
+								</div>
 							{/if}
 
 							<!-- pull form -->

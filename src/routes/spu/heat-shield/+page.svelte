@@ -1,9 +1,9 @@
 <script lang="ts">
 	import HeatShieldStrips from '$lib/components/heat-shield/HeatShieldStrips.svelte';
 
-	let { data, form } = $props();
+	let { data } = $props();
 </script>
 
 <svelte:head><title>Heat Shield Strips</title></svelte:head>
 
-<HeatShieldStrips {data} {form} />
+<HeatShieldStrips {data} />
