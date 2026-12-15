@@ -31069,3 +31069,14 @@ buffers queries meanwhile); a failed FIRST connect closes its client before the 
 Floor code audited too (src/lib/server/floor/db.ts, runtime.ts, mirror.ts, step-program/run-watch.ts): fixed
 pools (10 + 5), streams closed on every exit, one runtime per process; no leak found there.
 npm run check: 14 errors (master is now 14, none in this file); server unit tests 1638 passed.
+
+================================================================================
+2026-12-15 — feat/arm-status-set-menu — Set menu inside the ARM STATUS card
+================================================================================
+The Status rail's ARM STATUS card now carries the Robot Arm Set menu, a second copy of the
+SetPicker shown on Teach, Calibrate and Maintenance. Both copies, and the Run and Calibrate ›
+Stage robot menus, read and write the same Set cookie; a pick in any of them reloads every
+load, so all menus show the same Set. Files: RobotArmConnectionPanel.svelte (setPicker prop),
+SetPicker.svelte (optional size prop), robot-arm/+layout.svelte (passes data.setPicker),
+text-sizes.ts (status.arm.set = 16px). npm run check: 13 errors (master baseline),
+none in these files.

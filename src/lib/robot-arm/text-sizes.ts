@@ -14,6 +14,7 @@ export const ARM_TEXT = {
 	'status': {
 		'arm': {
 			'heading': '16px', // ARM STATUS
+			'set': '16px', // ‹Set name› / No Set Chosen, • ‹name›, ‹error› (the Set menu under ARM STATUS)
 			'text': '16px', // ONLINE / NEEDS ATTENTION / UNREACHABLE, Cannot Reach Robot Arm, ‹preflightError›,
 			//   Last Connected ‹lastConnected›, ⚠ ‹diagnosis›, Hide, Arm Reachable, v‹version›,
 			//   Connection Details · ‹service› · Last Connected ‹lastConnected›, ‹baseUrl›, ‹label›,
