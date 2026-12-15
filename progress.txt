@@ -31171,3 +31171,27 @@ so its steps stay editable). Live WI: v780 step 4 text, v781 Yes/No question rem
 8 in added (actor alejandro). In-progress builds past step 4 will ask for Verify Heat Shield once.
 Renamed: page/nav Cut Heat Shields, step button Cut More Heat Shields. npm run check: 13 errors,
 none in touched files.
+
+================================================================================
+2026-12-15 — feat/sonic-imm6c — Sonic Fingerprint: iMM-6C calibration, automatic window, no verdict
+================================================================================
+Asked (Alejandro): Sonic Fingerprint is for uploading SONIC-test recordings made with the new Dayton iMM-6C
+(one microphone, one SPU per recording), its calibration applied by default; keep the analysis charts; drop
+the fluff; generate as much data as possible for Claude to analyze when someone asks in a chat.
+- Calibration: model SonicMicrophone (sonic_microphones) holds the CMM37247 file verbatim + parsed curve;
+  stored by scripts/sonic-microphone-seed.ts (record TyRlxZpuY_JMmmsZu01mr, audit row). sonic/calibration.ts
+  corrects the decoded recording with a zero-phase FIR (opposite of the curve, delay removed) before every
+  other step; tested on tones 100 Hz-15 kHz to 0.1 dB. Applies to recordings uploaded from 2026-12-09 (the
+  first overnight iMM-6C run) or stamped rawData.microphone (all new uploads). analysis.microphone records
+  it. ANALYSIS_VERSION 3. Existing recordings get it on Re-Analyze.
+- Verify Window is automatic: analyzeSession places the suggested window and runs the window analysis
+  (review.autoWindow); Save Window And Analyze still moves it by hand. Mark Unusable kept.
+- Removed: reference set + advisory verdict (score/setReference/liveVerdict), ignore rules (ignore.ts; the
+  sonic_ignore_rules data stays), Fleet Check view + /validation/sonic/fleet, BCODE/OTHER assay types and Set
+  As SONIC, Re-run All Verified / Analyze All Pending. Anomalies are data, not a verdict.
+- Sonic page: How To Record steps (iPhone + iMM-6C), Microphone line, collapsible Recordings, Compressed
+  label; Title Case titles, hint text removed (also on the review and compare pages).
+- BIMS MCP: read-only sonic_recordings tool (lossless only by default, per-step metrics from data-export.ts).
+- iPhone test file (several SPUs, 2026-12-15): ALAC lossless, mono, 44.1 kHz, peak -16 dBFS, no noise gate.
+Tests: sonic vitest 99 passed (calibration 9, data-export 10 new). npm run check: 14 errors (baseline), none
+in touched files. Shown on localhost:5180 (Bioscale_V2-wt-arm-ui fast-forwarded to it); not pushed.
