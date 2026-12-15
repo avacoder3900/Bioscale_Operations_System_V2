@@ -31054,23 +31054,32 @@ What this deployment is for: browser-tab titles for every page
 - Live check: /login serves <title>Log In</title>.
 
 ================================================================================
-2026-12-15 — fix/mongo-connection-leak — Atlas at its 1,500-connection limit: connectDB leaked a client per disconnect
+2026-12-15 — fix/db-connection-leak — Atlas connection limit: connectDB leaked a MongoClient on every reconnect
 ================================================================================
-- Symptom: Atlas alert 08:08Z (connections 100%); BIMS production 5xx from about 05:26Z, more than half of requests
-  by 10:00Z ("Client network socket disconnected before secure TLS connection was established").
-- Measured 15:18-15:25Z ($currentOp + serverStatus, read only): all 3 nodes at 1,494-1,500 of 1,500. About
-  1,370-1,390 per node were one kind of client from the lab's public IP: Node 20.20.2, Mongoose 9.2.3, not Vercel.
-  That matches the floor BIMS on the iMac (com.brevitest.bims-floor). Vercel BIMS held 32-46 per node.
-- Root cause: src/lib/server/db/connection.ts cleared its cached promise on 'disconnected', so the next connectDB()
-  called mongoose.connect() again. Mongoose replaces its MongoClient without closing the old one, which keeps its
-  pool and its monitoring sockets on every node until the process exits. Vercel instances are recycled; the floor
-  process is not. A full cluster causes more disconnects, so it fed itself.
-- Fix: connect once; a settled connection is left to the driver to recover. Only a failed FIRST connect is retried.
-  appName is now bims-vercel-<env> / bims-floor / bims-local so $currentOp names the process.
-- Tests: connection.test.ts (3; the leak test fails on the old code with 6 clients). Local 3-node replica set, 8
-  outages with a request during each: old code 37 sockets on one node and rising, 21-31 left after disconnect();
-  new code at most 12, 0 left. npm run check: 13 errors (baseline).
-- Other users of the cluster checked: brevitest-research-v2 and bioscale-app/business cache one client (no leak);
+Production BIMS returned 500s: Atlas was at 1500/1500 connections (rejected 1,035,610). $currentOp by
+client address: 1,377 from the lab's public address 143.105.85.69 (this workstation held 4), almost all
+idle monitoring sockets (exhaustHello 1368, awaitingTopologyChanges 882) = many abandoned MongoClients.
+Root cause (src/lib/server/db/connection.ts): 'disconnected' / 'error' cleared the cached connect promise, so
+the next request called mongoose.connect() again; on a disconnected connection mongoose 9 creates a NEW
+MongoClient and drops the old one unclosed, and the old one reconnects by itself and holds its sockets.
+Every network blip on a long-running server (the floor iMac's vite dev) left one more client.
+Fix: once connected, connectDB never connects again (the driver reconnects the same client; mongoose
+buffers queries meanwhile); a failed FIRST connect closes its client before the retry; an explicit close
+('close' event, scripts) resets so a later connectDB opens a new one. Flag on globalThis (hot reload safe).
+Floor code audited too (src/lib/server/floor/db.ts, runtime.ts, mirror.ts, step-program/run-watch.ts): fixed
+pools (10 + 5), streams closed on every exit, one runtime per process; no leak found there.
+npm run check: 14 errors (master is now 14, none in this file); server unit tests 1638 passed.
+
+================================================================================
+2026-12-15 — fix/mongo-connection-leak — Follow-up to #157: regression test, and each process named in Atlas
+================================================================================
+- The leak itself was found twice in parallel; #157's connection.ts is kept as merged. This adds only:
+  connection.test.ts (3 tests; the leak test fails on the pre-#157 code) and appName = bims-vercel-<env> /
+  bims-floor / bims-local, so $currentOp says which process holds connections.
+- #157 checked on a local 3-node replica set, 8 outages with a request during each: at most 12 sockets per node,
+  0 after disconnect(). Pre-#157 code: 37 on one node and rising, 21-31 left after disconnect().
+- Atlas per node (read only): 1,494-1,500 of 1,500 at 15:18-15:25Z; 127-192 at 15:44Z. Production 5xx in the 10 min
+  before 15:44Z: 0 of 3,336.
+- Other users of the cluster: brevitest-research-v2 and bioscale-app/business cache one client (no leak);
   brevitest-research v1 had no traffic in 12 h.
-- STILL NEEDED: restart the floor BIMS on the iMac to free the connections, and put this commit on it. Merging to
-  master does not update the iMac.
+- npm run check: 14 errors (baseline), none in these files.
