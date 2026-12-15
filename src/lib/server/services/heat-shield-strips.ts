@@ -1,6 +1,7 @@
 import { AuditLog, InventoryTransaction, PartDefinition } from '$lib/server/db/models';
 import { generateId } from '$lib/server/db/utils.js';
 import { recordTransaction } from '$lib/server/services/inventory-transaction';
+import { getDeviceAssemblyWI, tabLabel } from '$lib/server/services/device-assembly-wi';
 
 // Heat shield strips are cut on the Cricut in batches, ahead of SPU builds.
 // The strip is a subassembly part: its components (the aluminum foil tape, 8 in
@@ -29,6 +30,27 @@ export async function loadStripPart(): Promise<{ strip: any; components: { part:
 	};
 }
 
+/** The WI procedure section for cutting heat shields (Cricut: Heat Shield). */
+export async function loadCricutProcedure(): Promise<{ label: string; steps: any[] } | null> {
+	const wi = await getDeviceAssemblyWI();
+	const section = (wi?.sections ?? []).find((s: any) => s.type === 'procedure' && /heat shield/i.test(`${s.title ?? ''} ${s.tabLabel ?? ''}`));
+	if (!section) return null;
+	return { label: tabLabel(section), steps: section.steps ?? [] };
+}
+
+type Component = { part: any; perStrip: number };
+
+/** What one cut uses, or why it can't run. Shared by the real cut and the preview. */
+export function planCut(components: Component[]): { used: { part: any; need: number }[]; short: string | null; message: string } {
+	const used = components.map((c) => ({ part: c.part, need: c.perStrip * STRIPS_PER_CUT }));
+	const lack = used.find((u) => Number(u.part.inventoryCount ?? 0) < u.need);
+	const short = lack
+		? `Not enough ${lack.part.partNumber}: need ${lack.need} ${lack.part.unitOfMeasure ?? 'ea'}, have ${Number(lack.part.inventoryCount ?? 0)}. Nothing deducted.`
+		: null;
+	const list = used.map((u) => `${u.need} ${u.part.unitOfMeasure ?? 'ea'} ${u.part.partNumber}`).join(', ');
+	return { used, short, message: `Cut ${STRIPS_PER_CUT} strips. Used ${list}.` };
+}
+
 /** One Cricut batch: deduct the components for STRIPS_PER_CUT strips and add the strips to stock. */
 export async function cutStrips(actor: Actor): Promise<string> {
 	const loaded = await loadStripPart();
@@ -36,28 +58,22 @@ export async function cutStrips(actor: Actor): Promise<string> {
 	const { strip, components } = loaded;
 	if (!components.length) throw new StripError(`${STRIP_PART_NUMBER} has no component parts.`);
 
-	for (const c of components) {
-		const need = c.perStrip * STRIPS_PER_CUT;
-		const have = Number(c.part.inventoryCount ?? 0);
-		if (have < need) {
-			throw new StripError(`Not enough ${c.part.partNumber}: need ${need} ${c.part.unitOfMeasure ?? 'ea'}, have ${have}. Nothing deducted.`);
-		}
-	}
+	const plan = planCut(components);
+	if (plan.short) throw new StripError(plan.short);
 
 	const batchId = generateId();
 	const note = `Cricut batch ${batchId}: ${STRIPS_PER_CUT} × ${STRIP_PART_NUMBER}`;
 	const used: string[] = [];
-	for (const c of components) {
-		const need = c.perStrip * STRIPS_PER_CUT;
+	for (const { part, need } of plan.used) {
 		await recordTransaction({
 			transactionType: 'consumption',
-			partDefinitionId: String(c.part._id),
+			partDefinitionId: String(part._id),
 			quantity: need,
 			operatorId: actor._id,
 			operatorUsername: actor.username,
 			notes: note
 		});
-		used.push(`${need} ${c.part.unitOfMeasure ?? 'ea'} ${c.part.partNumber}`);
+		used.push(`${need} ${part.unitOfMeasure ?? 'ea'} ${part.partNumber}`);
 	}
 	await recordTransaction({
 		transactionType: 'creation',
@@ -81,7 +97,7 @@ export async function cutStrips(actor: Actor): Promise<string> {
 		reason: `Cut ${STRIPS_PER_CUT} heat shield strips (${used.join(', ')})`
 	});
 
-	return `Cut ${STRIPS_PER_CUT} strips. Used ${used.join(', ')}.`;
+	return plan.message;
 }
 
 export async function recentCuts(stripId: string, limit = 10) {

@@ -31094,3 +31094,11 @@ src/lib/server/services/heat-shield-strips.ts, src/routes/spu/heat-shield/+page.
 nav link in src/routes/+layout.svelte. Not done yet: create SBA-SPU-005 (subassembly, 8 x PT-SPU-108) and add
 it x1 to SPU WI Sub-Assembly 2 step 4 so every build takes one strip. Shown on localhost:5181, not pushed.
 npm run check: 13 errors, same as the master baseline.
+
+Later 2026-12-15 (same branch): the live SPU WI section "Cricut: Heat Shield" was replaced with Alejandro's
+"Cricut Directions for Cutting" (21 steps, 16 pictures from his PDF; step 20 reworded to passive at his
+request; old 14 steps deleted, WI v774) through the production agent API, actor alejandro. The Heat Shield
+Strips page reads those steps from the WI again (shared component src/lib/components/heat-shield/
+HeatShieldStrips.svelte). New /spu/heat-shield/preview: same page with SBA-SPU-005 stood in (not created,
+0 on hand, 8 in PT-SPU-108 per strip, live tape stock); its Cut button only reports what a real cut would do
+and writes nothing. npm run check: 13 errors, master baseline.
