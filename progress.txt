@@ -31173,6 +31173,26 @@ Renamed: page/nav Cut Heat Shields, step button Cut More Heat Shields. npm run c
 none in touched files.
 
 ================================================================================
+2026-12-15 — feat/sonic-imm6c — Sonic: Start Sonic Test (idle only), How To Record per device, re-analysis done
+================================================================================
+- Start SPU Sonic Test card (blue Start Sonic Test, own Unit select) calls startSonicRun with the
+  signed-in user. New unitState action (sonicRunState): chip Checking… / Idle / Running / Not Reachable,
+  checked on pick and every 15 s while the tab is visible; the button is disabled unless Idle. The
+  server-side idle check in startSonicRun is unchanged.
+- How To Record: Laptop / iOS / Android picker (iOS default; Laptop = Audacity, WAV 48 kHz mono;
+  Android steps untested), plus Every Recording steps; starting the test = Start Sonic Test or the
+  SONIC cartridge.
+- One-time re-analysis (scripts/sonic-reanalyze.ts) of the 116 recordings since 2026-12-09: all
+  calibrated, 115 auto-windowed, fit good 105 / low 10 (one download timeout, re-run by hand, ok).
+- Remote start vs cartridge (from WAVs + 109 SCREEN rows, fw 110): same start beep and first motion;
+  heater wait 1 s and before the beep; level 2 homes after each of 6 oscillation blocks add 1.3–2.4 s
+  each (+9.7 s by the last block). Firmware change request for Jacob (run_sonic = cartridge path,
+  no homes): https://claude.ai/artifact/Gqn67wTnqPgH8a2R8DPjDh. Firmware source (brevitest-device)
+  not reachable here; nothing in firmware changed.
+- Commits ce35e61b, 18158879, 3ca51935, 720f679f. npm run check: 14 errors = baseline. vitest
+  src/lib/server/sonic: 88 pass (1 skipped). Not pushed; on localhost:5180 via wt-arm-ui ff.
+
+================================================================================
 2026-12-15 — feat/sonic-imm6c — Sonic Fingerprint: iMM-6C calibration, automatic window, no verdict
 ================================================================================
 Asked (Alejandro): Sonic Fingerprint is for uploading SONIC-test recordings made with the new Dayton iMM-6C
