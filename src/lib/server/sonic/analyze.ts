@@ -18,6 +18,7 @@ import { fingerprint, type Fingerprint } from './features';
 import { putGridFile } from './archive';
 import { computeSpectrogram, encodeSpectrogram, spectroTopHz, SPECTRO_VERSION } from './spectrogram';
 import { applyCalibration } from './calibration';
+import { detectBeeps } from './beeps';
 import { microphoneForSession } from './microphone';
 
 /** GridFS bucket for the fine spectrograms (derived data — recomputable from the recording). */
@@ -104,6 +105,8 @@ export async function analyzeSession(sessionId: string, who: Who, bytes?: Uint8A
 			? { id: mic.id, model: `${mic.brand} ${mic.model}`, serial: mic.serial, calibrationSha256: mic.calibrationSha256, calibrated: mic.curve.points.length > 0 }
 			: null;
 		fp = fingerprint(samples, { lossless: dec.lossless });
+		// SPU buzzer beeps (600 Hz): the start beep anchors the step placement.
+		const beeps = detectBeeps(samples, SR);
 		// Fine spectrogram (50 ms × 64 bands) for the SONIC window analysis, in GridFS.
 		const sp = computeSpectrogram(samples, { lossless: dec.lossless });
 		const fileId = await putGridFile(SPECTRO_BUCKET, `${sessionId}.spectro`, encodeSpectrogram(sp), {
@@ -127,6 +130,7 @@ export async function analyzeSession(sessionId: string, who: Who, bytes?: Uint8A
 			lossless: dec.lossless,
 			maxHz: fp.maxHz,
 			microphone,
+			beeps,
 			ms: Date.now() - started
 		};
 	} catch (err) {

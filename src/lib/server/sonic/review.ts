@@ -18,6 +18,7 @@ import { readGridFile } from './archive';
 import { decodeSpectrogram, type Spectrogram } from './spectrogram';
 import { buildTimeline, SONIC_ASSAY_ID, type Timeline } from './timeline';
 import { analyzeWindow, suggestWindow } from './window';
+import { startBeep } from './beeps';
 import { estimateLandmarks, expectedDurations, measuredDurations, mergeLandmarks, placeFromLandmarks, placementAlignment } from './landmarks';
 import type { Landmark } from '$lib/sonic-placement';
 
@@ -140,7 +141,10 @@ export async function runWindowAnalysis(sessionId: string, who: Who, opts: { jou
 
 	const measured = await measuredDurations(tl, sessionId);
 	const durations = expectedDurations(tl, measured?.durations ?? null);
-	const { landmarks: estimates, segments } = estimateLandmarks(spec, tl, review.startS, review.endS, measured?.durations ?? null);
+	const beep = startBeep(res.processedData?.analysis?.beeps, review.startS);
+	const { landmarks: estimates, segments } = estimateLandmarks(spec, tl, review.startS, review.endS, measured?.durations ?? null, {
+		beepEndS: beep ? beep.t + beep.d : null
+	});
 	const saved: Landmark[] | null = res.rawData?.stepPlacement?.landmarks ?? null;
 	const landmarks = mergeLandmarks(estimates, saved);
 	const placed = placeFromLandmarks(tl, landmarks, durations, durationS);

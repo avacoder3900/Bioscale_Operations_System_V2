@@ -149,8 +149,10 @@
 			el.src = src;
 			loadedSrc = src;
 			if (!(await ready)) {
-				loadedSrc = '';
-				loadError = 'Could not load that recording.';
+				if (my === token) {
+					loadedSrc = '';
+					loadError = 'Could not load that recording.';
+				}
 				return false;
 			}
 		}
@@ -292,5 +294,5 @@
 		</tbody>
 	</table>
 	{#if loadError}<p class="text-xs text-[var(--color-tron-red,#f87171)]">{loadError}</p>{/if}
-	<audio bind:this={player} preload="none" class="hidden"></audio>
+	<audio bind:this={player} preload="auto" class="hidden"></audio>
 </div>
