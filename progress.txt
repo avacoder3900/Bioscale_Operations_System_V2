@@ -31171,3 +31171,16 @@ so its steps stay editable). Live WI: v780 step 4 text, v781 Yes/No question rem
 8 in added (actor alejandro). In-progress builds past step 4 will ask for Verify Heat Shield once.
 Renamed: page/nav Cut Heat Shields, step button Cut More Heat Shields. npm run check: 13 errors,
 none in touched files.
+
+================================================================================
+2026-12-15 — feat/remove-teach-save-to-pi — Save To Pi removed from the Teach editors
+================================================================================
+Alejandro: an unused feature he never asked for, so it comes off the UI.
+- teach/moveset/[id]/+page.svelte: the Save To Pi form is gone; the card's toggle "Save To Pi / Delete"
+  is now "Delete" (Delete Move Set unchanged).
+- teach/sequence/[id]/+page.svelte: the Save To Pi form and the "Saved On The Pi" note are gone.
+- src/lib/robot-arm/text-sizes.ts: comments only.
+Left as is: the saveToPi server actions and robot-arm-animation saveToPi() (now unused by Teach),
+Maintenance → Clean-Up's own Save To Pi, and runs (they never read these recordings). Files already
+saved on a Pi stay replayable from Leader Arm & Recordings.
+npm run check: 13 errors, baseline, none in touched files. Checked on localhost:5182.

@@ -213,16 +213,16 @@ export const ARM_TEXT = {
 		'step-fire': {
 			'heading': '14px', // Step ‹selected›: Fire ‹solenoid›
 			'text': '14px', // No Step Selected
-			'toggle': '12px', // Save To Pi / Delete
+			'toggle': '12px', // Delete
 			'text-small': '12px', // Recording Name
-			'button': '14px' // Save To Pi, Delete Move Set
+			'button': '14px' // Delete Move Set
 		}
 	},
 	// ── Teach → a Sequence ──
 	'sequence': {
 		'header': {
 			'field': '14px', // the text box, ‹name› (‹keyframes›), Auto ‹autoJoinS› (box), the number box, ‹label›, Choose…, ‹name›
-			'button': '14px', // Add, Save Changes / Saved, Stop, Play On The Arm, ◎ Play Verified, Save To Pi, Delete
+			'button': '14px', // Add, Save Changes / Saved, Stop, Play On The Arm, ◎ Play Verified, Delete
 			'text': '12px', // ← Teach, ‹durationS› s · ‹frames› frames · fastest servo ‹maxStepsPerS› steps/s, Name, Notes,
 			//   No Move Sets Yet, Add Move Set, Camera, Recording Name, Saved On The Pi
 			'heading': '16px', // ‹sequence name›

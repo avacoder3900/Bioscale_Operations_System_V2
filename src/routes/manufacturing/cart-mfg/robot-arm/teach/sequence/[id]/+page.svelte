@@ -251,11 +251,6 @@
 				</select>
 			</label>
 		{/if}
-		<form method="POST" action="?/saveToPi" use:enhance class="flex items-end gap-2">
-			<label class="block text-[length:var(--sequence-header-text)]" style="color: var(--color-tron-text-secondary)">Recording Name<input name="recordingName" required maxlength="100" value={friendlyName(sequence.name)} class="{input} mt-1 block w-56" style={inputStyle} /></label>
-			<button type="submit" class="min-h-[34px] rounded px-3 text-[length:var(--sequence-header-button)] font-semibold disabled:opacity-40" style={cyan} disabled={dirty || !flat.length}>Save To Pi</button>
-		</form>
-		{#if sequence.savedAs.length}<span class="text-[length:var(--sequence-header-text)]" style="color: var(--color-tron-text-secondary)">Saved On The Pi</span>{/if}
 		<span class="grow"></span>
 		<!-- Plain POST to Teach's action: the result shows on Teach. -->
 		<form method="POST" action="/manufacturing/cart-mfg/robot-arm/teach?/archiveSequence" onsubmit={(e) => { if (!confirm('Delete this sequence? You can restore it from Teach for 30 days.')) e.preventDefault(); }}>
