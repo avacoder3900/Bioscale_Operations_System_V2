@@ -106,6 +106,9 @@
 	}
 
 	// ── start the SONIC test without the barcode cartridge ──
+	const RECORD_DEVICES = ['Laptop', 'iOS', 'Android'] as const;
+	let recordDevice = $state<(typeof RECORD_DEVICES)[number]>('iOS');
+
 	let startSpuId = $state('');
 	let starting = $state(false);
 	/** The chosen unit's state; Start Sonic Test is offered only while it reports idle. */
@@ -373,25 +376,41 @@
 
 	<div class="tron-card p-6">
 		<h2 class="tron-heading mb-3 text-lg font-semibold">How To Record</h2>
-		<div class="grid gap-4 md:grid-cols-3">
+		<div class="mb-3 flex gap-2" role="group" aria-label="Recording Device">
+			{#each RECORD_DEVICES as d (d)}
+				<button
+					type="button"
+					onclick={() => (recordDevice = d)}
+					aria-pressed={recordDevice === d}
+					class="rounded border px-4 text-sm {recordDevice === d
+						? 'border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 text-[var(--color-tron-cyan)]'
+						: 'border-[var(--color-tron-border)] tron-text-muted'}"
+					style="min-height: 44px;">{d}</button
+				>
+			{/each}
+		</div>
+		<div class="grid gap-4 md:grid-cols-2">
 			<div>
-				<h3 class="mb-1 text-sm font-semibold">iPhone</h3>
+				<h3 class="mb-1 text-sm font-semibold">{recordDevice === 'Laptop' ? 'Laptop With Audacity' : recordDevice}</h3>
 				<ol class="list-decimal space-y-1 pl-5 text-sm">
-					<li>Plug The iMM-6C Into The Phone</li>
-					<li>Control Center: Choose iMM-6C, Input Level All The Way Up</li>
-					<li>Voice Memos Settings: Lossless, Mono</li>
-					<li>Share The Memo Without Editing It</li>
-				</ol>
-			</div>
-			<div>
-				<h3 class="mb-1 text-sm font-semibold">Laptop With Audacity</h3>
-				<ol class="list-decimal space-y-1 pl-5 text-sm">
-					<li>Install Audacity From audacityteam.org</li>
-					<li>Plug The iMM-6C Into The Laptop</li>
-					<li>Sound Settings: iMM-6C Input Volume All The Way Up</li>
-					<li>Audio Setup: Recording Device iMM-6C, 1 (Mono) Recording Channel</li>
-					<li>Project Rate: 48000 Hz</li>
-					<li>File, Export Audio: WAV, Without Editing It</li>
+					{#if recordDevice === 'iOS'}
+						<li>Plug The iMM-6C Into The Phone</li>
+						<li>Control Center: Choose iMM-6C, Input Level All The Way Up</li>
+						<li>Voice Memos Settings: Lossless, Mono</li>
+						<li>Share The Memo Without Editing It</li>
+					{:else if recordDevice === 'Android'}
+						<li>Plug The iMM-6C Into The Phone</li>
+						<li>Recorder App Format: WAV, 48000 Hz, Mono</li>
+						<li>Noise Reduction Off</li>
+						<li>Share The File Without Editing It</li>
+					{:else}
+						<li>Install Audacity From audacityteam.org</li>
+						<li>Plug The iMM-6C Into The Laptop</li>
+						<li>Sound Settings: iMM-6C Input Volume All The Way Up</li>
+						<li>Audio Setup: Recording Device iMM-6C, 1 (Mono) Recording Channel</li>
+						<li>Project Rate: 48000 Hz</li>
+						<li>File, Export Audio: WAV, Without Editing It</li>
+					{/if}
 				</ol>
 			</div>
 			<div>
