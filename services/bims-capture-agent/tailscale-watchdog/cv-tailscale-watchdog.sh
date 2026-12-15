@@ -22,7 +22,8 @@
 # /etc/bims/tailscale-authkey if there is one (root-only file), at most every 30 min.
 # Otherwise it says so in the journal. Also warns 14 days before the login expires.
 #
-# Never touches the capture agent, the camera, or any setting. Logs go to the journal:
+# Reports the Tailscale state to BIMS (POST /api/cv/stations/<id>/tailscale) so the station
+# pages show a yellow warning. Never touches the capture agent, the camera, or any setting. Logs go to the journal:
 #   journalctl -u cv-tailscale-watchdog
 # Test without changing anything:  sudo DRY_RUN=1 BOOT_GRACE_S=0 ./cv-tailscale-watchdog.sh
 
@@ -43,6 +44,8 @@ AGENT_UNIT="${AGENT_UNIT:-bims-capture-agent}"
 AUTH_KEY_FILE="${AUTH_KEY_FILE:-/etc/bims/tailscale-authkey}"
 LOGIN_INTERVAL_S="${LOGIN_INTERVAL_S:-1800}"
 EXPIRY_WARN_DAYS="${EXPIRY_WARN_DAYS:-14}"
+STATION_ENV="${STATION_ENV:-/etc/bims/station.env}"
+REPORT_INTERVAL_S="${REPORT_INTERVAL_S:-600}"
 DRY_RUN="${DRY_RUN:-0}"
 
 log() { echo "cv-tailscale-watchdog: $*"; }
@@ -89,7 +92,36 @@ saved_wifi() {
 ssid_of() { nmcli -g 802-11-wireless.ssid con show "$1" 2>/dev/null; }
 active_wifi() { nmcli -t -f NAME,TYPE con show --active 2>/dev/null | awk -F: '$2 == "802-11-wireless" { print $1; exit }'; }
 
+# Tell BIMS the Tailscale state so the station pages can show a yellow warning (logged out,
+# off Tailscale, login expiring). Goes over plain internet, so it works while logged out.
+# Sent when the state changes and every REPORT_INTERVAL_S; a failed send retries next run.
+env_value() { sed -nE "s/^$1=\"?([^\"]*)\"?\r?$/\1/p" "$STATION_ENV" 2>/dev/null | head -1; }
+report_to_bims() {
+	local station_id bims_url key expiry_json body sig code
+	station_id=$(env_value STATION_ID)
+	bims_url=$(env_value BIMS_URL)
+	key=$(env_value STATION_AGENT_KEY)
+	if [ -z "$station_id" ] || [ -z "$bims_url" ] || [ -z "$key" ]; then return 0; fi
+	expiry_json=null
+	[ -n "$key_expiry" ] && [ "$key_expiry" != "none" ] && expiry_json="\"$key_expiry\""
+	body="{\"state\":\"$backend\",\"online\":$online,\"keyExpiry\":$expiry_json}"
+	sig="$backend $online $key_expiry"
+	if [ "$sig" = "$(get last_report_sig '')" ] && [ $((now - $(get last_report))) -lt "$REPORT_INTERVAL_S" ]; then return 0; fi
+	if [ "$DRY_RUN" = "1" ]; then log "DRY_RUN: report to BIMS: $body"; return 0; fi
+	code=$(printf 'x-station-agent-key: %s\n' "$key" | curl -sS -m 15 -o /dev/null -w '%{http_code}' \
+		-H @- -H 'content-type: application/json' -X POST --data "$body" \
+		"${bims_url%/}/api/cv/stations/${station_id}/tailscale" 2>/dev/null)
+	if [ "${code:-000}" -ge 200 ] && [ "${code:-000}" -lt 300 ]; then
+		put last_report "$now"
+		put last_report_sig "$sig"
+	elif [ "$sig" != "$(get last_report_fail_sig '')" ]; then
+		put last_report_fail_sig "$sig"
+		log "could not report to BIMS (HTTP ${code:-none}); will retry"
+	fi
+}
+
 read -r backend online key_expiry <<<"$(ts_state)"
+report_to_bims
 
 if [ "$backend" = "Running" ] && [ "$online" = "true" ]; then
 	# Tailscale logs a device out when its key expires (180 days by default). That took both

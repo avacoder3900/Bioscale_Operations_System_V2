@@ -15,6 +15,7 @@
 	 * automatic fallback to the WebRTC feed on agents that lack it.
 	 */
 	import { onMount, onDestroy } from 'svelte';
+	import CvStationTailscaleBanner from '$lib/components/CvStationTailscaleBanner.svelte';
 	import { stationLockUrl, watchStationLock } from '$lib/station-device';
 	import PhotoAnnotatorModal from '$lib/components/PhotoAnnotatorModal.svelte';
 	import StationCameraSettings from '$lib/components/capture/StationCameraSettings.svelte';
@@ -1207,6 +1208,7 @@
 />
 
 <div class="min-h-screen bg-[var(--color-tron-bg-primary)] p-4 sm:p-6">
+	<CvStationTailscaleBanner warnings={data.tailscaleWarnings} />
 	<div class="mx-auto max-w-6xl space-y-4">
 		<header class="flex items-center justify-between">
 			<div>

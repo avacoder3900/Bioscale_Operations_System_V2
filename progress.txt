@@ -31104,3 +31104,18 @@ cause stays visible. Tested every branch against stub nmcli/tailscale/ip/systemc
 (DRY_RUN). Installed on both Pis 11:05 CST; both correctly report "logged out".
 RUNBOOK.md: new "Station offline on Tailscale" failure mode. No app code changed
 (npm run check not affected).
+
+UPDATE (same day, 12:30 CST): both stations approved on Tailscale and back online (key expiry
+2027-06-13, so Disable Key Expiry is still not set). Added a yellow BIMS warning on the station
+pages only (Post Mortem Inspect, Reagent Inspect, Capture), chosen by the user:
+  - watchdog POSTs {state, online, keyExpiry} to new POST /api/cv/stations/[id]/tailscale
+    (STATION_AGENT_KEY, plain internet, so it works while logged out) on change + every 10 min;
+    audit entry only when state/online changes (like the heartbeat, no per-call audit).
+  - CaptureStation.tailscale subdoc; src/lib/server/cv-station-tailscale.ts builds the lines:
+    "Is Logged Out Of Tailscale", "Is Off Tailscale", "Tailscale Login Expires In N Days"
+    (<= 14 days), "Tailscale Watchdog Not Reporting" (agent up, no report for 20 min).
+  - CvStationTailscaleBanner.svelte at the top of the three pages.
+Unit tests: cv-station-tailscale.test.ts 5 passed. npm run check: 14 errors, same 14 on master
+without this change (baseline is 14, not 13), none in touched files. Updated watchdog installed
+on both Pis; they get HTTP 404 until this branch is on production. Both station.env BIMS_URL =
+production.
