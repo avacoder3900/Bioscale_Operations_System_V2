@@ -31160,3 +31160,14 @@ Undo to reset, nothing saved). Heat Shield Strips page = tape on hand + Cricut D
 Next once approved: wire the same button into Build SPUs step 4 so it deducts 8 in per SPU for real.
 npm run check: 13 errors, baseline.
 
+
+Made real (2026-12-15): preview code removed (heat-shield-page.ts, ?preview=heat-shield). Shared
+src/lib/heat-shield/heat-shield.ts (TAPE_PART_NUMBER, isCricutSection, isHeatShieldStep, isHeatShieldTape).
+Build SPUs: the PT-SPU-108 line on the heat shield step gets a Verify Heat Shield button (same recordPart
+action as Record Without Scan, so it deducts 8 in and Undo puts it back); recorded text reads
+"Heat Shield Verified · 2160 in → 2152 in · <operator>"; Cut More Heat Shields link (new tab, keeps the
+operator signed in). WI page + Build SPUs board hide the Cricut: Heat Shield tab (shown in WI edit mode
+so its steps stay editable). Live WI: v780 step 4 text, v781 Yes/No question removed, v782 PT-SPU-108
+8 in added (actor alejandro). In-progress builds past step 4 will ask for Verify Heat Shield once.
+Renamed: page/nav Cut Heat Shields, step button Cut More Heat Shields. npm run check: 13 errors,
+none in touched files.

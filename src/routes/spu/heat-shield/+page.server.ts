@@ -1,6 +1,7 @@
 import { connectDB } from '$lib/server/db/connection';
 import { requirePermission } from '$lib/server/permissions';
-import { TAPE_PER_SPU, loadCricutProcedure, loadTape } from '$lib/server/services/heat-shield-strips';
+import { loadCricutProcedure, loadTape } from '$lib/server/services/heat-shield-strips';
+import { TAPE_PER_SPU } from '$lib/heat-shield/heat-shield';
 import type { HeatShieldPageData } from '$lib/heat-shield/types';
 import type { PageServerLoad } from './$types';
 

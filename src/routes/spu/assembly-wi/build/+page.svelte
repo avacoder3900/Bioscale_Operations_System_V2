@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { newTabLinks } from '$lib/actions/new-tab-links';
+	import { CUT_HEAT_SHIELDS_HREF, isCricutSection, isHeatShieldStep, isHeatShieldTape } from '$lib/heat-shield/heat-shield';
 	import { goto } from '$app/navigation';
 	import { onMount, tick } from 'svelte';
 	import type { SubmitFunction } from '@sveltejs/kit';
@@ -93,7 +94,8 @@
 	const wiLike = $derived({ sections });
 	const totalSteps = $derived(sections.reduce((n, s) => n + s.steps.length, 0));
 	const active = $derived<any | null>(view === 'build' ? (data.builds.find((b: any) => b._id === activeId) ?? null) : null);
-	const visibleSections = $derived<any[]>(active ? requiredSections(wiLike, active) : sections);
+	// The Cricut heat shield procedure is on the Cut Heat Shields page, not a tab here.
+	const visibleSections = $derived<any[]>(active ? requiredSections(wiLike, active) : sections.filter((s) => !isCricutSection(s)));
 	const section = $derived<any | null>(visibleSections.find((s) => s.number === activeSection) ?? visibleSections[0] ?? null);
 	const canAct = $derived(Boolean(data.canBuild && operator && active?.status === 'in_progress'));
 	// Corrections also work on a completed build (it reopens); a cancelled one only allows returning parts.
@@ -807,6 +809,7 @@
 									<div class="mt-3 flex flex-col gap-2">
 										{#each parts as m (m._id)}
 											{@const rec = scanFor.get(scanKey(step._id, m._id))}
+											{@const shield = isHeatShieldTape(step, m)}
 											{@const stock = onHand(m)}
 											{@const qty = Number(m.quantity) > 0 ? Number(m.quantity) : 1}
 											{@const short = !rec && deducts(m) && stock != null && stock < qty}
@@ -826,7 +829,7 @@
 													{@const canUndo = rec.status === 'recorded' && data.canBuild && operator && (active.status !== 'cancelled' || rec.deducted)}
 													<div class="flex flex-wrap items-center gap-3">
 														<div class="text-sm font-semibold text-green-300">
-															{#if rec.status === 'pending'}Recording…{:else if rec.status === 'undoing'}Undoing…{:else if rec.deducted}{rec.lotLabel ? `Scanned · ${rec.lotLabel}` : rec.source === 'manual' ? 'Recorded Without Scan' : 'Scanned · Part Barcode'} · {rec.previousQuantity} → {rec.newQuantity} · {rec.operator?.name}{:else}{rec.lotLabel ? `Scanned · ${rec.lotLabel}` : 'Recorded'} · not deducted · {rec.operator?.name}{/if}
+															{#if rec.status === 'pending'}Recording…{:else if rec.status === 'undoing'}Undoing…{:else if rec.deducted && shield}Heat Shield Verified · {rec.previousQuantity} {rec.unit} → {rec.newQuantity} {rec.unit} · {rec.operator?.name}{:else if rec.deducted}{rec.lotLabel ? `Scanned · ${rec.lotLabel}` : rec.source === 'manual' ? 'Recorded Without Scan' : 'Scanned · Part Barcode'} · {rec.previousQuantity} → {rec.newQuantity} · {rec.operator?.name}{:else}{rec.lotLabel ? `Scanned · ${rec.lotLabel}` : 'Recorded'} · not deducted · {rec.operator?.name}{/if}
 														</div>
 														{#if canUndo && !isCorrecting('scan', rec._id)}
 															<button type="button" onclick={() => startCorrection('scan', rec._id)} aria-label="Undo the scan of {m.partNumber ?? ''} {m.name}" class="min-h-11 rounded border border-[var(--color-tron-border)] px-3 text-sm text-[var(--color-tron-text-secondary)] hover:border-amber-500/60 hover:text-amber-300">Undo</button>
@@ -852,7 +855,7 @@
 														</form>
 													{/if}
 												{:else if isCurrent}
-													{#if !nothingToScan}
+													{#if !nothingToScan && !shield}
 														<div class="text-xs text-[var(--color-tron-text-secondary)]">{ps && !ps.lot ? 'Scan its part barcode below' : 'Scan its bag below'}</div>
 													{/if}
 													<form method="POST" action="?/recordPart" use:enhance={actionEnhance}>
@@ -861,12 +864,20 @@
 														<input type="hidden" name="sectionNumber" value={section.number} />
 														<input type="hidden" name="stepId" value={step._id} />
 														<input type="hidden" name="materialId" value={m._id} />
-														<button type="submit" disabled={busy} aria-label="Record {m.partNumber ?? ''} {m.name} without a scan" class="min-h-11 rounded border border-[var(--color-tron-cyan)]/50 px-3.5 text-sm font-semibold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-50">Record Without Scan</button>
+														{#if shield}
+															<button type="submit" disabled={busy} class="min-h-11 rounded bg-[var(--color-tron-cyan)] px-4 text-sm font-semibold text-black hover:opacity-90 disabled:opacity-50">Verify Heat Shield</button>
+														{:else}
+															<button type="submit" disabled={busy} aria-label="Record {m.partNumber ?? ''} {m.name} without a scan" class="min-h-11 rounded border border-[var(--color-tron-cyan)]/50 px-3.5 text-sm font-semibold text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10 disabled:opacity-50">Record Without Scan</button>
+														{/if}
 													</form>
 												{/if}
 											</div>
 										{/each}
 									</div>
+								{/if}
+
+								{#if section.type !== 'procedure' && isHeatShieldStep(step)}
+									<a href={CUT_HEAT_SHIELDS_HREF} target="_blank" rel="noopener noreferrer" class="mt-3 inline-flex min-h-11 items-center rounded border border-[var(--color-tron-cyan)]/40 px-3.5 text-sm text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">Cut More Heat Shields</a>
 								{/if}
 
 								{#if isCurrent && (left || need?.kind === 'finish')}
