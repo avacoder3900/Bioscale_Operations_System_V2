@@ -446,6 +446,14 @@ sudo evtest /dev/input/by-id/usb-USBScn_Chip_USBScn_Module_*-event-kbd
 **Fix:**
 1. Check `tailscale serve status` — should show the proxy mapping. If empty, re-run `sudo tailscale serve --bg --https=443 http://localhost:8765`.
 2. Check the agent is running.
+3. Check the Pi is on the tailnet: `tailscale status`. `Logged out.` means its Tailscale login expired (see below).
+
+### Station offline on Tailscale ("WebSocket error" on Post Mortem Inspect)
+
+**Cause (2026-12-15):** Tailscale logs a device out when its key expires (180 days by default). Both stations were logged out (`NeedsLogin`, journal: `node key ... has expired`) while camera, Wi-Fi, and agent were fine. A reboot does not fix it.
+**Fix:** open the `Log in at:` URL from `tailscale status` while signed in to the tailnet account, then in the admin console → Machines → the Pi → **Disable Key Expiry**.
+
+**Watchdog:** `tailscale-watchdog/` is installed on both stations (`sudo bash install.sh`). Every 2 minutes it checks the tailnet and, mildest first: rejoins saved Wi-Fi, tries another saved Wi-Fi with internet, restarts `tailscaled`, and after 30 min reboots (max once per 2 h and 3 times per outage, never while the camera is being watched, never when logged out). Logged out: it logs in with `/etc/bims/tailscale-authkey` (root-only, `chmod 600`) if that file exists. It warns 14 days before a login expires. History: `journalctl -u cv-tailscale-watchdog`.
 
 ### `setup-station.sh: line 48: uuidgen: command not found`
 

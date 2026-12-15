@@ -1,0 +1,9 @@
+[Unit]
+Description=Tailscale watchdog for the CV capture station
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/cv-tailscale-watchdog.sh
+TimeoutStartSec=300

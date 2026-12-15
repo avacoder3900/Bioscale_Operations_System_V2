@@ -31080,3 +31080,27 @@ load, so all menus show the same Set. Files: RobotArmConnectionPanel.svelte (set
 SetPicker.svelte (optional size prop), robot-arm/+layout.svelte (passes data.setPicker),
 text-sizes.ts (status.arm.set = 16px). npm run check: 13 errors (master baseline),
 none in these files.
+
+================================================================================
+2026-12-15 — feat/cv-tailscale-watchdog — CV stations logged out of Tailscale; watchdog installed on both
+================================================================================
+A tablet on Post Mortem Inspect showed "Station ...: WebSocket error". The page opens
+wss://<station>.ts.net/ws straight from the tablet, so it needs the Pi on the tailnet. Both
+CV Pis were offline on Tailscale (CV 1 last seen 16 days ago, CV 2 17 hours ago) while
+their Wi-Fi, internet, camera, scanner, and agent were fine (found on 192.168.1.104 / .253).
+
+Root cause: Tailscale node key expiry (180-day default). journalctl -u tailscaled on both:
+"server reports new node key has expired" -> NeedsLogin. Power cycling cannot fix that; it
+needs an approval with the tailnet account, then Disable Key Expiry on both machines.
+
+Built services/bims-capture-agent/tailscale-watchdog/ (script + systemd service/timer +
+install.sh), modeled on the arm Pi's funnel-watchdog. Every 2 min, one action per run, mildest
+first: rejoin saved Wi-Fi (no route 2 min); try other saved Wi-Fi in range (no internet
+5 min); restart tailscaled (internet but tailnet down 4 min); reboot after 30 min (max once
+per 2 h, 3 per outage, not while the camera is being watched, never when logged out).
+Logged out: tailscale login with /etc/bims/tailscale-authkey if present; otherwise logs it.
+Warns 14 days before key expiry. install.sh makes the journal persistent so a reboot's
+cause stays visible. Tested every branch against stub nmcli/tailscale/ip/systemctl
+(DRY_RUN). Installed on both Pis 11:05 CST; both correctly report "logged out".
+RUNBOOK.md: new "Station offline on Tailscale" failure mode. No app code changed
+(npm run check not affected).
