@@ -85,17 +85,19 @@
 	<div class="flex flex-wrap items-start justify-between gap-3">
 		<div>
 			<h1 class="tron-heading text-2xl font-bold">
-				Sonic fingerprint — <a href={S.spuId ? `/spu/${S.spuId}` : '#'} class="font-mono text-[var(--color-tron-cyan)] hover:underline">{S.spuUdi}</a>
-				{#if S.reference}<span class="text-[var(--color-tron-orange)]" title="reference">★</span>{/if}
+				Sonic Fingerprint — <a href={S.spuId ? `/spu/${S.spuId}` : '#'} class="font-mono text-[var(--color-tron-cyan)] hover:underline">{S.spuUdi}</a>
 			</h1>
 			<p class="tron-text-muted mt-1 text-sm">
-				{S.fileName ?? '—'} · {S.assay ?? 'assay not set'} · {S.at ? new Date(S.at).toLocaleString() : '—'} · {S.recordedBy ?? '—'}
+				{S.fileName ?? '—'} · {S.at ? new Date(S.at).toLocaleString() : '—'} · {S.recordedBy ?? '—'}
 				{#if S.notes}· {S.notes}{/if}
+			</p>
+			<p class="tron-text-muted mt-1 text-sm">
+				Microphone: {S.analysis?.microphone ? `${S.analysis.microphone.model} ${S.analysis.microphone.serial}${S.analysis.microphone.calibrated ? ', Calibrated' : ''}` : 'Phone, Not Calibrated'}
 			</p>
 		</div>
 		<div class="flex flex-wrap gap-3 text-sm">
-			<a href="/validation/sonic" class="inline-flex items-center text-[var(--color-tron-cyan)] hover:underline" style="min-height: 44px;">← Recordings</a>
-			{#if C}<a href={`/validation/sonic/compare?ids=${S.id}&against=reference`} class="inline-flex items-center text-[var(--color-tron-cyan)] hover:underline" style="min-height: 44px;">Compare with references →</a>{/if}
+			<a href="/validation/sonic" class="inline-flex items-center text-[var(--color-tron-cyan)] hover:underline" style="min-height: 44px;">Recordings</a>
+			{#if C}<a href={`/validation/sonic/compare?ids=${S.id}`} class="inline-flex items-center text-[var(--color-tron-cyan)] hover:underline" style="min-height: 44px;">Compare</a>{/if}
 		</div>
 	</div>
 
@@ -111,14 +113,12 @@
 					Analyzed {R.windowSummary.at ? new Date(R.windowSummary.at).toLocaleString() : ''} by {R.windowSummary.by ?? '—'} ·
 					step fit <b class={R.windowSummary.alignment.quality === 'good' ? 'text-[var(--color-tron-green)]' : 'text-[var(--color-tron-orange)]'}>{R.windowSummary.alignment.quality}</b> (r = {R.windowSummary.alignment.corr}) ·
 					<b>{R.windowSummary.summary.total}</b> anomal{R.windowSummary.summary.total === 1 ? 'y' : 'ies'}
-					({R.windowSummary.summary.bySeverity.high} high, {R.windowSummary.summary.bySeverity.medium} medium, {R.windowSummary.summary.bySeverity.low} low) ·
-					{R.windowSummary.referenceCount} reference{R.windowSummary.referenceCount === 1 ? '' : 's'}
+					({R.windowSummary.summary.bySeverity.high} high, {R.windowSummary.summary.bySeverity.medium} medium, {R.windowSummary.summary.bySeverity.low} low)
 				</span>
-				<button type="button" disabled={working} onclick={() => act('runWindow', { sessionId: S.id }, 'Window re-analyzed.')} class="ml-auto rounded border border-[var(--color-tron-cyan)] px-3 py-2 text-sm text-[var(--color-tron-cyan)] disabled:opacity-40" style="min-height: 44px;">Re-run analysis</button>
 			{/if}
 		</div>
 		{#if R.windowSummary?.alignment.quality === 'low'}
-			<p class="text-xs text-[var(--color-tron-orange)]">The 48-step plan did not fit this recording well — check that the window covers the whole run (start before the first move, end after the last).</p>
+			<p class="text-xs text-[var(--color-tron-orange)]">The 48-step plan fit this recording poorly.</p>
 		{/if}
 		{#if R.durationS > 0}
 			{#key S.id}
@@ -136,22 +136,17 @@
 				mappedSteps={R.mappedSteps}
 				anomalies={R.anomalies}
 				{working}
-				onVerify={(a, b) => act('verify', { sessionId: S.id, startS: String(a), endS: String(b) }, 'Window verified and analyzed.')}
+				onVerify={(a, b) => act('verify', { sessionId: S.id, startS: String(a), endS: String(b) }, 'Window saved and analyzed.')}
 				onUnusable={(why) => act('markUnusable', { sessionId: S.id, reason: why }, 'Marked unusable — re-record this unit.')}
 				placement={R.placement}
 				onSavePlacement={(lms) => act('saveSteps', { sessionId: S.id, landmarks: JSON.stringify(lms) }, 'Step timing saved and confirmed; anomalies re-analyzed.')}
 				onResetPlacement={() => act('resetSteps', { sessionId: S.id }, 'Back to the estimated step timing; anomalies re-analyzed.')}
 				compare={data.compare}
 				udi={S.spuUdi}
-				ignoreRules={data.ignoreRules}
-				onIgnore={(id, reason) => act('ignoreAnomaly', { sessionId: S.id, anomalyId: id, reason }, 'Anomaly ignored; counts updated.')}
-				onRestore={(id) => act('restoreAnomaly', { sessionId: S.id, ignoreId: id }, 'Anomaly restored.')}
-				onAddRule={(r) => act('addIgnoreRule', { name: r.name, reason: r.reason, kind: r.kind ?? '', stepFrom: r.stepFrom == null ? '' : String(r.stepFrom), stepTo: r.stepTo == null ? '' : String(r.stepTo), fMinHz: r.fMinHz == null ? '' : String(r.fMinHz), fMaxHz: r.fMaxHz == null ? '' : String(r.fMaxHz) }, `Rule "${r.name}" created and applied to every SONIC recording.`)}
-				onRemoveRule={(id) => act('removeIgnoreRule', { ruleId: id }, 'Rule removed; its anomalies are back on every recording.')}
 			/>
 			{/key}
 		{:else}
-			<p class="tron-text-muted text-sm">Analyze the recording first (Re-analyze above) — trimming needs its waveform.</p>
+			<p class="tron-text-muted text-sm">Not Analyzed</p>
 		{/if}
 	</div>
 
@@ -169,69 +164,25 @@
 		{:else if S.analysis?.error}
 			<span class="text-[var(--color-tron-red)]">Analysis failed: {S.analysis.error}</span>
 		{:else}
-			<span class="tron-text-muted">Not analyzed yet.</span>
+			<span class="tron-text-muted">Not Analyzed</span>
 		{/if}
 		<span class="ml-auto flex flex-wrap gap-2">
-			<button type="button" disabled={working} onclick={() => act('analyze', { sessionId: S.id }, 'Re-analyzed.')} class="rounded border border-[var(--color-tron-cyan)] px-3 py-2 text-[var(--color-tron-cyan)] disabled:opacity-40" style="min-height: 44px;">Re-analyze</button>
-			{#if C}
-				<button type="button" disabled={working || !S.assay} aria-pressed={S.reference} onclick={() => act('setReference', { sessionId: S.id, on: S.reference ? '0' : '1' }, S.reference ? 'No longer a reference.' : 'Now a reference.')} class="rounded border border-[var(--color-tron-orange)] px-3 py-2 text-[var(--color-tron-orange)] disabled:opacity-40" style="min-height: 44px;">
-					{S.reference ? '★ Remove from references' : '☆ Use as reference'}
-				</button>
-				<button type="button" disabled={working || data.live?.status !== 'scored'} onclick={() => act('score', { sessionId: S.id }, 'Verdict stored and journaled.')} class="rounded bg-[var(--color-tron-cyan)] px-3 py-2 font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40" style="min-height: 44px;">Store verdict</button>
-			{/if}
+			<button type="button" disabled={working} onclick={() => act('analyze', { sessionId: S.id }, 'Re-analyzed.')} class="rounded border border-[var(--color-tron-cyan)] px-3 py-2 text-[var(--color-tron-cyan)] disabled:opacity-40" style="min-height: 44px;">Re-Analyze</button>
 		</span>
 	</div>
 
-	<!-- verdict -->
-	{#if data.live}
-		<div class="tron-card space-y-3 p-4">
-			<h2 class="tron-heading text-lg font-semibold">Verdict vs the {S.assay ?? ''} reference set (advisory)</h2>
-			{#if data.live.status === 'scored'}
-				<p class="text-sm">
-					Today: <b class={data.live.passed === data.live.total ? 'text-[var(--color-tron-green)]' : 'text-[var(--color-tron-orange)]'}>{data.live.passed}/{data.live.total} sections pass</b>
-					against {data.live.referenceCount} references (inside mean ± 2σ on ≥ {data.passPct}% of points, for both loudness shape and tone colour).
-					{#if S.storedVerdict}
-						<span class="tron-text-muted">Stored verdict: {S.storedVerdict.passedSections}/{S.storedVerdict.totalSections} on {new Date(S.storedVerdict.at).toLocaleString()} by {S.storedVerdict.by}.</span>
-					{:else}
-						<span class="tron-text-muted">Not stored yet — "Store verdict" records it on the session and the unit's journal.</span>
-					{/if}
-				</p>
-				<div class="overflow-x-auto">
-					<table class="w-full text-center text-xs">
-						<thead><tr>{#each data.live.perSection ?? [] as p (p.name)}<th class="px-2 py-1">{p.name}<br /><span class="tron-text-muted font-normal">{p.a.toFixed(0)}–{p.b.toFixed(0)}s</span></th>{/each}</tr></thead>
-						<tbody>
-							<tr>
-								{#each data.live.perSection ?? [] as p (p.name)}
-									<td class="px-1 py-2" style="background: {p.pass ? 'rgba(74,222,128,0.25)' : Math.min(p.loudInPct, p.toneInPct) >= 75 ? 'rgba(250,204,21,0.3)' : 'rgba(248,113,113,0.35)'}">
-										<b>{p.pass ? 'PASS' : 'CHECK'}</b><br />{p.loudInPct}% | {p.toneInPct}%
-									</td>
-								{/each}
-							</tr>
-						</tbody>
-					</table>
-				</div>
-			{:else if data.live.status === 'insufficient'}
-				<p class="tron-text-muted text-sm">This assay has {data.live.referenceCount} of the {data.minReferences} reference recordings (★) needed for a verdict.</p>
-			{:else if data.live.status === 'no-assay'}
-				<p class="tron-text-muted text-sm">Set the assay of this recording on the recordings page first.</p>
-			{/if}
-		</div>
-	{/if}
-
 	{#if C}
 		<div class="tron-card space-y-3 p-4">
-			<h2 class="tron-heading text-lg font-semibold">Loudness over time</h2>
-			<p class="tron-text-muted text-xs">50 ms level; grey = detected events ({C.events.length}).</p>
-			<SonicChart x={C.envT} xDomain={[0, C.durationS]} tickS={data.tickS} height={320} yLabel="dBFS" xLabel="time (s)" shade={eventShade} series={[{ label: S.spuUdi, color: 'var(--color-tron-cyan)', values: C.envDb, width: 1 }]} legend={false} />
+			<h2 class="tron-heading text-lg font-semibold">Loudness Over Time</h2>
+			<SonicChart x={C.envT} xDomain={[0, C.durationS]} tickS={data.tickS} height={320} yLabel="dBFS" xLabel="Time (s)" shade={eventShade} series={[{ label: S.spuUdi, color: 'var(--color-tron-cyan)', values: C.envDb, width: 1 }]} legend={false} />
 		</div>
 		<div class="tron-card space-y-3 p-4">
-			<h2 class="tron-heading text-lg font-semibold">Dominant frequency over time</h2>
-			<p class="tron-text-muted text-xs">Strongest tone 100–2000 Hz, shown while the unit is running.</p>
-			<SonicChart x={C.binT} xDomain={[0, C.durationS]} tickS={data.tickS} height={300} yLabel="Hz" xLabel="time (s)" shade={eventShade} series={[{ label: S.spuUdi, color: 'var(--color-tron-orange)', values: C.domHz, width: 2 }]} legend={false} />
+			<h2 class="tron-heading text-lg font-semibold">Dominant Frequency Over Time</h2>
+			<SonicChart x={C.binT} xDomain={[0, C.durationS]} tickS={data.tickS} height={300} yLabel="Hz" xLabel="Time (s)" shade={eventShade} series={[{ label: S.spuUdi, color: 'var(--color-tron-orange)', values: C.domHz, width: 2 }]} legend={false} />
 		</div>
 		{#if heat}
 			<div class="tron-card space-y-3 p-4">
-				<h2 class="tron-heading text-lg font-semibold">1/3-octave bands over time</h2>
+				<h2 class="tron-heading text-lg font-semibold">1/3-Octave Bands Over Time</h2>
 				<div class="w-full overflow-x-auto">
 					<svg viewBox="0 0 1200 300" class="w-full rounded bg-[var(--color-tron-bg-tertiary)]" style="min-width: 640px" preserveAspectRatio="none" role="img" aria-label="band levels over time">
 						{#each C.bands as col, b (b)}
@@ -250,13 +201,13 @@
 			</div>
 		{/if}
 		<div class="tron-card space-y-3 p-4">
-			<h2 class="tron-heading text-lg font-semibold">Average spectrum</h2>
-			<SonicChart x={C.psdX} xLog xDomain={psdDomain} height={320} yLabel="dB/Hz" xLabel="frequency (Hz)" markers={toneMarkers} series={[{ label: S.spuUdi, color: 'var(--color-tron-cyan)', values: C.psdY, width: 1.2 }]} legend={false} />
+			<h2 class="tron-heading text-lg font-semibold">Average Spectrum</h2>
+			<SonicChart x={C.psdX} xLog xDomain={psdDomain} height={320} yLabel="dB/Hz" xLabel="Frequency (Hz)" markers={toneMarkers} series={[{ label: S.spuUdi, color: 'var(--color-tron-cyan)', values: C.psdY, width: 1.2 }]} legend={false} />
 		</div>
 		<details class="tron-card p-4 text-sm">
 			<summary class="cursor-pointer font-semibold">Events ({C.events.length})</summary>
 			<table class="mt-2 w-full text-right text-xs">
-				<thead><tr class="text-[var(--color-tron-text-secondary)]"><th class="text-left">#</th><th>start s</th><th>end s</th><th>peak dBFS</th><th>mean dBFS</th><th>dominant Hz</th></tr></thead>
+				<thead><tr class="text-[var(--color-tron-text-secondary)]"><th class="text-left">#</th><th>Start (s)</th><th>End (s)</th><th>Peak (dBFS)</th><th>Mean (dBFS)</th><th>Dominant (Hz)</th></tr></thead>
 				<tbody>
 					{#each C.events as e, i (i)}
 						<tr class="border-t border-[var(--color-tron-border)]/40"><td class="text-left">{i + 1}</td><td>{e[0]}</td><td>{e[1]}</td><td>{e[2]}</td><td>{e[3]}</td><td>{e[4] ?? '—'}</td></tr>

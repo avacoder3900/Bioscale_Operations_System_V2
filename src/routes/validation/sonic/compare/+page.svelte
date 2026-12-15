@@ -2,7 +2,6 @@
 	import { goto } from '$app/navigation';
 	import SonicChart, { type ChartMarker, type ChartSeries } from '$lib/components/validation/sonic/SonicChart.svelte';
 	import { sonicColor } from '$lib/components/validation/sonic/palette';
-	import SonicFleet from '$lib/components/validation/sonic/SonicFleet.svelte';
 
 	let { data } = $props();
 
@@ -15,32 +14,15 @@
 	// back/forward navigation reuses this component, so a mount-only seed goes stale.
 	const urlPicked = (): Record<string, boolean> => Object.fromEntries(data.ids.map((id: string) => [id, true]));
 	const urlSections = (): string => data.sections ?? '';
-	const urlAgainst = (): boolean => data.againstRefs;
-	const urlFleet = () => ({ ...data.fleetOpts });
 	let picked = $state<Record<string, boolean>>(urlPicked());
 	let sectionsText = $state(urlSections());
-	let against = $state(urlAgainst());
-	// Two views of the same picked recordings (2026-10-06): Fleet check (quick
-	// triage, fits / outside per unit) and Detailed compare (sections, tone colour).
-	const urlView = (): 'fleet' | 'detail' => data.view;
-	let view = $state<'fleet' | 'detail'>(urlView());
-	let fleetOpts = $state(urlFleet());
 	$effect.pre(() => {
 		picked = urlPicked();
 		sectionsText = urlSections();
-		against = urlAgainst();
-		view = urlView();
-		fleetOpts = urlFleet();
 	});
-	const minPicked = $derived(view === 'fleet' ? 3 : against ? 1 : 2);
-	function setView(v: 'fleet' | 'detail') {
-		view = v;
-		// Same recordings, other view — re-run straight away when there are enough.
-		if (pickedIds.length >= (v === 'fleet' ? 3 : against ? 1 : 2)) run();
-	}
-	let pickerAssay = $state('ALL');
+	const minPicked = 2;
 	const pickedIds = $derived(Object.keys(picked).filter((k) => picked[k]));
-	const pickerRows = $derived(data.available.filter((a: { assay: string | null }) => pickerAssay === 'ALL' || (a.assay ?? 'UNKNOWN') === pickerAssay));
+	const pickerRows = $derived(data.available);
 
 	/** One row per SPU: its recordings newest first (data.available is already newest first). */
 	const spuGroups = $derived.by(() => {
@@ -79,18 +61,8 @@
 
 	function run() {
 		const q = new URLSearchParams();
-		q.set('view', view);
 		q.set('ids', pickedIds.join(','));
-		if (view === 'fleet') {
-			q.set('metric', fleetOpts.metric);
-			q.set('interval', String(fleetOpts.intervalS));
-			q.set('k', String(fleetOpts.k));
-			q.set('min', String(fleetOpts.minInsidePct));
-			q.set('shape', fleetOpts.shapeOnly ? '1' : '0');
-		} else {
-			if (sectionsText.trim()) q.set('sections', sectionsText.trim());
-			if (against) q.set('against', 'reference');
-		}
+		if (sectionsText.trim()) q.set('sections', sectionsText.trim());
 		goto(`/validation/sonic/compare?${q.toString()}`);
 	}
 
@@ -320,42 +292,14 @@
 	<div class="flex flex-wrap items-start justify-between gap-3">
 		<div>
 			<h1 class="tron-heading text-2xl font-bold">Sonic Compare</h1>
-			<div class="mt-2 inline-flex rounded-lg border border-[var(--color-tron-border)] p-1" role="group" aria-label="Comparison view">
-				{#each [['fleet', 'Fleet check'], ['detail', 'Detailed compare']] as [v, name] (v)}
-					<button
-						type="button"
-						aria-pressed={view === v}
-						onclick={() => setView(v as 'fleet' | 'detail')}
-						class="rounded-md px-4 text-sm font-semibold {view === v ? 'bg-[var(--color-tron-cyan)] text-[var(--color-tron-bg-primary)]' : 'tron-text-muted hover:text-[var(--color-tron-cyan)]'}"
-						style="min-height: 40px;"
-					>{name}</button>
-				{/each}
-			</div>
-			<p class="tron-text-muted mt-2 max-w-3xl text-sm">
-				{#if view === 'fleet'}
-					<strong>Which units are odd?</strong> The run is cut into fixed intervals; in each one the fleet's mean and standard
-					deviation make a band, and each unit fits or falls outside it. Quick triage — then switch to Detailed compare to see what differs.
-				{:else}
-					<strong>How and where is it different?</strong> Recordings are lined up in time, cut into sections (P = operating phase,
-					B = the stretch between phases, or your own), and each SPU is judged on loudness shape and tone colour against the
-					others' average ± {data.envelopeK}σ — or against the reference set of its assay.
-				{/if}
-			</p>
 		</div>
-		<a href="/validation/sonic" class="inline-flex items-center text-sm text-[var(--color-tron-cyan)] hover:underline" style="min-height: 44px;">← Recordings</a>
+		<a href="/validation/sonic" class="inline-flex items-center text-sm text-[var(--color-tron-cyan)] hover:underline" style="min-height: 44px;">Recordings</a>
 	</div>
 
 	<!-- picker -->
 	<div class="tron-card space-y-3 p-4">
 		<div class="flex flex-wrap items-center gap-3">
-			<h2 class="tron-heading text-sm font-semibold uppercase tracking-wide">Recordings to compare ({pickedIds.length})</h2>
-			<select bind:value={pickerAssay} aria-label="Filter recordings by assay" class="tron-select text-sm" style="min-height: 44px;">
-				<option value="ALL">All assays</option>
-				<option value="SONIC">SONIC</option>
-				<option value="BCODE">BCODE</option>
-				<option value="OTHER">OTHER</option>
-				<option value="UNKNOWN">Assay not set</option>
-			</select>
+			<h2 class="tron-heading text-sm font-semibold uppercase tracking-wide">Recordings To Compare ({pickedIds.length})</h2>
 		</div>
 		<div class="flex flex-wrap gap-2">
 			{#each spuGroups as g (g.udi)}
@@ -369,10 +313,10 @@
 						: 'border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)]'}"
 					style="min-height: 40px;"
 				>
-					{g.short}{#if g.recs.some((r: { reference: boolean }) => r.reference)}<span class="ml-1 text-[var(--color-tron-orange)]">★</span>{/if}
+					{g.short}
 				</button>
 			{:else}
-				<p class="tron-text-muted text-sm">No analyzed recordings yet — upload on the Recordings page; they are analyzed automatically.</p>
+				<p class="tron-text-muted text-sm">No Analyzed Recordings</p>
 			{/each}
 		</div>
 		{#if spuGroups.length}
@@ -382,58 +326,27 @@
 			</div>
 		{/if}
 		<details class="text-sm">
-			<summary class="tron-text-muted cursor-pointer" style="min-height: 32px;">Pick individual recordings (e.g. two runs of the same SPU)</summary>
+			<summary class="tron-text-muted cursor-pointer" style="min-height: 32px;">Pick Individual Recordings</summary>
 		<div class="mt-2 grid max-h-56 grid-cols-1 gap-1 overflow-y-auto text-sm md:grid-cols-2 lg:grid-cols-3">
 			{#each pickerRows as a (a.id)}
 				<label class="flex items-center gap-2 rounded px-2 py-1 hover:bg-[var(--color-tron-bg-tertiary)]" style="min-height: 44px;">
 					<input type="checkbox" bind:checked={picked[a.id]} class="h-4 w-4" />
 					<span class="font-mono font-bold">{a.spuUdi}</span>
-					{#if a.reference}<span class="text-[var(--color-tron-orange)]" title="reference">★</span>{/if}
-					<span class="tron-text-muted text-xs">{a.assay ?? 'assay?'} · {a.at ? new Date(a.at).toLocaleDateString() : ''} · {a.fileName ?? ''}</span>
+					{#if a.lossless === false}<span class="tron-text-muted text-xs">Compressed</span>{/if}
+					<span class="tron-text-muted text-xs">{a.at ? new Date(a.at).toLocaleDateString() : ''} · {a.fileName ?? ''}</span>
 				</label>
 			{:else}
-				<p class="tron-text-muted">No analyzed recordings yet.</p>
+				<p class="tron-text-muted">No Analyzed Recordings</p>
 			{/each}
 		</div>
 		</details>
 		<div class="flex flex-wrap items-end gap-3">
-			{#if view === 'fleet'}
 			<label class="text-sm">
-				<span class="tron-label">Compare</span>
-				<select bind:value={fleetOpts.metric} class="tron-select" style="min-height: 44px;">
-					{#each data.metrics as m (m.key)}<option value={m.key}>{m.label} ({m.unit})</option>{/each}
-				</select>
+				<span class="tron-label">Sections (s)</span>
+				<input bind:value={sectionsText} onkeydown={(e) => { if (e.key === 'Enter' && pickedIds.length >= minPicked) run(); }} class="tron-input w-72" style="min-height: 44px;" placeholder="Automatic" />
 			</label>
-			<label class="text-sm">
-				<span class="tron-label">Interval (s)</span>
-				<input type="number" min="1" max="120" step="1" bind:value={fleetOpts.intervalS} class="tron-input w-24" style="min-height: 44px;" />
-			</label>
-			<label class="text-sm">
-				<span class="tron-label">Band (K·σ)</span>
-				<input type="number" min="0.5" max="4" step="0.5" bind:value={fleetOpts.k} class="tron-input w-24" style="min-height: 44px;" />
-			</label>
-			<label class="text-sm">
-				<span class="tron-label">Fits if ≥ % inside</span>
-				<input type="number" min="0" max="100" step="5" bind:value={fleetOpts.minInsidePct} class="tron-input w-24" style="min-height: 44px;" />
-			</label>
-			{#if fleetOpts.metric === 'loudness'}
-				<label class="flex items-center gap-2 text-sm" style="min-height: 44px;" title="Removes each recording's overall level, so a phone held closer or farther does not count">
-					<input type="checkbox" bind:checked={fleetOpts.shapeOnly} class="h-4 w-4" />
-					Shape only (ignore overall loudness)
-				</label>
-			{/if}
-			{:else}
-			<label class="text-sm">
-				<span class="tron-label">Sections (seconds; blank = automatic)</span>
-				<input bind:value={sectionsText} onkeydown={(e) => { if (e.key === 'Enter' && pickedIds.length >= minPicked) run(); }} class="tron-input w-72" style="min-height: 44px;" placeholder="e.g. 40-57, 110-130" />
-			</label>
-			<label class="flex items-center gap-2 text-sm" style="min-height: 44px;">
-				<input type="checkbox" bind:checked={against} class="h-4 w-4" />
-				Judge against the reference set (★) of their assay
-			</label>
-			{/if}
 			<button type="button" onclick={run} disabled={pickedIds.length < minPicked} class="rounded bg-[var(--color-tron-cyan)] px-4 py-2 text-sm font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40" style="min-height: 44px;">
-				{view === 'fleet' ? 'Run fleet check' : 'Generate comparison'} ({pickedIds.length})
+				Generate Comparison ({pickedIds.length})
 			</button>
 		</div>
 	</div>
@@ -442,11 +355,7 @@
 		<div class="rounded-lg bg-[var(--color-tron-orange)]/10 p-3 text-sm text-[var(--color-tron-orange)]">{data.error}</div>
 	{/if}
 
-	{#if R && data.view === 'fleet' && data.fleet}
-		<SonicFleet fleet={data.fleet} items={R.items} t={R.t} window={R.window} tickS={data.tickS} />
-	{/if}
-
-	{#if R && data.view === 'detail'}
+	{#if R}
 		<!-- key findings -->
 		{#if findings.length}
 			<div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4" aria-label="Key findings">
@@ -478,7 +387,7 @@
 						class="inline-flex items-center gap-2 rounded-full border border-[var(--color-tron-border)] px-3 font-mono"
 						style="min-height: 40px; opacity: {hidden[it.id] ? 0.38 : 1}"
 					>
-						<span class="inline-block h-3 w-3 rounded-full" style="background: {color(i)}"></span>{it.label}{#if it.isReference}<span class="text-[var(--color-tron-orange)]">★</span>{/if}
+						<span class="inline-block h-3 w-3 rounded-full" style="background: {color(i)}"></span>{it.label}
 					</button>
 				{/each}
 			</div>
@@ -519,7 +428,7 @@
 							{#each scoreOrder as i (R.items[i].id)}
 								{@const it = R.items[i]}
 								<tr class="border-t border-[var(--color-tron-border)]/40" style={focusId && focusId !== it.id ? 'opacity: 0.5' : ''}>
-									<td class="px-2 py-1 text-left font-mono font-bold" style="color: {color(i)}">{it.label}{it.isReference ? ' ★' : ''}</td>
+									<td class="px-2 py-1 text-left font-mono font-bold" style="color: {color(i)}">{it.label}</td>
 									{#each R.scores[i] as s, k (k)}
 										<td class="px-1 py-1" style="background: {scoreBg(s)}">
 											{#if s}<b>{s.pass ? 'PASS' : 'CHECK'}</b><br />{s.loudIn}% | {s.specIn}%{:else}<span class="tron-text-muted">—</span>{/if}
@@ -535,9 +444,7 @@
 				</div>
 			{:else}
 				<p class="tron-text-muted text-sm">
-					{R.scoredAgainst === 'references'
-						? `Needs at least ${data.minReferences} reference recordings (★) of this assay to build a band.`
-						: 'Needs at least 3 SPUs to build a group average and standard deviation — add more recordings.'}
+					Needs At Least 3 SPUs
 				</p>
 			{/if}
 		</div>

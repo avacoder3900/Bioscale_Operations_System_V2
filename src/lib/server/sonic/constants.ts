@@ -3,7 +3,7 @@
  * prototype C:\Users\aleja\spu-audio\spu_audio.py so BIMS reproduces its numbers.
  * Bump ANALYSIS_VERSION whenever a change here alters stored fingerprints.
  */
-export const ANALYSIS_VERSION = 2; // 2 = lossless recordings analyzed to 20 kHz (compressed unchanged)
+export const ANALYSIS_VERSION = 3; // 2 = lossless recordings analyzed to 20 kHz (compressed unchanged); 3 = microphone calibration applied
 
 export const SR = 48_000; // everything is analyzed mono at 48 kHz
 export const FRAME_S = 0.05; // loudness envelope frame (alignment)

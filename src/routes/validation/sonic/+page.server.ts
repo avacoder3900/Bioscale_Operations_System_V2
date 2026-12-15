@@ -3,12 +3,9 @@ import { requirePermission } from '$lib/server/permissions';
 import { connectDB, Spu, ValidationSession, User, AuditLog, generateId } from '$lib/server/db';
 import { mbOf, persistRecording, recordingKey, recordingUrl, storeRecording } from '$lib/server/sonic/recording-store';
 import { DIRECT_MAX_BYTES, directUploadEnabled, headWorkerObject, mintDirectUploadToken } from '$lib/server/sonic-direct';
-import {
-	ASSAY_LABELS, SONIC_ASSAYS, analyzeSession, referenceFilter, scoreSession, setAssay, setReference, type SonicAssay
-} from '$lib/server/sonic/analyze';
-import { MIN_REFERENCES } from '$lib/server/sonic/constants';
-import { markUnusable, resetStepPlacement, runWindowAnalysis, saveStepPlacement, verifyWindow } from '$lib/server/sonic/review';
-import { addIgnoreRule, ignoreAnomaly, removeIgnoreRule, restoreAnomaly } from '$lib/server/sonic/ignore';
+import { analyzeSession } from '$lib/server/sonic/analyze';
+import { markUnusable, resetStepPlacement, saveStepPlacement, verifyWindow } from '$lib/server/sonic/review';
+import { defaultMicrophone } from '$lib/server/sonic/microphone';
 import type { Actions, PageServerLoad } from './$types';
 
 /**
@@ -30,9 +27,9 @@ import type { Actions, PageServerLoad } from './$types';
  * the next "it didn't log" is answerable from the database.
  *
  * Analysis (VALIDATION-08, $lib/server/sonic): after a recording is stored the
- * page calls `analyze`, which decodes it on the server and stores a fingerprint
- * on the session; `setReference` / `setAssay` / `score` manage the hand-picked
- * reference set and the advisory verdict. Compare lives at ./compare.
+ * page calls `analyze`, which decodes it on the server, applies the microphone
+ * calibration, stores a fingerprint and places the SONIC window by itself
+ * (2026-12-15: no reference set, verdict or ignore rules). Compare lives at ./compare.
  */
 const AUDIO_EXT = ['wav', 'm4a', 'mp3', 'aac', 'ogg', 'webm', 'flac', 'caf', 'mp4'];
 /** Vercel's serverless request-body cap. Bigger bodies never reach this file. */
@@ -43,17 +40,6 @@ type Who = { _id: string; username: string };
 function isAudio(fileName: string, mimeType: string): boolean {
 	const ext = (fileName.split('.').pop() ?? '').toLowerCase();
 	return AUDIO_EXT.includes(ext) || mimeType.startsWith('audio/');
-}
-
-function assayOf(v: FormDataEntryValue | null): SonicAssay {
-	const s = (v?.toString() ?? '').trim().toUpperCase();
-	return (SONIC_ASSAYS as readonly string[]).includes(s) ? (s as SonicAssay) : 'SONIC';
-}
-
-/** Strict parse for setAssay: an unknown value must not silently become SONIC. */
-function strictAssayOf(v: FormDataEntryValue | null): SonicAssay | null {
-	const s = (v?.toString() ?? '').trim().toUpperCase();
-	return (SONIC_ASSAYS as readonly string[]).includes(s) ? (s as SonicAssay) : null;
 }
 
 function whoOf(locals: App.Locals): Who {
@@ -104,7 +90,6 @@ export const load: PageServerLoad = async ({ locals }) => {
 			const r = (s.results ?? [])[0]?.rawData ?? {};
 			const p = (s.results ?? [])[0]?.processedData ?? {};
 			const a = p?.analysis ?? null;
-			const v = p?.verdict ?? null;
 			let url: string | null = null;
 			try {
 				url = r.r2Key ? await recordingUrl(r.r2Key) : null;
@@ -128,8 +113,8 @@ export const load: PageServerLoad = async ({ locals }) => {
 						? { state: 'error' as const, error: String(a.error) }
 						: { state: 'done' as const, durationS: (a.durationS ?? null) as number | null }
 					: { state: 'pending' as const },
-			reference: !!p?.reference?.on,
-				verdict: v ? { passed: v.passedSections as number, total: v.totalSections as number, at: v.at ? new Date(v.at).toISOString() : null } : null,
+				// null = analyzed before codecs were recorded, or not analyzed yet.
+				lossless: (a && !a.error ? (a.lossless ?? null) : null) as boolean | null,
 				review: r.review ? { status: r.review.status as 'verified' | 'unusable', reason: (r.review.reason ?? null) as string | null } : null,
 				anomalies: p?.windowAnalysis?.summary
 					? {
@@ -143,20 +128,6 @@ export const load: PageServerLoad = async ({ locals }) => {
 		})
 	);
 
-	// Reference-set size per assay, for the "n/3 references" hints. Counted the way the
-	// verdict counts them (loadFingerprints): a reference whose re-analysis failed has no
-	// fingerprint and does not score, so it must not count here either.
-	const refCounts: Record<string, number> = {};
-	await Promise.all(
-		SONIC_ASSAYS.map(async (k) => {
-			refCounts[k] = await ValidationSession.countDocuments({
-				type: 'sonic',
-				'results.0.processedData.fingerprint': { $type: 'object' },
-				...referenceFilter(k)
-			});
-		})
-	);
-
 	const directUpload = directUploadEnabled();
 	return {
 		spus: spus.map((s) => ({ id: s._id, udi: s.udi, status: s.status })),
@@ -167,9 +138,10 @@ export const load: PageServerLoad = async ({ locals }) => {
 		// Files up to this size always take the proxied path, even with direct
 		// upload on — it only needs the Worker's long-standing /upload route.
 		proxyMaxBytes: PROXY_MAX_BYTES,
-		assays: SONIC_ASSAYS.map((k) => ({ key: k, label: ASSAY_LABELS[k] })),
-		refCounts,
-		minReferences: MIN_REFERENCES
+		microphone: await (async () => {
+			const m = await defaultMicrophone();
+			return m ? { label: `${m.brand} ${m.model} ${m.serial}`, calibrated: m.curve.points.length > 0 } : null;
+		})()
 	};
 };
 
@@ -303,68 +275,18 @@ export const actions: Actions = {
 		return saved;
 	},
 
-	/** VALIDATION-08: decode the stored recording on the server and store its fingerprint; then score if possible. */
+	/** Decode on the server, apply the microphone calibration, store the fingerprint and place the window. */
 	analyze: async ({ request, locals }) => {
 		requirePermission(locals.user, 'spu:write');
 		await connectDB();
 		const sessionId = (await request.formData()).get('sessionId')?.toString() ?? '';
 		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		const who = whoOf(locals);
 		try {
-			const r = await analyzeSession(sessionId, who);
+			const r = await analyzeSession(sessionId, whoOf(locals));
 			if (!r.ok) return fail(422, { error: `Could not analyze: ${r.error}`, analyzedId: sessionId });
+			return { analyzed: true, analyzedId: sessionId, windowError: r.windowError };
 		} catch (err) {
 			return fail(500, { error: err instanceof Error ? err.message : String(err), analyzedId: sessionId });
-		}
-		// The fingerprint is stored and audited at this point; a scoring failure must not
-		// report the analysis itself as failed.
-		try {
-			const v = await scoreSession(sessionId, who);
-			return { analyzed: true, analyzedId: sessionId, verdictStatus: v.status as string, referenceCount: v.referenceCount };
-		} catch (err) {
-			console.warn(`[sonic] auto-score of ${sessionId} failed: ${err instanceof Error ? err.message : String(err)}`);
-			return {
-				analyzed: true,
-				analyzedId: sessionId,
-				verdictStatus: 'error' as string,
-				referenceCount: 0,
-				scoreError: err instanceof Error ? err.message : String(err)
-			};
-		}
-	},
-
-	/** Re-score against today's reference set (stores a new advisory verdict + journal line). */
-	score: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const sessionId = (await request.formData()).get('sessionId')?.toString() ?? '';
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		let v: Awaited<ReturnType<typeof scoreSession>>;
-		try {
-			v = await scoreSession(sessionId, whoOf(locals));
-		} catch (err) {
-			return fail(422, { error: err instanceof Error ? err.message : String(err) });
-		}
-		if (v.status === 'insufficient') {
-			return fail(400, { error: `Need at least ${MIN_REFERENCES} reference recordings of this assay (have ${v.referenceCount}).` });
-		}
-		if (v.status === 'no-assay') return fail(400, { error: 'Set the assay of this recording first.' });
-		if (v.status === 'not-analyzed') return fail(400, { error: 'Analyze the recording first.' });
-		return { scored: true, passed: v.passed, total: v.total };
-	},
-
-	setReference: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const sessionId = form.get('sessionId')?.toString() ?? '';
-		const on = form.get('on')?.toString() === '1';
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		try {
-			await setReference(sessionId, on, whoOf(locals));
-			return { referenceSet: on };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
 		}
 	},
 
@@ -401,22 +323,6 @@ export const actions: Actions = {
 		}
 	},
 
-	/** Step 6 again on the stored window (e.g. after more references were added). */
-	runWindow: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const sessionId = form.get('sessionId')?.toString() ?? '';
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		try {
-			// quiet=1: bulk re-analysis — no unit-journal line.
-			const wa = await runWindowAnalysis(sessionId, whoOf(locals), { journal: form.get('quiet')?.toString() !== '1' });
-			return { reanalyzedWindow: true, anomalies: wa.summary.total };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
 	/** Step placement reviewed by a person: save the landmark times (confirmed) and re-analyze. */
 	saveSteps: async ({ request, locals }) => {
 		requirePermission(locals.user, 'spu:write');
@@ -448,85 +354,6 @@ export const actions: Actions = {
 		try {
 			const wa = await resetStepPlacement(sessionId, whoOf(locals));
 			return { stepsReset: true, anomalies: wa.summary.total };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** Ignore one anomaly on one recording (a reason is required); it stays listed but leaves the counts. */
-	ignoreAnomaly: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const sessionId = form.get('sessionId')?.toString() ?? '';
-		const anomalyId = form.get('anomalyId')?.toString() ?? '';
-		if (!sessionId || !anomalyId) return fail(400, { error: 'Missing recording or anomaly' });
-		try {
-			const summary = await ignoreAnomaly(sessionId, anomalyId, form.get('reason')?.toString() ?? '', whoOf(locals));
-			return { ignored: true, anomalies: summary?.total ?? null };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** Undo a person's ignore on one recording. */
-	restoreAnomaly: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const sessionId = form.get('sessionId')?.toString() ?? '';
-		const ignoreId = form.get('ignoreId')?.toString() ?? '';
-		if (!sessionId || !ignoreId) return fail(400, { error: 'Missing recording or entry' });
-		try {
-			const summary = await restoreAnomaly(sessionId, ignoreId, whoOf(locals));
-			return { restored: true, anomalies: summary?.total ?? null };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** A rule that ignores anomalies like this on every SONIC recording (name + reason required). */
-	addIgnoreRule: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const g = (k: string) => form.get(k)?.toString() ?? '';
-		const n = (k: string) => (g(k).trim() === '' ? null : Number(g(k)));
-		try {
-			const r = await addIgnoreRule(
-				{ name: g('name'), reason: g('reason'), kind: g('kind') || null, stepFrom: n('stepFrom'), stepTo: n('stepTo'), fMinHz: n('fMinHz'), fMaxHz: n('fMaxHz') },
-				whoOf(locals)
-			);
-			return { ruleAdded: r.id, recordings: r.recordings };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	removeIgnoreRule: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const ruleId = (await request.formData()).get('ruleId')?.toString() ?? '';
-		if (!ruleId) return fail(400, { error: 'Missing rule' });
-		try {
-			const r = await removeIgnoreRule(ruleId, whoOf(locals));
-			return { ruleRemoved: true, recordings: r.recordings };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	setAssay: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const sessionId = form.get('sessionId')?.toString() ?? '';
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		const assay = strictAssayOf(form.get('assay'));
-		if (assay !== 'SONIC') return fail(400, { error: 'This page is for the SONIC test only' });
-		try {
-			await setAssay(sessionId, assay, whoOf(locals));
-			return { assaySet: true };
 		} catch (err) {
 			return fail(400, { error: err instanceof Error ? err.message : String(err) });
 		}

@@ -9,6 +9,7 @@ import { uploadFile, getSignedDownloadUrl } from '$lib/server/r2';
 import { uploadViaWorker, getR2Url } from '$lib/server/services/r2';
 import { appendSpuJournal } from '$lib/server/spu-journal';
 import type { SonicAssay } from './analyze';
+import { microphoneStamp } from './microphone';
 
 export type Who = { _id: string; username: string };
 
@@ -70,6 +71,8 @@ export interface StoredRecording {
 /** Session + audit + journal for a recording that is confirmed to be in storage. */
 export async function persistRecording(r: StoredRecording, who: Who, now: Date) {
 	const sessionId = generateId();
+	// Every Sonic recording is made with the default microphone (2026-12-15: the iMM-6C).
+	const microphone = await microphoneStamp();
 	await ValidationSession.create({
 		_id: sessionId,
 		type: 'sonic',
@@ -83,7 +86,7 @@ export async function persistRecording(r: StoredRecording, who: Who, now: Date) 
 			{
 				_id: generateId(),
 				testType: 'sonic',
-				rawData: { r2Key: r.key, fileName: r.fileName, size: r.size, mimeType: r.mimeType || null, notes: r.notes || null, via: r.via, assay: r.assay },
+				rawData: { r2Key: r.key, fileName: r.fileName, size: r.size, mimeType: r.mimeType || null, notes: r.notes || null, via: r.via, assay: r.assay, microphone },
 				processedData: null,
 				passed: null,
 				notes: r.notes || undefined,
@@ -96,7 +99,7 @@ export async function persistRecording(r: StoredRecording, who: Who, now: Date) 
 		tableName: 'validation_sessions',
 		recordId: sessionId,
 		action: 'sonic_recording_upload',
-		newData: { spuId: r.spuId, spuUdi: r.spuUdi, r2Key: r.key, fileName: r.fileName, size: r.size, notes: r.notes || null, via: r.via, assay: r.assay },
+		newData: { spuId: r.spuId, spuUdi: r.spuUdi, r2Key: r.key, fileName: r.fileName, size: r.size, notes: r.notes || null, via: r.via, assay: r.assay, microphone },
 		changedBy: who.username,
 		changedAt: now
 	});
