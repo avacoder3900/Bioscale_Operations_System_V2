@@ -31108,3 +31108,8 @@ Links in WI step text open in a new tab on the WI page, the Build SPUs page and 
 /spu/assembly-wi?preview=heat-shield shows the WI with SBA-SPU-005 x1 on Sub-Assembly 2 "Verify Heat Shield"
 (stand-in part, 0 on hand), a Preview chip, and editing/pulling off; the Cricut tab links to Heat Shield
 Strips (the preview copy in preview mode). Nothing in preview writes. npm run check: 13 errors, baseline.
+Then (preview only, live WI untouched): ?preview=heat-shield folds the heat shield into Sub-Assembly 2 (Heater
+Block Magnet Arrangement). The Cricut: Heat Shield tab is hidden, step 4 "Verify Heat Shield on Heater Block"
+loses its Yes/No question, its text points at the Heat Shield Strips page instead of the tab, it lists
+SBA-SPU-005 x1 per SPU and has a Heat Shield Strips button. The strips page titles the steps "Cricut Directions
+For Cutting". Open question: when this goes live the 21 Cricut steps still need a home other than a WI tab.

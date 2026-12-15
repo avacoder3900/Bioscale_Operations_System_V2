@@ -71,7 +71,7 @@
 
 	{#if data.procedure}
 		<section class="space-y-3">
-			<h2 class="text-xl font-semibold text-[var(--color-tron-text)]">{data.procedure.label}</h2>
+			<h2 class="text-xl font-semibold text-[var(--color-tron-text)]">Cricut Directions For Cutting</h2>
 			{#each data.procedure.steps as step (step._id)}
 				<article class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] px-5 py-4">
 					<h3 class="font-semibold text-[var(--color-tron-text)]">Step {step.stepNumber}. {step.title}</h3>

@@ -22,17 +22,28 @@ export function serialize(data: HeatShieldPageData): HeatShieldPageData {
 export const PREVIEW_PARAM = 'heat-shield';
 const PREVIEW_STRIP_ID = 'preview-SBA-SPU-005';
 
+const isCricutSection = (s: any) => s.type === 'procedure' && /heat shield/i.test(`${s.title ?? ''} ${s.tabLabel ?? ''}`);
+
 /**
  * Work instruction preview (?preview=heat-shield): the SPU WI as it will read once the
- * strip part exists and is on Sub-Assembly 2 "Verify Heat Shield", 1 per SPU. Works on a
- * copy of the WI; nothing is saved.
+ * heat shield is folded into Sub-Assembly 2. The Cricut tab is gone (its steps live on
+ * the Heat Shield Strips page), "Verify Heat Shield on Heater Block" loses its Yes/No
+ * question and takes one SBA-SPU-005 strip per SPU. Works on a copy; nothing is saved.
  */
 export function withStripPreview(wi: any, stock: Record<string, any>): any {
 	if (!wi) return wi;
 	const copy = structuredClone(wi);
+	const cricutIds = new Set(copy.sections.filter(isCricutSection).map((s: any) => s._id));
+	copy.sections = copy.sections.filter((s: any) => !cricutIds.has(s._id));
+
 	const section = copy.sections.find((s: any) => s.type === 'subassembly' && s.steps.some((st: any) => /heat shield/i.test(st.title ?? '')));
 	const step = section?.steps.find((st: any) => /heat shield/i.test(st.title ?? ''));
 	if (!step) return copy;
+	if (step.branch && cricutIds.has(step.branch.noSectionId)) step.branch = null;
+	step.instructionsHtml = String(step.instructionsHtml ?? '')
+		.replace(/before the build, using the Cricut: Heat Shield tab\./, 'before the build, using a strip cut on the Heat Shield Strips page.')
+		.replace(/prepare a new one per the Cricut: Heat Shield tab before continuing\./, 'tape a new strip onto it before continuing.');
+	step.heatShieldStrips = true;
 	step.materials = [
 		...(step.materials ?? []),
 		{

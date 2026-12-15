@@ -324,9 +324,6 @@
 					<div>
 						<div class="text-xs uppercase tracking-wide text-[var(--color-tron-text-secondary)]">{section.type === 'procedure' ? 'Procedure' : sectionLabel(section)}</div>
 						<h2 class="text-lg font-semibold text-[var(--color-tron-text)]">{section.title}</h2>
-						{#if section.type === 'procedure' && /heat shield/i.test(section.title ?? '')}
-							<a href={data.previewHeatShield ? '/spu/heat-shield/preview' : '/spu/heat-shield'} class="mt-1 inline-block rounded border border-[var(--color-tron-cyan)]/40 px-3 py-1 text-sm text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">Heat Shield Strips</a>
-						{/if}
 					</div>
 					{#if editMode}
 						<div class="flex flex-wrap items-center gap-2">
@@ -604,6 +601,10 @@
 										</tbody>
 									</table>
 								</div>
+							{/if}
+
+							{#if step.heatShieldStrips}
+								<a href="/spu/heat-shield/preview" class="mt-3 inline-block rounded border border-[var(--color-tron-cyan)]/40 px-3 py-1 text-sm text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">Heat Shield Strips</a>
 							{/if}
 
 							<!-- pull form -->
