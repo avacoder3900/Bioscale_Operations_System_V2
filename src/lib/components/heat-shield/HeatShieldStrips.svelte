@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { newTabLinks } from '$lib/actions/new-tab-links';
 	import type { HeatShieldPageData } from '$lib/heat-shield/types';
 
 	let { data, form }: { data: HeatShieldPageData; form: { success?: boolean; message?: string; error?: string } | null } = $props();
@@ -75,7 +76,7 @@
 				<article class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] px-5 py-4">
 					<h3 class="font-semibold text-[var(--color-tron-text)]">Step {step.stepNumber}. {step.title}</h3>
 					{#if step.instructionsHtml}
-						<div class="wi-prose mt-2 text-sm text-[var(--color-tron-text)]">{@html step.instructionsHtml}</div>
+						<div class="wi-prose mt-2 text-sm text-[var(--color-tron-text)]" use:newTabLinks>{@html step.instructionsHtml}</div>
 					{/if}
 					{#if step.images?.length}
 						<div class="mt-3 flex flex-wrap gap-3">
@@ -134,6 +135,7 @@
 
 <style>
 	.wi-prose :global(p) { margin: 0 0 0.5rem; }
+	.wi-prose :global(a) { color: var(--color-tron-cyan); text-decoration: underline; }
 	.wi-prose :global(p:last-child) { margin-bottom: 0; }
 	.wi-prose :global(ul), .wi-prose :global(ol) { margin: 0.25rem 0 0.5rem 1.25rem; }
 	.wi-prose :global(ul) { list-style: disc; }

@@ -31102,3 +31102,9 @@ Strips page reads those steps from the WI again (shared component src/lib/compon
 HeatShieldStrips.svelte). New /spu/heat-shield/preview: same page with SBA-SPU-005 stood in (not created,
 0 on hand, 8 in PT-SPU-108 per strip, live tape stock); its Cut button only reports what a real cut would do
 and writes nothing. npm run check: 13 errors, master baseline.
+Then: WI Cricut step 13 reworded to passive (v775); step 1 now carries a real link to design.cricut.com (v776).
+Links in WI step text open in a new tab on the WI page, the Build SPUs page and Heat Shield Strips
+(src/lib/actions/new-tab-links.ts; the sanitizer drops target, so it is set when shown) and are styled as links.
+/spu/assembly-wi?preview=heat-shield shows the WI with SBA-SPU-005 x1 on Sub-Assembly 2 "Verify Heat Shield"
+(stand-in part, 0 on hand), a Preview chip, and editing/pulling off; the Cricut tab links to Heat Shield
+Strips (the preview copy in preview mode). Nothing in preview writes. npm run check: 13 errors, baseline.

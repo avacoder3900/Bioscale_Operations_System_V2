@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { newTabLinks } from '$lib/actions/new-tab-links';
 	import { replaceState } from '$app/navigation';
 	import { page } from '$app/stores';
 
@@ -148,7 +149,7 @@
 	<!-- ═══ Header ═══ -->
 	<div class="flex flex-wrap items-start justify-between gap-4">
 		<div>
-			<h1 class="text-2xl font-bold text-[var(--color-tron-cyan)]">{data.wi?.title || 'SPU Assembly Work Instruction'}</h1>
+			<h1 class="text-2xl font-bold text-[var(--color-tron-cyan)]">{data.wi?.title || 'SPU Assembly Work Instruction'}{#if data.previewHeatShield}<span class="ml-3 rounded-full border border-amber-500/50 px-2.5 py-0.5 align-middle text-xs font-semibold text-amber-300">Preview</span>{/if}</h1>
 			{#if data.wi && editMode}
 				{#if !editMeta}
 					<button class="text-[11px] text-amber-300 hover:underline" onclick={() => (editMeta = true)}>edit title / document number / assembly number</button>
@@ -323,6 +324,9 @@
 					<div>
 						<div class="text-xs uppercase tracking-wide text-[var(--color-tron-text-secondary)]">{section.type === 'procedure' ? 'Procedure' : sectionLabel(section)}</div>
 						<h2 class="text-lg font-semibold text-[var(--color-tron-text)]">{section.title}</h2>
+						{#if section.type === 'procedure' && /heat shield/i.test(section.title ?? '')}
+							<a href={data.previewHeatShield ? '/spu/heat-shield/preview' : '/spu/heat-shield'} class="mt-1 inline-block rounded border border-[var(--color-tron-cyan)]/40 px-3 py-1 text-sm text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">Heat Shield Strips</a>
+						{/if}
 					</div>
 					{#if editMode}
 						<div class="flex flex-wrap items-center gap-2">
@@ -538,7 +542,7 @@
 						{/if}
 						<!-- instructions -->
 						<div class="lg:col-span-3">
-							<div class="wi-prose text-sm text-[var(--color-tron-text)]">{@html step.instructionsHtml || '<p class="opacity-60">No written instructions.</p>'}</div>
+							<div class="wi-prose text-sm text-[var(--color-tron-text)]" use:newTabLinks>{@html step.instructionsHtml || '<p class="opacity-60">No written instructions.</p>'}</div>
 
 							<!-- materials -->
 							{#if step.materials.length}
@@ -782,6 +786,7 @@
 
 <style>
 	.wi-prose :global(p) { margin: 0 0 0.5rem; }
+	.wi-prose :global(a) { color: var(--color-tron-cyan); text-decoration: underline; }
 	.wi-prose :global(p:last-child) { margin-bottom: 0; }
 	.wi-prose :global(ul), .wi-prose :global(ol) { margin: 0.25rem 0 0.5rem 1.25rem; }
 	.wi-prose :global(ul) { list-style: disc; }
