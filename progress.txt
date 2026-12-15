@@ -31119,3 +31119,55 @@ Unit tests: cv-station-tailscale.test.ts 5 passed. npm run check: 14 errors, sam
 without this change (baseline is 14, not 13), none in touched files. Updated watchdog installed
 on both Pis; they get HTTP 404 until this branch is on production. Both station.env BIMS_URL =
 production.
+
+
+================================================================================
+2026-12-15 — feat/heat-shield-strip-batch — Heat Shield Strips page: cut 7 strips per Cricut batch
+================================================================================
+PT-SPU-108 (3M 427 foil tape) is now tracked in inches (2160 in = one roll, unit cost 0.0963, 3M / Uline /
+S-17526), updated 2026-12-14 by script with an inventory transaction + audit entry. Heat shields are now cut
+ahead of builds in batches of 7. New page /spu/heat-shield (nav: SPU > Heat Shield Strips): strips on hand,
+tape on hand, the Cricut: Heat Shield steps from the live WI, a Cut 7 Strips button and Recent Cuts. Cutting
+deducts 7 x the strip's components (8 in of PT-SPU-108 each = 56 in) and adds 7 to SBA-SPU-005 as
+InventoryTransactions (consumption + creation) plus an AuditLog row; it refuses when tape is short. Files:
+src/lib/server/services/heat-shield-strips.ts, src/routes/spu/heat-shield/+page.server.ts + +page.svelte,
+nav link in src/routes/+layout.svelte. Not done yet: create SBA-SPU-005 (subassembly, 8 x PT-SPU-108) and add
+it x1 to SPU WI Sub-Assembly 2 step 4 so every build takes one strip. Shown on localhost:5181, not pushed.
+npm run check: 13 errors, same as the master baseline.
+
+Later 2026-12-15 (same branch): the live SPU WI section "Cricut: Heat Shield" was replaced with Alejandro's
+"Cricut Directions for Cutting" (21 steps, 16 pictures from his PDF; step 20 reworded to passive at his
+request; old 14 steps deleted, WI v774) through the production agent API, actor alejandro. The Heat Shield
+Strips page reads those steps from the WI again (shared component src/lib/components/heat-shield/
+HeatShieldStrips.svelte). New /spu/heat-shield/preview: same page with SBA-SPU-005 stood in (not created,
+0 on hand, 8 in PT-SPU-108 per strip, live tape stock); its Cut button only reports what a real cut would do
+and writes nothing. npm run check: 13 errors, master baseline.
+Then: WI Cricut step 13 reworded to passive (v775); step 1 now carries a real link to design.cricut.com (v776).
+Links in WI step text open in a new tab on the WI page, the Build SPUs page and Heat Shield Strips
+(src/lib/actions/new-tab-links.ts; the sanitizer drops target, so it is set when shown) and are styled as links.
+/spu/assembly-wi?preview=heat-shield shows the WI with SBA-SPU-005 x1 on Sub-Assembly 2 "Verify Heat Shield"
+(stand-in part, 0 on hand), a Preview chip, and editing/pulling off; the Cricut tab links to Heat Shield
+Strips (the preview copy in preview mode). Nothing in preview writes. npm run check: 13 errors, baseline.
+Then (preview only, live WI untouched): ?preview=heat-shield folds the heat shield into Sub-Assembly 2 (Heater
+Block Magnet Arrangement). The Cricut: Heat Shield tab is hidden, step 4 "Verify Heat Shield on Heater Block"
+loses its Yes/No question, its text points at the Heat Shield Strips page instead of the tab, it lists
+SBA-SPU-005 x1 per SPU and has a Heat Shield Strips button. The strips page titles the steps "Cricut Directions
+For Cutting". Open question: when this goes live the 21 Cricut steps still need a home other than a WI tab.
+Then (Alejandro's call): no strip part. SBA-SPU-005, Cut 7 Strips, the strip preview route and the batch
+deduction are removed. Each SPU uses 8 in of PT-SPU-108 directly: in ?preview=heat-shield, Sub-Assembly 2 step 4
+lists PT-SPU-108 8 in and has a Verify Heat Shield button that shows on-hand 2160 in -> 2152 in (page only,
+Undo to reset, nothing saved). Heat Shield Strips page = tape on hand + Cricut Directions For Cutting.
+Next once approved: wire the same button into Build SPUs step 4 so it deducts 8 in per SPU for real.
+npm run check: 13 errors, baseline.
+
+
+Made real (2026-12-15): preview code removed (heat-shield-page.ts, ?preview=heat-shield). Shared
+src/lib/heat-shield/heat-shield.ts (TAPE_PART_NUMBER, isCricutSection, isHeatShieldStep, isHeatShieldTape).
+Build SPUs: the PT-SPU-108 line on the heat shield step gets a Verify Heat Shield button (same recordPart
+action as Record Without Scan, so it deducts 8 in and Undo puts it back); recorded text reads
+"Heat Shield Verified · 2160 in → 2152 in · <operator>"; Cut More Heat Shields link (new tab, keeps the
+operator signed in). WI page + Build SPUs board hide the Cricut: Heat Shield tab (shown in WI edit mode
+so its steps stay editable). Live WI: v780 step 4 text, v781 Yes/No question removed, v782 PT-SPU-108
+8 in added (actor alejandro). In-progress builds past step 4 will ask for Verify Heat Shield once.
+Renamed: page/nav Cut Heat Shields, step button Cut More Heat Shields. npm run check: 13 errors,
+none in touched files.

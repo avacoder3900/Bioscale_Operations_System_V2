@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { newTabLinks } from '$lib/actions/new-tab-links';
+	import { CUT_HEAT_SHIELDS_HREF, isCricutSection, isHeatShieldStep } from '$lib/heat-shield/heat-shield';
 	import { replaceState } from '$app/navigation';
 	import { page } from '$app/stores';
 
@@ -282,7 +284,7 @@
 
 		<!-- ═══ Section tabs ═══ -->
 		<div class="flex flex-wrap items-center gap-2 border-b border-[var(--color-tron-border)] pb-2">
-			{#each data.wi.sections as s (s._id)}
+			{#each data.wi.sections.filter((s: any) => editMode || !isCricutSection(s)) as s (s._id)}
 				<button
 					class="rounded-t px-3 py-2 text-sm transition {activeSection === s.number ? 'bg-[var(--color-tron-cyan)]/15 font-semibold text-[var(--color-tron-cyan)] border-b-2 border-[var(--color-tron-cyan)]' : 'text-[var(--color-tron-text-secondary)] hover:text-[var(--color-tron-text)]'}"
 					onclick={() => { selectSection(s.number); editingStep = null; }}
@@ -538,7 +540,7 @@
 						{/if}
 						<!-- instructions -->
 						<div class="lg:col-span-3">
-							<div class="wi-prose text-sm text-[var(--color-tron-text)]">{@html step.instructionsHtml || '<p class="opacity-60">No written instructions.</p>'}</div>
+							<div class="wi-prose text-sm text-[var(--color-tron-text)]" use:newTabLinks>{@html step.instructionsHtml || '<p class="opacity-60">No written instructions.</p>'}</div>
 
 							<!-- materials -->
 							{#if step.materials.length}
@@ -599,6 +601,12 @@
 											{/each}
 										</tbody>
 									</table>
+								</div>
+							{/if}
+
+							{#if section.type !== 'procedure' && isHeatShieldStep(step)}
+								<div class="mt-3">
+									<a href={CUT_HEAT_SHIELDS_HREF} class="inline-block rounded border border-[var(--color-tron-cyan)]/40 px-3 py-1 text-sm text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">Cut More Heat Shields</a>
 								</div>
 							{/if}
 
@@ -782,6 +790,7 @@
 
 <style>
 	.wi-prose :global(p) { margin: 0 0 0.5rem; }
+	.wi-prose :global(a) { color: var(--color-tron-cyan); text-decoration: underline; }
 	.wi-prose :global(p:last-child) { margin-bottom: 0; }
 	.wi-prose :global(ul), .wi-prose :global(ol) { margin: 0.25rem 0 0.5rem 1.25rem; }
 	.wi-prose :global(ul) { list-style: disc; }
