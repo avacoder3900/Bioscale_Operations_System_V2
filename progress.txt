@@ -31052,3 +31052,20 @@ Source: branch master @ commit e272d117
 Retrieve this exact code: git checkout master at commit e272d117
 What this deployment is for: browser-tab titles for every page
 - Live check: /login serves <title>Log In</title>.
+
+================================================================================
+2026-12-15 — fix/db-connection-leak — Atlas connection limit: connectDB leaked a MongoClient on every reconnect
+================================================================================
+Production BIMS returned 500s: Atlas was at 1500/1500 connections (rejected 1,035,610). $currentOp by
+client address: 1,377 from the lab's public address 143.105.85.69 (this workstation held 4), almost all
+idle monitoring sockets (exhaustHello 1368, awaitingTopologyChanges 882) = many abandoned MongoClients.
+Root cause (src/lib/server/db/connection.ts): 'disconnected' / 'error' cleared the cached connect promise, so
+the next request called mongoose.connect() again; on a disconnected connection mongoose 9 creates a NEW
+MongoClient and drops the old one unclosed, and the old one reconnects by itself and holds its sockets.
+Every network blip on a long-running server (the floor iMac's vite dev) left one more client.
+Fix: once connected, connectDB never connects again (the driver reconnects the same client; mongoose
+buffers queries meanwhile); a failed FIRST connect closes its client before the retry; an explicit close
+('close' event, scripts) resets so a later connectDB opens a new one. Flag on globalThis (hot reload safe).
+Floor code audited too (src/lib/server/floor/db.ts, runtime.ts, mirror.ts, step-program/run-watch.ts): fixed
+pools (10 + 5), streams closed on every exit, one runtime per process; no leak found there.
+npm run check: 14 errors (master is now 14, none in this file); server unit tests 1638 passed.
