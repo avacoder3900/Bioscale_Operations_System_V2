@@ -617,7 +617,7 @@
 									{:else}
 										<button type="button" onclick={() => (heatShieldVerified[step._id] = true)} class="rounded bg-[var(--color-tron-cyan)] px-4 py-2 font-semibold text-black hover:opacity-90">Verify Heat Shield</button>
 									{/if}
-									<a href="/spu/heat-shield" class="rounded border border-[var(--color-tron-cyan)]/40 px-3 py-1 text-sm text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">Heat Shield Strips</a>
+									<a href="/spu/heat-shield" class="rounded border border-[var(--color-tron-cyan)]/40 px-3 py-1 text-sm text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10">Cut More Heat Shields</a>
 								</div>
 							{/if}
 

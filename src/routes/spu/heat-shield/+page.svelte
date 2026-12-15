@@ -4,6 +4,6 @@
 	let { data } = $props();
 </script>
 
-<svelte:head><title>Heat Shield Strips</title></svelte:head>
+<svelte:head><title>Cut Heat Shields</title></svelte:head>
 
 <HeatShieldStrips {data} />

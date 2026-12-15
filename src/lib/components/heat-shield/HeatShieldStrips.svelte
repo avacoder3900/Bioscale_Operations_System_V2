@@ -8,7 +8,7 @@
 </script>
 
 <div class="mx-auto max-w-6xl space-y-6 p-4">
-	<h1 class="text-2xl font-bold text-[var(--color-tron-text)]">Heat Shield Strips</h1>
+	<h1 class="text-2xl font-bold text-[var(--color-tron-text)]">Cut Heat Shields</h1>
 
 	{#if data.tape}
 		<div class="inline-block rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] px-5 py-4">

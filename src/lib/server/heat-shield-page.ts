@@ -5,7 +5,7 @@ export const PREVIEW_PARAM = 'heat-shield';
 /**
  * Work instruction preview (?preview=heat-shield): the SPU WI as it will read once the
  * heat shield is part of Sub-Assembly 2. The Cricut tab is gone (its steps are on the
- * Heat Shield Strips page), and "Verify Heat Shield on Heater Block" loses its Yes/No
+ * Cut Heat Shields page), and "Verify Heat Shield on Heater Block" loses its Yes/No
  * question, lists 8 in of the foil tape per SPU and gets a Verify Heat Shield button.
  * Works on a copy of the WI; nothing is saved.
  */
@@ -21,9 +21,9 @@ export function withHeatShieldPreview(wi: any, stock: Record<string, any>, tape:
 
 	if (step.branch && cricutIds.has(step.branch.noSectionId)) step.branch = null;
 	step.instructionsHtml = String(step.instructionsHtml ?? '')
-		.replace(/before the build, using the Cricut: Heat Shield tab\./, 'before the build, using a strip cut on the Heat Shield Strips page.')
+		.replace(/before the build, using the Cricut: Heat Shield tab\./, 'before the build, using a strip cut per the Cut Heat Shields page.')
 		.replace(/prepare a new one per the Cricut: Heat Shield tab before continuing\./, 'tape a new strip onto it before continuing.')
-		+ '<p>If there is no heat shield on the heater block, click the Heat Shield Strips button for instructions on cutting more.</p>';
+		+ '<p>If there is no heat shield on the heater block, click Cut More Heat Shields for instructions on cutting more.</p>';
 
 	const tapeId = String(tape._id);
 	const unit = tape.unitOfMeasure ?? 'in';
