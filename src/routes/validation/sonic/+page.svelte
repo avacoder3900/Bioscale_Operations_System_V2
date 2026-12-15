@@ -108,8 +108,36 @@
 	// ── start the SONIC test without the barcode cartridge ──
 	let startSpuId = $state('');
 	let starting = $state(false);
+	/** The chosen unit's state; Start Sonic Test is offered only while it reports idle. */
+	type UnitState = { reachable: true; idle: boolean; mode: number } | { reachable: false; error: string };
+	let unitState = $state<UnitState | null>(null);
+	let unitStateFor = $state('');
+	async function refreshUnitState(id: string) {
+		if (!id) return;
+		const r = await callAction('unitState', { spuId: id });
+		if (id !== startSpuId) return; // the operator picked another unit meanwhile
+		unitStateFor = id;
+		unitState = r.type === 'success' ? ((r.data as { state: UnitState }).state ?? null) : { reachable: false, error: describeFailure(r, 'state check failed') };
+	}
+	// Check on pick, then every 15 s while this tab is visible: a unit that starts an assay
+	// (barcode, another person) greys the button out.
+	$effect(() => {
+		const id = startSpuId;
+		unitState = null;
+		unitStateFor = '';
+		if (!id) return;
+		void refreshUnitState(id);
+		const timer = setInterval(() => {
+			if (document.visibilityState === 'visible') void refreshUnitState(id);
+		}, 15_000);
+		return () => clearInterval(timer);
+	});
+	const unitIdle = $derived(unitStateFor === startSpuId && unitState?.reachable === true && unitState.idle);
+	const unitLabel = $derived(
+		!startSpuId ? '' : unitStateFor !== startSpuId || !unitState ? 'Checking…' : !unitState.reachable ? 'Not Reachable' : unitState.idle ? 'Idle' : 'Running'
+	);
 	async function startTest() {
-		if (!startSpuId || starting) return;
+		if (!startSpuId || starting || !unitIdle) return;
 		const udi = data.spus.find((s) => s.id === startSpuId)?.udi ?? '';
 		starting = true;
 		clientError = null;
@@ -123,6 +151,7 @@
 			} else clientError = describeFailure(r, `Sonic Test not started on ${udi}`);
 		} finally {
 			starting = false;
+			void refreshUnitState(startSpuId);
 		}
 	}
 
@@ -370,10 +399,23 @@
 					{/each}
 				</select>
 			</div>
+			{#if unitLabel}
+				<span
+					class="rounded px-2 py-1 text-sm {unitLabel === 'Idle'
+						? 'bg-[var(--color-tron-green)]/15 text-[var(--color-tron-green)]'
+						: unitLabel === 'Running'
+							? 'bg-[var(--color-tron-orange)]/15 text-[var(--color-tron-orange)]'
+							: unitLabel === 'Not Reachable'
+								? 'bg-[var(--color-tron-red)]/15 text-[var(--color-tron-red)]'
+								: 'tron-text-muted'}"
+					style="min-height: 44px; display: inline-flex; align-items: center;"
+					title={unitState && !unitState.reachable ? unitState.error : ''}>{unitLabel}</span
+				>
+			{/if}
 			<button
 				type="button"
 				onclick={startTest}
-				disabled={!startSpuId || starting}
+				disabled={!startSpuId || starting || !unitIdle}
 				class="rounded-lg bg-[var(--color-tron-blue)] px-6 py-3 text-lg font-semibold text-[var(--color-tron-bg-primary)] transition-all hover:bg-[var(--color-tron-blue)]/90 disabled:cursor-not-allowed disabled:opacity-50"
 				style="min-height: 44px"
 			>

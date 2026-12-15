@@ -6,7 +6,7 @@ import { DIRECT_MAX_BYTES, directUploadEnabled, headWorkerObject, mintDirectUplo
 import { analyzeSession } from '$lib/server/sonic/analyze';
 import { markUnusable, resetStepPlacement, saveStepPlacement, verifyWindow } from '$lib/server/sonic/review';
 import { defaultMicrophone } from '$lib/server/sonic/microphone';
-import { resolveSpuToken, startSonicRun } from '$lib/server/sonic/remote-run';
+import { resolveSpuToken, sonicRunState, startSonicRun } from '$lib/server/sonic/remote-run';
 import type { Actions, PageServerLoad } from './$types';
 
 /**
@@ -147,6 +147,15 @@ export const load: PageServerLoad = async ({ locals }) => {
 };
 
 export const actions: Actions = {
+	/** The unit's device state (0 = idle), so the page only offers Start Sonic Test on an idle unit. */
+	unitState: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:read');
+		await connectDB();
+		const spuId = (await request.formData()).get('spuId')?.toString() ?? '';
+		if (!spuId) return fail(400, { error: 'Pick the unit' });
+		return { state: await sonicRunState(await resolveSpuToken(spuId)) };
+	},
+
 	/** Start the SONIC test on a unit without the SONIC barcode cartridge (run_screen, see sonic/remote-run). */
 	startRun: async ({ request, locals }) => {
 		requirePermission(locals.user, 'spu:write');
