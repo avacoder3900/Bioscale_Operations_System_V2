@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { CRICUT_DIRECTIONS, CRICUT_DIRECTIONS_TITLE } from '$lib/heat-shield/cricut-directions';
 
 	let { data, form } = $props();
 
@@ -65,33 +66,32 @@
 		{/if}
 	{/if}
 
-	{#if data.procedure}
-		<section class="space-y-3">
-			<h2 class="text-xl font-semibold text-[var(--color-tron-text)]">{data.procedure.label}</h2>
-			{#each data.procedure.steps as step (step._id)}
-				<article class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] px-5 py-4">
-					<h3 class="font-semibold text-[var(--color-tron-text)]">Step {step.stepNumber}. {step.title}</h3>
-					{#if step.instructionsHtml || step.images?.length}
-						<div class="mt-3 grid gap-3 lg:grid-cols-5">
-							<div class="wi-prose text-sm text-[var(--color-tron-text)] {step.images?.length ? 'lg:col-span-3' : 'lg:col-span-5'}">{@html step.instructionsHtml || ''}</div>
-							{#if step.images?.length}
-								<div class="grid grid-cols-2 gap-2 lg:col-span-2">
-									{#each step.images as im, i (im._id)}
-										<figure>
-											<button type="button" onclick={() => (lightbox = { url: im.url, caption: im.caption || im.alt || `Step ${step.stepNumber} Photo ${i + 1}` })} class="block w-full overflow-hidden rounded border border-[var(--color-tron-border)] bg-black/30 hover:border-[var(--color-tron-cyan)]/60">
-												<img src={im.url} alt={im.alt || im.caption || `Step ${step.stepNumber} Photo ${i + 1}`} loading="lazy" class="h-32 w-full object-contain" />
-											</button>
-											{#if im.caption}<figcaption class="mt-1 text-sm font-bold text-[var(--color-tron-text)]">{im.caption}</figcaption>{/if}
-										</figure>
-									{/each}
-								</div>
-							{/if}
-						</div>
-					{/if}
-				</article>
-			{/each}
-		</section>
-	{/if}
+	<section class="space-y-3">
+		<h2 class="text-xl font-semibold text-[var(--color-tron-text)]">{CRICUT_DIRECTIONS_TITLE}</h2>
+		{#each CRICUT_DIRECTIONS as step, n (n)}
+			<article class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-surface)] px-5 py-4">
+				<div class="flex gap-3">
+					<span class="font-semibold text-[var(--color-tron-cyan)]">{n + 1}.</span>
+					<div class="space-y-1 text-[var(--color-tron-text)]">
+						{#each step.text as t, i (i)}<p>{t}</p>{/each}
+						{#if step.link}<a href={step.link.href} target="_blank" rel="noopener noreferrer" class="text-[var(--color-tron-cyan)] underline">{step.link.label}</a>{/if}
+					</div>
+				</div>
+				{#if step.images.length}
+					<div class="mt-3 flex flex-wrap gap-3">
+						{#each step.images as im, i (i)}
+							<figure class="max-w-full">
+								<button type="button" onclick={() => (lightbox = { url: im.src, caption: im.caption ?? `Step ${n + 1}` })} class="block overflow-hidden rounded border border-[var(--color-tron-border)] bg-white hover:border-[var(--color-tron-cyan)]/60">
+									<img src={im.src} alt={im.caption ?? `Step ${n + 1}`} loading="lazy" class="max-h-80 max-w-full object-contain" />
+								</button>
+								{#if im.caption}<figcaption class="mt-1 text-sm font-bold text-[var(--color-tron-text)]">{im.caption}</figcaption>{/if}
+							</figure>
+						{/each}
+					</div>
+				{/if}
+			</article>
+		{/each}
+	</section>
 
 	{#if data.strip}
 		<section>
@@ -126,16 +126,8 @@
 
 {#if lightbox}
 	<button type="button" class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/80 p-6" onclick={() => (lightbox = null)}>
-		<img src={lightbox.url} alt={lightbox.caption} class="max-h-[85vh] max-w-full object-contain" />
+		<img src={lightbox.url} alt={lightbox.caption} class="max-h-[85vh] max-w-full bg-white object-contain" />
 		<span class="mt-2 text-white">{lightbox.caption}</span>
 	</button>
 {/if}
 
-<style>
-	.wi-prose :global(p) { margin: 0 0 0.5rem; }
-	.wi-prose :global(p:last-child) { margin-bottom: 0; }
-	.wi-prose :global(ul), .wi-prose :global(ol) { margin: 0.25rem 0 0.5rem 1.25rem; }
-	.wi-prose :global(ul) { list-style: disc; }
-	.wi-prose :global(ol) { list-style: decimal; }
-	.wi-prose :global(img) { max-width: 100%; height: auto; }
-</style>

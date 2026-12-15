@@ -6,7 +6,6 @@ import {
 	STRIPS_PER_CUT,
 	StripError,
 	cutStrips,
-	loadCricutProcedure,
 	loadStripPart,
 	recentCuts
 } from '$lib/server/services/heat-shield-strips';
@@ -16,7 +15,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 	requirePermission(locals.user, 'inventory:read');
 	await connectDB();
 
-	const [loaded, procedure] = await Promise.all([loadStripPart(), loadCricutProcedure()]);
+	const loaded = await loadStripPart();
 	const cuts = loaded ? await recentCuts(String(loaded.strip._id)) : [];
 
 	const out = {
@@ -34,7 +33,6 @@ export const load: PageServerLoad = async ({ locals }) => {
 			perStrip: c.perStrip,
 			perCut: c.perStrip * STRIPS_PER_CUT
 		})),
-		procedure,
 		cuts: (cuts as any[]).map((t) => ({
 			id: t._id,
 			quantity: t.quantity,

@@ -1,7 +1,6 @@
 import { AuditLog, InventoryTransaction, PartDefinition } from '$lib/server/db/models';
 import { generateId } from '$lib/server/db/utils.js';
 import { recordTransaction } from '$lib/server/services/inventory-transaction';
-import { getDeviceAssemblyWI, tabLabel } from '$lib/server/services/device-assembly-wi';
 
 // Heat shield strips are cut on the Cricut in batches, ahead of SPU builds.
 // The strip is a subassembly part: its components (the aluminum foil tape, 8 in
@@ -28,14 +27,6 @@ export async function loadStripPart(): Promise<{ strip: any; components: { part:
 			.map((c) => ({ part: byId.get(String(c.partDefinitionId)), perStrip: Number(c.quantity) || 1 }))
 			.filter((c) => c.part)
 	};
-}
-
-/** The WI procedure section for cutting heat shields (Cricut: Heat Shield). */
-export async function loadCricutProcedure(): Promise<{ label: string; steps: any[] } | null> {
-	const wi = await getDeviceAssemblyWI();
-	const section = (wi?.sections ?? []).find((s: any) => s.type === 'procedure' && /heat shield/i.test(`${s.title ?? ''} ${s.tabLabel ?? ''}`));
-	if (!section) return null;
-	return { label: tabLabel(section), steps: section.steps ?? [] };
 }
 
 /** One Cricut batch: deduct the components for STRIPS_PER_CUT strips and add the strips to stock. */
