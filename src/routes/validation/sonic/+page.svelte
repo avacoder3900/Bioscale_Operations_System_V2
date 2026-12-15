@@ -105,6 +105,27 @@
 		}
 	}
 
+	// ── start the SONIC test without the barcode cartridge ──
+	let startSpuId = $state('');
+	let starting = $state(false);
+	async function startTest() {
+		if (!startSpuId || starting) return;
+		const udi = data.spus.find((s) => s.id === startSpuId)?.udi ?? '';
+		starting = true;
+		clientError = null;
+		notice = null;
+		try {
+			const r = await callAction('startRun', { spuId: startSpuId });
+			if (r.type === 'success') {
+				notice = `Sonic Test started on ${udi}.`;
+				// The recording that follows is of this unit.
+				selectedSpuId = startSpuId;
+			} else clientError = describeFailure(r, `Sonic Test not started on ${udi}`);
+		} finally {
+			starting = false;
+		}
+	}
+
 	function compareSelected() {
 		if (selectedIds.length < 2) return;
 		goto(`/validation/sonic/compare?ids=${selectedIds.join(',')}`);
@@ -328,12 +349,37 @@
 			<li>Control Center: Choose iMM-6C, Input Level All The Way Up</li>
 			<li>Voice Memos Settings: Lossless, Mono</li>
 			<li>Microphone On The Table, Pointed At The Cartridge Slot</li>
+			<li>As Close To The SPU As Possible Without Touching</li>
 			<li>Same Spot Every Time</li>
 			<li>One SPU Per Recording</li>
-			<li>Start Recording, Then Scan The SONIC Barcode</li>
+			<li>Start Recording, Then Scan The SONIC Barcode Or Press Start Sonic Test</li>
 			<li>Hands Off Until The Stage Settles, Then Stop</li>
 			<li>Upload The Memo Without Editing It</li>
 		</ol>
+	</div>
+
+	<div class="tron-card space-y-4 p-6">
+		<h2 class="tron-heading text-lg font-semibold">Start SPU Sonic Test</h2>
+		<div class="flex flex-wrap items-end gap-4">
+			<div class="min-w-[240px] flex-1">
+				<label for="sonic-start-unit" class="tron-label">Unit</label>
+				<select id="sonic-start-unit" bind:value={startSpuId} class="tron-select w-full" style="min-height: 44px;">
+					<option value="" disabled>Choose Unit</option>
+					{#each data.spus as s (s.id)}
+						<option value={s.id}>{s.udi} — {s.status}</option>
+					{/each}
+				</select>
+			</div>
+			<button
+				type="button"
+				onclick={startTest}
+				disabled={!startSpuId || starting}
+				class="rounded-lg bg-[var(--color-tron-blue)] px-6 py-3 text-lg font-semibold text-[var(--color-tron-bg-primary)] transition-all hover:bg-[var(--color-tron-blue)]/90 disabled:cursor-not-allowed disabled:opacity-50"
+				style="min-height: 44px"
+			>
+				{starting ? 'Starting…' : 'Start Sonic Test'}
+			</button>
+		</div>
 	</div>
 
 	<form

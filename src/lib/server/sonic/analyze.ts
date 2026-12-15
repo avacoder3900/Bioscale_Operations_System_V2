@@ -79,8 +79,9 @@ export async function writeProcessed(sessionId: string, resultId: string, patch:
 /**
  * `bytes`: the recording just uploaded, when the caller has it (saves reading it back from R2).
  * `window` (default true): then place the SONIC window and run its analysis (review.autoWindow).
+ * `journal: false`: no unit-journal line for that window analysis (bulk re-analysis).
  */
-export async function analyzeSession(sessionId: string, who: Who, bytes?: Uint8Array, opts: { window?: boolean } = {}) {
+export async function analyzeSession(sessionId: string, who: Who, bytes?: Uint8Array, opts: { window?: boolean; journal?: boolean } = {}) {
 	const s = (await ValidationSession.findById(sessionId).lean()) as any;
 	if (!s || s.type !== 'sonic') throw new Error('Sonic recording not found');
 	const result = s.results?.[0];
@@ -161,7 +162,7 @@ export async function analyzeSession(sessionId: string, who: Who, bytes?: Uint8A
 	if (fp && opts.window !== false) {
 		try {
 			const { autoWindow } = await import('./review');
-			await autoWindow(sessionId, who);
+			await autoWindow(sessionId, who, { journal: opts.journal });
 		} catch (err) {
 			windowError = err instanceof Error ? err.message : String(err);
 			console.warn(`[sonic] automatic window for ${sessionId} failed: ${windowError}`);

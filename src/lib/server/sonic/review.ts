@@ -73,7 +73,7 @@ function pushHistory(review: any): any[] {
 }
 
 /** Step 5: store the operator's window and run the step-6 analysis on it. */
-export async function verifyWindow(sessionId: string, startS: number, endS: number, who: Who, opts: { auto?: boolean } = {}) {
+export async function verifyWindow(sessionId: string, startS: number, endS: number, who: Who, opts: { auto?: boolean; journal?: boolean } = {}) {
 	const { s, res } = await loadSonic(sessionId);
 	const durationS = res.processedData?.analysis?.durationS ?? res.processedData?.fingerprint?.durationS;
 	if (!(durationS > 0)) throw new Error('Analyze the recording before trimming it');
@@ -92,7 +92,7 @@ export async function verifyWindow(sessionId: string, startS: number, endS: numb
 	};
 	await ValidationSession.updateOne({ _id: sessionId, 'results._id': res._id }, { $set: { 'results.$.rawData.review': review } });
 	await audit('sonic_window_verified', sessionId, who, { spuUdi: s.spuUdi, startS: review.startS, endS: review.endS, auto: review.auto }, before ? { status: before.status, startS: before.startS, endS: before.endS } : null);
-	return runWindowAnalysis(sessionId, who);
+	return runWindowAnalysis(sessionId, who, { journal: opts.journal });
 }
 
 /** Step 5 alternative: the recording can't be used (talking, door slam, phone moved…). */
@@ -229,7 +229,7 @@ export async function resetStepPlacement(sessionId: string, who: Who) {
  * window analysis; a verified one is re-analyzed on its window; an unusable one is
  * left alone. Returns null when there is nothing to place (no motion found).
  */
-export async function autoWindow(sessionId: string, who: Who) {
+export async function autoWindow(sessionId: string, who: Who, opts: { journal?: boolean } = {}) {
 	const { res } = await loadSonic(sessionId);
 	const review = res.rawData?.review;
 	if (review?.status === 'unusable') return null;
@@ -241,5 +241,5 @@ export async function autoWindow(sessionId: string, who: Who) {
 	const firstMoveS = tl.steps.find((x) => x.kind !== 'start' && x.moving)?.t0 ?? 0;
 	const w = suggestWindow(fp.events, durationS, tl.totalS, firstMoveS, 1, 1);
 	if (w.endS - w.startS < MIN_WINDOW_S) return null;
-	return verifyWindow(sessionId, w.startS, w.endS, who, { auto: true });
+	return verifyWindow(sessionId, w.startS, w.endS, who, { auto: true, journal: opts.journal });
 }

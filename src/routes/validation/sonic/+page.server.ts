@@ -6,6 +6,7 @@ import { DIRECT_MAX_BYTES, directUploadEnabled, headWorkerObject, mintDirectUplo
 import { analyzeSession } from '$lib/server/sonic/analyze';
 import { markUnusable, resetStepPlacement, saveStepPlacement, verifyWindow } from '$lib/server/sonic/review';
 import { defaultMicrophone } from '$lib/server/sonic/microphone';
+import { resolveSpuToken, startSonicRun } from '$lib/server/sonic/remote-run';
 import type { Actions, PageServerLoad } from './$types';
 
 /**
@@ -146,6 +147,18 @@ export const load: PageServerLoad = async ({ locals }) => {
 };
 
 export const actions: Actions = {
+	/** Start the SONIC test on a unit without the SONIC barcode cartridge (run_screen, see sonic/remote-run). */
+	startRun: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const spuId = (await request.formData()).get('spuId')?.toString() ?? '';
+		if (!spuId) return fail(400, { error: 'Pick the unit to start' });
+		const spu = await resolveSpuToken(spuId);
+		const r = await startSonicRun(spu, 'started from the Sonic Fingerprint page', whoOf(locals));
+		if (!r.queued) return fail(409, { error: `${r.spuUdi}: Sonic test not started, ${r.error}` });
+		return { started: true, spuUdi: r.spuUdi };
+	},
+
 	/** Proxied path: the file rides the multipart POST through this function (≤ 4.5 MB). */
 	upload: async ({ request, locals }) => {
 		requirePermission(locals.user, 'spu:write');
