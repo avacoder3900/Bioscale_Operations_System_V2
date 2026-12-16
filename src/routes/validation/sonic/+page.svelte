@@ -435,8 +435,8 @@
 	<div class="tron-card space-y-4 p-6">
 		<h2 class="tron-heading text-lg font-semibold">Start SPU Sonic Test</h2>
 		<div class="flex flex-wrap items-end gap-4">
-			<div class="min-w-[240px] flex-1">
-				<label for="sonic-start-unit" class="tron-label">Unit</label>
+			<div class="w-full">
+				<span class="tron-label">Unit</span>
 				<UnitPicker id="sonic-start-unit" bind:value={startSpuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, status: s.status, detail: s.status }))} />
 			</div>
 			{#if unitLabel}
@@ -507,8 +507,8 @@
 	>
 		<h2 class="tron-heading text-lg font-semibold">Upload Recording</h2>
 		<div class="grid gap-4 md:grid-cols-2">
-			<div>
-				<label for="sonic-unit" class="tron-label">Unit</label>
+			<div class="md:col-span-2">
+				<span class="tron-label">Unit</span>
 				<UnitPicker id="sonic-unit" name="spuId" bind:value={selectedSpuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, status: s.status, detail: s.status }))} />
 			</div>
 			<div>
