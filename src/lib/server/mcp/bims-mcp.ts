@@ -699,18 +699,27 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 			description:
 				'Everything BIMS computed about Sonic Fingerprint recordings, for your own analysis (e.g. "I just recorded ' +
 				'SPU 0217, check it against the rest"). Read-only: nothing is written or re-analysed. Each recording is one ' +
-				'SPU running the SONIC motion-only assay, recorded with a calibrated Dayton iMM-6C measurement microphone. ' +
-				'Levels are dBFS (0.1 dB), frequencies Hz. Per record: identity (id, spuUdi, recordedAt, fileName, codec, ' +
-				'lossless, sourceRate, durationS, microphone, review status + trimmed window, notes); overall (fingerprint ' +
-				'summary: rms/peak/noise floor, spectral centroid/rolloff/flatness, 5 broad band levels, tones); events ' +
-				'(loud stretches); anomalySummary; and steps[] — the core data: for each placed assay step, durationS, level ' +
-				'mean/max/p10/p90/std, median dominant Hz (100-2000 Hz motor tones), mean 1/3-octave band levels (labels in ' +
-				'bandCentersHz), and the anomalies flagged in that step. Compare SPUs step by step. Use only lossless ' +
-				'recordings for comparisons (the default); older compressed phone recordings are excluded unless ' +
-				'includeCompressed is true. Note: absolute levels from different recording devices (iPhone vs laptop) may ' +
-				'differ by an unknown offset, so prefer relative measures (step-to-step differences, band shape) across ' +
-				'devices. detail "full" adds the raw per-0.5 s series (levelDb, domHz, bands) and the spectrum (psdDb, ' +
-				'psdHzStep) — allowed only when at most 5 recordings match. Newest first.',
+				'SPU running the SONIC motion-only assay (48 BCODE steps), recorded with a calibrated Dayton iMM-6C ' +
+				'measurement microphone. Levels are dB (0.1 dB), frequencies Hz, times seconds from recording start. BIMS ' +
+				'gives no pass/fail and flags no anomalies: the judgement is yours. Per record: identity (id, spuUdi, ' +
+				'recordedAt, fileName, codec, lossless, sourceRate, durationS, microphone, notes, unusable + reason); overall ' +
+				'(fingerprint summary: rms/peak/noise floor, spectral centroid/rolloff/flatness, 5 broad band levels, tones); ' +
+				'events (loud stretches). Motion analysis: window (first to last detected motion); check (facts about the ' +
+				'RECORDING, never the SPU: peak, clipped samples, room vs motion level, room hiss spans, problems); matched ' +
+				'(groups found of groups expected); groups[] (steps that sound as one stretch of motion, separated by waits: ' +
+				't0/t1, durationS vs expectedS, gapBeforeS vs expectedGapS, matched); holdHum[] (the hum, harmonics of 150 Hz, ' +
+				'while the motor holds still between groups: levelDb, relDb = level minus this recording\'s mean, ' +
+				'harmonicsDb); steps[] (each BCODE step placed in the recording with level mean/max/p10/p90/std, median ' +
+				'dominant Hz, mean 1/3-octave band levels labelled by bandCentersHz; measured true = both edges sit on ' +
+				'detected motion edges, false = estimated inside its group, so trust timing only on measured steps). ' +
+				'Motion timing (durations, gaps) repeats to about 0.1 s, and the holdHum relDb pattern repeats per SPU: ' +
+				'both are good for comparing SPUs. Loudness and tone colour depend on where the SPU sat relative to the ' +
+				'microphone, so never compare absolute levels between recordings, only relative measures (step-to-step ' +
+				'differences, band shape, relDb). Recordings analysed before 2026-12-16 have no motion analysis: window, ' +
+				'check, matched, groups, holdHum and steps are null until they are re-analysed. Use only lossless ' +
+				'recordings (the default); compressed ones are excluded unless includeCompressed is true. detail "full" ' +
+				'adds the raw per-0.5 s series (levelDb, domHz, bands) and the spectrum (psdDb, psdHzStep), allowed only ' +
+				'when at most 5 recordings match. Newest first.',
 			inputSchema: z.object({
 				spuUdi: z
 					.union([z.string(), z.array(z.string())])
@@ -761,16 +770,15 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 			const fields = [
 				'type spuUdi spuId createdAt',
 				'results.rawData.fileName results.rawData.notes results.rawData.via results.rawData.microphone',
-				'results.rawData.review.status results.rawData.review.startS results.rawData.review.endS results.rawData.review.reason',
+				'results.rawData.review.status results.rawData.review.reason',
 				'results.processedData.analysis',
 				'results.processedData.fingerprint.durationS results.processedData.fingerprint.maxHz',
 				'results.processedData.fingerprint.binS results.processedData.fingerprint.levelDb',
 				'results.processedData.fingerprint.domHz results.processedData.fingerprint.bands',
 				'results.processedData.fingerprint.summary results.processedData.fingerprint.events',
-				'results.processedData.windowAnalysis.window results.processedData.windowAnalysis.steps',
-				'results.processedData.windowAnalysis.anomalies results.processedData.windowAnalysis.summary',
-				'results.processedData.windowAnalysis.alignment.method results.processedData.windowAnalysis.alignment.scale',
-				'results.processedData.windowAnalysis.alignment.corr results.processedData.windowAnalysis.alignment.quality'
+				'results.processedData.motion.version results.processedData.motion.window results.processedData.motion.check',
+				'results.processedData.motion.matched results.processedData.motion.groups results.processedData.motion.steps',
+				'results.processedData.motion.holdHum'
 			];
 			if (full) fields.push('results.processedData.fingerprint.psdDb results.processedData.fingerprint.psdHzStep');
 
@@ -794,7 +802,7 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 					excluded: excluded > 0
 						? { count: excluded, why: 'compressed and/or unusable recordings; pass includeCompressed / includeUnusable to see them' }
 						: undefined,
-					units: { level: 'dBFS', frequency: 'Hz', time: 'seconds from recording start' },
+					units: { level: 'dB (fingerprint dBFS; motion relative scale)', frequency: 'Hz', time: 'seconds from recording start' },
 					recordings
 				};
 				// Compact JSON: series are long number arrays.

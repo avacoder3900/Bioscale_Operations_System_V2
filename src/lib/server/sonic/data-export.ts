@@ -3,15 +3,18 @@
  * MCP client (Claude) to analyse on its own. Pure functions: no DB, no writes.
  *
  * Input is a lean `ValidationSession` doc with `type: 'sonic'`:
- *   results[0].rawData       fileName, notes, via, review, microphone?
- *   results[0].processedData analysis, fingerprint, windowAnalysis
+ *   results[0].rawData       fileName, notes, via, review (unusable), microphone?
+ *   results[0].processedData analysis, fingerprint, motion ($lib/sonic-motion)
+ *
+ * Recordings analyzed before the motion analysis (2026-12-16) have no `motion`:
+ * their motion fields are null until they are re-analyzed.
  *
  * Fingerprint series are per BIN_S bin: bin i covers [i·binS, (i+1)·binS).
  * Levels are dBFS (rounded to 0.1 dB), frequencies Hz (rounded to 1 Hz).
  */
 import { THIRD_OCT_LOSSLESS } from './constants';
 import type { Fingerprint } from './features';
-import type { Anomaly, WindowAnalysis } from './window';
+import type { MotionAnalysis, MotionStep } from '$lib/sonic-motion';
 
 export type ExportDetail = 'summary' | 'full';
 
@@ -77,39 +80,13 @@ export function binRange(binS: number, nBins: number, t0: number, t1: number): [
 	return [a, b];
 }
 
-export interface ExportAnomaly {
-	kind: string;
-	t: number | null;
-	t0: number | null;
-	t1: number | null;
-	fLo: number | null;
-	fHi: number | null;
-	deltaDb: number | null;
-	severity: string;
-	note: string;
-	ignored?: true;
-}
-
-function exportAnomaly(a: Anomaly): ExportAnomaly {
-	const out: ExportAnomaly = {
-		kind: a.kind,
-		t: r2(a.t),
-		t0: r2(a.t0),
-		t1: r2(a.t1),
-		fLo: r0(a.fLo),
-		fHi: r0(a.fHi),
-		deltaDb: r1(a.deltaDb),
-		severity: a.severity,
-		note: a.note
-	};
-	if (a.ignored) out.ignored = true;
-	return out;
-}
-
 export interface StepMetrics {
 	index: number;
 	kind: string;
 	label: string;
+	short: string | null;
+	/** Both edges sit on detected motion edges; false = estimated inside its group. */
+	measured: boolean | null;
 	t0: number | null;
 	t1: number | null;
 	durationS: number | null;
@@ -124,13 +101,12 @@ export interface StepMetrics {
 	medianDomHz: number | null;
 	/** Mean 1/3-octave level per band, dB; labels in the record's `bandCentersHz`. */
 	bandsDb: (number | null)[];
-	anomalies: ExportAnomaly[];
 }
 
-type Step = WindowAnalysis['steps'][number];
+type Step = Pick<MotionStep, 'index' | 'kind' | 'label' | 't0' | 't1'> & Partial<Pick<MotionStep, 'short' | 'measured'>>;
 
 /** Aggregate the fingerprint's per-bin series over one placed step. */
-export function stepMetrics(fp: Pick<Fingerprint, 'binS' | 'levelDb' | 'domHz' | 'bands'>, step: Step, anomalies: Anomaly[] = []): StepMetrics {
+export function stepMetrics(fp: Pick<Fingerprint, 'binS' | 'levelDb' | 'domHz' | 'bands'>, step: Step): StepMetrics {
 	const nBins = fp.levelDb?.length ?? 0;
 	const [a, b] = binRange(fp.binS, nBins, step.t0, step.t1);
 	const levels = finite(fp.levelDb.slice(a, b));
@@ -142,13 +118,12 @@ export function stepMetrics(fp: Pick<Fingerprint, 'binS' | 'levelDb' | 'domHz' |
 		const col = finite((fp.bands ?? []).slice(a, b).map((row) => row?.[k]));
 		bandsDb.push(r1(mean(col)));
 	}
-	const inStep = anomalies.filter((x) =>
-		typeof x.step === 'number' ? x.step === step.index : x.t >= step.t0 && x.t < step.t1
-	);
 	return {
 		index: step.index,
 		kind: step.kind,
 		label: step.label,
+		short: step.short ?? null,
+		measured: typeof step.measured === 'boolean' ? step.measured : null,
 		t0: r2(step.t0),
 		t1: r2(step.t1),
 		durationS: r2(step.t1 - step.t0),
@@ -161,8 +136,19 @@ export function stepMetrics(fp: Pick<Fingerprint, 'binS' | 'levelDb' | 'domHz' |
 			stdDb: r1(std(levels))
 		},
 		medianDomHz: r0(quantileSorted(dom, 0.5)),
-		bandsDb,
-		anomalies: inStep.map(exportAnomaly)
+		bandsDb
+	};
+}
+
+function exportCheck(c: MotionAnalysis['check']) {
+	return {
+		peakDbfs: r1(c.peakDbfs),
+		clippedSamples: c.clippedSamples ?? null,
+		roomDb: r1(c.roomDb),
+		motionDb: r1(c.motionDb),
+		motionOverRoomDb: r1(c.motionOverRoomDb),
+		hiss: (c.hiss ?? []).map((h) => ({ t0: r2(h.t0), t1: r2(h.t1), riseDb: r1(h.riseDb) })),
+		problems: [...(c.problems ?? [])]
 	};
 }
 
@@ -173,13 +159,12 @@ export function exportRecording(session: any, opts: { detail?: ExportDetail } = 
 	const pd = res.processedData ?? {};
 	const an = pd.analysis ?? {};
 	const fp: Fingerprint | undefined = pd.fingerprint ?? undefined;
-	const wa: Partial<WindowAnalysis> | undefined = pd.windowAnalysis ?? undefined;
+	const mo: Partial<MotionAnalysis> | null = pd.motion && typeof pd.motion === 'object' ? pd.motion : null;
 	const review = raw.review ?? null;
 	const nBands = fp?.bands?.[0]?.length ?? 0;
 	const centers = bandCentersHz(nBands);
-
-	const anomalies: Anomaly[] = Array.isArray(wa?.anomalies) ? wa!.anomalies : [];
-	const steps = fp && Array.isArray(wa?.steps) ? wa!.steps.map((s) => stepMetrics(fp, s, anomalies)) : [];
+	const motionSteps = Array.isArray(mo?.steps) ? mo!.steps : null;
+	const steps = motionSteps ? (fp ? motionSteps.map((s) => stepMetrics(fp, s)) : []) : null;
 
 	const record: Record<string, unknown> = {
 		id: session?._id ?? null,
@@ -198,14 +183,7 @@ export function exportRecording(session: any, opts: { detail?: ExportDetail } = 
 		maxHz: an.maxHz ?? fp?.maxHz ?? null,
 		analysisVersion: an.version ?? null,
 		analysisError: an.error ?? null,
-		review: review
-			? {
-					status: review.status ?? null,
-					startS: r2(review.startS),
-					endS: r2(review.endS),
-					reason: review.reason ?? null
-				}
-			: null,
+		unusable: review?.status === 'unusable' ? { reason: review.reason ?? null } : null,
 		overall: fp
 			? {
 					rmsDb: r1(fp.summary?.rmsDb),
@@ -226,16 +204,33 @@ export function exportRecording(session: any, opts: { detail?: ExportDetail } = 
 			meanDb: r1(meanDb),
 			domHz: r0(domHz)
 		})),
-		window: wa?.window ? { startS: r2(wa.window.startS), endS: r2(wa.window.endS) } : null,
-		alignment: wa?.alignment
-			? {
-					method: wa.alignment.method,
-					scale: r2(wa.alignment.scale),
-					corr: r2(wa.alignment.corr),
-					quality: wa.alignment.quality
-				}
+		motionVersion: mo?.version ?? null,
+		window: mo?.window ? { startS: r2(mo.window.startS), endS: r2(mo.window.endS) } : null,
+		check: mo?.check ? exportCheck(mo.check) : null,
+		matched: mo?.matched ? { groups: mo.matched.groups, of: mo.matched.of } : null,
+		groups: Array.isArray(mo?.groups)
+			? mo!.groups.map((g) => ({
+					id: g.id,
+					steps: g.steps,
+					label: g.label,
+					t0: r2(g.t0),
+					t1: r2(g.t1),
+					durationS: r2(g.durationS),
+					expectedS: r2(g.expectedS),
+					gapBeforeS: r2(g.gapBeforeS),
+					expectedGapS: r2(g.expectedGapS),
+					matched: g.matched
+				}))
 			: null,
-		anomalySummary: wa?.summary ?? null,
+		holdHum: Array.isArray(mo?.holdHum)
+			? mo!.holdHum.map((h) => ({
+					t0: r2(h.t0),
+					t1: r2(h.t1),
+					levelDb: r1(h.levelDb),
+					relDb: r1(h.relDb),
+					harmonicsDb: (h.harmonicsDb ?? []).map(r1)
+				}))
+			: null,
 		bandCentersHz: centers,
 		steps
 	};

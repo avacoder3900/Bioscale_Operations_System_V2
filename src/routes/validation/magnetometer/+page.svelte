@@ -1,4 +1,8 @@
 <script lang="ts">
+	import UnitPicker from '$lib/components/validation/UnitPicker.svelte';
+	import { HideToggle } from '$lib/robot-arm/hide-toggle.svelte';
+	import { goto } from '$app/navigation';
+
 	/**
 	 * Thermocouple Test History Page (THERM-010)
 	 *
@@ -27,10 +31,27 @@
 				passed: number;
 				failed: number;
 			};
+			spus: Array<{ id: string; udi: string; status: string }>;
+			/** spuId → that unit's newest magnetometer session id. */
+			latestBySpu: Record<string, string>;
 		};
 	}
 
 	let { data }: Props = $props();
+
+	const resultsPanel = new HideToggle('magnetometer:view-latest-test-result-hidden', { hiddenByDefault: false });
+
+	// A bubble click opens that unit's newest magnetometer session.
+	let noResultFor = $state<string | null>(null);
+	function pickUnit(id: string) {
+		const sessionId = data.latestBySpu[id];
+		if (sessionId) {
+			noResultFor = null;
+			goto(`/validation/magnetometer/${sessionId}`);
+		} else {
+			noResultFor = data.spus.find((s) => s.id === id)?.udi ?? id;
+		}
+	}
 
 	// Newest-first by default; the arrow in the Date header flips it. Sorting is
 	// client-side so the toggle costs no round trip.
@@ -119,6 +140,33 @@
 			Export CSV
 		</button>
 		</div>
+	</div>
+
+	<div class="tron-card p-4">
+		<div class="flex flex-wrap items-center gap-3" style="min-height: 44px;">
+			<h2 class="tron-heading text-sm font-semibold uppercase tracking-wide">View Latest Test Result</h2>
+			<button
+				type="button"
+				onclick={() => resultsPanel.toggle()}
+				class="rounded border px-4 text-sm font-semibold"
+				style="min-height: 44px; min-width: 88px; border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
+				aria-expanded={!resultsPanel.hidden}
+			>
+				{resultsPanel.hidden ? 'Show' : 'Hide'}
+			</button>
+		</div>
+		{#if !resultsPanel.hidden}
+			<div class="mt-3">
+				<UnitPicker
+					id="magnetometer-results-unit"
+					onpick={pickUnit}
+					units={data.spus.map((s) => ({ id: s.id, udi: s.udi, status: s.status }))}
+				/>
+				{#if noResultFor}
+					<p class="tron-text-muted mt-2 text-sm">No Test Results For {noResultFor}</p>
+				{/if}
+			</div>
+		{/if}
 	</div>
 
 	<!-- Run log -->

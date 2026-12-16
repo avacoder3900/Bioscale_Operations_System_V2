@@ -10,8 +10,8 @@
 		id: string; spuUdi: string | null; spuId: string | null; fileName: string | null; size: number | null;
 		mimeType: string | null; notes: string | null; recordedBy: string | null; at: string | null; url: string | null;
 		assay: string | null; analysis: Analysis; lossless: boolean | null;
-		review: { status: 'verified' | 'unusable'; reason: string | null } | null;
-		anomalies: { total: number; ignored: number; high: number; medium: number } | null;
+		unusable: { reason: string | null } | null;
+		motion: { matched: number; of: number; problems: string[] } | null;
 	}
 	interface Props {
 		data: {
@@ -34,19 +34,33 @@
 
 
 	const mb = (n: number | null) => (n == null ? '—' : `${(n / 1048576).toFixed(1)} MB`);
-	const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
+	const pad2 = (n: number) => String(n).padStart(2, '0');
+	/** "Dec 9 2026 22:42" */
+	const when = (iso: string | null) => {
+		if (!iso) return '—';
+		const d = new Date(iso);
+		return `${d.toLocaleString('en-US', { month: 'short' })} ${d.getDate()} ${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+	};
 	const limitLabel = $derived(`${Math.round(data.maxBytes / 1048576)} MB`);
-	/** The latest recording of each SPU (data.recent is newest first). */
-	const shown = $derived.by(() => {
-		const seen = new Set<string>();
-		return data.recent.filter((r) => {
-			const k = r.spuUdi ?? r.id;
-			if (seen.has(k)) return false;
-			seen.add(k);
-			return true;
-		});
+	/** Recordings grouped by unit: one bubble per SPU that has recordings, plus Unassigned. */
+	const NO_UNIT = '__unassigned';
+	const recKey = (r: Recording) => r.spuUdi ?? NO_UNIT;
+	const recUnits = $derived.by(() => {
+		const statusOf = new Map(data.spus.map((s) => [s.udi, s.status]));
+		const units = new Map<string, { id: string; udi: string; status: string | null }>();
+		for (const r of data.recent) {
+			const k = recKey(r);
+			if (!units.has(k)) units.set(k, { id: k, udi: r.spuUdi ?? 'Unassigned', status: r.spuUdi ? (statusOf.get(r.spuUdi) ?? null) : null });
+		}
+		return [...units.values()];
 	});
-	const recordingsPanel = new HideToggle('sonic:recordings-hidden');
+	/** '' = All (every recording, newest first). */
+	let recUnitPick = $state('');
+	const recUnit = $derived(recUnits.some((u) => u.id === recUnitPick) ? recUnitPick : '');
+	/** Picking the SPU already shown goes back to All. */
+	const pickRecUnit = (uid: string) => (recUnitPick = uid === recUnit ? '' : uid);
+	const shown = $derived(recUnit ? data.recent.filter((r) => recKey(r) === recUnit) : data.recent);
+	const recordingsPanel = new HideToggle('sonic:recordings-hidden', { hiddenByDefault: false });
 	const selectedIds = $derived(Object.keys(selected).filter((k) => selected[k]));
 
 	function describeFailure(result: ActionResult, fallback: string): string {
@@ -80,14 +94,13 @@
 		}
 	}
 
-	/** Decode, calibrate, fingerprint and place the window, all on the server. */
+	/** Decode, calibrate, fingerprint and analyze the motion, all on the server. */
 	async function analyze(id: string, udi: string | null) {
 		busy = { ...busy, [id]: `Analyzing ${udi ?? ''}…` };
 		try {
 			const r = await callAction('analyze', { sessionId: id });
 			if (r.type === 'success') {
-				const d = (r.data ?? {}) as { windowError?: string | null };
-				notice = d.windowError ? `${udi}: analyzed, but the test window was not placed: ${d.windowError}` : `${udi}: analyzed.`;
+				notice = `${udi}: analyzed.`;
 				clientError = null;
 			} else {
 				clientError = describeFailure(r, `Analysis of ${udi} failed`);
@@ -587,13 +600,13 @@
 	</div>
 
 	<div class="tron-card p-4">
-		<div class="flex flex-wrap items-center justify-between gap-2" style="min-height: 44px;">
+		<div class="flex flex-wrap items-center gap-3" style="min-height: 44px;">
 			<h2 class="tron-heading text-sm font-semibold uppercase tracking-wide">Recordings ({shown.length})</h2>
 			<button
 				type="button"
 				onclick={() => recordingsPanel.toggle()}
-				class="rounded border px-2 py-0.5 text-xs"
-				style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
+				class="rounded border px-4 text-sm font-semibold"
+				style="min-height: 44px; min-width: 88px; border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
 				aria-expanded={!recordingsPanel.hidden}
 			>
 				{recordingsPanel.hidden ? 'Show' : 'Hide'}
@@ -605,15 +618,19 @@
 				Compare Selected ({selectedIds.length})
 			</button>
 		</div>
-		{#if shown.length === 0}
+		{#if data.recent.length === 0}
 			<p class="text-sm text-[var(--color-tron-text-secondary)]">None Yet</p>
 		{:else}
+			<div class="mb-4">
+				<UnitPicker id="sonic-recordings-units" filters={false} allLabel="All" value={recUnit} onpick={pickRecUnit} units={recUnits} />
+			</div>
 			<div class="space-y-3">
 				{#each shown as r (r.id)}
 					<div class="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-[var(--color-tron-border)]/50 pb-3 text-sm">
 						<label class="inline-flex items-center justify-center" style="min-height: 44px; min-width: 44px;">
 							<input type="checkbox" bind:checked={selected[r.id]} disabled={r.analysis.state !== 'done'} aria-label={`Select ${r.spuUdi ?? 'Recording'} To Compare`} class="h-5 w-5" />
 						</label>
+						<span class="font-mono font-semibold tron-text-primary">{when(r.at)}</span>
 						{#if r.spuId}
 							<a href={`/spu/${r.spuId}`} class="inline-flex items-center font-mono font-bold text-[var(--color-tron-cyan)] hover:underline" style="min-height: 44px;">{r.spuUdi ?? '—'}</a>
 						{:else}
@@ -631,18 +648,17 @@
 						{:else}
 							<span class="rounded bg-[var(--color-tron-text-secondary)]/15 px-2 py-0.5 text-xs">Not Analyzed</span>
 						{/if}
-						{#if r.review?.status === 'unusable'}
-							<span class="rounded bg-[var(--color-tron-red)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-red)]" title={r.review.reason ?? ''}>Unusable</span>
-						{:else if r.analysis.state === 'done' && !r.review}
-							<span class="rounded bg-[var(--color-tron-text-secondary)]/15 px-2 py-0.5 text-xs">No Test Window</span>
+						{#if r.unusable}
+							<span class="rounded bg-[var(--color-tron-red)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-red)]" title={r.unusable.reason ?? ''}>Unusable</span>
 						{/if}
-						{#if r.anomalies}
-							<span class="rounded px-2 py-0.5 text-xs font-semibold {r.anomalies.total === 0 ? 'bg-[var(--color-tron-green)]/15 text-[var(--color-tron-green)]' : r.anomalies.high ? 'bg-[var(--color-tron-red)]/15 text-[var(--color-tron-red)]' : 'bg-[var(--color-tron-cyan)]/15 text-[var(--color-tron-cyan)]'}">
-								{r.anomalies.total === 0 ? 'No Anomalies' : `${r.anomalies.total} ${r.anomalies.total === 1 ? 'Anomaly' : 'Anomalies'}${r.anomalies.high ? ` (${r.anomalies.high} High)` : ''}`}
-							</span>
+						{#if r.motion}
+							<span class="rounded bg-[var(--color-tron-cyan)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-cyan)]">Groups Matched {r.motion.matched} Of {r.motion.of}</span>
+							{#each r.motion.problems as problem (problem)}
+								<span class="rounded bg-[var(--color-tron-text-secondary)]/15 px-2 py-0.5 text-xs">{problem}</span>
+							{/each}
 						{/if}
 						<span class="tron-text-primary">{r.fileName ?? '—'}</span>
-						<span class="tron-text-muted text-xs">{mb(r.size)} · {when(r.at)} · {r.recordedBy ?? '—'}</span>
+						<span class="tron-text-muted text-xs">{mb(r.size)} · {r.recordedBy ?? '—'}</span>
 						{#if r.notes}<span class="tron-text-muted text-xs">{r.notes}</span>{/if}
 						{#if r.url}
 							<audio controls preload="none" src={r.url} class="h-8"></audio>

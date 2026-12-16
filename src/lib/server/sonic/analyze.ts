@@ -7,7 +7,7 @@
  * Never touches Spu.validation.* or the release gate.
  */
 import { env } from '$env/dynamic/private';
-import { ValidationSession, AuditLog, generateId } from '$lib/server/db';
+import { AssayDefinition, ValidationSession, AuditLog, generateId } from '$lib/server/db';
 import { getSignedDownloadUrl } from '$lib/server/r2';
 import { getR2Url } from '$lib/server/services/r2';
 import { fetchRecording } from './fetch';
@@ -20,6 +20,20 @@ import { computeSpectrogram, encodeSpectrogram, spectroTopHz, SPECTRO_VERSION } 
 import { applyCalibration } from './calibration';
 import { detectBeeps } from './beeps';
 import { microphoneForSession } from './microphone';
+import { analyzeMotion } from './motion';
+import { buildTimeline, SONIC_ASSAY_ID } from './timeline';
+
+let bcodeCache: { at: number; code: any[] } | null = null;
+
+/** The SONIC assay's BCODE.code (cached 10 min): the steps the motion analysis matches. */
+async function sonicCode(): Promise<any[]> {
+	if (bcodeCache && Date.now() - bcodeCache.at < 600_000) return bcodeCache.code;
+	const a = (await AssayDefinition.findById(SONIC_ASSAY_ID).select('BCODE').lean()) as any;
+	const code = a?.BCODE?.code;
+	if (!Array.isArray(code) || !code.length) throw new Error(`Assay ${SONIC_ASSAY_ID} has no BCODE steps`);
+	bcodeCache = { at: Date.now(), code };
+	return code;
+}
 
 /** GridFS bucket for the fine spectrograms (derived data — recomputable from the recording). */
 export const SPECTRO_BUCKET = 'sonic_spectrograms';
@@ -79,8 +93,8 @@ export async function writeProcessed(sessionId: string, resultId: string, patch:
 
 /**
  * `bytes`: the recording just uploaded, when the caller has it (saves reading it back from R2).
- * `window` (default true): then place the SONIC window and run its analysis (review.autoWindow).
- * `journal: false`: no unit-journal line for that window analysis (bulk re-analysis).
+ * The motion analysis (steps, recording check, hold hum) runs inside every analysis.
+ * `opts` is kept for older callers and ignored.
  */
 export async function analyzeSession(sessionId: string, who: Who, bytes?: Uint8Array, opts: { window?: boolean; journal?: boolean } = {}) {
 	const s = (await ValidationSession.findById(sessionId).lean()) as any;
@@ -94,6 +108,8 @@ export async function analyzeSession(sessionId: string, who: Who, bytes?: Uint8A
 	let fp: Fingerprint | null = null;
 	let spectro: Record<string, unknown> | null = null;
 	let microphone: Record<string, unknown> | null = null;
+	let motion: Record<string, unknown> | null = null;
+	let motionError: string | null = null;
 	try {
 		// R2 holds the recording (2026-12-10: no MongoDB copy any more).
 		const data = bytes ?? (await fetchRecording(raw.r2Key));
@@ -116,6 +132,14 @@ export async function analyzeSession(sessionId: string, who: Who, bytes?: Uint8A
 			bands: sp.bands,
 			lossless: dec.lossless
 		});
+		// Motion analysis (2026-12-16): steps placed from the motion itself, the recording check, hold hum.
+		try {
+			const code = await sonicCode();
+			const plan = buildTimeline(code).steps.map((x) => ({ index: x.index, kind: x.kind, label: x.label, short: x.short }));
+			motion = analyzeMotion(samples, SR, code, plan) as unknown as Record<string, unknown>;
+		} catch (err) {
+			motionError = err instanceof Error ? err.message : String(err);
+		}
 		spectro = { fileId, version: SPECTRO_VERSION, frames: sp.frames, bands: sp.bands, frameS: sp.frameS, t0: sp.t0, topHz: spectroTopHz(sp.bands) };
 		analysis = {
 			version: ANALYSIS_VERSION,
@@ -131,6 +155,7 @@ export async function analyzeSession(sessionId: string, who: Who, bytes?: Uint8A
 			maxHz: fp.maxHz,
 			microphone,
 			beeps,
+			motionError,
 			ms: Date.now() - started
 		};
 	} catch (err) {
@@ -148,7 +173,7 @@ export async function analyzeSession(sessionId: string, who: Who, bytes?: Uint8A
 	if (!fp && hadFingerprint) {
 		await writeProcessed(sessionId, result._id, { lastFailure: { at: analysis.analyzedAt, by: who.username, error: analysis.error } });
 	} else {
-		await writeProcessed(sessionId, result._id, { analysis, fingerprint: fp, spectrogram: spectro, lastFailure: null });
+		await writeProcessed(sessionId, result._id, { analysis, fingerprint: fp, spectrogram: spectro, motion, lastFailure: null });
 	}
 	await audit('sonic_analysis', sessionId, who, {
 		keptPreviousFingerprint: !fp && hadFingerprint,
@@ -160,19 +185,12 @@ export async function analyzeSession(sessionId: string, who: Who, bytes?: Uint8A
 		durationS: fp?.durationS ?? null,
 		lossless: fp?.lossless ?? null,
 		microphone,
-		events: fp?.events.length ?? null
+		events: fp?.events.length ?? null,
+		stepsMatched: (motion as any)?.matched ?? null,
+		problems: (motion as any)?.check?.problems ?? null,
+		motionError
 	});
-	let windowError: string | null = null;
-	if (fp && opts.window !== false) {
-		try {
-			const { autoWindow } = await import('./review');
-			await autoWindow(sessionId, who, { journal: opts.journal });
-		} catch (err) {
-			windowError = err instanceof Error ? err.message : String(err);
-			console.warn(`[sonic] automatic window for ${sessionId} failed: ${windowError}`);
-		}
-	}
-	return { ok: !!fp, error: (analysis.error as string) ?? null, windowError };
+	return { ok: !!fp, error: (analysis.error as string) ?? null, motionError };
 }
 
 export interface LoadedFingerprint {

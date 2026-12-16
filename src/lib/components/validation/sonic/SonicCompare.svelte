@@ -1,7 +1,7 @@
 <!--
 	"Same moment on other SPUs": the moment picked in this recording is expressed as
 	a step and how far through it (e.g. step 23, 40 %), then mapped onto each other
-	verified SONIC recording through its own placed steps. Pick which recordings to
+	usable SONIC recording through its own motion-placed steps. Pick which recordings to
 	hear, adjust where each clip starts (step placement is an estimate, so a clip
 	may need a nudge), and play them one at a time or in turn after this one.
 -->
@@ -11,10 +11,8 @@
 		udi: string;
 		at: string | null;
 		audioSrc: string;
-		reference: boolean;
-		confirmed: boolean;
-		startS: number | null;
-		endS: number | null;
+		/** First to last detected motion (motion analysis), null when none was found. */
+		window: { startS: number; endS: number } | null;
 		steps: { index: number; t0: number; t1: number }[];
 	}
 </script>
@@ -60,12 +58,12 @@
 	const locStep = $derived(loc ? steps.find((s) => s.index === loc.index) ?? null : null);
 	const locText = $derived(
 		!loc
-			? 'No Step Placement'
+			? 'No Steps'
 			: loc.extra < 0
-				? `${(-loc.extra).toFixed(1)} s before step ${loc.index}`
+				? `${(-loc.extra).toFixed(1)} s Before Step ${loc.index}`
 				: loc.extra > 0
-					? `${loc.extra.toFixed(1)} s after step ${loc.index} ends`
-					: `step ${loc.index}${locStep?.short ? ` (${locStep.short})` : ''}, ${Math.round(loc.frac * 100)} % through`
+					? `${loc.extra.toFixed(1)} s After Step ${loc.index} Ends`
+					: `Step ${loc.index}${locStep?.short ? ` ${locStep.short}` : ''} · ${Math.round(loc.frac * 100)} % Through`
 	);
 
 	// ---- which recordings
@@ -97,7 +95,7 @@
 			.filter((o) => chosen.has(o.id))
 			.map((o) => {
 				const m = loc ? mapTo(o.steps, loc) : null;
-				const outside = m != null && o.startS != null && o.endS != null && (m < o.startS || m > o.endS);
+				const outside = m != null && o.window != null && (m < o.window.startS || m > o.window.endS);
 				return { id: o.id, udi: o.udi, src: o.audioSrc, mapped: m, outside, rec: o };
 			});
 		return [here, ...rest];
@@ -223,29 +221,29 @@
 		<p class="tron-text-muted text-sm">No Other Recordings</p>
 	{:else}
 		<div class="flex flex-wrap items-center gap-2 text-sm">
-			<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 40px;" onclick={() => (showPicker = !showPicker)}>
+			<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 44px;" onclick={() => (showPicker = !showPicker)}>
 				Recordings: {chosen.size} Of {others.length} {showPicker ? '▲' : '▼'}
 			</button>
-			<button type="button" disabled={!loc} class="rounded bg-[var(--color-tron-orange)] px-4 font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40" style="min-height: 40px;" onclick={playAll}>
+			<button type="button" disabled={!loc} class="rounded bg-[var(--color-tron-orange)] px-4 font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40" style="min-height: 44px;" onclick={playAll}>
 				Play All In Turn
 			</button>
 			{#if nowId}
-				<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 40px;" onclick={stop}>Stop</button>
+				<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 44px;" onclick={stop}>Stop</button>
 			{/if}
 		</div>
 
 		{#if showPicker}
 			<div class="space-y-2 rounded bg-[var(--color-tron-bg-secondary)] p-2">
 				<div class="flex flex-wrap gap-3 text-xs">
-					<button type="button" class="underline" style="min-height: 32px;" onclick={() => setChosen(others.map((o) => o.id))}>All</button>
-					<button type="button" class="underline" style="min-height: 32px;" onclick={() => setChosen([])}>None</button>
+					<button type="button" class="underline" style="min-height: 44px;" onclick={() => setChosen(others.map((o) => o.id))}>All</button>
+					<button type="button" class="underline" style="min-height: 44px;" onclick={() => setChosen([])}>None</button>
 				</div>
 				<div class="grid max-h-56 grid-cols-1 gap-x-4 overflow-y-auto text-sm sm:grid-cols-2 lg:grid-cols-3">
 					{#each others as o (o.id)}
-						<label class="flex items-center gap-2" style="min-height: 32px;">
+						<label class="flex items-center gap-2" style="min-height: 44px;">
 							<input type="checkbox" checked={chosen.has(o.id)} onchange={() => toggle(o.id)} />
 							<span class="font-mono">{o.udi}</span>
-							<span class="tron-text-muted text-xs">{day(o.at)}{o.confirmed ? ' · Timing Confirmed' : ''}</span>
+							<span class="tron-text-muted text-xs">{day(o.at)}</span>
 						</label>
 					{/each}
 				</div>
@@ -267,26 +265,26 @@
 					</td>
 					<td class="font-mono">
 						{#if r.mapped == null}<span class="tron-text-muted">—</span>{:else}{fmt(r.mapped)}{/if}
-						{#if r.outside}<span class="text-[var(--color-tron-orange)]" title="Outside Window"> Outside Window</span>{/if}
+						{#if r.outside}<span class="text-[var(--color-tron-orange)]" title="Outside Motion"> Outside Motion</span>{/if}
 					</td>
 					<td>
 						{#if st != null}
-							<input type="number" step="0.05" min="0" value={Math.round(st * 100) / 100} class="tron-input w-24" style="min-height: 36px;" onchange={(e) => setStart(r, Number((e.currentTarget as HTMLInputElement).value))} />
+							<input type="number" step="0.05" min="0" value={Math.round(st * 100) / 100} class="tron-input w-24" style="min-height: 44px;" onchange={(e) => setStart(r, Number((e.currentTarget as HTMLInputElement).value))} />
 						{/if}
 					</td>
 					<td class="whitespace-nowrap">
 						{#if st != null}
 							{#each [-0.5, -0.1, 0.1, 0.5] as d (d)}
-								<button type="button" class="mr-1 rounded border border-[var(--color-tron-border)] px-2" style="min-height: 32px;" onclick={() => nudge(r, d)}>{d > 0 ? '+' : '−'}{Math.abs(d)}</button>
+								<button type="button" class="mr-1 rounded border border-[var(--color-tron-border)] px-2" style="min-height: 44px;" onclick={() => nudge(r, d)}>{d > 0 ? '+' : '−'}{Math.abs(d)}</button>
 							{/each}
 							{#if shift[r.id]}
-								<button type="button" class="underline" style="min-height: 32px;" title="Back To Mapped Start" onclick={() => resetShift(r)}>↺ {shift[r.id] > 0 ? '+' : ''}{shift[r.id]} s</button>
+								<button type="button" class="underline" style="min-height: 44px;" title="Back To Mapped Start" onclick={() => resetShift(r)}>↺ {shift[r.id] > 0 ? '+' : ''}{shift[r.id]} s</button>
 							{/if}
 						{/if}
 					</td>
 					<td>
 						{#if st != null}
-							<button type="button" class="text-[var(--color-tron-orange)] underline" style="min-height: 32px;" onclick={() => (nowId === r.id ? stop() : playOne(r))}>{nowId === r.id ? '■' : '▶'}</button>
+							<button type="button" class="text-[var(--color-tron-orange)] underline" style="min-height: 44px;" onclick={() => (nowId === r.id ? stop() : playOne(r))}>{nowId === r.id ? '■' : '▶'}</button>
 						{/if}
 					</td>
 				</tr>

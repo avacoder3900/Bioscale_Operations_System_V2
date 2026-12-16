@@ -1,7 +1,8 @@
 /**
  * Read-only dry run of the SONIC workflow engine on one stored recording:
- * download → decode → fingerprint → fine spectrogram → suggested window →
- * 48-step alignment → anomalies. Prints a summary; writes nothing.
+ * download → decode → fingerprint → fine spectrogram → the 48-step plan.
+ * Prints a summary; writes nothing. (The window/anomaly steps were removed on
+ * 2026-12-16; the motion analysis runs in analyzeSession.)
  *   npx tsx scripts/sonic-dryrun.ts <sessionId>
  */
 import mongoose from 'mongoose';
@@ -10,7 +11,6 @@ import { decodeRecording } from '../src/lib/server/sonic/decode';
 import { fingerprint } from '../src/lib/server/sonic/features';
 import { computeSpectrogram, encodeSpectrogram } from '../src/lib/server/sonic/spectrogram';
 import { buildTimeline, SONIC_ASSAY_ID } from '../src/lib/server/sonic/timeline';
-import { analyzeWindow, suggestWindow } from '../src/lib/server/sonic/window';
 dotenv.config();
 const WORKER = process.env.R2_WORKER_URL || 'https://brevitest-r2-upload.alejandrov.workers.dev';
 async function main() {
@@ -36,15 +36,7 @@ async function main() {
 	console.log(`spectrogram ${sp.frames}×${sp.bands} in ${Date.now() - t} ms, stored size ${(encodeSpectrogram(sp).length / 1024).toFixed(0)} KB`);
 	const a: any = await db.collection('assay_definitions').findOne({ _id: SONIC_ASSAY_ID as any });
 	const tl = buildTimeline(a.BCODE.code);
-	const firstMove = tl.steps.find((x) => x.kind !== 'start' && x.moving)!.t0;
-	const w = suggestWindow(fp.events, fp.durationS, tl.totalS, firstMove, 1, 1);
-	console.log(`plan ${tl.steps.length} steps, ${tl.totalS.toFixed(1)} s; first move at plan ${firstMove.toFixed(1)} s; suggested window ${w.startS}–${w.endS} s`);
-	t = Date.now();
-	const wa = analyzeWindow(sp, tl, w.startS, w.endS, []);
-	console.log(`window analysis in ${Date.now() - t} ms: offset ${wa.alignment.offsetS} s, scale ${wa.alignment.scale}, r = ${wa.alignment.corr} (${wa.alignment.quality})`);
-	console.log(`anomalies ${wa.summary.total}`, JSON.stringify(wa.summary.bySeverity), JSON.stringify(wa.summary.byKind), 'steps', wa.summary.stepsWithAnomalies.join(','));
-	for (const x of wa.anomalies.slice(0, 12)) console.log(`  ${x.id} ${x.kind.padEnd(10)} t=${x.t}s step ${x.step} ${x.fLo}-${x.fHi} Hz Δ${x.deltaDb} dB z${x.z} ${x.severity}`);
-	console.log('step starts:', wa.steps.map((x) => `${x.index}:${x.t0}`).join(' '));
+	console.log(`plan ${tl.steps.length} steps, ${tl.totalS.toFixed(1)} s`);
 	await mongoose.disconnect();
 }
 main().catch((e) => { console.error(e); process.exit(1); });

@@ -1,29 +1,22 @@
 /**
- * SONIC workflow steps 5–6: the operator's trim/verify (or "unusable") and the
- * analysis of the verified window.
+ * SONIC recording review: "unusable" (the operator's call that a recording can't be
+ * used), the SONIC plan timeline, and the stored spectrogram for the review picture.
  *
  * results[0].rawData.review = {
- *   status: 'verified' | 'unusable', startS?, endS?, reason?, by, at,
- *   history: [earlier reviews]           // a re-verify never loses the old one
+ *   status: 'unusable', reason, by, at,
+ *   history: [earlier reviews]           // a new review never loses the old one
  * }
- * results[0].processedData.windowAnalysis = WindowAnalysis + { at, by, referenceSessionIds }
  *
- * The recording itself is never touched. Every change is audited; the analysis
- * summary and "unusable" are journaled on the unit. Advisory only.
+ * The recording itself is never touched. Every change is audited and "unusable"
+ * is journaled on the unit. The window, step placement and anomaly check were
+ * removed on 2026-12-16 (replaced by processedData.motion).
  */
 import { AssayDefinition, AuditLog, ValidationSession, generateId } from '$lib/server/db';
 import { appendSpuJournal } from '$lib/server/spu-journal';
-import { analyzeSession, SPECTRO_BUCKET, writeProcessed, type Who } from './analyze';
+import { SPECTRO_BUCKET, type Who } from './analyze';
 import { readGridFile } from './archive';
 import { decodeSpectrogram, type Spectrogram } from './spectrogram';
 import { buildTimeline, SONIC_ASSAY_ID, type Timeline } from './timeline';
-import { analyzeWindow, suggestWindow } from './window';
-import { startBeep } from './beeps';
-import { estimateLandmarks, expectedDurations, measuredDurations, mergeLandmarks, placeFromLandmarks, placementAlignment } from './landmarks';
-import type { Landmark } from '$lib/sonic-placement';
-
-/** Shortest window that can hold a meaningful part of the 5-min run. */
-export const MIN_WINDOW_S = 30;
 
 let timelineCache: { at: number; tl: Timeline } | null = null;
 
@@ -73,30 +66,7 @@ function pushHistory(review: any): any[] {
 	return [...(Array.isArray(history) ? history : []), rest];
 }
 
-/** Step 5: store the operator's window and run the step-6 analysis on it. */
-export async function verifyWindow(sessionId: string, startS: number, endS: number, who: Who, opts: { auto?: boolean; journal?: boolean } = {}) {
-	const { s, res } = await loadSonic(sessionId);
-	const durationS = res.processedData?.analysis?.durationS ?? res.processedData?.fingerprint?.durationS;
-	if (!(durationS > 0)) throw new Error('Analyze the recording before trimming it');
-	if (!Number.isFinite(startS) || !Number.isFinite(endS)) throw new Error('Start and end must be numbers of seconds');
-	if (startS < 0 || endS > durationS + 0.05) throw new Error(`The window must lie inside the recording (0–${durationS.toFixed(1)} s)`);
-	if (endS - startS < MIN_WINDOW_S) throw new Error(`The window must be at least ${MIN_WINDOW_S} s long`);
-	const before = res.rawData?.review ?? null;
-	const review = {
-		status: 'verified',
-		auto: !!opts.auto,
-		startS: Math.round(startS * 100) / 100,
-		endS: Math.round(endS * 100) / 100,
-		by: who.username,
-		at: new Date(),
-		history: pushHistory(before)
-	};
-	await ValidationSession.updateOne({ _id: sessionId, 'results._id': res._id }, { $set: { 'results.$.rawData.review': review } });
-	await audit('sonic_window_verified', sessionId, who, { spuUdi: s.spuUdi, startS: review.startS, endS: review.endS, auto: review.auto }, before ? { status: before.status, startS: before.startS, endS: before.endS } : null);
-	return runWindowAnalysis(sessionId, who, { journal: opts.journal });
-}
-
-/** Step 5 alternative: the recording can't be used (talking, door slam, phone moved…). */
+/** The recording can't be used (talking, door slam, phone moved…). */
 export async function markUnusable(sessionId: string, reason: string, who: Who) {
 	const { s, res } = await loadSonic(sessionId);
 	const why = reason.trim();
@@ -113,137 +83,4 @@ export async function markUnusable(sessionId: string, reason: string, who: Who) 
 			refLabel: 'Sonic fingerprint'
 		});
 	}
-}
-
-/**
- * Step 6 on the verified window:
- *   1. landmarks — the analysis' estimates (sequence-matched to the loud stretches,
- *      using the measured timeline from the other verified recordings), with any
- *      placement a person has saved taking precedence;
- *   2. every step placed from the landmarks (measured durations between them);
- *   3. the anomaly checks and the report, on that placement.
- * `journal: false` skips the unit-journal line (bulk re-analysis).
- */
-export async function runWindowAnalysis(sessionId: string, who: Who, opts: { journal?: boolean } = {}) {
-	let { s, res } = await loadSonic(sessionId);
-	const review = res.rawData?.review;
-	if (review?.status !== 'verified') throw new Error('Trim and verify the recording first');
-	if (!res.processedData?.spectrogram?.fileId) {
-		// Analyzed before the fine spectrogram existed: build it now.
-		const r = await analyzeSession(sessionId, who, undefined, { window: false });
-		if (!r.ok) throw new Error(`Could not analyze the recording: ${r.error}`);
-		({ s, res } = await loadSonic(sessionId));
-	}
-	const spec = await loadSpectrogram(res.processedData);
-	if (!spec) throw new Error('The recording has no spectrogram — re-analyze it');
-	const tl = await sonicTimeline();
-	const durationS: number = res.processedData?.analysis?.durationS ?? spec.t0 + spec.frames * spec.frameS;
-
-	const measured = await measuredDurations(tl, sessionId);
-	const durations = expectedDurations(tl, measured?.durations ?? null);
-	const beep = startBeep(res.processedData?.analysis?.beeps, review.startS);
-	const { landmarks: estimates, segments } = estimateLandmarks(spec, tl, review.startS, review.endS, measured?.durations ?? null, {
-		beepEndS: beep ? beep.t + beep.d : null
-	});
-	const saved: Landmark[] | null = res.rawData?.stepPlacement?.landmarks ?? null;
-	const landmarks = mergeLandmarks(estimates, saved);
-	const placed = placeFromLandmarks(tl, landmarks, durations, durationS);
-	const alignment = placementAlignment(spec, tl, placed, review.startS, review.endS);
-
-	// No reference set and no ignore rules (2026-12-15): anomalies are data for analysis, not a verdict.
-	const wa = analyzeWindow(spec, tl, review.startS, review.endS, [], alignment);
-	const stored = {
-		...wa,
-		steps: placed,
-		landmarks: { estimates, used: landmarks, segments },
-		durations: durations.map((d) => Math.round(d * 100) / 100),
-		measured: measured ? { from: measured.from, confirmedOnly: measured.confirmedOnly } : null,
-		placement: res.rawData?.stepPlacement?.confirmed
-			? { confirmed: true, by: res.rawData.stepPlacement.by ?? null, at: res.rawData.stepPlacement.at ?? null }
-			: { confirmed: false },
-		at: new Date(),
-		by: who.username
-	};
-	await writeProcessed(sessionId, res._id, { windowAnalysis: stored });
-	await audit('sonic_window_analysis', sessionId, who, {
-		spuUdi: s.spuUdi,
-		window: wa.window,
-		alignment: { method: alignment.method, corr: alignment.corr, quality: alignment.quality },
-		landmarksFound: estimates.filter((l) => l.found).length,
-		landmarksAdjusted: landmarks.filter((l) => l.source === 'user').length,
-		measuredFrom: measured?.from ?? 0,
-		anomalies: wa.summary.total,
-		bySeverity: wa.summary.bySeverity
-	});
-	if (s.spuId && opts.journal !== false) {
-		const { total, bySeverity, stepsWithAnomalies } = wa.summary;
-		const line = total
-			? `Sonic analysis (advisory): ${total} anomal${total === 1 ? 'y' : 'ies'} — ${bySeverity.high} high, ${bySeverity.medium} medium, ${bySeverity.low} low — in step${stepsWithAnomalies.length === 1 ? '' : 's'} ${stepsWithAnomalies.join(', ')}.`
-			: 'Sonic analysis (advisory): no anomalies found in the verified window.';
-		await appendSpuJournal(
-			s.spuId,
-			`${line} Window ${wa.window.startS}–${wa.window.endS} s; steps placed from ${landmarks.length} landmarks (${stored.placement.confirmed ? 'confirmed' : 'estimated'}), fit r = ${alignment.corr}.`,
-			who,
-			{ source: 'validation', refKind: 'validation_session', refId: sessionId, refLabel: 'Sonic analysis' }
-		);
-	}
-	return stored;
-}
-
-/**
- * A person's step placement: the landmark times they reviewed (adjusted or kept),
- * saved as confirmed, then the window re-analyzed with it. Earlier placements are
- * kept in history; confirmed placements feed the measured timeline.
- */
-export async function saveStepPlacement(sessionId: string, landmarks: Landmark[], who: Who) {
-	const { s, res } = await loadSonic(sessionId);
-	if (res.rawData?.review?.status !== 'verified') throw new Error('Trim and verify the recording first');
-	const tl = await sonicTimeline();
-	const valid = new Set(tl.steps.filter((x) => x.landmark).map((x) => x.index));
-	const clean = landmarks
-		.filter((l) => valid.has(Number(l.step)) && Number.isFinite(+l.t0) && Number.isFinite(+l.t1) && +l.t1 > +l.t0)
-		.map((l) => ({ step: Number(l.step), t0: Math.round(+l.t0 * 100) / 100, t1: Math.round(+l.t1 * 100) / 100, source: 'user' as const }))
-		.sort((a, b) => a.step - b.step);
-	if (!clean.length) throw new Error('No landmark times to save');
-	for (let k = 1; k < clean.length; k++) {
-		if (clean[k].t0 < clean[k - 1].t1 - 0.05) throw new Error(`Step ${clean[k].step} starts before step ${clean[k - 1].step} ends — keep the landmarks in order`);
-	}
-	const before = res.rawData?.stepPlacement ?? null;
-	const history = before ? [...(Array.isArray(before.history) ? before.history : []), { landmarks: before.landmarks, by: before.by, at: before.at }] : [];
-	const placement = { landmarks: clean, confirmed: true, by: who.username, at: new Date(), history };
-	await ValidationSession.updateOne({ _id: sessionId, 'results._id': res._id }, { $set: { 'results.$.rawData.stepPlacement': placement } });
-	await audit('sonic_step_placement_saved', sessionId, who, { spuUdi: s.spuUdi, landmarks: clean.length }, before ? { landmarks: before.landmarks?.length ?? 0, by: before.by } : null);
-	return runWindowAnalysis(sessionId, who);
-}
-
-/** Drop the saved placement: back to the analysis' estimates. */
-export async function resetStepPlacement(sessionId: string, who: Who) {
-	const { s, res } = await loadSonic(sessionId);
-	const before = res.rawData?.stepPlacement ?? null;
-	if (before) {
-		await ValidationSession.updateOne({ _id: sessionId, 'results._id': res._id }, { $unset: { 'results.$.rawData.stepPlacement': '' } });
-		await audit('sonic_step_placement_reset', sessionId, who, { spuUdi: s.spuUdi }, { landmarks: before.landmarks, by: before.by, at: before.at });
-	}
-	return runWindowAnalysis(sessionId, who);
-}
-
-/**
- * After every analysis (2026-12-15: Verify Window is automatic): a recording with no
- * review gets the suggested window (first motion → end of the SONIC plan) and its
- * window analysis; a verified one is re-analyzed on its window; an unusable one is
- * left alone. Returns null when there is nothing to place (no motion found).
- */
-export async function autoWindow(sessionId: string, who: Who, opts: { journal?: boolean } = {}) {
-	const { res } = await loadSonic(sessionId);
-	const review = res.rawData?.review;
-	if (review?.status === 'unusable') return null;
-	if (review?.status === 'verified') return runWindowAnalysis(sessionId, who, { journal: false });
-	const fp = res.processedData?.fingerprint;
-	const durationS: number = res.processedData?.analysis?.durationS ?? fp?.durationS ?? 0;
-	if (!fp?.events?.length || !(durationS > 0)) return null;
-	const tl = await sonicTimeline();
-	const firstMoveS = tl.steps.find((x) => x.kind !== 'start' && x.moving)?.t0 ?? 0;
-	const w = suggestWindow(fp.events, durationS, tl.totalS, firstMoveS, 1, 1);
-	if (w.endS - w.startS < MIN_WINDOW_S) return null;
-	return verifyWindow(sessionId, w.startS, w.endS, who, { auto: true, journal: opts.journal });
 }

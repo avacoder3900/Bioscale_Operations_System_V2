@@ -31302,3 +31302,58 @@ Source: branch feat/sonic-imm6c, merged by PR #162
 Retrieve this exact code: git checkout master at the PR #162 merge commit (git log master --oneline)
 What this deployment is for: Sonic Fingerprint redesign for the iMM-6C and the Validation tab Unit bubbles
 Dev server 5183 stopped at Alejandro's request.
+
+================================================================================
+2026-12-16 — feat/sonic-clear-names — Sonic labels match what they do; anomaly cutoff in SD above median
+================================================================================
+Recording page labels: Correct Window → Test Start And End (Set Start/End To Cursor, Play Whole
+Test, Back To Automatic, Save And Analyze); Window/Whole Recording → Zoom To Test / Zoom To Whole
+Recording; Step Timing legend Found / Not Found / Adjusted; Listen → Anomalies (Before/After (s));
+Recordings → All Recordings; Events → Loud Stretches. Mark Unusable moved out of the start/end menu
+to beside Re-Analyze (SonicReview lost its onUnusable prop).
+Anomalies (window.ts, WINDOW_VERSION 3): one cutoff, "Standard Deviations Above Median", default 4.
+Every check is median + robust SD (1.4826 × MAD, 1.5 dB floor), flags only LOUDER spots, no dB
+minimums; severity from SD alone (<6 low, 6–8 medium, ≥8 high). References check (still off since
+2026-12-15) now needs 6 other SPUs (MIN_REFERENCES; raise to 12 / all 18 healthy SPUs with more data).
+Shared value in manufacturing_settings.sonic.sdCutoff; per-recording override in
+results[0].rawData.sdCutoff; saveSdCutoff action (scope recording/shared), audited; the Anomalies
+card has the box, Save For This Recording / Save For All Recordings / Use Shared Value, and an SD
+column. Saving for all only re-analyzes the open recording; the others take it on their next analysis.
+Recordings (Sonic) and Recent Screens (Screen) Hide/Show: 44 px button beside the title, clear of
+the Ask BIMS bubble.
+Fix: SonicReview's onDestroy called cancelAnimationFrame during server rendering → 500 on every
+recording page (from b2954be1, not new); now guarded.
+npm run check: 13 errors (baseline), none in touched files. Sonic unit tests: 103 passed, 1 skipped
+(3 new: cutoff decides, quieter never flagged, cutoff bounds). Shown on localhost:5180.
+
+================================================================================
+2026-12-16 — feat/sonic-clear-names — Sonic audio analysis overhaul: motion timing replaces anomalies
+================================================================================
+Studied 72 overnight recordings (9 SPUs x 8) plus 14 daytime ones. Loudness and tone follow microphone
+placement, not the SPU; motion timing repeats to about 0.1 s; the hold-hum pattern follows the SPU; the hiss
+in 18 runs is a room appliance (20 s every 18.6 min). So the analysis now compares a recording only with
+itself and that SPU's own earlier runs, and never judges an SPU on absolute loudness.
+
+Added: src/lib/sonic-motion.ts (stored shape, results[0].processedData.motion) and
+src/lib/server/sonic/motion.ts — motion segments (250-2500 Hz low percentile; a dip below the motion level
+>= 0.3 s ends a move, so the hold hum no longer merges repeat moves), BCODE motion groups with measured motor
+timing (moves take half the timeline.ts model, oscillations 1.045x, repeat DELAYs 0.5 s short), a DP matcher,
+step placement (measured vs estimated), hold hum per pause, and a Recording Check (peak, clipping, motion over
+room, room hiss). Room hiss = 3.5-12 kHz band held >= 8 dB up for >= 8 s, confirmed by shape (1-2.5 kHz rises
+more than 250-1000 Hz; motor oscillations rise most at 250-1000 Hz). Motion under hiss is dropped and groups
+outside the recording or under hiss do not count against "Steps Not Matched". motion.test.ts (4 tests).
+analyze.ts runs it (ANALYSIS_VERSION 5). On the 86 local recordings: all 18 appliance hiss spans found, no
+false ones on loud oscillations; 67 of 86 runs match >= 90 % of heard groups; the low ones are mostly the
+2026-12-09 daytime group recordings.
+
+Removed (agents): anomaly detection and the SD cutoff setting (window.ts, landmarks.ts, sonic-placement.ts,
+sonic-ignore-rule model, manufacturing-settings sonic block), the manual test window, Adjust Step Timing,
+Dominant Frequency / 1/3-Octave / Loud Stretches on the recording page. Recording page rebuilt around motion
+(Recording Check, Motion Timing table with Earlier Runs). MCP sonic_recordings and data export read motion.
+
+UI (agents): Sonic Compare Hide/Show on every chart/table (shown by default) and title-cased names;
+"View Latest Test Result" SPU bubbles on Magnetometer and Thermocouple; Assay Run unit bubbles; Sonic
+Recordings bubble-into-list; blue hover on every UnitPicker bubble.
+
+Existing recordings need Re-Analyze to get motion data. npm run check: 11 errors (baseline was 13; all in
+untouched files). Sonic vitest: 11 files, 95 tests pass. Not committed.

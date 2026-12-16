@@ -34,25 +34,9 @@ function fakeFingerprint() {
 }
 
 const steps = [
-	{ index: 0, kind: 'idle', label: 'Idle', t0: 0, t1: 4 },
-	{ index: 1, kind: 'motor', label: 'Motor Run', t0: 4, t1: 10 }
+	{ index: 1, kind: 'delay', label: 'Wait 4.0 s', short: 'Wait 4.0 s', t0: 0, t1: 4, measured: false },
+	{ index: 2, kind: 'move', label: 'Move 2000 µm', short: 'Move +2000 µm', t0: 4, t1: 10, measured: true }
 ];
-
-const anomaly = {
-	id: 'a1',
-	kind: 'tone' as const,
-	t0: 5,
-	t1: 5.5,
-	t: 5.234,
-	step: 1,
-	stepLabel: 'Motor Run',
-	fLo: 390.4,
-	fHi: 410.6,
-	deltaDb: 7.26,
-	z: 4,
-	severity: 'medium' as const,
-	note: 'tone at 400 Hz'
-};
 
 function fakeSession(extra: Record<string, unknown> = {}) {
 	return {
@@ -67,18 +51,21 @@ function fakeSession(extra: Record<string, unknown> = {}) {
 					fileName: '0217.m4a',
 					notes: 'bench',
 					via: 'upload',
-					review: { status: 'verified', startS: 0.123, endS: 9.876, by: 'x', history: [] }
+					review: { status: 'unusable', reason: 'door slam', by: 'x', history: [] }
 				},
 				processedData: {
 					analysis: { version: 2, durationS: 10, sampleRate: 48000, sourceRate: 48000, channels: 1, codec: 'alac', lossless: true, maxHz: 20000, microphone: 'Dayton iMM-6C' },
 					fingerprint: fakeFingerprint(),
-					windowAnalysis: {
+					motion: {
 						version: 1,
-						window: { startS: 0.123, endS: 9.876 },
-						alignment: { method: 'landmarks', gridS: 0.25, warp: [0, 1], offsetS: 0, scale: 1.0123, corr: 0.9, quality: 'good' },
+						at: '2026-12-16T10:00:00.000Z',
+						check: { peakDbfs: -12.26, clippedSamples: 0, roomDb: -60.04, motionDb: -30.06, motionOverRoomDb: 29.98, hiss: [{ t0: 1.234, t1: 2.345, riseDb: 3.33 }], problems: ['Room Hiss'] },
+						window: { startS: 4.001, endS: 9.999 },
+						segments: [{ t0: 4, t1: 10, levelDb: 30 }],
+						groups: [{ id: 1, steps: [2], label: 'Step 2', t0: 4.004, t1: 9.996, durationS: 5.992, expectedS: 6.0012, gapBeforeS: null, expectedGapS: 4, matched: true }],
 						steps,
-						anomalies: [anomaly],
-						summary: { total: 1, bySeverity: { low: 0, medium: 1, high: 0 }, byKind: {}, stepsWithAnomalies: [1], referenceCount: 4, truncated: false }
+						holdHum: [{ t0: 0.5, t1: 3.5, levelDb: -48.26, relDb: 0.04, harmonicsDb: [-50.04, -55.06] }],
+						matched: { groups: 1, of: 1 }
 					},
 					spectrogram: { fileId: 'big' }
 				},
@@ -115,9 +102,11 @@ describe('bandCentersHz', () => {
 
 describe('stepMetrics', () => {
 	it('aggregates level, dominant frequency, and bands over the step', () => {
-		const m = stepMetrics(fakeFingerprint(), steps[1], [anomaly]);
+		const m = stepMetrics(fakeFingerprint(), steps[1]);
 		expect(m.bins).toBe(12);
 		expect(m.durationS).toBe(6);
+		expect(m.measured).toBe(true);
+		expect(m.short).toBe('Move +2000 µm');
 		expect(m.level.meanDb).toBe(-25.9); // mean of −30 … −21.75
 		expect(m.level.maxDb).toBe(-21.7); // −21.75 rounds half up
 		expect(m.level.p10Db).toBe(-29.2);
@@ -125,20 +114,13 @@ describe('stepMetrics', () => {
 		expect(m.level.stdDb).toBe(2.6);
 		expect(m.medianDomHz).toBe(401);
 		expect(m.bandsDb).toEqual([-40, -41, -42]);
-		expect(m.anomalies).toEqual([
-			{ kind: 'tone', t: 5.23, t0: 5, t1: 5.5, fLo: 390, fHi: 411, deltaDb: 7.3, severity: 'medium', note: 'tone at 400 Hz' }
-		]);
 	});
-	it('leaves quiet steps without a dominant frequency or anomalies', () => {
-		const m = stepMetrics(fakeFingerprint(), steps[0], [anomaly]);
+	it('leaves quiet steps without a dominant frequency', () => {
+		const m = stepMetrics(fakeFingerprint(), steps[0]);
 		expect(m.level.meanDb).toBe(-60);
 		expect(m.level.stdDb).toBe(0);
 		expect(m.medianDomHz).toBeNull();
-		expect(m.anomalies).toEqual([]);
-	});
-	it('falls back to the anomaly time when it has no step index', () => {
-		const m = stepMetrics(fakeFingerprint(), steps[1], [{ ...anomaly, step: null }]);
-		expect(m.anomalies).toHaveLength(1);
+		expect(m.measured).toBe(false);
 	});
 });
 
@@ -151,15 +133,21 @@ describe('exportRecording', () => {
 		expect(r.microphone).toBe('Dayton iMM-6C');
 		expect(r.codec).toBe('alac');
 		expect(r.lossless).toBe(true);
-		expect(r.review).toEqual({ status: 'verified', startS: 0.12, endS: 9.88, reason: null });
+		expect(r.unusable).toEqual({ reason: 'door slam' });
 		expect(r.overall.rmsDb).toBe(-35);
 		expect(r.overall.flatness).toBe(0.123);
 		expect(r.overall.tones).toEqual([{ hz: 400, db: -33.3 }]);
 		expect(r.events).toEqual([{ startS: 4, endS: 10, peakDb: -21, meanDb: -25.6, domHz: 400 }]);
-		expect(r.alignment).toEqual({ method: 'landmarks', scale: 1.01, corr: 0.9, quality: 'good' });
-		expect(r.anomalySummary.total).toBe(1);
+		expect(r.motionVersion).toBe(1);
+		expect(r.window).toEqual({ startS: 4, endS: 10 });
+		expect(r.check).toEqual({ peakDbfs: -12.3, clippedSamples: 0, roomDb: -60, motionDb: -30.1, motionOverRoomDb: 30, hiss: [{ t0: 1.23, t1: 2.35, riseDb: 3.3 }], problems: ['Room Hiss'] });
+		expect(r.matched).toEqual({ groups: 1, of: 1 });
+		expect(r.groups).toEqual([{ id: 1, steps: [2], label: 'Step 2', t0: 4, t1: 10, durationS: 5.99, expectedS: 6, gapBeforeS: null, expectedGapS: 4, matched: true }]);
+		expect(r.holdHum).toEqual([{ t0: 0.5, t1: 3.5, levelDb: -48.3, relDb: 0, harmonicsDb: [-50, -55.1] }]);
 		expect(r.bandCentersHz).toHaveLength(3);
 		expect(r.steps).toHaveLength(2);
+		expect(r.steps.map((x: any) => x.measured)).toEqual([false, true]);
+		expect(JSON.stringify(r)).not.toContain('anomal');
 		expect(r.series).toBeUndefined();
 		expect(JSON.stringify(r)).not.toContain('spectrogram');
 	});
@@ -176,7 +164,16 @@ describe('exportRecording', () => {
 		const r = exportRecording({ _id: 'x', type: 'sonic', results: [{ rawData: { fileName: 'a.m4a' }, processedData: { analysis: { error: 'too short' } } }] }) as any;
 		expect(r.analysisError).toBe('too short');
 		expect(r.overall).toBeNull();
-		expect(r.steps).toEqual([]);
+		expect(r.steps).toBeNull();
 		expect(r.lossless).toBe(false);
+	});
+	it('returns the motion fields as null for a recording analyzed before the motion analysis', () => {
+		const old = fakeSession() as any;
+		delete old.results[0].processedData.motion;
+		old.results[0].processedData.windowAnalysis = { anomalies: [{ kind: 'click' }], summary: { total: 1 } };
+		const r = exportRecording(old) as any;
+		for (const k of ['check', 'matched', 'groups', 'holdHum', 'steps', 'window', 'motionVersion']) expect(r[k]).toBeNull();
+		expect(r.overall.rmsDb).toBe(-35);
+		expect(JSON.stringify(r)).not.toContain('anomal');
 	});
 });
