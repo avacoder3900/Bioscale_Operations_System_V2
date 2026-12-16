@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectHiss, detectSegments, motionFeatures } from './motion';
+import { detectSegments, motionFeatures } from './motion';
 
 const SR = 24000;
 
@@ -49,29 +49,5 @@ describe('detectSegments', { timeout: 60000 }, () => {
 		const { segments } = detectSegments(motionFeatures(x, SR), SR);
 		expect(segments.length).toBe(starts.length);
 		segments.forEach((s, i) => expect(Math.abs(s.t0 - starts[i])).toBeLessThan(0.15));
-	});
-});
-
-describe('detectHiss', { timeout: 60000 }, () => {
-	it('finds the room hiss (strongest at 1–2.5 kHz)', () => {
-		const x = room(60, 2);
-		addBand(x, 1000, 11000, 0.02, 20, 40, 3);
-		const hiss = detectHiss(x, motionFeatures(x, SR), SR);
-		expect(hiss.length).toBe(1);
-		expect(Math.abs(hiss[0].t0 - 20)).toBeLessThan(1.5);
-		expect(Math.abs(hiss[0].t1 - 40)).toBeLessThan(1.5);
-	});
-
-	it('does not call a long loud oscillation hiss (strongest at 250–1000 Hz)', () => {
-		const x = room(60, 4);
-		addBand(x, 250, 1000, 0.2, 20, 40, 5);
-		addBand(x, 1000, 11000, 0.01, 20, 40, 6);
-		expect(detectHiss(x, motionFeatures(x, SR), SR)).toEqual([]);
-	});
-
-	it('ignores a rise shorter than 8 s', () => {
-		const x = room(60, 7);
-		addBand(x, 1000, 11000, 0.02, 20, 25, 8);
-		expect(detectHiss(x, motionFeatures(x, SR), SR)).toEqual([]);
 	});
 });

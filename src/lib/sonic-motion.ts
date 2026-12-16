@@ -11,7 +11,7 @@
  * Nothing here is a verdict on the SPU. Problems describe the recording only.
  */
 
-export const MOTION_VERSION = 1;
+export const MOTION_VERSION = 2; // 2026-12-16: no more room noise detection
 
 /** A stretch where the motor is moving (recording seconds). levelDb: median motion level above the room. */
 export interface MotionSegment {
@@ -20,15 +20,8 @@ export interface MotionSegment {
 	levelDb: number;
 }
 
-/** Broadband room noise (an appliance, a fan) heard while the SPU was not moving. */
-export interface HissSpan {
-	t0: number;
-	t1: number;
-	riseDb: number;
-}
-
 /** Facts about the RECORDING (never the SPU). Shown as short messages. */
-export type RecordingProblem = 'No Motion Found' | 'Clipping' | 'Motion Barely Above Room' | 'Room Hiss' | 'Steps Not Matched';
+export type RecordingProblem = 'No Motion Found' | 'Clipping' | 'Motion Barely Above Room' | 'Steps Not Matched';
 
 export interface RecordingCheck {
 	peakDbfs: number;
@@ -39,7 +32,6 @@ export interface RecordingCheck {
 	/** Median motion-band level while moving (same scale). */
 	motionDb: number;
 	motionOverRoomDb: number;
-	hiss: HissSpan[];
 	problems: RecordingProblem[];
 }
 
@@ -64,9 +56,9 @@ export interface MotionGroup {
 	gapBeforeS: number | null;
 	expectedGapS: number;
 	matched: boolean;
-	/** Why an unmatched group could not be heard: outside the recording, or under room hiss. Null when it
+	/** Why an unmatched group could not be heard: it fell outside the recording. Null when it
 	 *  should have been heard (or was). Groups with a reason do not count in `matched.of`. */
-	unheard?: 'Before Recording' | 'After Recording' | 'Room Hiss' | null;
+	unheard?: 'Before Recording' | 'After Recording' | null;
 }
 
 /** A BCODE step placed in the recording. measured: both edges sit on detected motion edges; otherwise estimated inside its group. */

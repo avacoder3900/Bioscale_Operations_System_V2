@@ -705,7 +705,7 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 				'recordedAt, fileName, codec, lossless, sourceRate, durationS, microphone, notes, unusable + reason); overall ' +
 				'(fingerprint summary: rms/peak/noise floor, spectral centroid/rolloff/flatness, 5 broad band levels, tones); ' +
 				'events (loud stretches). Motion analysis: window (first to last detected motion); check (facts about the ' +
-				'RECORDING, never the SPU: peak, clipped samples, room vs motion level, room hiss spans, problems); matched ' +
+				'RECORDING, never the SPU: peak, clipped samples, room vs motion level, problems); matched ' +
 				'(groups found of groups expected); groups[] (steps that sound as one stretch of motion, separated by waits: ' +
 				't0/t1, durationS vs expectedS, gapBeforeS vs expectedGapS, matched); holdHum[] (the hum, harmonics of 150 Hz, ' +
 				'while the motor holds still between groups: levelDb, relDb = level minus this recording\'s mean, ' +

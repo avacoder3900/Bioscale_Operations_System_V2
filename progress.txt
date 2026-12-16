@@ -31365,3 +31365,16 @@ Retrieve this exact code: git checkout feat/sonic-clear-names at commit c5757101
 What this deployment is for: Sonic motion-timing analysis + Recording/Compare page rework + validation SPU bubbles.
 Re-analysis: all 145 Sonic recordings re-analyzed from the local worktree (scripts/sonic-reanalyze.ts, approved
 by Alejandro 2026-12-16) so they carry processedData.motion.
+
+================================================================================
+2026-12-16 — feat/sonic-review-layout — Room hiss removed; recording page layout; Sonic data clean-up
+================================================================================
+Room hiss detection removed entirely (Alejandro: "there is no room hiss"; an Oct 6 .m4a carried the label).
+motion.ts no longer computes the 3.5-12 kHz band, detectHiss/bandProfile are gone, the matcher has no hiss
+skip, unheard is only Before/After Recording, RecordingProblem has no 'Room Hiss', check.hiss is gone.
+MOTION_VERSION 2. Recording page: Recording Check merged into the top card with Re-Analyze / Mark Unusable;
+Hide/Show on Timeline, Motion Timing, Loudness Over Time, Average Spectrum (shown by default).
+Data: the 107 automatic overnight-test uploads (via 'agent', 2026-12-09/10) were deleted permanently at
+Alejandro's request (Mongo document, R2 audio, GridFS spectrogram; one AuditLog 'delete' row each). Kept: the
+9 hand uploads (one per SPU 212/214/215/217/226/237/246/249/255) and the 29 Oct 5-6 .m4a. All 38 re-analyzed.
+npm run check: 11 errors (baseline, untouched files). Sonic vitest 12 files pass.

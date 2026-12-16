@@ -2,10 +2,10 @@
 	One SONIC recording by eye and ear (2026-12-16 motion overhaul):
 	  - timeline: spectrogram + 50 ms level, zoom/pan, playback cursor, click to place it
 	  - the 48 BCODE steps as bands, placed from the motion analysis (measured steps solid,
-	    estimated steps hatched), detected motion as a strip, room hiss shaded grey
+	    estimated steps hatched), detected motion as a strip
 	  - listening: a clip around the clicked moment, and the same moment on other SPUs
 	  - motion timing: one row per step group, with this SPU's earlier runs when there are any;
-	    groups that could not be heard say why (before/after the recording, under room hiss)
+	    groups that could not be heard say why (before or after the recording)
 	  - hold hum by pause: the hum while the motor holds still, relative to this recording's
 	    mean, per pause (keyed to the group it follows), against this SPU's earlier runs
 	Without a motion analysis (recordings analyzed before it) only the picture and listening show.
@@ -32,14 +32,17 @@
 		/** Other usable recordings, for listening to the same moment on other SPUs. */
 		compare?: CompareRecording[];
 		udi?: string;
+		/** The page's Timeline Hide/Show: hides the picture and its controls, keeps the player. */
+		timelineHidden?: boolean;
 	}
-	let { durationS, envDb, frameS, audioSrc, spectroUrl, spectroTopHz = 16_000, motion, earlier = null, compare = [], udi = 'This SPU' }: Props = $props();
+	let { durationS, envDb, frameS, audioSrc, spectroUrl, spectroTopHz = 16_000, motion, earlier = null, compare = [], udi = 'This SPU', timelineHidden = false }: Props = $props();
 
 	const steps = $derived<MotionStep[]>(motion?.steps ?? []);
 	const notHeard = $derived(motion ? motion.groups.filter((g) => !g.matched && g.unheard).length : 0);
 
 	// ---- hold hum by pause
 	const humPanel = new HideToggle('sonic-review:hold-hum-hidden', { hiddenByDefault: false });
+	const timingPanel = new HideToggle('sonic-review:motion-timing-hidden', { hiddenByDefault: false });
 	/** Each pause, keyed to the group it follows: the last matched group whose t1 <= the pause start. */
 	const humPoints = $derived.by(() => {
 		if (!motion) return [];
@@ -273,6 +276,7 @@
 <div class="space-y-3">
 	<audio bind:this={audio} src={audioSrc} preload="auto" controls class="h-10 w-full" onplay={() => { playing = true; cancelFrame(); raf = requestAnimationFrame(tick); }} onpause={() => { playing = false; cursor = audio?.currentTime ?? cursor; }} onseeked={() => (cursor = audio?.currentTime ?? cursor)}></audio>
 
+	{#if !timelineHidden}
 	<div class="flex flex-wrap items-center gap-2 text-xs">
 		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={() => zoom(0.5)}>Zoom In</button>
 		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={() => zoom(2)}>Zoom Out</button>
@@ -315,13 +319,6 @@
 			{/if}
 			<!-- waveform -->
 			<path d={wave.path} fill="var(--color-tron-cyan)" opacity="0.55" />
-			<!-- room hiss -->
-			{#each motion?.check.hiss ?? [] as h, i (i)}
-				{#if inView(h.t0, h.t1)}
-					{@const g = span(h.t0, h.t1)}
-					<rect x={g.a} y="0" width={g.w} height={SPEC_H + WAVE_H + BAND_H} fill="rgb(148, 163, 184)" opacity="0.28"><title>Room Hiss {fmt(h.t0)}–{fmt(h.t1)} (+{h.riseDb.toFixed(1)} dB)</title></rect>
-				{/if}
-			{/each}
 			<!-- detected motion -->
 			{#each motion?.segments ?? [] as m, i (i)}
 				{#if inView(m.t0, m.t1)}
@@ -366,10 +363,8 @@
 			<span class="inline-flex items-center gap-1"><svg width="20" height="12" class="rounded-sm"><rect width="20" height="12" fill="rgba(148, 163, 184, 0.6)" /></svg>Measured</span>
 			<span class="inline-flex items-center gap-1"><svg width="20" height="12" class="rounded-sm" opacity="0.6"><rect width="20" height="12" fill="rgba(148, 163, 184, 0.6)" /><rect width="20" height="12" fill="url(#sonic-hatch)" /></svg>Estimated</span>
 			<span class="inline-flex items-center gap-1"><span class="inline-block h-1 w-5 rounded-sm bg-[var(--color-tron-text-secondary)]"></span>Motion</span>
-			{#if motion.check.hiss.length}
-				<span class="inline-flex items-center gap-1"><span class="inline-block h-3 w-5 rounded-sm" style="background: rgba(148, 163, 184, 0.28)"></span>Room Hiss</span>
-			{/if}
 		</div>
+	{/if}
 	{/if}
 
 	<!-- listening -->
@@ -397,9 +392,16 @@
 	<div class="tron-card space-y-3 p-4">
 		<div class="flex flex-wrap items-center gap-3">
 			<h3 class="tron-heading font-semibold">Motion Timing</h3>
+			<button
+				type="button"
+				class="rounded border px-4 text-sm font-semibold"
+				style="min-height: 44px; min-width: 88px; border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
+				aria-expanded={!timingPanel.hidden}
+				onclick={() => timingPanel.toggle()}>{timingPanel.hidden ? 'Show' : 'Hide'}</button
+			>
 			{#if motion && earlier}<span class="tron-text-muted text-xs">Earlier Runs {earlier.n}</span>{/if}
 		</div>
-		{#if !motion}
+		{#if timingPanel.hidden}{:else if !motion}
 			<p class="tron-text-muted text-sm">Re-Analyze For Motion Timing</p>
 		{:else}
 			<p class="tron-text-muted text-xs">
