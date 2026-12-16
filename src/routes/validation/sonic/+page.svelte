@@ -437,7 +437,7 @@
 		<div class="flex flex-wrap items-end gap-4">
 			<div class="min-w-[240px] flex-1">
 				<label for="sonic-start-unit" class="tron-label">Unit</label>
-				<UnitPicker id="sonic-start-unit" bind:value={startSpuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, detail: s.status }))} />
+				<UnitPicker id="sonic-start-unit" bind:value={startSpuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, status: s.status, detail: s.status }))} />
 			</div>
 			{#if unitLabel}
 				<span
@@ -509,7 +509,7 @@
 		<div class="grid gap-4 md:grid-cols-2">
 			<div>
 				<label for="sonic-unit" class="tron-label">Unit</label>
-				<UnitPicker id="sonic-unit" name="spuId" bind:value={selectedSpuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, detail: s.status }))} />
+				<UnitPicker id="sonic-unit" name="spuId" bind:value={selectedSpuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, status: s.status, detail: s.status }))} />
 			</div>
 			<div>
 				<label for="sonic-file" class="tron-label">Recording</label>

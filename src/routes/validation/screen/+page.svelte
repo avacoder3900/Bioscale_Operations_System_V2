@@ -124,7 +124,7 @@
 		<div class="grid gap-4 md:grid-cols-3">
 			<div>
 				<label for="screen-spu" class="tron-label">Unit</label>
-				<UnitPicker id="screen-spu" name="spuId" bind:value={spuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, detail: s.status + (s.screen !== 'pending' ? ` · screen ${s.screen}` : '') }))} />
+				<UnitPicker id="screen-spu" name="spuId" bind:value={spuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, status: s.status, detail: s.status + (s.screen !== 'pending' ? ` · screen ${s.screen}` : '') }))} />
 			</div>
 			<div class="md:col-span-3">
 				<span class="tron-label">Screen type</span>

@@ -237,7 +237,7 @@
 		<div class="grid gap-4 md:grid-cols-2">
 			<div>
 				<label for="bench-spu" class="tron-label">Unit</label>
-				<UnitPicker id="bench-spu" name="spuId" bind:value={spuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, detail: s.status }))} />
+				<UnitPicker id="bench-spu" name="spuId" bind:value={spuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, status: s.status, detail: s.status }))} />
 			</div>
 			<div>
 				<span class="tron-label">Read</span>
