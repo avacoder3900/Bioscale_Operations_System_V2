@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Unit picker: the round SPU bubbles of the Sonic Compare page ("SPU 210"), one choice.
+	// Unit picker: the round SPU bubbles of the Sonic Compare page ("SPU 210"); one choice, or several with `multiple`.
 	// Validation tab: only Released and Validating units are offered, both filters on by default (2026-12-16).
 	type Unit = { id: string; udi: string; status?: string | null; detail?: string | null };
 	const STATUS_FILTERS = [
@@ -10,8 +10,16 @@
 		id,
 		units,
 		value = $bindable(''),
+		values = $bindable([]),
+		multiple = false,
 		name = undefined
-	}: { id: string; units: Unit[]; value?: string; name?: string } = $props();
+	}: { id: string; units: Unit[]; value?: string; values?: string[]; multiple?: boolean; name?: string } = $props();
+
+	const isOn = (uid: string) => (multiple ? values.includes(uid) : uid === value);
+	function pick(uid: string) {
+		if (!multiple) value = uid;
+		else values = values.includes(uid) ? values.filter((v) => v !== uid) : [...values, uid];
+	}
 
 	let shown = $state<Record<string, boolean>>({ released: true, validating: true });
 	const count = (key: string) => units.filter((u) => u.status === key).length;
@@ -22,7 +30,7 @@
 	};
 	const visible = $derived(
 		units
-			.filter((u) => shown[u.status ?? ''] || u.id === value)
+			.filter((u) => shown[u.status ?? ''] || isOn(u.id))
 			.map((u) => ({ ...u, short: short(u.udi) }))
 			.sort((a, b) => a.short.localeCompare(b.short, undefined, { numeric: true }))
 	);
@@ -47,10 +55,10 @@
 		{#each visible as u (u.id)}
 			<button
 				type="button"
-				onclick={() => (value = u.id)}
-				aria-pressed={u.id === value}
+				onclick={() => pick(u.id)}
+				aria-pressed={isOn(u.id)}
 				title={u.udi}
-				class="rounded-full border px-3 font-mono text-sm {u.id === value
+				class="rounded-full border px-3 font-mono text-sm {isOn(u.id)
 					? 'border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 text-[var(--color-tron-cyan)]'
 					: 'border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)]'}"
 				style="min-height: 40px;"

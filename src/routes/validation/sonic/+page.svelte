@@ -1,6 +1,7 @@
 <script lang="ts">
 	import UnitPicker from '$lib/components/validation/UnitPicker.svelte';
-	import { deserialize, enhance } from '$app/forms';
+	import { deserialize } from '$app/forms';
+	import { HideToggle } from '$lib/robot-arm/hide-toggle.svelte';
 	import { goto, invalidateAll } from '$app/navigation';
 	import type { ActionResult } from '@sveltejs/kit';
 
@@ -25,11 +26,6 @@
 	}
 	let { data, form }: Props = $props();
 
-	let selectedSpuId = $state('');
-	let hasFile = $state(false);
-	let uploading = $state(false);
-	let progress = $state<number | null>(null);
-	let fileNonce = $state(0);
 	let clientError = $state<string | null>(null);
 	let notice = $state<string | null>(null);
 	/** Sessions being analyzed right now (server decode + fingerprint). */
@@ -40,21 +36,18 @@
 	const mb = (n: number | null) => (n == null ? '—' : `${(n / 1048576).toFixed(1)} MB`);
 	const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 	const limitLabel = $derived(`${Math.round(data.maxBytes / 1048576)} MB`);
-	const shown = $derived(data.recent);
-	const selectedUdi = $derived(data.spus.find((s) => s.id === selectedSpuId)?.udi ?? null);
+	/** The latest recording of each SPU (data.recent is newest first). */
+	const shown = $derived.by(() => {
+		const seen = new Set<string>();
+		return data.recent.filter((r) => {
+			const k = r.spuUdi ?? r.id;
+			if (seen.has(k)) return false;
+			seen.add(k);
+			return true;
+		});
+	});
+	const recordingsPanel = new HideToggle('sonic:recordings-hidden');
 	const selectedIds = $derived(Object.keys(selected).filter((k) => selected[k]));
-
-	// Files over the 4.5 MB proxy cap go up in 4 MB parts (uploadInParts); the cap is 80 MB.
-	function onFilePicked(e: Event) {
-		const f = (e.currentTarget as HTMLInputElement).files?.[0] ?? null;
-		if (f && f.size > data.maxBytes) {
-			clientError = `Upload failed: ${f.name} is ${mb(f.size)}, over the ${limitLabel} limit. Record a shorter clip.`;
-			hasFile = false;
-			return;
-		}
-		clientError = null;
-		hasFile = f != null;
-	}
 
 	function describeFailure(result: ActionResult, fallback: string): string {
 		if (result.type === 'failure') return (result.data as { error?: string } | undefined)?.error ?? fallback;
@@ -151,7 +144,7 @@
 			if (r.type === 'success') {
 				notice = `Sonic Test started on ${udi}.`;
 				// The recording that follows is of this unit.
-				selectedSpuId = startSpuId;
+				if (!uploadUnits.includes(startSpuId)) uploadUnits = [...uploadUnits, startSpuId];
 			} else clientError = describeFailure(r, `Sonic Test not started on ${udi}`);
 		} finally {
 			starting = false;
@@ -164,24 +157,25 @@
 		goto(`/validation/sonic/compare?ids=${selectedIds.join(',')}`);
 	}
 
-	// ── batch: several recordings at once, the unit read from each file name ──
-	type BatchRow = {
+	// ── upload: one or more recordings; each file's unit comes from the number in its name ──
+	type UpFile = {
 		key: number;
 		file: File;
-		spuId: string;
+		/** The unit the file name points at ('' when the name gives none, or more than one). */
+		nameSpuId: string;
 		state: 'ready' | 'skip' | 'uploading' | 'analyzing' | 'done' | 'error';
 		msg: string;
 		sessionId?: string;
 	};
-	let batch = $state<BatchRow[]>([]);
-	let batchRunning = $state(false);
-	let batchNonce = $state(0);
-	const batchDone = $derived(batch.filter((r) => r.state === 'done' && r.sessionId));
-	const batchReady = $derived(batch.filter((r) => r.state === 'ready' && r.spuId));
+	let upFiles = $state<UpFile[]>([]);
+	let uploadUnits = $state<string[]>([]);
+	let uploadNotes = $state('');
+	let running = $state(false);
+	let filesNonce = $state(0);
 
 	/**
 	 * "210.m4a", "spu226 audio.m4a", "SPU229_bcode.wav" → the SPU whose UDI ends in that
-	 * number. Only an unambiguous match is filled in; otherwise the row asks for the unit.
+	 * number. Only an unambiguous match is filled in.
 	 */
 	function spuFromName(name: string): string {
 		const m = /(\d{3,4})/.exec(name);
@@ -194,40 +188,64 @@
 		return hits.length === 1 ? hits[0].id : '';
 	}
 
-	function onBatchPicked(e: Event) {
+	/**
+	 * Each file's unit: the one its name gives, if that unit is picked; a file whose name
+	 * gives none takes the next picked unit that no named file claims, in order.
+	 */
+	const assigned = $derived.by(() => {
+		const claimed = new Set(upFiles.filter((f) => f.nameSpuId && uploadUnits.includes(f.nameSpuId)).map((f) => f.nameSpuId));
+		const free = uploadUnits.filter((id) => !claimed.has(id));
+		const out: Record<number, string> = {};
+		for (const f of upFiles) out[f.key] = f.nameSpuId ? (uploadUnits.includes(f.nameSpuId) ? f.nameSpuId : '') : (free.shift() ?? '');
+		return out;
+	});
+	const upReady = $derived(upFiles.filter((f) => f.state === 'ready' && assigned[f.key]));
+	const upDone = $derived(upFiles.filter((f) => f.state === 'done' && f.sessionId));
+	const udiOf = (id: string) => data.spus.find((s) => s.id === id)?.udi ?? '';
+
+	function onFilesPicked(e: Event) {
 		const files = [...((e.currentTarget as HTMLInputElement).files ?? [])];
-		batch = files.map((file, key) => {
-			const spuId = spuFromName(file.name);
-			if (file.size > data.maxBytes)
-				return { key, file, spuId, state: 'skip', msg: `${mb(file.size)} — over the ${limitLabel} limit` };
-			return { key, file, spuId, state: 'ready', msg: spuId ? '' : 'pick the unit' };
+		upFiles = files.map((file, key) => {
+			const nameSpuId = spuFromName(file.name);
+			if (file.size > data.maxBytes) return { key, file, nameSpuId, state: 'skip', msg: `${mb(file.size)}, over the ${limitLabel} limit` };
+			return { key, file, nameSpuId, state: 'ready', msg: '' };
 		});
+		const named = upFiles.filter((f) => f.state === 'ready' && f.nameSpuId).map((f) => f.nameSpuId);
+		uploadUnits = [...new Set([...uploadUnits, ...named])];
 	}
 
-	function setRow(key: number, patch: Partial<BatchRow>) {
-		batch = batch.map((r) => (r.key === key ? { ...r, ...patch } : r));
+	function setFile(key: number, patch: Partial<UpFile>) {
+		upFiles = upFiles.map((f) => (f.key === key ? { ...f, ...patch } : f));
 	}
 
-	/** Store then analyze each file in turn, through the same actions as the single upload. */
-	async function runBatch() {
-		batchRunning = true;
+	function clearUpload() {
+		upFiles = [];
+		uploadUnits = [];
+		uploadNotes = '';
+		filesNonce += 1;
+	}
+
+	/** Store then analyze each file in turn; big files go up in parts. */
+	async function runUpload() {
+		running = true;
 		clientError = null;
 		try {
-			for (const row of batchReady) {
-				setRow(row.key, { state: 'uploading', msg: 'uploading…' });
-				if (!fitsProxy(row.file)) {
-					const r = await uploadInParts(row.file, row.spuId, '', (pct) => setRow(row.key, { msg: `uploading… ${pct}%` }));
-					if ('error' in r) setRow(row.key, { state: 'error', msg: r.error });
+			for (const f of upReady) {
+				const spuId = assigned[f.key];
+				setFile(f.key, { state: 'uploading', msg: 'uploading…' });
+				if (!fitsProxy(f.file)) {
+					const r = await uploadInParts(f.file, spuId, uploadNotes, (pct) => setFile(f.key, { msg: `uploading… ${pct}%` }));
+					if ('error' in r) setFile(f.key, { state: 'error', msg: r.error });
 					else
-						setRow(row.key, r.analyzed
+						setFile(f.key, r.analyzed
 							? { state: 'done', msg: 'stored and analyzed', sessionId: r.sessionId }
 							: { state: 'error', msg: `stored, but analysis failed${r.analysisError ? `: ${r.analysisError}` : ''}`, sessionId: r.sessionId });
 					continue;
 				}
 				const fd = new FormData();
-				fd.set('spuId', row.spuId);
-				fd.set('notes', '');
-				fd.set('file', row.file);
+				fd.set('spuId', spuId);
+				fd.set('notes', uploadNotes);
+				fd.set('file', f.file);
 				let up: ActionResult;
 				try {
 					const res = await fetch('?/upload', { method: 'POST', body: fd, headers: { 'x-sveltekit-action': 'true' } });
@@ -242,21 +260,21 @@
 				}
 				const sessionId = up.type === 'success' ? (up.data as { sessionId?: string } | undefined)?.sessionId : undefined;
 				if (!sessionId) {
-					setRow(row.key, { state: 'error', msg: describeFailure(up, 'upload failed') });
+					setFile(f.key, { state: 'error', msg: describeFailure(up, 'upload failed') });
 					continue;
 				}
-				setRow(row.key, { state: 'analyzing', msg: 'analyzing…', sessionId });
+				setFile(f.key, { state: 'analyzing', msg: 'analyzing…', sessionId });
 				const an = await callAction('analyze', { sessionId });
-				setRow(row.key, an.type === 'success' ? { state: 'done', msg: 'stored and analyzed' } : { state: 'error', msg: describeFailure(an, 'stored, but analysis failed') });
+				setFile(f.key, an.type === 'success' ? { state: 'done', msg: 'stored and analyzed' } : { state: 'error', msg: describeFailure(an, 'stored, but analysis failed') });
 			}
 		} finally {
-			batchRunning = false;
+			running = false;
 			await invalidateAll();
 		}
 	}
 
-	function compareBatch() {
-		goto(`/validation/sonic/compare?ids=${batchDone.map((r) => r.sessionId).join(',')}`);
+	function compareUploaded() {
+		goto(`/validation/sonic/compare?ids=${upDone.map((f) => f.sessionId).join(',')}`);
 	}
 
 	/** Files that fit the proxied form POST (Vercel's 4.5 MB body cap, less a margin for the other fields). */
@@ -313,36 +331,6 @@
 		}
 	}
 
-	/** Single form, big file: parts upload, then show the result like the proxied path. */
-	async function partsUpload(formData: FormData) {
-		const file = formData.get('file');
-		const spuId = formData.get('spuId')?.toString() ?? '';
-		const notes = formData.get('notes')?.toString() ?? '';
-		if (!(file instanceof File) || file.size === 0) {
-			clientError = 'Choose the audio file. If it lives in iCloud, open it in the Files app first so it downloads to the phone.';
-			return;
-		}
-		uploading = true;
-		clientError = null;
-		notice = null;
-		progress = 0;
-		try {
-			const r = await uploadInParts(file, spuId, notes, (pct) => (progress = pct));
-			if ('error' in r) {
-				clientError = `${r.error}. The recording was not stored.`;
-				return;
-			}
-			notice = r.analyzed
-				? `Stored ${r.fileName} (${mb(r.size)}) against ${r.spuUdi} and analyzed it.`
-				: `Stored ${r.fileName} (${mb(r.size)}) against ${r.spuUdi}, but analysis failed${r.analysisError ? `: ${r.analysisError}` : ''}.`;
-			hasFile = false;
-			fileNonce += 1;
-			await invalidateAll();
-		} finally {
-			uploading = false;
-			progress = null;
-		}
-	}
 </script>
 
 
@@ -462,106 +450,32 @@
 		</div>
 	</div>
 
-	<form
-		method="POST"
-		action="?/upload"
-		enctype="multipart/form-data"
-		use:enhance={({ cancel, formData }) => {
-			// Files too big for this POST (Vercel's 4.5 MB body cap, less a margin for the
-			// other form fields) go up in 4 MB parts through BIMS.
-			const picked = formData.get('file');
-			if (picked instanceof File && !fitsProxy(picked)) {
-				cancel();
-				void partsUpload(formData);
-				return;
-			}
-			uploading = true;
-			clientError = null;
-			return async ({ result, update }) => {
-				try {
-					if (result.type === 'error') {
-						// Vercel's 413 comes back as plain text, so enhance can't parse it as an
-						// action result. Surface it here instead of dropping to the error page.
-						const status = (result as { status?: number }).status;
-						const msg = (result.error as { message?: string } | undefined)?.message;
-						clientError = status === 413 || /JSON|Unexpected token/i.test(msg ?? '')
-							? 'Upload failed: the file is over the 4.5 MB limit and was rejected before it reached the server.'
-							: `Upload failed${status ? ` (HTTP ${status})` : ''}${msg ? `: ${msg}` : ''}. The recording was not stored.`;
-						return;
-					}
-					await update({ reset: result.type === 'success' });
-					if (result.type === 'success') {
-						hasFile = false;
-						fileNonce += 1;
-						const d = result.data as { sessionId?: string; spuUdi?: string } | undefined;
-						if (d?.sessionId) void analyze(d.sessionId, d.spuUdi ?? null);
-					}
-				} finally {
-					uploading = false;
-				}
-			};
-		}}
-		class="tron-card space-y-4 p-6"
-	>
-		<h2 class="tron-heading text-lg font-semibold">Upload Recording</h2>
-		<div class="grid gap-4 md:grid-cols-2">
-			<div class="md:col-span-2">
-				<span class="tron-label">Unit</span>
-				<UnitPicker id="sonic-unit" name="spuId" bind:value={selectedSpuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, status: s.status, detail: s.status }))} />
-			</div>
-			<div>
-				<label for="sonic-file" class="tron-label">Recording</label>
-				{#key fileNonce}
-					<input
-						id="sonic-file"
-						type="file"
-						name="file"
-						accept="audio/*,.wav,.m4a,.mp3,.aac,.ogg,.webm,.flac,.caf"
-						class="tron-input w-full"
-						style="min-height: 44px;"
-						onchange={onFilePicked}
-						required
-					/>
-				{/key}
-			</div>
+	<div class="tron-card space-y-4 p-6">
+		<h2 class="tron-heading text-lg font-semibold">Upload Recordings</h2>
+		<div>
+			<label for="sonic-files" class="tron-label">Recording Files</label>
+			{#key filesNonce}
+				<input
+					id="sonic-files"
+					type="file"
+					multiple
+					accept="audio/*,.wav,.m4a,.mp3,.aac,.ogg,.webm,.flac,.caf"
+					class="tron-input w-full"
+					style="min-height: 44px;"
+					onchange={onFilesPicked}
+					disabled={running}
+				/>
+			{/key}
+		</div>
+		<div>
+			<span class="tron-label">Units</span>
+			<UnitPicker id="sonic-upload-units" multiple bind:values={uploadUnits} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, status: s.status }))} />
 		</div>
 		<div>
 			<label for="sonic-notes" class="tron-label">Notes</label>
-			<input id="sonic-notes" name="notes" type="text" class="tron-input w-full" style="min-height: 44px;" placeholder="Anything Unusual" />
+			<input id="sonic-notes" type="text" bind:value={uploadNotes} class="tron-input w-full" style="min-height: 44px;" placeholder="Anything Unusual" disabled={running} />
 		</div>
-		{#if selectedUdi}
-			<p class="text-center text-sm">Uploading For <b class="font-mono text-[var(--color-tron-cyan)]">{selectedUdi}</b></p>
-		{/if}
-		<button
-			type="submit"
-			disabled={!selectedSpuId || !hasFile || uploading}
-			class="w-full rounded-lg bg-[var(--color-tron-orange)] px-6 py-4 text-lg font-semibold text-[var(--color-tron-bg-primary)] transition-all hover:bg-[var(--color-tron-orange)]/90 disabled:cursor-not-allowed disabled:opacity-50"
-			style="min-height: 44px"
-		>
-			{#if uploading}
-				{progress == null ? 'Uploading…' : progress < 100 ? `Uploading… ${progress}%` : 'Recording…'}
-			{:else}
-				Store Recording
-			{/if}
-		</button>
-	</form>
-
-	<!-- several recordings at once -->
-	<div class="tron-card space-y-3 p-6">
-		<h2 class="tron-heading text-lg font-semibold">Several Recordings At Once</h2>
-		{#key batchNonce}
-			<input
-				type="file"
-				multiple
-				accept="audio/*,.wav,.m4a,.mp3,.aac,.ogg,.webm,.flac,.caf"
-				aria-label="Recording Files"
-				class="tron-input w-full"
-				style="min-height: 44px;"
-				onchange={onBatchPicked}
-				disabled={batchRunning}
-			/>
-		{/key}
-		{#if batch.length}
+		{#if upFiles.length}
 			<div class="overflow-x-auto">
 				<table class="w-full text-sm">
 					<thead>
@@ -570,66 +484,66 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#each batch as r (r.key)}
+						{#each upFiles as f (f.key)}
 							<tr class="border-t border-[var(--color-tron-border)]/40">
-								<td class="px-2 py-1 font-mono">{r.file.name}</td>
-								<td class="px-2 py-1">
-									<select
-										value={r.spuId}
-										onchange={(e) => {
-											const v = (e.currentTarget as HTMLSelectElement).value;
-											setRow(r.key, { spuId: v, msg: r.state === 'ready' ? '' : r.msg });
-										}}
-										disabled={batchRunning || r.state !== 'ready'}
-										aria-label={`Unit For ${r.file.name}`}
-										class="tron-select text-sm"
-										style="min-height: 40px;"
-									>
-										<option value="">Choose Unit</option>
-										{#each data.spus as s (s.id)}<option value={s.id}>{s.udi}</option>{/each}
-									</select>
+								<td class="px-2 py-1 font-mono">{f.file.name}</td>
+								<td class="px-2 py-1 font-mono {assigned[f.key] ? 'text-[var(--color-tron-cyan)]' : 'tron-text-muted'}">
+									{assigned[f.key] ? udiOf(assigned[f.key]) : f.nameSpuId ? `${udiOf(f.nameSpuId)} Not Picked` : 'Pick A Unit'}
 								</td>
-								<td class="px-2 py-1">{mb(r.file.size)}</td>
+								<td class="px-2 py-1">{mb(f.file.size)}</td>
 								<td
-									class="px-2 py-1 text-xs {r.state === 'done'
+									class="px-2 py-1 text-xs {f.state === 'done'
 										? 'text-[var(--color-tron-green)]'
-										: r.state === 'error' || r.state === 'skip'
+										: f.state === 'error' || f.state === 'skip'
 											? 'text-[var(--color-tron-red)]'
-											: r.state === 'ready'
+											: f.state === 'ready'
 												? 'tron-text-muted'
-												: 'text-[var(--color-tron-orange)]'}">{r.msg || (r.state === 'ready' ? 'ready' : r.state)}</td
+												: 'text-[var(--color-tron-orange)]'}"
 								>
+									{f.msg || (f.state === 'ready' ? (assigned[f.key] ? 'ready' : 'waiting for a unit') : f.state)}
+									{#if f.state === 'done' && f.sessionId}<a href="/validation/sonic/{f.sessionId}" class="ml-2 underline">Open</a>{/if}
+								</td>
 							</tr>
 						{/each}
 					</tbody>
 				</table>
 			</div>
-			<div class="flex flex-wrap gap-3">
-				<button
-					type="button"
-					onclick={runBatch}
-					disabled={batchRunning || !batchReady.length}
-					class="rounded-lg bg-[var(--color-tron-orange)] px-5 py-2 font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-50"
-					style="min-height: 44px;"
-				>
-					{batchRunning ? 'Working…' : `Store And Analyze ${batchReady.length}`}
-				</button>
-				{#if batchDone.length >= 2 && !batchRunning}
-					<button type="button" onclick={compareBatch} class="rounded-lg bg-[var(--color-tron-cyan)] px-5 py-2 font-semibold text-[var(--color-tron-bg-primary)]" style="min-height: 44px;">
-						Compare These {batchDone.length}
-					</button>
-				{/if}
-				{#if !batchRunning}
-					<button type="button" onclick={() => { batch = []; batchNonce += 1; }} class="rounded border border-[var(--color-tron-border)] px-4 text-sm" style="min-height: 44px;">Clear</button>
-				{/if}
-			</div>
 		{/if}
+		<div class="flex flex-wrap gap-3">
+			<button
+				type="button"
+				onclick={runUpload}
+				disabled={running || !upReady.length}
+				class="flex-1 rounded-lg bg-[var(--color-tron-orange)] px-6 py-3 text-lg font-semibold text-[var(--color-tron-bg-primary)] transition-all hover:bg-[var(--color-tron-orange)]/90 disabled:cursor-not-allowed disabled:opacity-50"
+				style="min-height: 44px;"
+			>
+				{running ? 'Working…' : upReady.length > 1 ? `Store And Analyze ${upReady.length}` : 'Store And Analyze'}
+			</button>
+			{#if upDone.length >= 2 && !running}
+				<button type="button" onclick={compareUploaded} class="rounded-lg bg-[var(--color-tron-cyan)] px-5 py-2 font-semibold text-[var(--color-tron-bg-primary)]" style="min-height: 44px;">
+					Compare These {upDone.length}
+				</button>
+			{/if}
+			{#if upFiles.length && !running}
+				<button type="button" onclick={clearUpload} class="rounded border border-[var(--color-tron-border)] px-4 text-sm" style="min-height: 44px;">Clear</button>
+			{/if}
+		</div>
 	</div>
 
-	<details open class="tron-card p-4">
-		<summary class="tron-heading cursor-pointer text-sm font-semibold uppercase tracking-wide" style="min-height: 44px; display: flex; align-items: center;">
-			Recordings ({shown.length})
-		</summary>
+	<div class="tron-card p-4">
+		<div class="flex flex-wrap items-center justify-between gap-2" style="min-height: 44px;">
+			<h2 class="tron-heading text-sm font-semibold uppercase tracking-wide">Recordings ({shown.length})</h2>
+			<button
+				type="button"
+				onclick={() => recordingsPanel.toggle()}
+				class="rounded border px-2 py-0.5 text-xs"
+				style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
+				aria-expanded={!recordingsPanel.hidden}
+			>
+				{recordingsPanel.hidden ? 'Show' : 'Hide'}
+			</button>
+		</div>
+		{#if !recordingsPanel.hidden}
 		<div class="mb-3 flex flex-wrap items-center gap-3">
 			<button type="button" onclick={compareSelected} disabled={selectedIds.length < 2} class="ml-auto rounded bg-[var(--color-tron-cyan)] px-3 py-2 text-sm font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40" style="min-height: 44px;">
 				Compare Selected ({selectedIds.length})
@@ -690,5 +604,6 @@
 				{/each}
 			</div>
 		{/if}
-	</details>
+		{/if}
+	</div>
 </div>

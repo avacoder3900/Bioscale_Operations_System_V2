@@ -69,7 +69,8 @@ export const load: PageServerLoad = async ({ locals }) => {
 	requirePermission(locals.user, 'spu:read');
 	await connectDB();
 
-	const spus = (await Spu.find({ status: { $ne: 'retired' } })
+	// Only units BIMS can reach (a Particle device linked), as on Screen and Bench (2026-12-16).
+	const spus = (await Spu.find({ status: { $ne: 'retired' }, 'particleLink.particleDeviceId': { $exists: true, $nin: [null, ''] } })
 		.select('_id udi status')
 		.sort({ udi: 1 })
 		.lean()) as any[];
