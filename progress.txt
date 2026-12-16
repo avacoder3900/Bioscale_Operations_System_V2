@@ -31285,3 +31285,20 @@ Left as is: the saveToPi server actions and robot-arm-animation saveToPi() (now 
 Maintenance → Clean-Up's own Save To Pi, and runs (they never read these recordings). Files already
 saved on a Pi stay replayable from Leader Arm & Recordings.
 npm run check: 13 errors, baseline, none in touched files. Checked on localhost:5182.
+
+================================================================================
+2026-12-16 — feat/sonic-imm6c — Set Unit per file, Recent Screens Hide/Show, merged to master (PR #162)
+================================================================================
+Sonic upload: each file carries its own unit (from its name, or Set Unit). Set Unit arms a row and
+the next bubble click goes to it; after picking files the first unnamed file is armed and each click
+moves on to the next. UnitPicker gained an onpick callback so the page decides what a click means.
+Screen: Recent Screens has the Robot Arm Hide/Show button (HideToggle, key screen:history-hidden),
+hidden by default; "All Units" label.
+Merged origin/master into the branch (progress.txt conflict only, both sides kept).
+npm run check: 13 errors (baseline). Sonic unit tests: 100 passed, 1 skipped.
+Deployment: production — via merge of PR #162 into master (Vercel GitHub integration; not watched,
+at Alejandro's request)
+Source: branch feat/sonic-imm6c, merged by PR #162
+Retrieve this exact code: git checkout master at the PR #162 merge commit (git log master --oneline)
+What this deployment is for: Sonic Fingerprint redesign for the iMM-6C and the Validation tab Unit bubbles
+Dev server 5183 stopped at Alejandro's request.
