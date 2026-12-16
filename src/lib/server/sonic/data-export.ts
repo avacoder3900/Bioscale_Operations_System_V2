@@ -147,7 +147,6 @@ function exportCheck(c: MotionAnalysis['check']) {
 		roomDb: r1(c.roomDb),
 		motionDb: r1(c.motionDb),
 		motionOverRoomDb: r1(c.motionOverRoomDb),
-		hiss: (c.hiss ?? []).map((h) => ({ t0: r2(h.t0), t1: r2(h.t1), riseDb: r1(h.riseDb) })),
 		problems: [...(c.problems ?? [])]
 	};
 }

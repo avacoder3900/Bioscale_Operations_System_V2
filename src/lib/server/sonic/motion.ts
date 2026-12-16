@@ -8,7 +8,7 @@
  *      their lengths and the waits between them;
  *   4. the 48 steps placed from those matches;
  *   5. the hum while the motor holds still, per pause (150 Hz multiples);
- *   6. a check of the recording itself: level, clipping, motion above the room, room hiss.
+ *   6. a check of the recording itself: level, clipping, motion above the room.
  * Nothing here judges the SPU. See $lib/sonic-motion for the stored shape.
  *
  * Motor timing measured on 9 SPUs × 8 runs (2026-12-09 overnight):
@@ -18,7 +18,7 @@
  *     other DELAYs last as written;
  *   - remote (run_screen) runs add about 1 s of homing after each oscillation block.
  */
-import { MOTION_VERSION, type HissSpan, type HoldHum, type MotionAnalysis, type MotionGroup, type MotionSegment, type MotionStep, type RecordingProblem } from '$lib/sonic-motion';
+import { MOTION_VERSION, type HoldHum, type MotionAnalysis, type MotionGroup, type MotionSegment, type MotionStep, type RecordingProblem } from '$lib/sonic-motion';
 import { fft, hann } from './fft';
 import { stepMs } from './timeline';
 
@@ -27,8 +27,6 @@ const NFFT = 4096; // 85 ms at 48 kHz, 11.7 Hz bins: hum lines stay a few bins w
 const MOTION_LO = 250;
 const MOTION_HI = 2500;
 const MOTION_PCT = 0.3; // 30th percentile across bins: broadband motion lifts it, a few hum lines do not
-const HISS_LO = 3500;
-const HISS_HI = 12000;
 const CLOSE_S = 0.35; // gaps shorter than this inside motion are not pauses (real pauses are ≥ 1 s)
 const MIN_SEG_S = 0.1;
 const BRIDGE_S = 0.3; // a dip below the motion level shorter than this is still the same move
@@ -36,14 +34,6 @@ const EDGE_S = 0.1; // how far a move's start and end may widen while above the 
 const HOLD_EDGE_S = 0.12;
 const MIN_HOLD_S = 0.7;
 const HUM_HZ = [150, 300, 450, 600, 750, 900, 1050, 1200, 1350, 1500];
-const HISS_RISE_DB = 8;
-const HISS_MIN_S = 8;
-const HISS_PCT = 0.25;
-const HISS_SHAPE_DB = 2; // room hiss: 1–2.5 kHz rises this much more than 250–1000 Hz (measured +3 to +9; motor −2 to −10)
-const WHINE_SHAPE_DB = 15; // a high whine: 9–12 kHz rises this much more than 250–1000 Hz
-const HISS_PAD_S = 0.5; // motion found this close to room hiss is not trusted
-const MAX_SKIP_UNDER_HISS = 24;
-const UNMATCHED_UNDER_HISS = 0.5;
 const REPEAT_PAUSE_SHORT_S = 0.5;
 const OSC_FACTOR = 1.045;
 
@@ -68,25 +58,20 @@ function percentile(a: ArrayLike<number>, p: number): number {
 interface Features {
 	frames: number;
 	motion: Float32Array; // dB, 30th percentile of 250–2500 Hz bins
-	hiss: Float32Array; // dB, median of 3.5–12 kHz bins
 }
 
-/** Per-frame motion and hiss levels (HOP_S apart, frame k centred at k·HOP_S + NFFT/2/sr). */
+/** Per-frame motion levels (HOP_S apart, frame k centred at k·HOP_S + NFFT/2/sr). */
 export function motionFeatures(x: Float32Array, sr: number): Features {
 	const hop = Math.round(HOP_S * sr);
 	const frames = Math.max(0, Math.floor((x.length - NFFT) / hop) + 1);
 	const motion = new Float32Array(frames);
-	const hiss = new Float32Array(frames);
 	const w = hann(NFFT);
 	const re = new Float64Array(NFFT);
 	const im = new Float64Array(NFFT);
 	const df = sr / NFFT;
 	const m0 = Math.ceil(MOTION_LO / df);
 	const m1 = Math.floor(MOTION_HI / df);
-	const h0 = Math.ceil(HISS_LO / df);
-	const h1 = Math.min(NFFT / 2, Math.floor(HISS_HI / df));
 	const mb = new Float64Array(m1 - m0 + 1);
-	const hb = new Float64Array(h1 - h0 + 1);
 	for (let f = 0; f < frames; f++) {
 		const o = f * hop;
 		for (let i = 0; i < NFFT; i++) {
@@ -95,13 +80,10 @@ export function motionFeatures(x: Float32Array, sr: number): Features {
 		}
 		fft(re, im);
 		for (let k = m0; k <= m1; k++) mb[k - m0] = re[k] * re[k] + im[k] * im[k];
-		for (let k = h0; k <= h1; k++) hb[k - h0] = re[k] * re[k] + im[k] * im[k];
 		mb.sort();
-		hb.sort();
 		motion[f] = 10 * Math.log10(mb[Math.floor(MOTION_PCT * (mb.length - 1))] + 1e-20);
-		hiss[f] = 10 * Math.log10(hb[hb.length >> 1] + 1e-20);
 	}
-	return { frames, motion, hiss };
+	return { frames, motion };
 }
 
 const frameTime = (f: number, sr: number) => f * HOP_S + NFFT / 2 / sr;
@@ -295,18 +277,13 @@ const UNMATCHED = 6;
 const sq = (v: number) => v * v;
 
 /** Match expected groups to segments in order (dynamic programming on lengths and the waits between). */
-export function matchGroups(groups: ExpectedGroup[], segs: MotionSegment[], hiss: HissSpan[] = []): ([number, number] | null)[] {
+export function matchGroups(groups: ExpectedGroup[], segs: MotionSegment[]): ([number, number] | null)[] {
 	const m = groups.length;
 	const n = segs.length;
 	const result: ([number, number] | null)[] = groups.map(() => null);
 	if (!m || !n) return result;
 	const durCost = (g: ExpectedGroup, d: number) => Math.min(5, sq((d - g.expectedS) / (0.2 + 0.1 * g.expectedS)));
 	const skipSeg = (k: number) => 0.6 + Math.min(3, segs[k].t1 - segs[k].t0);
-	const hissCover = (t0: number, t1: number) => {
-		let c = 0;
-		for (const h of hiss) c += Math.max(0, Math.min(t1, h.t1) - Math.max(t0, h.t0));
-		return c;
-	};
 	// best[j][s]: cost when group j is the last matched one and it ends at segment s.
 	const best: Float64Array[] = groups.map(() => new Float64Array(n).fill(Infinity));
 	const from: { L: number; p: number; a: number }[][] = groups.map(() => new Array(n));
@@ -329,17 +306,13 @@ export function matchGroups(groups: ExpectedGroup[], segs: MotionSegment[], hiss
 				for (let p = a - 1; p >= Math.max(0, a - 1 - MAX_SKIP_SEGS); p--) {
 					if (p < a - 1) skip += skipSeg(p + 1);
 					const gap = segs[a].t0 - segs[p].t1;
-					// Groups that fell under room hiss could not be heard: skipping them is cheap and may be many.
-					const hissy = gap > 0 && hissCover(segs[p].t1, segs[a].t0) >= 0.5 * gap;
-					const maxSkip = hissy ? MAX_SKIP_UNDER_HISS : MAX_SKIP_GROUPS;
-					const perSkip = hissy ? UNMATCHED_UNDER_HISS : UNMATCHED;
 					let expGap = g.expectedGapS;
-					for (let L = j - 1; L >= Math.max(0, j - 1 - maxSkip); L--) {
+					for (let L = j - 1; L >= Math.max(0, j - 1 - MAX_SKIP_GROUPS); L--) {
 						if (L < j - 1) expGap += groups[L + 1].expectedS + groups[L + 1].expectedGapS;
 						if (!Number.isFinite(best[L][p])) continue;
 						const skipped = j - L - 1;
-						const sigma = 0.15 + 0.03 * expGap + (hissy ? 0.05 : 0.3) * skipped;
-						const c = best[L][p] + perSkip * skipped + skip + Math.min(8, sq((gap - expGap) / sigma)) + dc;
+						const sigma = 0.15 + 0.03 * expGap + 0.3 * skipped;
+						const c = best[L][p] + UNMATCHED * skipped + skip + Math.min(8, sq((gap - expGap) / sigma)) + dc;
 						if (c < best[j][s]) {
 							best[j][s] = c;
 							from[j][s] = { L, p, a };
@@ -459,7 +432,7 @@ function placeSteps(code: Block[], plan: PlanStepInfo[], groups: ExpectedGroup[]
 	return [...out.values()].sort((a, b) => a.index - b.index);
 }
 
-// ---------------------------------------------------------------- hold hum, hiss, check
+// ---------------------------------------------------------------- hold hum, check
 
 /** Hum at the 150 Hz multiples while the motor holds still between two segments. */
 export function holdHum(x: Float32Array, sr: number, segments: MotionSegment[], window: { startS: number; endS: number } | null): HoldHum[] {
@@ -493,96 +466,9 @@ export function holdHum(x: Float32Array, sr: number, segments: MotionSegment[], 
 	return out.map((h) => ({ ...h, relDb: r1(h.levelDb - mean) }));
 }
 
-/** Room hiss: the 3.5–12 kHz level, read only while nothing moves, raised ≥ 8 dB for ≥ 8 s. */
-export function detectHiss(x: Float32Array, ft: Features, sr: number): HissSpan[] {
-	// The appliance hiss lifts the 3.5–12 kHz band a steady ~10 dB for ~20 s, motion or not, and leaks into
-	// the motion band. Motion lifts this band only in bursts, so a low percentile over ±1 s ignores it.
-	const n = ft.frames;
-	if (n < 100) return [];
-	const base = percentile(ft.hiss, 0.2);
-	const half = Math.round(1 / HOP_S);
-	const lvl = new Float32Array(n);
-	const win: number[] = [];
-	for (let f = 0; f < n; f++) {
-		win.length = 0;
-		for (let k = Math.max(0, f - half); k <= Math.min(n - 1, f + half); k++) win.push(ft.hiss[k]);
-		win.sort((x, y) => x - y);
-		lvl[f] = win[Math.floor(HISS_PCT * (win.length - 1))];
-	}
-	const spans: HissSpan[] = [];
-	for (let f = 0; f < n; ) {
-		if (lvl[f] < base + HISS_RISE_DB) {
-			f++;
-			continue;
-		}
-		let g = f;
-		while (g < n && lvl[g] >= base + HISS_RISE_DB) g++;
-		if ((g - f) * HOP_S >= HISS_MIN_S) {
-			const v: number[] = [];
-			for (let k = f; k < g; k++) v.push(lvl[k]);
-			spans.push({ t0: r1(frameTime(f, sr)), t1: r1(frameTime(g, sr)), riseDb: r1(percentile(v, 0.5) - base) });
-		}
-		f = g;
-	}
-	if (!spans.length) return spans;
-	// Long loud oscillations also lift this band. Tell them apart by shape, against the quietest moments:
-	// the motor rises most at 250–1000 Hz; the room hiss rises most at 1–2.5 kHz, a whine most at 9–12 kHz.
-	const quietT: number[] = [];
-	for (let f = 0; f < n; f += 5) {
-		const t = frameTime(f, sr);
-		if (ft.hiss[f] <= base + 1 && !spans.some((h) => t > h.t0 - 1 && t < h.t1 + 1)) quietT.push(t);
-	}
-	if (quietT.length < 8) return spans;
-	const ref = bandProfile(x, sr, quietT.filter((_, i) => i % Math.ceil(quietT.length / 80) === 0));
-	return spans.filter((h) => {
-		const ts: number[] = [];
-		for (let t = h.t0 + 1; t < h.t1 - 1; t += 0.25) ts.push(t);
-		if (ts.length < 8) return false;
-		const p = bandProfile(x, sr, ts);
-		const low = p[0] - ref[0];
-		return p[1] - ref[1] - low >= HISS_SHAPE_DB || p[2] - ref[2] - low >= WHINE_SHAPE_DB;
-	});
-}
-
-const SHAPE_BANDS: [number, number][] = [
-	[250, 1000],
-	[1000, 2500],
-	[9000, 12000]
-];
-
-/** Median level (dB) of each SHAPE_BANDS band over FFT frames centred at the given times. */
-function bandProfile(x: Float32Array, sr: number, times: number[]): number[] {
-	const w = hann(NFFT);
-	const re = new Float64Array(NFFT);
-	const im = new Float64Array(NFFT);
-	const df = sr / NFFT;
-	const acc = SHAPE_BANDS.map(() => [] as number[]);
-	for (const t of times) {
-		const o = Math.round(t * sr) - NFFT / 2;
-		if (o < 0 || o + NFFT > x.length) continue;
-		for (let i = 0; i < NFFT; i++) {
-			re[i] = x[o + i] * w[i];
-			im[i] = 0;
-		}
-		fft(re, im);
-		SHAPE_BANDS.forEach(([a, b], k) => {
-			const v: number[] = [];
-			for (let j = Math.ceil(a / df); j <= Math.min(NFFT / 2, Math.floor(b / df)); j++) v.push(re[j] * re[j] + im[j] * im[j]);
-			acc[k].push(10 * Math.log10(percentile(v, 0.5) + 1e-20));
-		});
-	}
-	return acc.map((a) => percentile(a, 0.5));
-}
-
-// ---------------------------------------------------------------- entry point
-
-/**
- * The whole motion analysis of one recording. `code` is the SONIC assay's BCODE.code;
- * `plan` gives each step's label (from timeline.ts) so the pages show the same names.
- */
 /** Where each unmatched group should have been, from its matched neighbours and the expected timing:
- *  before the recording started, after it ended, or under room hiss. Left null when it should have been heard. */
-function markUnheard(groups: MotionGroup[], hiss: HissSpan[], durationS: number): void {
+ *  before the recording started or after it ended. Left null when it should have been heard. */
+function markUnheard(groups: MotionGroup[], durationS: number): void {
 	const est: (number | null)[] = groups.map((g) => (g.matched ? g.t0 : null));
 	// Forward from the last matched group, then backward for the groups before the first match.
 	let last: number | null = null;
@@ -601,7 +487,6 @@ function markUnheard(groups: MotionGroup[], hiss: HissSpan[], durationS: number)
 		const t1 = t0 + g.expectedS;
 		if (t1 <= 0.5) g.unheard = 'Before Recording';
 		else if (t0 >= durationS - 0.5) g.unheard = 'After Recording';
-		else if (hiss.some((h) => t1 > h.t0 - 2 && t0 < h.t1 + 2)) g.unheard = 'Room Hiss';
 	}
 }
 
@@ -615,13 +500,9 @@ export function analyzeMotion(x: Float32Array, sr: number, code: Block[], plan: 
 		if (v >= 0.999) clipped++;
 	}
 	const ft = motionFeatures(x, sr);
-	const hiss = detectHiss(x, ft, sr);
-	const found = detectSegments(ft, sr);
-	const { roomDb, motionDb } = found;
-	// Motion found under (or right next to) room hiss is the hiss, not the motor.
-	const segments = found.segments.filter((sg) => !hiss.some((h) => sg.t1 > h.t0 - HISS_PAD_S && sg.t0 < h.t1 + HISS_PAD_S));
+	const { segments, roomDb, motionDb } = detectSegments(ft, sr);
 	const exp = expectedGroups(code);
-	const match = matchGroups(exp, segments, hiss);
+	const match = matchGroups(exp, segments);
 	const groups: MotionGroup[] = exp.map((g, j) => {
 		const m = match[j];
 		const t0 = m ? segments[m[0]].t0 : null;
@@ -633,7 +514,7 @@ export function analyzeMotion(x: Float32Array, sr: number, code: Block[], plan: 
 		const p = groups[j - 1];
 		if (g.matched && p.matched) g.gapBeforeS = r2(g.t0! - p.t1!);
 	}
-	markUnheard(groups, hiss, durationS);
+	markUnheard(groups, durationS);
 	const matchedN = groups.filter((g) => g.matched).length;
 	const heardOf = groups.filter((g) => g.matched || !g.unheard).length;
 	const firstG = groups.find((g) => g.matched);
@@ -647,7 +528,6 @@ export function analyzeMotion(x: Float32Array, sr: number, code: Block[], plan: 
 	if (!segments.length || !matchedN) problems.push('No Motion Found');
 	if (clipped > 0) problems.push('Clipping');
 	if (segments.length && over < 6) problems.push('Motion Barely Above Room');
-	if (hiss.length) problems.push('Room Hiss');
 	if (matchedN && matchedN < 0.8 * heardOf) problems.push('Steps Not Matched');
 	return {
 		version: MOTION_VERSION,
@@ -658,7 +538,6 @@ export function analyzeMotion(x: Float32Array, sr: number, code: Block[], plan: 
 			roomDb: r1(roomDb),
 			motionDb: r1(motionDb),
 			motionOverRoomDb: r1(over),
-			hiss,
 			problems
 		},
 		window,

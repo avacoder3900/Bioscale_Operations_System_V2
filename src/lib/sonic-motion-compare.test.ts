@@ -41,7 +41,7 @@ function motion(groups: MotionGroup[], holdHum: HoldHum[] = []): MotionAnalysis 
 	return {
 		version: 1,
 		at: '2026-12-16T00:00:00Z',
-		check: { peakDbfs: -6, clippedSamples: 0, roomDb: -60, motionDb: -30, motionOverRoomDb: 30, hiss: [], problems: [] },
+		check: { peakDbfs: -6, clippedSamples: 0, roomDb: -60, motionDb: -30, motionOverRoomDb: 30, problems: [] },
 		window: null,
 		segments: [],
 		groups,

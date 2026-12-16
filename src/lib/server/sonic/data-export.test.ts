@@ -59,7 +59,7 @@ function fakeSession(extra: Record<string, unknown> = {}) {
 					motion: {
 						version: 1,
 						at: '2026-12-16T10:00:00.000Z',
-						check: { peakDbfs: -12.26, clippedSamples: 0, roomDb: -60.04, motionDb: -30.06, motionOverRoomDb: 29.98, hiss: [{ t0: 1.234, t1: 2.345, riseDb: 3.33 }], problems: ['Room Hiss'] },
+						check: { peakDbfs: -12.26, clippedSamples: 0, roomDb: -60.04, motionDb: -30.06, motionOverRoomDb: 29.98, problems: ['Room Hiss'] },
 						window: { startS: 4.001, endS: 9.999 },
 						segments: [{ t0: 4, t1: 10, levelDb: 30 }],
 						groups: [{ id: 1, steps: [2], label: 'Step 2', t0: 4.004, t1: 9.996, durationS: 5.992, expectedS: 6.0012, gapBeforeS: null, expectedGapS: 4, matched: true }],
@@ -140,7 +140,7 @@ describe('exportRecording', () => {
 		expect(r.events).toEqual([{ startS: 4, endS: 10, peakDb: -21, meanDb: -25.6, domHz: 400 }]);
 		expect(r.motionVersion).toBe(1);
 		expect(r.window).toEqual({ startS: 4, endS: 10 });
-		expect(r.check).toEqual({ peakDbfs: -12.3, clippedSamples: 0, roomDb: -60, motionDb: -30.1, motionOverRoomDb: 30, hiss: [{ t0: 1.23, t1: 2.35, riseDb: 3.3 }], problems: ['Room Hiss'] });
+		expect(r.check).toEqual({ peakDbfs: -12.3, clippedSamples: 0, roomDb: -60, motionDb: -30.1, motionOverRoomDb: 30, problems: ['Room Hiss'] });
 		expect(r.matched).toEqual({ groups: 1, of: 1 });
 		expect(r.groups).toEqual([{ id: 1, steps: [2], label: 'Step 2', t0: 4, t1: 10, durationS: 5.99, expectedS: 6, gapBeforeS: null, expectedGapS: 4, matched: true }]);
 		expect(r.holdHum).toEqual([{ t0: 0.5, t1: 3.5, levelDb: -48.3, relDb: 0, harmonicsDb: [-50, -55.1] }]);

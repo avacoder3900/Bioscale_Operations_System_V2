@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { HideToggle } from '$lib/robot-arm/hide-toggle.svelte';
 	import { deserialize } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import SonicChart, { type ChartMarker } from '$lib/components/validation/sonic/SonicChart.svelte';
@@ -53,8 +54,21 @@
 	);
 	/** Spectrum x-range: 50 Hz to the last plotted point (the chart falls back to the data if empty). */
 	const psdDomain = $derived<[number, number] | undefined>(C && C.psdX.length > 1 ? [50, C.psdX[C.psdX.length - 1]] : undefined);
+	const timelinePanel = new HideToggle('sonic-review:timeline-hidden', { hiddenByDefault: false });
+	const loudnessPanel = new HideToggle('sonic-review:loudness-hidden', { hiddenByDefault: false });
+	const spectrumPanel = new HideToggle('sonic-review:spectrum-hidden', { hiddenByDefault: false });
 	const fmt = (v: number | null | undefined, d = 1) => (v == null || !Number.isFinite(v) ? '—' : v.toFixed(d));
 </script>
+
+{#snippet hideButton(panel: HideToggle)}
+	<button
+		type="button"
+		class="rounded border px-4 text-sm font-semibold"
+		style="min-height: 44px; min-width: 88px; border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
+		aria-expanded={!panel.hidden}
+		onclick={() => panel.toggle()}>{panel.hidden ? 'Show' : 'Hide'}</button
+	>
+{/snippet}
 
 <div class="space-y-6">
 	<RecordingNav items={data.nav} currentId={S.id} />
@@ -81,27 +95,52 @@
 	{#if err}<div class="rounded-lg bg-[var(--color-tron-red)]/10 p-3 text-sm text-[var(--color-tron-red)]">{err}</div>{/if}
 	{#if msg}<div class="rounded-lg bg-[var(--color-tron-cyan)]/10 p-3 text-sm text-[var(--color-tron-cyan)]">{msg}</div>{/if}
 
-	{#if M}
-		<div class="tron-card space-y-3 p-4">
+	<div class="tron-card space-y-3 p-4">
+		<div class="flex flex-wrap items-center gap-3">
 			<h2 class="tron-heading text-lg font-semibold">Recording Check</h2>
-			<div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
-				<span>Peak <b>{fmt(M.check.peakDbfs)} dBFS</b></span>
+			<span class="ml-auto flex flex-wrap items-center gap-2 text-sm">
+				<button type="button" disabled={working} onclick={() => act('analyze', { sessionId: S.id }, 'Re-analyzed.')} class="rounded border border-[var(--color-tron-cyan)] px-3 py-2 text-[var(--color-tron-cyan)] disabled:opacity-40" style="min-height: 44px;">Re-Analyze</button>
+				<input type="text" bind:value={unusableReason} placeholder="Reason" class="tron-input w-56" style="min-height: 44px;" />
+				<button type="button" disabled={working || !unusableReason.trim()} onclick={() => act('markUnusable', { sessionId: S.id, reason: unusableReason }, 'Marked unusable — re-record this unit.')} class="rounded border border-[var(--color-tron-red)] px-3 py-2 text-[var(--color-tron-red)] disabled:opacity-40" style="min-height: 44px;">Mark Unusable</button>
+			</span>
+		</div>
+		<div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+			{#if C}
+				<span>Duration <b>{fmt(C.durationS)} s</b></span>
+				<span>RMS <b>{fmt(C.summary.rmsDb)} dBFS</b></span>
+				<span>Peak <b>{fmt(C.summary.peakDbfs)} dBFS</b></span>
+				<span>Noise Floor <b>{fmt(C.summary.noiseFloorDb)} dBFS</b></span>
+				<span>Tones <b>{C.summary.tones.map((t: [number, number]) => t[0]).join(', ')} Hz</b></span>
+			{:else if S.analysis?.error}
+				<span class="text-[var(--color-tron-red)]">Analysis failed: {S.analysis.error}</span>
+			{:else}
+				<span class="tron-text-muted">Not Analyzed</span>
+			{/if}
+			{#if M}
 				<span>Clipped Samples <b>{M.check.clippedSamples}</b></span>
 				<span>Motion Above Room <b>{fmt(M.check.motionOverRoomDb)} dB</b></span>
-				<span>Room Hiss <b>{M.check.hiss.length ? M.check.hiss.map((h) => `${fmt(h.t0)}–${fmt(h.t1)} s`).join(', ') : 'None'}</b></span>
-			</div>
-			{#if M.check.problems.length}
-				<div class="flex flex-wrap gap-2">
-					{#each M.check.problems as problem (problem)}
-						<span class="rounded border border-[var(--color-tron-orange)] px-2 py-0.5 text-xs text-[var(--color-tron-orange)]">{problem}</span>
-					{/each}
-				</div>
+			{/if}
+			{#if C?.lossless != null}
+				<span class="tron-text-muted rounded border border-[var(--color-tron-border)] px-2 py-0.5 text-xs">{C.lossless ? 'Lossless' : 'Compressed'} · {Math.round((C.maxHz ?? 16_000) / 1000)} kHz</span>
 			{/if}
 		</div>
-	{/if}
+		{#if M?.check.problems.length}
+			<div class="flex flex-wrap gap-2">
+				{#each M.check.problems as problem (problem)}
+					<span class="rounded border border-[var(--color-tron-orange)] px-2 py-0.5 text-xs text-[var(--color-tron-orange)]">{problem}</span>
+				{/each}
+			</div>
+		{/if}
+		{#if R.review?.status === 'unusable'}
+			<p class="text-xs text-[var(--color-tron-red)]">Marked unusable by {R.review.by}{R.review.reason ? `: ${R.review.reason}` : ''}.</p>
+		{/if}
+	</div>
 
 	<div class="tron-card space-y-3 p-4">
-		<h2 class="tron-heading text-lg font-semibold">Timeline</h2>
+		<div class="flex flex-wrap items-center gap-3">
+			<h2 class="tron-heading text-lg font-semibold">Timeline</h2>
+			{@render hideButton(timelinePanel)}
+		</div>
 		{#if R.durationS > 0}
 			{#key S.id}
 				<SonicReview
@@ -115,6 +154,7 @@
 					earlier={R.earlier}
 					compare={data.compare}
 					udi={S.spuUdi}
+					timelineHidden={timelinePanel.hidden}
 				/>
 			{/key}
 		{:else}
@@ -122,39 +162,20 @@
 		{/if}
 	</div>
 
-	<div class="tron-card flex flex-wrap items-center gap-4 p-4 text-sm">
-		{#if C}
-			<span>Duration <b>{fmt(C.durationS)} s</b></span>
-			<span>RMS <b>{fmt(C.summary.rmsDb)} dBFS</b></span>
-			<span>Peak <b>{fmt(C.summary.peakDbfs)} dBFS</b></span>
-			<span>Noise Floor <b>{fmt(C.summary.noiseFloorDb)} dBFS</b></span>
-			<span>Tones <b>{C.summary.tones.map((t: [number, number]) => t[0]).join(', ')} Hz</b></span>
-			{#if C.lossless != null}
-				<span class="tron-text-muted rounded border border-[var(--color-tron-border)] px-2 py-0.5 text-xs">{C.lossless ? 'Lossless' : 'Compressed'} · {Math.round((C.maxHz ?? 16_000) / 1000)} kHz</span>
-			{/if}
-		{:else if S.analysis?.error}
-			<span class="text-[var(--color-tron-red)]">Analysis failed: {S.analysis.error}</span>
-		{:else}
-			<span class="tron-text-muted">Not Analyzed</span>
-		{/if}
-		<span class="ml-auto flex flex-wrap items-center gap-2">
-			<button type="button" disabled={working} onclick={() => act('analyze', { sessionId: S.id }, 'Re-analyzed.')} class="rounded border border-[var(--color-tron-cyan)] px-3 py-2 text-[var(--color-tron-cyan)] disabled:opacity-40" style="min-height: 44px;">Re-Analyze</button>
-			<input type="text" bind:value={unusableReason} placeholder="Reason" class="tron-input w-56" style="min-height: 44px;" />
-			<button type="button" disabled={working || !unusableReason.trim()} onclick={() => act('markUnusable', { sessionId: S.id, reason: unusableReason }, 'Marked unusable — re-record this unit.')} class="rounded border border-[var(--color-tron-red)] px-3 py-2 text-[var(--color-tron-red)] disabled:opacity-40" style="min-height: 44px;">Mark Unusable</button>
-		</span>
-		{#if R.review?.status === 'unusable'}
-			<span class="w-full text-xs text-[var(--color-tron-red)]">Marked unusable by {R.review.by}{R.review.reason ? `: ${R.review.reason}` : ''}.</span>
-		{/if}
-	</div>
-
 	{#if C}
 		<div class="tron-card space-y-3 p-4">
-			<h2 class="tron-heading text-lg font-semibold">Loudness Over Time</h2>
-			<SonicChart x={C.envT} xDomain={[0, C.durationS]} tickS={data.tickS} height={320} yLabel="dBFS" xLabel="Time (s)" shade={motionShade} series={[{ label: S.spuUdi, color: 'var(--color-tron-cyan)', values: C.envDb, width: 1 }]} legend={false} />
+			<div class="flex flex-wrap items-center gap-3">
+				<h2 class="tron-heading text-lg font-semibold">Loudness Over Time</h2>
+				{@render hideButton(loudnessPanel)}
+			</div>
+			{#if !loudnessPanel.hidden}<SonicChart x={C.envT} xDomain={[0, C.durationS]} tickS={data.tickS} height={320} yLabel="dBFS" xLabel="Time (s)" shade={motionShade} series={[{ label: S.spuUdi, color: 'var(--color-tron-cyan)', values: C.envDb, width: 1 }]} legend={false} />{/if}
 		</div>
 		<div class="tron-card space-y-3 p-4">
-			<h2 class="tron-heading text-lg font-semibold">Average Spectrum</h2>
-			<SonicChart x={C.psdX} xLog xDomain={psdDomain} height={320} yLabel="dB/Hz" xLabel="Frequency (Hz)" markers={toneMarkers} series={[{ label: S.spuUdi, color: 'var(--color-tron-cyan)', values: C.psdY, width: 1.2 }]} legend={false} />
+			<div class="flex flex-wrap items-center gap-3">
+				<h2 class="tron-heading text-lg font-semibold">Average Spectrum</h2>
+				{@render hideButton(spectrumPanel)}
+			</div>
+			{#if !spectrumPanel.hidden}<SonicChart x={C.psdX} xLog xDomain={psdDomain} height={320} yLabel="dB/Hz" xLabel="Frequency (Hz)" markers={toneMarkers} series={[{ label: S.spuUdi, color: 'var(--color-tron-cyan)', values: C.psdY, width: 1.2 }]} legend={false} />{/if}
 		</div>
 	{/if}
 </div>
