@@ -31273,3 +31273,15 @@ Sonic (src/routes/validation/sonic/+page.svelte, +page.server.ts):
   4 min 24 s, p90 4 min 26 s, max 4 min 47 s.
 Dev server: Alejandro uses localhost:5183 (this worktree) from now on; 5180-5182 stopped at his request.
 npm run check: 13 errors (baseline), none in touched files. Sonic page server-rendered with real data.
+
+2026-12-15 — feat/remove-teach-save-to-pi — Save To Pi removed from the Teach editors
+================================================================================
+Alejandro: an unused feature he never asked for, so it comes off the UI.
+- teach/moveset/[id]/+page.svelte: the Save To Pi form is gone; the card's toggle "Save To Pi / Delete"
+  is now "Delete" (Delete Move Set unchanged).
+- teach/sequence/[id]/+page.svelte: the Save To Pi form and the "Saved On The Pi" note are gone.
+- src/lib/robot-arm/text-sizes.ts: comments only.
+Left as is: the saveToPi server actions and robot-arm-animation saveToPi() (now unused by Teach),
+Maintenance → Clean-Up's own Save To Pi, and runs (they never read these recordings). Files already
+saved on a Pi stay replayable from Leader Arm & Recordings.
+npm run check: 13 errors, baseline, none in touched files. Checked on localhost:5182.
