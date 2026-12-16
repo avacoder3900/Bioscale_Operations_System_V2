@@ -31241,3 +31241,15 @@ the fluff; generate as much data as possible for Claude to analyze when someone 
 - iPhone test file (several SPUs, 2026-12-15): ALAC lossless, mono, 44.1 kHz, peak -16 dBFS, no noise gate.
 Tests: sonic vitest 99 passed (calibration 9, data-export 10 new). npm run check: 14 errors (baseline), none
 in touched files. Shown on localhost:5180 (Bioscale_V2-wt-arm-ui fast-forwarded to it); not pushed.
+
+================================================================================
+2026-12-16 — feat/sonic-imm6c — Compare-style Unit picker on Screen, Sonic, and Optical Bench
+================================================================================
+New src/lib/components/validation/UnitPicker.svelte: a button showing the chosen unit that opens
+a grid of units (mono UDI + muted status), styled like the Sonic Compare recording picker; picking
+closes it. It replaces the Unit <select> on Screen (new screen form), Sonic (Start and Upload), and
+Optical Bench. A hidden input keeps the form field name; every server action already refuses a
+missing unit. Left as selects: the Screen history filter and the per-file unit in Sonic batch upload.
+Also investigated a reported 500 on localhost:5180: the Sonic list and review loaders and renders
+run clean against real data; a log-captured dev server was started on 5183 to catch it.
+npm run check: 13 errors (baseline 14), none in touched files.
