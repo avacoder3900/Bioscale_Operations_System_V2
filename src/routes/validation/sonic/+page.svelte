@@ -163,12 +163,17 @@
 		file: File;
 		/** The unit the file name points at ('' when the name gives none, or more than one). */
 		nameSpuId: string;
+		/** The unit this file is stored against: from its name, or set with Set Unit. */
+		spuId: string;
 		state: 'ready' | 'skip' | 'uploading' | 'analyzing' | 'done' | 'error';
 		msg: string;
 		sessionId?: string;
 	};
 	let upFiles = $state<UpFile[]>([]);
+	/** Units picked before any file (e.g. by Start Sonic Test); used when no file name gives one. */
 	let uploadUnits = $state<string[]>([]);
+	/** The file the next bubble click goes to. */
+	let armedKey = $state<number | null>(null);
 	let uploadNotes = $state('');
 	let running = $state(false);
 	let filesNonce = $state(0);
@@ -188,18 +193,45 @@
 		return hits.length === 1 ? hits[0].id : '';
 	}
 
+	const assigned = $derived(Object.fromEntries(upFiles.map((f) => [f.key, f.spuId])) as Record<number, string>);
+	const upReady = $derived(upFiles.filter((f) => f.state === 'ready' && f.spuId));
+	/** Bubbles lit: every unit a file uses, or the pre-picked units before any file. */
+	const unitsInUse = $derived(upFiles.length ? [...new Set(upFiles.map((f) => f.spuId).filter(Boolean))] : uploadUnits);
+	const armedFile = $derived(upFiles.find((f) => f.key === armedKey) ?? null);
+	/** The next ready file without a unit after `afterKey` (wrapping), or null. */
+	function nextUnassigned(afterKey: number | null): number | null {
+		const open = upFiles.filter((f) => f.state === 'ready' && !f.spuId);
+		return (open.find((f) => afterKey == null || f.key > afterKey) ?? open[0])?.key ?? null;
+	}
+
 	/**
-	 * Each file's unit: the one its name gives, if that unit is picked; a file whose name
-	 * gives none takes the next picked unit that no named file claims, in order.
+	 * Bubble click. A file is armed: it gets this unit and the next file without one is armed.
+	 * Nothing armed: before any file, toggle the pre-picked units; with files, a lit unit is
+	 * taken off every file using it, an unlit one goes to the first file without a unit.
 	 */
-	const assigned = $derived.by(() => {
-		const claimed = new Set(upFiles.filter((f) => f.nameSpuId && uploadUnits.includes(f.nameSpuId)).map((f) => f.nameSpuId));
-		const free = uploadUnits.filter((id) => !claimed.has(id));
-		const out: Record<number, string> = {};
-		for (const f of upFiles) out[f.key] = f.nameSpuId ? (uploadUnits.includes(f.nameSpuId) ? f.nameSpuId : '') : (free.shift() ?? '');
-		return out;
-	});
-	const upReady = $derived(upFiles.filter((f) => f.state === 'ready' && assigned[f.key]));
+	function pickUnit(uid: string) {
+		if (running) return;
+		if (!upFiles.length) {
+			uploadUnits = uploadUnits.includes(uid) ? uploadUnits.filter((v) => v !== uid) : [...uploadUnits, uid];
+			return;
+		}
+		if (armedKey != null) {
+			const k = armedKey;
+			setFile(k, { spuId: uid });
+			armedKey = nextUnassigned(k);
+			return;
+		}
+		if (unitsInUse.includes(uid)) {
+			upFiles = upFiles.map((f) => (f.spuId === uid && f.state === 'ready' ? { ...f, spuId: '' } : f));
+			return;
+		}
+		const k = nextUnassigned(null);
+		if (k != null) setFile(k, { spuId: uid });
+	}
+
+	function armFile(key: number) {
+		armedKey = armedKey === key ? null : key;
+	}
 	const upDone = $derived(upFiles.filter((f) => f.state === 'done' && f.sessionId));
 	const udiOf = (id: string) => data.spus.find((s) => s.id === id)?.udi ?? '';
 
@@ -207,13 +239,18 @@
 		const files = [...((e.currentTarget as HTMLInputElement).files ?? [])];
 		upFiles = files.map((file, key) => {
 			const nameSpuId = spuFromName(file.name);
-			if (file.size > data.maxBytes) return { key, file, nameSpuId, state: 'skip', msg: `${mb(file.size)}, over the ${limitLabel} limit` };
-			return { key, file, nameSpuId, state: 'ready', msg: '' };
+			if (file.size > data.maxBytes) return { key, file, nameSpuId, spuId: nameSpuId, state: 'skip', msg: `${mb(file.size)}, over the ${limitLabel} limit` };
+			return { key, file, nameSpuId, spuId: nameSpuId, state: 'ready', msg: '' };
 		});
-		const named = upFiles.filter((f) => f.state === 'ready' && f.nameSpuId).map((f) => f.nameSpuId);
-		// Picking files refreshes Units to the ones the file names give; if no name gives a unit,
-		// the units already picked stay (e.g. one "New Recording.m4a" after Start Sonic Test).
-		if (named.length) uploadUnits = [...new Set(named)];
+		// If no file name gives a unit, the pre-picked units go to the files in order
+		// (e.g. one "New Recording.m4a" right after Start Sonic Test).
+		if (!upFiles.some((f) => f.nameSpuId)) {
+			const pre = [...uploadUnits];
+			upFiles = upFiles.map((f) => (f.state === 'ready' && pre.length ? { ...f, spuId: pre.shift()! } : f));
+		}
+		uploadUnits = [];
+		// The first file without a unit waits for the next bubble click.
+		armedKey = nextUnassigned(null);
 	}
 
 	function setFile(key: number, patch: Partial<UpFile>) {
@@ -223,6 +260,7 @@
 	function clearUpload() {
 		upFiles = [];
 		uploadUnits = [];
+		armedKey = null;
 		uploadNotes = '';
 		filesNonce += 1;
 	}
@@ -230,6 +268,7 @@
 	/** Store then analyze each file in turn; big files go up in parts. */
 	async function runUpload() {
 		running = true;
+		armedKey = null;
 		clientError = null;
 		try {
 			for (const f of upReady) {
@@ -471,7 +510,10 @@
 		</div>
 		<div>
 			<span class="tron-label">Units</span>
-			<UnitPicker id="sonic-upload-units" multiple bind:values={uploadUnits} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, status: s.status }))} />
+			{#if armedFile}
+				<p class="mb-1 text-sm text-[var(--color-tron-orange)]">Unit For <span class="font-mono">{armedFile.file.name}</span></p>
+			{/if}
+			<UnitPicker id="sonic-upload-units" multiple values={unitsInUse} onpick={pickUnit} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, status: s.status }))} />
 		</div>
 		<div>
 			<label for="sonic-notes" class="tron-label">Notes</label>
@@ -487,10 +529,22 @@
 					</thead>
 					<tbody>
 						{#each upFiles as f (f.key)}
-							<tr class="border-t border-[var(--color-tron-border)]/40">
+							<tr class="border-t border-[var(--color-tron-border)]/40 {armedKey === f.key ? 'bg-[var(--color-tron-orange)]/10' : ''}">
 								<td class="px-2 py-1 font-mono">{f.file.name}</td>
-								<td class="px-2 py-1 font-mono {assigned[f.key] ? 'text-[var(--color-tron-cyan)]' : 'tron-text-muted'}">
-									{assigned[f.key] ? udiOf(assigned[f.key]) : f.nameSpuId ? `${udiOf(f.nameSpuId)} Not Picked` : 'Pick A Unit'}
+								<td class="px-2 py-1">
+									<span class="font-mono {f.spuId ? 'text-[var(--color-tron-cyan)]' : 'tron-text-muted'}">{f.spuId ? udiOf(f.spuId) : 'No Unit'}</span>
+									{#if f.state === 'ready' && !running}
+										<button
+											type="button"
+											onclick={() => armFile(f.key)}
+											aria-pressed={armedKey === f.key}
+											class="ml-2 rounded border px-2 py-0.5 text-xs {armedKey === f.key
+												? 'border-[var(--color-tron-orange)] text-[var(--color-tron-orange)]'
+												: 'border-[var(--color-tron-cyan)] text-[var(--color-tron-cyan)]'}"
+										>
+											Set Unit
+										</button>
+									{/if}
 								</td>
 								<td class="px-2 py-1">{mb(f.file.size)}</td>
 								<td

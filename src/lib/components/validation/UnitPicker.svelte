@@ -12,12 +12,23 @@
 		value = $bindable(''),
 		values = $bindable([]),
 		multiple = false,
-		name = undefined
-	}: { id: string; units: Unit[]; value?: string; values?: string[]; multiple?: boolean; name?: string } = $props();
+		name = undefined,
+		onpick = undefined
+	}: {
+		id: string;
+		units: Unit[];
+		value?: string;
+		values?: string[];
+		multiple?: boolean;
+		name?: string;
+		/** When given, a click calls this instead of selecting; the page decides what the click means. */
+		onpick?: (uid: string) => void;
+	} = $props();
 
 	const isOn = (uid: string) => (multiple ? values.includes(uid) : uid === value);
 	function pick(uid: string) {
-		if (!multiple) value = uid;
+		if (onpick) onpick(uid);
+		else if (!multiple) value = uid;
 		else values = values.includes(uid) ? values.filter((v) => v !== uid) : [...values, uid];
 	}
 
