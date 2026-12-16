@@ -1,6 +1,7 @@
 <script lang="ts">
 	import UnitPicker from '$lib/components/validation/UnitPicker.svelte';
 	import { enhance } from '$app/forms';
+	import { HideToggle } from '$lib/robot-arm/hide-toggle.svelte';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import { TronCard, TronBadge, TronButton } from '$lib/components/ui';
@@ -8,6 +9,7 @@
 	import Sparkline from '$lib/components/validation/screen/Sparkline.svelte';
 
 	let { data, form } = $props();
+	const historyPanel = new HideToggle('screen:history-hidden');
 
 	let spuId = $state('');
 	let levels = $state<Record<string, boolean>>({ '0': true, '1': true, '2': true, '3': true });
@@ -204,12 +206,22 @@
 	<!-- History / unit view -->
 	<TronCard>
 		<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-			<h3 class="tron-text-primary text-lg font-medium">{data.filterUdi ? `Screens — ${data.filterUdi}` : 'Recent screens'} ({data.history.length})</h3>
+			<h3 class="tron-text-primary text-lg font-medium">{data.filterUdi ? `Screens — ${data.filterUdi}` : 'Recent Screens'} ({data.history.length})</h3>
 			<select class="tron-select" style="min-height: 36px;" value={data.filterUdi ?? ''} onchange={(e) => setUnitFilter((e.currentTarget as HTMLSelectElement).value)}>
-				<option value="">All units</option>
+				<option value="">All Units</option>
 				{#each data.spus as s (s.id)}<option value={s.udi}>{s.udi}</option>{/each}
 			</select>
+			<button
+				type="button"
+				onclick={() => historyPanel.toggle()}
+				class="rounded border px-2 py-0.5 text-xs"
+				style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
+				aria-expanded={!historyPanel.hidden}
+			>
+				{historyPanel.hidden ? 'Show' : 'Hide'}
+			</button>
 		</div>
+		{#if !historyPanel.hidden}
 
 		{#if data.filterUdi && data.trends.length}
 			<div class="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -265,6 +277,7 @@
 					</tbody>
 				</table>
 			</div>
+		{/if}
 		{/if}
 	</TronCard>
 </div>
