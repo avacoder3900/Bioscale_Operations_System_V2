@@ -420,7 +420,7 @@
 				<h3 class="mb-1 text-sm font-semibold">Every Recording</h3>
 				<ol class="list-decimal space-y-1 pl-5 text-sm">
 					<li>Microphone On The Table, Pointed At The Cartridge Slot</li>
-					<li>As Close To The SPU As Possible Without Touching</li>
+					<li>Place The Microphone As Close To The SPU As Possible Without Touching It</li>
 					<li>Start Recording</li>
 					<li>Start The Sonic Test: Press Start Sonic Test Below, Or Insert The SONIC Cartridge</li>
 					<li>Wait 5 Minutes After The Beep Without Touching Anything, Then Stop Recording</li>
