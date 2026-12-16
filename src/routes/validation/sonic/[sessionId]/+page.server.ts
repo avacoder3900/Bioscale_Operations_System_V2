@@ -1,8 +1,8 @@
 import { error } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
 import { connectDB, ValidationSession, User } from '$lib/server/db';
-import { liveVerdict, recordingUrl } from '$lib/server/sonic/analyze';
-import { ACTIVE_RISE_DB, FRAME_S, TICK_S, MIN_REFERENCES, PASS_INSIDE_PCT } from '$lib/server/sonic/constants';
+import { recordingUrl } from '$lib/server/sonic/analyze';
+import { ACTIVE_RISE_DB, FRAME_S, TICK_S } from '$lib/server/sonic/constants';
 import { percentile } from '$lib/server/sonic/stats';
 import type { Fingerprint } from '$lib/server/sonic/features';
 import { sonicTimeline } from '$lib/server/sonic/review';
@@ -10,13 +10,14 @@ import { planSteps as toPlanSteps } from '$lib/server/sonic/timeline';
 import { expectedDurations } from '$lib/server/sonic/landmarks';
 import type { PlanStep } from '$lib/sonic-placement';
 import { suggestWindow } from '$lib/server/sonic/window';
-import { loadIgnoreRules } from '$lib/server/sonic/ignore';
+import { stepMetrics } from '$lib/server/sonic/data-export';
+import { startedByFor } from '$lib/server/sonic/started-by';
 import type { PageServerLoad } from './$types';
 
 /**
  * One sonic recording: trim & verify the test window, the step-mapped anomaly
- * review (SONIC workflow steps 5–6), and the fingerprint charts + advisory
- * verdict (VALIDATION-08 §8.2).
+ * review (SONIC workflow steps 5–6) and the fingerprint charts. The window is
+ * placed automatically on analysis (2026-12-15); a person can still move it.
  */
 export const load: PageServerLoad = async ({ locals, params }) => {
 	requirePermission(locals.user, 'spu:read');
@@ -132,11 +133,30 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 					by: wa.by ?? null,
 					alignment: { offsetS: wa.alignment?.offsetS, scale: wa.alignment?.scale, corr: wa.alignment?.corr, quality: wa.alignment?.quality },
 					summary: wa.summary,
-					referenceCount: wa.referenceSessionIds?.length ?? 0,
 					window: wa.window
 				}
 			: null
 	};
+
+	// Loudness and frequency of each placed step (the 48-step plan on this recording).
+	const steps =
+		fp && wa?.steps?.length
+			? (wa.steps as any[]).map((st) => {
+					const m = stepMetrics(fp, st, wa.anomalies ?? []);
+					return {
+						index: m.index,
+						label: m.label,
+						t0: m.t0,
+						t1: m.t1,
+						durationS: m.durationS,
+						meanDb: m.level.meanDb,
+						maxDb: m.level.maxDb,
+						domHz: m.medianDomHz,
+						anomalies: m.anomalies.length
+					};
+				})
+			: [];
+	const started = await startedByFor(s);
 
 	// Navigation between recordings (same list and order as /validation/sonic): a
 	// light projection — no fingerprints or analysis bodies.
@@ -169,7 +189,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 		'results.0.rawData.review.status': 'verified',
 		'results.0.processedData.windowAnalysis.steps.0': { $exists: true }
 	})
-		.select('spuUdi createdAt results.rawData.review.startS results.rawData.review.endS results.rawData.stepPlacement.confirmed results.processedData.reference.on results.processedData.windowAnalysis.steps')
+		.select('spuUdi createdAt results.rawData.review.startS results.rawData.review.endS results.rawData.stepPlacement.confirmed results.processedData.windowAnalysis.steps')
 		.sort({ createdAt: -1 })
 		.limit(100)
 		.lean()) as any[];
@@ -180,7 +200,6 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			udi: (r.spuUdi ?? '?') as string,
 			at: r.createdAt ? new Date(r.createdAt).toISOString() : null,
 			audioSrc: `/validation/sonic/${r._id}/audio`,
-			reference: !!rr.processedData?.reference?.on,
 			confirmed: !!rr.rawData?.stepPlacement?.confirmed,
 			startS: (rr.rawData?.review?.startS ?? null) as number | null,
 			endS: (rr.rawData?.review?.endS ?? null) as number | null,
@@ -191,7 +210,6 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 	return {
 		nav: JSON.parse(JSON.stringify(nav)),
 		compare: JSON.parse(JSON.stringify(compare)),
-		ignoreRules: await loadIgnoreRules(),
 		review: JSON.parse(JSON.stringify(reviewData)),
 		session: {
 			id: s._id as string,
@@ -204,18 +222,11 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			notes: (raw.notes ?? null) as string | null,
 			assay: (raw.assay ?? null) as string | null,
 			url: raw.r2Key ? await recordingUrl(raw.r2Key) : null,
-			analysis: p.analysis ? JSON.parse(JSON.stringify(p.analysis)) : null,
-			reference: !!p.reference?.on,
-			storedVerdict: p.verdict ? JSON.parse(JSON.stringify(p.verdict)) : null
+			analysis: p.analysis ? JSON.parse(JSON.stringify(p.analysis)) : null
 		},
 		charts,
-		live: fp ? await liveVerdict(s._id).catch((err) => {
-			// The live score is a convenience; a compare failure must not take the page down.
-			console.warn(`[sonic] live verdict for ${s._id} failed: ${err instanceof Error ? err.message : String(err)}`);
-			return null;
-		}) : null,
-		tickS: TICK_S,
-		minReferences: MIN_REFERENCES,
-		passPct: PASS_INSIDE_PCT
+		steps,
+		startedBy: started.startedBy,
+		tickS: TICK_S
 	};
 };

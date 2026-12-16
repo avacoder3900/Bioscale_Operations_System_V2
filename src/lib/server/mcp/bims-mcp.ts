@@ -10,6 +10,8 @@ import {
 	HumanOnlyError,
 	HUMAN_ONLY_ACTIONS
 } from '$lib/server/machine-actor';
+import { connectDB, ValidationSession } from '$lib/server/db';
+import { exportRecording } from '$lib/server/sonic/data-export';
 
 // Status vocabulary for MCP tool schemas, from the shared module.
 // KB2-16: one board — 'review' is legal for all work.
@@ -224,7 +226,7 @@ async function callAgentApi(
 export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 	// Version bump signals clients (claude.ai caches connector tool lists) that
 	// the toolset changed — bump on every tool add/remove/rename.
-	const server = new McpServer({ name: 'bims-operations', version: '3.14.0' });
+	const server = new McpServer({ name: 'bims-operations', version: '3.15.0' });
 
 	// ---------------------------------------------------------------- meta
 
@@ -689,6 +691,118 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 			})
 		},
 		async (args) => callAgentApi(fetcher, '/api/agent/validation/tab', { query: args })
+	);
+
+	server.registerTool(
+		'sonic_recordings',
+		{ annotations: READ_ONLY,
+			description:
+				'Everything BIMS computed about Sonic Fingerprint recordings, for your own analysis (e.g. "I just recorded ' +
+				'SPU 0217, check it against the rest"). Read-only: nothing is written or re-analysed. Each recording is one ' +
+				'SPU running the SONIC motion-only assay, recorded with a calibrated Dayton iMM-6C measurement microphone. ' +
+				'Levels are dBFS (0.1 dB), frequencies Hz. Per record: identity (id, spuUdi, recordedAt, fileName, codec, ' +
+				'lossless, sourceRate, durationS, microphone, review status + trimmed window, notes); overall (fingerprint ' +
+				'summary: rms/peak/noise floor, spectral centroid/rolloff/flatness, 5 broad band levels, tones); events ' +
+				'(loud stretches); anomalySummary; and steps[] — the core data: for each placed assay step, durationS, level ' +
+				'mean/max/p10/p90/std, median dominant Hz (100-2000 Hz motor tones), mean 1/3-octave band levels (labels in ' +
+				'bandCentersHz), and the anomalies flagged in that step. Compare SPUs step by step. Use only lossless ' +
+				'recordings for comparisons (the default); older compressed phone recordings are excluded unless ' +
+				'includeCompressed is true. Note: absolute levels from different recording devices (iPhone vs laptop) may ' +
+				'differ by an unknown offset, so prefer relative measures (step-to-step differences, band shape) across ' +
+				'devices. detail "full" adds the raw per-0.5 s series (levelDb, domHz, bands) and the spectrum (psdDb, ' +
+				'psdHzStep) — allowed only when at most 5 recordings match. Newest first.',
+			inputSchema: z.object({
+				spuUdi: z
+					.union([z.string(), z.array(z.string())])
+					.optional()
+					.describe('SPU UDI, or its unique ending (e.g. "0217"), or a list of them.'),
+				sessionIds: z.array(z.string()).optional().describe('Specific Sonic recording (validation session) ids.'),
+				since: z.string().optional().describe('ISO date — only recordings made on/after this.'),
+				until: z.string().optional().describe('ISO date — only recordings made on/before this.'),
+				limit: z.number().int().min(1).max(100).optional().describe('Max recordings (default 20).'),
+				includeCompressed: z
+					.boolean()
+					.optional()
+					.describe('Also return compressed (non-lossless) recordings. Default false: lossless only.'),
+				includeUnusable: z
+					.boolean()
+					.optional()
+					.describe('Also return recordings reviewed as unusable. Default false.'),
+				detail: z
+					.enum(['summary', 'full'])
+					.optional()
+					.describe('"summary" (default) or "full" (adds raw series; only when ≤ 5 recordings are returned).')
+			})
+		},
+		async ({ spuUdi, sessionIds, since, until, limit, includeCompressed, includeUnusable, detail }) => {
+			const max = limit ?? 20;
+			const full = detail === 'full';
+			const filter: Record<string, unknown> = { type: 'sonic' };
+			const udis = spuUdi === undefined ? [] : (Array.isArray(spuUdi) ? spuUdi : [spuUdi]).map((s) => s.trim()).filter(Boolean);
+			if (udis.length) {
+				filter.spuUdi = {
+					$in: udis.map((u) => new RegExp(`${u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'))
+				};
+			}
+			if (sessionIds?.length) filter._id = { $in: sessionIds };
+			const created: Record<string, Date> = {};
+			for (const [key, val] of [['$gte', since], ['$lte', until]] as const) {
+				if (!val) continue;
+				const d = new Date(val);
+				if (Number.isNaN(d.getTime())) return toolError(`Not a valid ISO date: ${val}`);
+				created[key] = d;
+			}
+			if (Object.keys(created).length) filter.createdAt = created;
+			const baseFilter = { ...filter };
+			if (!includeCompressed) filter['results.0.processedData.analysis.lossless'] = true;
+			if (!includeUnusable) filter['results.0.rawData.review.status'] = { $ne: 'unusable' };
+
+			// Only the fields the export reads; envDb and the spectrogram never load, psdDb only for detail full.
+			const fields = [
+				'type spuUdi spuId createdAt',
+				'results.rawData.fileName results.rawData.notes results.rawData.via results.rawData.microphone',
+				'results.rawData.review.status results.rawData.review.startS results.rawData.review.endS results.rawData.review.reason',
+				'results.processedData.analysis',
+				'results.processedData.fingerprint.durationS results.processedData.fingerprint.maxHz',
+				'results.processedData.fingerprint.binS results.processedData.fingerprint.levelDb',
+				'results.processedData.fingerprint.domHz results.processedData.fingerprint.bands',
+				'results.processedData.fingerprint.summary results.processedData.fingerprint.events',
+				'results.processedData.windowAnalysis.window results.processedData.windowAnalysis.steps',
+				'results.processedData.windowAnalysis.anomalies results.processedData.windowAnalysis.summary',
+				'results.processedData.windowAnalysis.alignment.method results.processedData.windowAnalysis.alignment.scale',
+				'results.processedData.windowAnalysis.alignment.corr results.processedData.windowAnalysis.alignment.quality'
+			];
+			if (full) fields.push('results.processedData.fingerprint.psdDb results.processedData.fingerprint.psdHzStep');
+
+			try {
+				await connectDB();
+				const docs = await ValidationSession.find(filter)
+					.select(fields.join(' '))
+					.sort({ createdAt: -1 })
+					.limit(full ? Math.min(max, 6) : max)
+					.lean();
+				if (full && docs.length > 5) {
+					return toolError(
+						'detail "full" is allowed only when at most 5 recordings are returned — narrow with sessionIds, spuUdi, since/until, or limit ≤ 5.'
+					);
+				}
+				const excluded =
+					includeCompressed && includeUnusable ? 0 : (await ValidationSession.countDocuments(baseFilter)) - (await ValidationSession.countDocuments(filter));
+				const recordings = docs.map((d) => exportRecording(d, { detail: full ? 'full' : 'summary' }));
+				const out = {
+					count: recordings.length,
+					excluded: excluded > 0
+						? { count: excluded, why: 'compressed and/or unusable recordings; pass includeCompressed / includeUnusable to see them' }
+						: undefined,
+					units: { level: 'dBFS', frequency: 'Hz', time: 'seconds from recording start' },
+					recordings
+				};
+				// Compact JSON: series are long number arrays.
+				return { content: [{ type: 'text' as const, text: JSON.stringify(out) }] };
+			} catch (e) {
+				return toolError(`Could not read Sonic recordings: ${(e as Error)?.message ?? e}`);
+			}
+		}
 	);
 
 	server.registerTool(
