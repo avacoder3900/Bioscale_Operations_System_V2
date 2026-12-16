@@ -440,7 +440,7 @@
 						<li>Plug The iMM-6C Into The Phone</li>
 						<li>Control Center: Choose iMM-6C, Input Level All The Way Up</li>
 						<li>Record With Voice Memos</li>
-						<li>Voice Memos Settings: Lossless, Mono</li>
+						<li>iOS Settings App, Apps, Voice Memos: Audio Quality Lossless, Stereo Recording Off</li>
 						<li>Share The Memo Without Editing It</li>
 					{:else if recordDevice === 'Android'}
 						<li>Install Auphonic Edit From Google Play</li>

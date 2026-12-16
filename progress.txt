@@ -31357,3 +31357,11 @@ Recordings bubble-into-list; blue hover on every UnitPicker bubble.
 
 Existing recordings need Re-Analyze to get motion data. npm run check: 11 errors (baseline was 13; all in
 untouched files). Sonic vitest: 11 files, 95 tests pass. Not committed.
+
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/AqRZDPxaStvRPJkxfPPBS1uSTnj3
+Source: branch feat/sonic-clear-names @ commit c5757101 (merged to master as a364d1e6, PR #163)
+Retrieve this exact code: git checkout feat/sonic-clear-names at commit c5757101
+  (or: git log master --oneline to find a364d1e6)
+What this deployment is for: Sonic motion-timing analysis + Recording/Compare page rework + validation SPU bubbles.
+Re-analysis: all 145 Sonic recordings re-analyzed from the local worktree (scripts/sonic-reanalyze.ts, approved
+by Alejandro 2026-12-16) so they carry processedData.motion.
