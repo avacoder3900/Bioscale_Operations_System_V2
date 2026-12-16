@@ -1,4 +1,5 @@
 <script lang="ts">
+	import UnitPicker from '$lib/components/validation/UnitPicker.svelte';
 	import { enhance } from '$app/forms';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { onMount } from 'svelte';
@@ -123,12 +124,7 @@
 		<div class="grid gap-4 md:grid-cols-3">
 			<div>
 				<label for="screen-spu" class="tron-label">Unit</label>
-				<select id="screen-spu" name="spuId" bind:value={spuId} class="tron-select w-full" style="min-height: 44px;" required>
-					<option value="" disabled>Choose a unit…</option>
-					{#each data.spus as s (s.id)}
-						<option value={s.id}>{s.udi} — {s.status}{s.screen !== 'pending' ? ` · screen ${s.screen}` : ''}</option>
-					{/each}
-				</select>
+				<UnitPicker id="screen-spu" name="spuId" bind:value={spuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, detail: s.status + (s.screen !== 'pending' ? ` · screen ${s.screen}` : '') }))} />
 			</div>
 			<div class="md:col-span-3">
 				<span class="tron-label">Screen type</span>

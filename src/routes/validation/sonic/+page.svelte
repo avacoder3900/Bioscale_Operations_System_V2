@@ -1,4 +1,5 @@
 <script lang="ts">
+	import UnitPicker from '$lib/components/validation/UnitPicker.svelte';
 	import { deserialize, enhance } from '$app/forms';
 	import { goto, invalidateAll } from '$app/navigation';
 	import type { ActionResult } from '@sveltejs/kit';
@@ -436,12 +437,7 @@
 		<div class="flex flex-wrap items-end gap-4">
 			<div class="min-w-[240px] flex-1">
 				<label for="sonic-start-unit" class="tron-label">Unit</label>
-				<select id="sonic-start-unit" bind:value={startSpuId} class="tron-select w-full" style="min-height: 44px;">
-					<option value="" disabled>Choose Unit</option>
-					{#each data.spus as s (s.id)}
-						<option value={s.id}>{s.udi} — {s.status}</option>
-					{/each}
-				</select>
+				<UnitPicker id="sonic-start-unit" bind:value={startSpuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, detail: s.status }))} />
 			</div>
 			{#if unitLabel}
 				<span
@@ -513,12 +509,7 @@
 		<div class="grid gap-4 md:grid-cols-2">
 			<div>
 				<label for="sonic-unit" class="tron-label">Unit</label>
-				<select id="sonic-unit" name="spuId" bind:value={selectedSpuId} class="tron-select w-full" style="min-height: 44px;" required>
-					<option value="" disabled>Choose Unit</option>
-					{#each data.spus as s (s.id)}
-						<option value={s.id}>{s.udi} — {s.status}</option>
-					{/each}
-				</select>
+				<UnitPicker id="sonic-unit" name="spuId" bind:value={selectedSpuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, detail: s.status }))} />
 			</div>
 			<div>
 				<label for="sonic-file" class="tron-label">Recording</label>
