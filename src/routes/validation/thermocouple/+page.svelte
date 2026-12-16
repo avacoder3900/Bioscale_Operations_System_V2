@@ -4,6 +4,9 @@
 	 *
 	 * Lists all thermocouple validation tests with filtering by date and result
 	 */
+	import UnitPicker from '$lib/components/validation/UnitPicker.svelte';
+	import { HideToggle } from '$lib/robot-arm/hide-toggle.svelte';
+	import { goto } from '$app/navigation';
 
 	interface Props {
 		data: {
@@ -27,10 +30,25 @@
 				passed: number;
 				failed: number;
 			};
+			spus: Array<{ id: string; udi: string; status: string; latestSessionId: string | null }>;
 		};
 	}
 
 	let { data }: Props = $props();
+
+	// View Latest Test Result: the Sonic/Screen SPU bubbles; a click opens that unit's newest thermocouple run.
+	const latestPanel = new HideToggle('thermocouple:view-latest-test-result-hidden', { hiddenByDefault: false });
+	let noResultUdi = $state<string | null>(null);
+	function openLatest(uid: string) {
+		const u = data.spus.find((s) => s.id === uid);
+		if (!u) return;
+		if (u.latestSessionId) {
+			noResultUdi = null;
+			goto(`/validation/thermocouple/${u.latestSessionId}`);
+		} else {
+			noResultUdi = u.udi;
+		}
+	}
 
 	// Newest-first by default; the arrow in the Date header flips it. Sorting is
 	// client-side so the toggle costs no round trip.
@@ -123,6 +141,30 @@
 			Export CSV
 		</button>
 		</div>
+	</div>
+
+	<!-- View Latest Test Result -->
+	<div class="tron-card p-4">
+		<div class="flex flex-wrap items-center gap-3">
+			<h2 class="tron-heading text-lg font-semibold">View Latest Test Result</h2>
+			<button
+				type="button"
+				onclick={() => latestPanel.toggle()}
+				class="rounded border px-4 text-sm font-semibold"
+				style="min-height: 44px; min-width: 88px; border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
+				aria-expanded={!latestPanel.hidden}
+			>
+				{latestPanel.hidden ? 'Show' : 'Hide'}
+			</button>
+		</div>
+		{#if !latestPanel.hidden}
+			<div class="mt-3">
+				<UnitPicker id="thermocouple-latest-units" onpick={openLatest} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, status: s.status }))} />
+				{#if noResultUdi}
+					<p class="tron-text-muted mt-2 text-sm">No Thermocouple Results For <span class="font-mono">{noResultUdi}</span></p>
+				{/if}
+			</div>
+		{/if}
 	</div>
 
 	<!-- Run log -->

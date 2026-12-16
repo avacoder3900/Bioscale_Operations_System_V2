@@ -4,7 +4,8 @@ import { connectDB, Spu, ValidationSession, User, AuditLog, generateId } from '$
 import { mbOf, persistRecording, recordingKey, recordingUrl, storeRecording } from '$lib/server/sonic/recording-store';
 import { DIRECT_MAX_BYTES, directUploadEnabled, headWorkerObject, mintDirectUploadToken } from '$lib/server/sonic-direct';
 import { analyzeSession } from '$lib/server/sonic/analyze';
-import { markUnusable, resetStepPlacement, saveStepPlacement, verifyWindow } from '$lib/server/sonic/review';
+import { markUnusable } from '$lib/server/sonic/review';
+import type { MotionAnalysis } from '$lib/sonic-motion';
 import { defaultMicrophone } from '$lib/server/sonic/microphone';
 import { resolveSpuToken, sonicRunState, startSonicRun } from '$lib/server/sonic/remote-run';
 import type { Actions, PageServerLoad } from './$types';
@@ -29,8 +30,8 @@ import type { Actions, PageServerLoad } from './$types';
  *
  * Analysis (VALIDATION-08, $lib/server/sonic): after a recording is stored the
  * page calls `analyze`, which decodes it on the server, applies the microphone
- * calibration, stores a fingerprint and places the SONIC window by itself
- * (2026-12-15: no reference set, verdict or ignore rules). Compare lives at ./compare.
+ * calibration, stores a fingerprint and the motion analysis (processedData.motion,
+ * 2026-12-16: no anomaly check, step placement editor or test window). Compare lives at ./compare.
  */
 const AUDIO_EXT = ['wav', 'm4a', 'mp3', 'aac', 'ogg', 'webm', 'flac', 'caf', 'mp4'];
 /** Vercel's serverless request-body cap. Bigger bodies never reach this file. */
@@ -65,6 +66,12 @@ async function logFailedAttempt(who: Who, stage: string, reason: string, details
 	}
 }
 
+/** The list's one-line view of processedData.motion. */
+function motionSummary(m: Partial<MotionAnalysis> | null | undefined): { matched: number; of: number; problems: string[] } | null {
+	if (!m?.matched) return null;
+	return { matched: m.matched.groups, of: m.matched.of, problems: [...(m.check?.problems ?? [])] };
+}
+
 export const load: PageServerLoad = async ({ locals }) => {
 	requirePermission(locals.user, 'spu:read');
 	await connectDB();
@@ -75,13 +82,16 @@ export const load: PageServerLoad = async ({ locals }) => {
 		.sort({ udi: 1 })
 		.lean()) as any[];
 
-	// The fingerprint (~100–250 KB each) stays in the database; the list only needs its status.
+	// The fingerprint (~100–250 KB each) and the motion detail stay in the database; the list only needs their status.
 	// This page is the SONIC test only (2026-10-05): SONIC recordings, plus older
 	// ones whose assay was never set (they can be set to SONIC from the list).
 	const sessions = (await ValidationSession.find({ type: 'sonic', 'results.0.rawData.assay': { $in: ['SONIC', null] } })
-		.select('-results.processedData.fingerprint -results.processedData.windowAnalysis.steps -results.processedData.windowAnalysis.alignment.warp')
+		.select(
+			'-results.processedData.fingerprint -results.processedData.windowAnalysis -results.processedData.motion.segments -results.processedData.motion.groups -results.processedData.motion.steps -results.processedData.motion.holdHum'
+		)
 		.sort({ createdAt: -1 })
-		.limit(100)
+		// Every recording, so each unit's bubble lists all of its recordings (2026-12-16; ~145 then).
+		.limit(500)
 		.lean()) as any[];
 	const userIds = [...new Set(sessions.map((s) => s.userId).filter(Boolean))];
 	const users = userIds.length ? ((await User.find({ _id: { $in: userIds } }, { username: 1 }).lean()) as any[]) : [];
@@ -117,15 +127,9 @@ export const load: PageServerLoad = async ({ locals }) => {
 					: { state: 'pending' as const },
 				// null = analyzed before codecs were recorded, or not analyzed yet.
 				lossless: (a && !a.error ? (a.lossless ?? null) : null) as boolean | null,
-				review: r.review ? { status: r.review.status as 'verified' | 'unusable', reason: (r.review.reason ?? null) as string | null } : null,
-				anomalies: p?.windowAnalysis?.summary
-					? {
-							total: p.windowAnalysis.summary.total as number,
-							ignored: (p.windowAnalysis.summary.ignored ?? 0) as number,
-							high: (p.windowAnalysis.summary.bySeverity?.high ?? 0) as number,
-							medium: (p.windowAnalysis.summary.bySeverity?.medium ?? 0) as number
-						}
-					: null
+				unusable: r.review?.status === 'unusable' ? { reason: (r.review.reason ?? null) as string | null } : null,
+				// null = analyzed before the motion analysis existed (2026-12-16): Re-Analyze adds it.
+				motion: motionSummary(p?.motion)
 			};
 		})
 	);
@@ -298,7 +302,7 @@ export const actions: Actions = {
 		return saved;
 	},
 
-	/** Decode on the server, apply the microphone calibration, store the fingerprint and place the window. */
+	/** Decode on the server, apply the microphone calibration, store the fingerprint and the motion analysis. */
 	analyze: async ({ request, locals }) => {
 		requirePermission(locals.user, 'spu:write');
 		await connectDB();
@@ -307,30 +311,13 @@ export const actions: Actions = {
 		try {
 			const r = await analyzeSession(sessionId, whoOf(locals));
 			if (!r.ok) return fail(422, { error: `Could not analyze: ${r.error}`, analyzedId: sessionId });
-			return { analyzed: true, analyzedId: sessionId, windowError: r.windowError };
+			return { analyzed: true, analyzedId: sessionId };
 		} catch (err) {
 			return fail(500, { error: err instanceof Error ? err.message : String(err), analyzedId: sessionId });
 		}
 	},
 
-	/** Step 5: save the operator's trimmed window, then run the step-6 analysis on it. */
-	verify: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const sessionId = form.get('sessionId')?.toString() ?? '';
-		const startS = Number(form.get('startS')?.toString() ?? '');
-		const endS = Number(form.get('endS')?.toString() ?? '');
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		try {
-			const wa = await verifyWindow(sessionId, startS, endS, whoOf(locals));
-			return { verified: true, anomalies: wa.summary.total };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** Step 5 alternative: the recording can't be used — re-record. */
+	/** The recording can't be used — re-record. */
 	markUnusable: async ({ request, locals }) => {
 		requirePermission(locals.user, 'spu:write');
 		await connectDB();
@@ -341,42 +328,6 @@ export const actions: Actions = {
 		try {
 			await markUnusable(sessionId, reason, whoOf(locals));
 			return { unusable: true };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** Step placement reviewed by a person: save the landmark times (confirmed) and re-analyze. */
-	saveSteps: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const sessionId = form.get('sessionId')?.toString() ?? '';
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		let landmarks: any[];
-		try {
-			landmarks = JSON.parse(form.get('landmarks')?.toString() ?? '[]');
-			if (!Array.isArray(landmarks)) throw new Error('not a list');
-		} catch {
-			return fail(400, { error: 'Landmark times were not readable' });
-		}
-		try {
-			const wa = await saveStepPlacement(sessionId, landmarks, whoOf(locals));
-			return { stepsSaved: true, anomalies: wa.summary.total };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** Back to the analysis' estimated step placement. */
-	resetSteps: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const sessionId = (await request.formData()).get('sessionId')?.toString() ?? '';
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		try {
-			const wa = await resetStepPlacement(sessionId, whoOf(locals));
-			return { stepsReset: true, anomalies: wa.summary.total };
 		} catch (err) {
 			return fail(400, { error: err instanceof Error ? err.message : String(err) });
 		}

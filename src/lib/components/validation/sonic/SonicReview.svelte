@@ -1,56 +1,19 @@
 <!--
-	SONIC workflow steps 5–6 on one recording: the test window (placed automatically
-	on analysis, 2026-12-15; a person can move it), then the step-mapped anomalies by ear.
-	  - waveform (50 ms level) + fine spectrogram image, zoom/pan, playback cursor
-	  - start/end handles (drag, type, or "set to cursor"), play start / end / window
-	  - Save Window And Analyze · Mark Unusable (reason)
-	  - 48 steps as bands (approximate until verified, then placed from landmarks)
-	  - "Adjust step timing": the analysis' landmark estimates shown as boxes; drag
-	    or type their times, the steps between re-flow live; Save & confirm
-	  - anomaly listener: pick an anomaly or click a moment, Pre/Post seconds, play the clip
+	One SONIC recording by eye and ear (2026-12-16 motion overhaul):
+	  - timeline: spectrogram + 50 ms level, zoom/pan, playback cursor, click to place it
+	  - the 48 BCODE steps as bands, placed from the motion analysis (measured steps solid,
+	    estimated steps hatched), detected motion as a strip, room hiss shaded grey
+	  - listening: a clip around the clicked moment, and the same moment on other SPUs
+	  - motion timing: one row per step group, with this SPU's earlier runs when there are any;
+	    groups that could not be heard say why (before/after the recording, under room hiss)
+	  - hold hum by pause: the hum while the motor holds still, relative to this recording's
+	    mean, per pause (keyed to the group it follows), against this SPU's earlier runs
+	Without a motion analysis (recordings analyzed before it) only the picture and listening show.
 -->
-<script lang="ts" module>
-	import type { Landmark } from '$lib/sonic-placement';
-	export interface ReviewStep {
-		index: number;
-		label: string;
-		kind: string;
-		t0: number;
-		t1: number;
-		landmark?: boolean;
-		short?: string;
-		inRecording?: boolean;
-	}
-	export interface ReviewPlacement {
-		estimates: Landmark[];
-		used: Landmark[];
-		segments: { t0: number; t1: number }[];
-		durations: number[];
-		confirmed: boolean;
-		by: string | null;
-		at: string | null;
-		measuredFrom: number;
-	}
-	export interface ReviewAnomaly {
-		id: string;
-		kind: string;
-		t: number;
-		t0: number;
-		t1: number;
-		step: number | null;
-		stepLabel: string | null;
-		fLo: number;
-		fHi: number;
-		deltaDb: number;
-		z: number;
-		severity: 'low' | 'medium' | 'high';
-		note: string;
-	}
-</script>
-
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { placeSteps, type PlanStep } from '$lib/sonic-placement';
+	import type { MotionAnalysis, MotionStep } from '$lib/sonic-motion';
+	import { HideToggle } from '$lib/robot-arm/hide-toggle.svelte';
 	import SonicCompare, { type CompareRecording } from './SonicCompare.svelte';
 
 	interface Props {
@@ -61,53 +24,78 @@
 		spectroUrl: string | null;
 		/** Top of the spectrogram image, Hz (16 kHz compressed, ≈ 21 kHz lossless). */
 		spectroTopHz?: number;
-		review: { status: 'verified' | 'unusable'; startS?: number; endS?: number; reason?: string; by?: string; at?: string } | null;
-		suggested: { startS: number; endS: number };
-		planTotalS: number;
-		/** Nominal plan steps (seconds from the plan's start), for the approximate bands before verification. */
-		planSteps: ReviewStep[];
-		/** Fitted steps (recording seconds) once the window has been analyzed. */
-		mappedSteps: ReviewStep[] | null;
-		anomalies: ReviewAnomaly[];
-		working: boolean;
-		onVerify: (startS: number, endS: number) => void;
-		onUnusable: (reason: string) => void;
-		/** Step placement from landmarks (null until the window has been analyzed this way). */
-		placement?: ReviewPlacement | null;
-		onSavePlacement?: (landmarks: { step: number; t0: number; t1: number }[]) => void;
-		onResetPlacement?: () => void;
-		/** Other verified recordings, for listening to the same moment on other SPUs. */
+		/** The motion analysis; null on recordings analyzed before it. */
+		motion: MotionAnalysis | null;
+		/** Medians over this SPU's earlier usable recordings at the current motion version (null when there are none):
+		 *  group length by group id, and hold-hum relDb by the group id the pause follows. */
+		earlier?: { n: number; byGroup: Record<number, number>; humByPause?: Record<number, number> } | null;
+		/** Other usable recordings, for listening to the same moment on other SPUs. */
 		compare?: CompareRecording[];
 		udi?: string;
 	}
-	let {
-		durationS, envDb, frameS, audioSrc, spectroUrl, spectroTopHz = 16_000, review, suggested, planTotalS, planSteps, mappedSteps, anomalies, working, onVerify, onUnusable,
-		placement = null, onSavePlacement, onResetPlacement, compare = [], udi = 'this SPU'
-	}: Props = $props();
+	let { durationS, envDb, frameS, audioSrc, spectroUrl, spectroTopHz = 16_000, motion, earlier = null, compare = [], udi = 'This SPU' }: Props = $props();
 
-	// ---- step timing (landmarks)
-	let adjusting = $state(false);
-	let edit = $state<Landmark[]>([]);
-	const stepByIndex = $derived(new Map(planSteps.map((p) => [p.index, p])));
-	const estimateOf = (step: number) => placement?.estimates.find((l) => l.step === step) ?? null;
-	function startAdjusting() {
-		if (!placement) return;
-		edit = placement.used.map((l) => ({ ...l }));
-		adjusting = true;
-		if (v1 - v0 > 120) viewWindow();
-	}
-	function setLm(step: number, patch: Partial<Landmark>) {
-		edit = edit.map((l) => (l.step === step ? { ...l, ...patch, source: 'user' } : l));
-	}
-	function revertLm(step: number) {
-		const est = estimateOf(step);
-		if (est) edit = edit.map((l) => (l.step === step ? { ...est } : l));
-	}
-	/** Steps re-placed live from the landmarks being edited (same code the server uses). */
-	const livePlaced = $derived(
-		adjusting && placement ? placeSteps(planSteps as PlanStep[], placement.durations, edit, durationS) : null
-	);
-	const changedCount = $derived(edit.filter((l) => l.source === 'user').length);
+	const steps = $derived<MotionStep[]>(motion?.steps ?? []);
+	const notHeard = $derived(motion ? motion.groups.filter((g) => !g.matched && g.unheard).length : 0);
+
+	// ---- hold hum by pause
+	const humPanel = new HideToggle('sonic-review:hold-hum-hidden', { hiddenByDefault: false });
+	/** Each pause, keyed to the group it follows: the last matched group whose t1 <= the pause start. */
+	const humPoints = $derived.by(() => {
+		if (!motion) return [];
+		const ends = motion.groups
+			.filter((g) => g.matched && g.t1 != null)
+			.map((g) => ({ id: g.id, label: g.label, t1: g.t1 as number }))
+			.sort((a, b) => a.t1 - b.t1);
+		return motion.holdHum.map((h, i) => {
+			let after: { id: number; label: string } | null = null;
+			for (const g of ends) {
+				if (g.t1 <= h.t0 + 1e-6) after = g;
+				else break;
+			}
+			const e = after ? earlier?.humByPause?.[after.id] : undefined;
+			return { n: i + 1, hum: h, after, earlierDb: typeof e === 'number' && Number.isFinite(e) ? e : null };
+		});
+	});
+	const HW = 1200;
+	const HH = 260;
+	const hPadL = 56;
+	const hPadR = 16;
+	const hPadT = 14;
+	const hPadB = 42;
+	const humChart = $derived.by(() => {
+		const pts = humPoints;
+		if (!pts.length) return null;
+		const vals = pts.flatMap((p) => [p.hum.relDb, ...(p.earlierDb != null ? [p.earlierDb] : [])]).filter(Number.isFinite);
+		let lo = Math.min(0, ...vals);
+		let hi = Math.max(0, ...vals);
+		const pad = Math.max(0.5, (hi - lo) * 0.1);
+		lo -= pad;
+		hi += pad;
+		const span = hi - lo;
+		const stepDb = span > 24 ? 5 : span > 10 ? 2 : span > 4 ? 1 : 0.5;
+		const yTicks: number[] = [];
+		for (let v = Math.ceil(lo / stepDb) * stepDb; v <= hi + 1e-9; v += stepDb) yTicks.push(Math.round(v * 100) / 100);
+		const innerHW = HW - hPadL - hPadR;
+		const x = (n: number) => hPadL + (pts.length === 1 ? innerHW / 2 : ((n - 1) / (pts.length - 1)) * innerHW);
+		const y = (v: number) => hPadT + ((hi - v) / span) * (HH - hPadT - hPadB);
+		const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.n).toFixed(1)},${y(p.hum.relDb).toFixed(1)}`).join('');
+		// Earlier Runs: break the line where a pause has no earlier median.
+		let prior = '';
+		let gap = true;
+		for (const p of pts) {
+			if (p.earlierDb == null) {
+				gap = true;
+				continue;
+			}
+			prior += `${gap ? 'M' : 'L'}${x(p.n).toFixed(1)},${y(p.earlierDb).toFixed(1)}`;
+			gap = false;
+		}
+		const every = Math.max(1, Math.ceil(pts.length / 24));
+		const xTicks = pts.filter((p) => (p.n - 1) % every === 0).map((p) => p.n);
+		return { x, y, line, prior, yTicks, xTicks, hasPrior: pts.some((p) => p.earlierDb != null) };
+	});
+	const sign = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
 
 	const W = 1200;
 	const padL = 40;
@@ -123,19 +111,6 @@
 	let cursor = $state(0);
 	let playing = $state(false);
 
-	// Trim window (seeded from the stored review, else the suggestion).
-	let startS = $state(0);
-	let endS = $state(0);
-	let seededFor = '';
-	$effect(() => {
-		const key = `${review?.startS ?? ''}|${review?.endS ?? ''}|${suggested.startS}|${suggested.endS}`;
-		if (key === seededFor) return;
-		seededFor = key;
-		startS = review?.status === 'verified' && review.startS != null ? review.startS : suggested.startS;
-		endS = review?.status === 'verified' && review.endS != null ? review.endS : suggested.endS;
-	});
-	const lengthS = $derived(Math.max(0, endS - startS));
-
 	// View range (zoom/pan).
 	let v0 = $state(0);
 	let v1 = $state(0);
@@ -148,27 +123,36 @@
 	const sx = (t: number) => padL + ((t - v0) / Math.max(1e-6, v1 - v0)) * innerW;
 	const tx = (x: number) => v0 + ((x - padL) / innerW) * (v1 - v0);
 	const clampT = (t: number) => Math.min(durationS, Math.max(0, t));
+	/** x and width of [t0, t1] clipped to the plot. */
+	const span = (t0: number, t1: number) => {
+		const a = Math.max(sx(t0), padL);
+		const b = Math.min(sx(t1), padL + innerW);
+		return { a, w: Math.max(0.5, b - a) };
+	};
+	const inView = (t0: number, t1: number) => t1 > v0 && t0 < v1;
 	function zoom(f: number) {
-		const span = Math.min(durationS, Math.max(2, (v1 - v0) * f));
+		const len = Math.min(durationS, Math.max(2, (v1 - v0) * f));
 		const c = Math.min(Math.max(cursor, v0), v1);
-		let a = c - span * ((c - v0) / Math.max(1e-6, v1 - v0));
-		a = Math.min(Math.max(0, a), durationS - span);
+		let a = c - len * ((c - v0) / Math.max(1e-6, v1 - v0));
+		a = Math.min(Math.max(0, a), durationS - len);
 		v0 = a;
-		v1 = a + span;
+		v1 = a + len;
 	}
 	function pan(dir: number) {
-		const span = v1 - v0;
-		const a = Math.min(Math.max(0, v0 + dir * span * 0.5), durationS - span);
+		const len = v1 - v0;
+		const a = Math.min(Math.max(0, v0 + dir * len * 0.5), durationS - len);
 		v0 = a;
-		v1 = a + span;
+		v1 = a + len;
 	}
 	function viewAll() {
 		v0 = 0;
 		v1 = durationS;
 	}
-	function viewWindow() {
-		v0 = Math.max(0, startS - 3);
-		v1 = Math.min(durationS, endS + 3);
+	function viewTest() {
+		const w = motion?.window;
+		if (!w) return;
+		v0 = Math.max(0, w.startS - 3);
+		v1 = Math.min(durationS, w.endS + 3);
 	}
 
 	// Waveform path: max level per pixel bucket.
@@ -194,15 +178,6 @@
 		return { path: d, lo, hi };
 	});
 
-	// Step bands: the fitted mapping when there is one, else the plan laid linearly
-	// across the current window (approximate — real units don't run at the modelled speed).
-	const bands = $derived.by<ReviewStep[]>(() => {
-		if (livePlaced) return livePlaced;
-		if (mappedSteps?.length) return mappedSteps;
-		if (!planSteps.length || !(lengthS > 0)) return [];
-		const k = lengthS / Math.max(1, planTotalS);
-		return planSteps.map((s) => ({ ...s, t0: startS + s.t0 * k, t1: startS + s.t1 * k }));
-	});
 	const kindColor: Record<string, string> = {
 		oscillate: 'rgba(250, 204, 21, 0.35)',
 		move: 'rgba(56, 189, 248, 0.30)',
@@ -211,11 +186,11 @@
 		start: 'rgba(148, 163, 184, 0.25)',
 		finish: 'rgba(148, 163, 184, 0.25)'
 	};
-	const sevColor = { high: 'var(--color-tron-red)', medium: 'var(--color-tron-orange)', low: 'var(--color-tron-cyan)' } as const;
+	const colorOf = (kind: string) => kindColor[kind] ?? 'rgba(148,163,184,0.2)';
 
 	const ticks = $derived.by(() => {
-		const span = v1 - v0;
-		const step = span > 200 ? 30 : span > 80 ? 10 : span > 30 ? 5 : span > 10 ? 1 : 0.5;
+		const len = v1 - v0;
+		const step = len > 200 ? 30 : len > 80 ? 10 : len > 30 ? 5 : len > 10 ? 1 : 0.5;
 		const out: number[] = [];
 		for (let t = Math.ceil(v0 / step) * step; t <= v1 + 1e-9; t += step) out.push(Math.round(t * 100) / 100);
 		return out;
@@ -225,71 +200,24 @@
 		const s = t - m * 60;
 		return `${m}:${s.toFixed(1).padStart(4, '0')}`;
 	};
+	const num = (v: number | null | undefined, d: number) => (v == null || !Number.isFinite(v) ? '—' : v.toFixed(d));
 
-	// ---- pointer: drag handles, else move the cursor (and the listen moment)
-	let drag: 'start' | 'end' | null = null;
-	let lmDrag: { step: number; edge: 't0' | 't1' | 'move'; grabT: number; o0: number; o1: number } | null = null;
-	function svgX(e: PointerEvent): number {
-		const r = svg!.getBoundingClientRect();
-		return ((e.clientX - r.left) / r.width) * W;
-	}
+	// ---- pointer: click places the cursor (and the listen moment)
 	function onDown(e: PointerEvent) {
 		if (!svg) return;
-		const x = svgX(e);
-		if (adjusting) {
-			// Edges first (8 px), then a box's body (move both edges).
-			const hit =
-				edit.find((l) => Math.abs(x - sx(l.t0)) <= 8 || Math.abs(x - sx(l.t1)) <= 8) ??
-				edit.find((l) => x > sx(l.t0) && x < sx(l.t1));
-			if (hit) {
-				const edge = Math.abs(x - sx(hit.t0)) <= 8 ? 't0' : Math.abs(x - sx(hit.t1)) <= 8 ? 't1' : 'move';
-				lmDrag = { step: hit.step, edge, grabT: tx(x), o0: hit.t0, o1: hit.t1 };
-				svg.setPointerCapture(e.pointerId);
-				return;
-			}
-			const t = clampT(tx(x));
-			seek(t);
-			listenAt = Math.round(t * 100) / 100;
-			return;
-		}
-		if (Math.abs(x - sx(startS)) <= 10) drag = 'start';
-		else if (Math.abs(x - sx(endS)) <= 10) drag = 'end';
-		else {
-			const t = clampT(tx(x));
-			seek(t);
-			listenAt = Math.round(t * 100) / 100;
-			selectedId = null;
-			return;
-		}
-		svg.setPointerCapture(e.pointerId);
-	}
-	function onMove(e: PointerEvent) {
-		if (lmDrag && svg) {
-			const t = clampT(tx(svgX(e)));
-			const r = (v: number) => Math.round(v * 20) / 20;
-			const d = lmDrag;
-			if (d.edge === 't0') setLm(d.step, { t0: r(Math.min(t, d.o1 - 0.1)) });
-			else if (d.edge === 't1') setLm(d.step, { t1: r(Math.max(t, d.o0 + 0.1)) });
-			else {
-				const dt = t - d.grabT;
-				setLm(d.step, { t0: r(d.o0 + dt), t1: r(d.o1 + dt) });
-			}
-			return;
-		}
-		if (!drag || !svg) return;
-		const t = Math.round(clampT(tx(svgX(e))) * 10) / 10;
-		if (drag === 'start') startS = Math.min(t, endS - 1);
-		else endS = Math.max(t, startS + 1);
-	}
-	function onUp(e: PointerEvent) {
-		if ((drag || lmDrag) && svg) svg.releasePointerCapture(e.pointerId);
-		drag = null;
-		lmDrag = null;
+		const r = svg.getBoundingClientRect();
+		const x = ((e.clientX - r.left) / r.width) * W;
+		const t = clampT(tx(x));
+		seek(t);
+		listenAt = Math.round(t * 100) / 100;
 	}
 
 	// ---- playback
 	let stopAt: number | null = null;
 	let raf = 0;
+	const cancelFrame = () => {
+		if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
+	};
 	function tick() {
 		if (!audio) return;
 		cursor = audio.currentTime;
@@ -313,52 +241,47 @@
 		} catch {
 			/* the browser may need one user gesture first; the controls still work */
 		}
-		cancelAnimationFrame(raf);
+		cancelFrame();
 		raf = requestAnimationFrame(tick);
 	}
-	onDestroy(() => cancelAnimationFrame(raf));
+	// onDestroy also runs during server rendering, where there is no animation frame to cancel.
+	onDestroy(cancelFrame);
 
-	// ---- anomaly listener
-	let selectedId = $state<string | null>(null);
+	// ---- listening
 	let listenAt = $state<number | null>(null);
 	let pre = $state(1);
 	let post = $state(1);
-	const selected = $derived(anomalies.find((a) => a.id === selectedId) ?? null);
-	function pick(a: ReviewAnomaly) {
-		selectedId = a.id;
-		listenAt = a.t;
-		if (a.t < v0 || a.t > v1) {
-			const span = Math.min(durationS, Math.max(10, v1 - v0));
-			v0 = Math.max(0, Math.min(durationS - span, a.t - span / 2));
-			v1 = v0 + span;
-		}
-		seek(a.t);
-	}
 	function playClip() {
 		if (listenAt == null) return;
 		const p = Math.max(0, Number(pre) || 0);
 		const q = Math.max(0, Number(post) || 0);
 		playRange(listenAt - p, listenAt + q);
 	}
-	const stepOfCursor = $derived(bands.find((s) => cursor >= s.t0 && cursor < s.t1) ?? null);
+	const stepOfCursor = $derived(steps.find((s) => cursor >= s.t0 && cursor < s.t1) ?? null);
 
-	let unusableReason = $state('');
-	const SEV_ORDER = { high: 0, medium: 1, low: 2 } as const;
-	let sortBy = $state<'time' | 'severity'>('time');
-	const listed = $derived(sortBy === 'time' ? anomalies : [...anomalies].sort((a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity] || a.t - b.t));
-
+	/** Play one step group with a second either side, and bring it into view. */
+	function playGroup(t0: number, t1: number) {
+		if (t0 < v0 || t1 > v1) {
+			const len = Math.min(durationS, Math.max(v1 - v0, t1 - t0 + 6));
+			v0 = Math.max(0, Math.min(durationS - len, (t0 + t1) / 2 - len / 2));
+			v1 = v0 + len;
+		}
+		playRange(t0 - 1, t1 + 1);
+	}
 </script>
 
 <div class="space-y-3">
-	<audio bind:this={audio} src={audioSrc} preload="auto" controls class="h-10 w-full" onplay={() => { playing = true; cancelAnimationFrame(raf); raf = requestAnimationFrame(tick); }} onpause={() => { playing = false; cursor = audio?.currentTime ?? cursor; }} onseeked={() => (cursor = audio?.currentTime ?? cursor)}></audio>
+	<audio bind:this={audio} src={audioSrc} preload="auto" controls class="h-10 w-full" onplay={() => { playing = true; cancelFrame(); raf = requestAnimationFrame(tick); }} onpause={() => { playing = false; cursor = audio?.currentTime ?? cursor; }} onseeked={() => (cursor = audio?.currentTime ?? cursor)}></audio>
 
 	<div class="flex flex-wrap items-center gap-2 text-xs">
 		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={() => zoom(0.5)}>Zoom In</button>
 		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={() => zoom(2)}>Zoom Out</button>
 		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={() => pan(-1)}>◀</button>
 		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={() => pan(1)}>▶</button>
-		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={viewAll}>Whole Recording</button>
-		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={viewWindow}>Window</button>
+		<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={viewAll}>Zoom To Whole Recording</button>
+		{#if motion?.window}
+			<button type="button" class="rounded border border-[var(--color-tron-border)] px-3 py-1" style="min-height: 44px;" onclick={viewTest}>Zoom To Test</button>
+		{/if}
 		<span class="tron-text-muted ml-auto">
 			Cursor <b class="font-mono">{fmt(cursor)}</b>
 			{#if stepOfCursor}· Step <b>{stepOfCursor.index}</b> {stepOfCursor.label}{/if}
@@ -372,12 +295,14 @@
 			class="w-full touch-none select-none rounded bg-[var(--color-tron-bg-tertiary)]"
 			style="min-width: 720px"
 			role="application"
-			aria-label="Recording timeline: drag the start and end handles; click to place the cursor"
+			aria-label="Recording timeline: click to place the cursor"
 			onpointerdown={onDown}
-			onpointermove={onMove}
-			onpointerup={onUp}
-			onpointercancel={onUp}
 		>
+			<defs>
+				<pattern id="sonic-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+					<line x1="0" y1="0" x2="0" y2="6" stroke="var(--color-tron-bg-tertiary)" stroke-width="2.5" />
+				</pattern>
+			</defs>
 			<!-- spectrogram (whole recording image, positioned for the current view) -->
 			{#if spectroUrl}
 				<svg x={padL} y="0" width={innerW} height={SPEC_H} viewBox="0 0 {innerW} {SPEC_H}" preserveAspectRatio="none" overflow="hidden">
@@ -386,65 +311,43 @@
 				<text x={padL - 4} y="12" text-anchor="end" font-size="10" fill="var(--color-tron-text-secondary)">{Math.round(spectroTopHz / 1000)}k</text>
 				<text x={padL - 4} y={SPEC_H - 2} text-anchor="end" font-size="10" fill="var(--color-tron-text-secondary)">50</text>
 			{:else}
-				<text x={padL + 8} y={SPEC_H / 2} font-size="12" fill="var(--color-tron-text-secondary)">Spectrogram appears after the recording is (re-)analyzed.</text>
+				<text x={padL + 8} y={SPEC_H / 2} font-size="12" fill="var(--color-tron-text-secondary)">No Spectrogram</text>
 			{/if}
 			<!-- waveform -->
 			<path d={wave.path} fill="var(--color-tron-cyan)" opacity="0.55" />
-			<!-- step bands -->
-			{#each bands as st (st.index)}
-				{#if st.t1 > v0 && st.t0 < v1}
-					{@const a = Math.max(sx(st.t0), padL)}
-					{@const b = Math.min(sx(st.t1), padL + innerW)}
-					<rect x={a} y={SPEC_H + WAVE_H + 2} width={Math.max(0.5, b - a)} height={BAND_H - 4} fill={kindColor[st.kind] ?? 'rgba(148,163,184,0.2)'} stroke="var(--color-tron-bg-tertiary)" stroke-width="0.6"><title>Step {st.index}: {st.label} ({fmt(st.t0)}–{fmt(st.t1)})</title></rect>
-					{#if b - a > 14}
-						<text x={(a + b) / 2} y={SPEC_H + WAVE_H + BAND_H / 2 + 4} text-anchor="middle" font-size="10" fill="var(--color-tron-text-primary)">{st.index}</text>
-					{/if}
+			<!-- room hiss -->
+			{#each motion?.check.hiss ?? [] as h, i (i)}
+				{#if inView(h.t0, h.t1)}
+					{@const g = span(h.t0, h.t1)}
+					<rect x={g.a} y="0" width={g.w} height={SPEC_H + WAVE_H + BAND_H} fill="rgb(148, 163, 184)" opacity="0.28"><title>Room Hiss {fmt(h.t0)}–{fmt(h.t1)} (+{h.riseDb.toFixed(1)} dB)</title></rect>
 				{/if}
 			{/each}
-			<!-- outside the window -->
-			{#if startS > v0}<rect x={padL} y="0" width={Math.max(0, Math.min(sx(startS), padL + innerW) - padL)} height={SPEC_H + WAVE_H + BAND_H} fill="black" opacity="0.45" />{/if}
-			{#if endS < v1}<rect x={Math.max(sx(endS), padL)} y="0" width={Math.max(0, padL + innerW - Math.max(sx(endS), padL))} height={SPEC_H + WAVE_H + BAND_H} fill="black" opacity="0.45" />{/if}
-			<!-- anomaly markers -->
-			{#each anomalies as a (a.id)}
-				{#if a.t >= v0 && a.t <= v1}
-					<g role="button" tabindex="-1" onpointerdown={(e) => { e.stopPropagation(); pick(a); }}>
-						<line x1={sx(a.t)} x2={sx(a.t)} y1="0" y2={SPEC_H + WAVE_H} stroke={sevColor[a.severity]} stroke-width={a.id === selectedId ? 2 : 1} stroke-dasharray="3,3" opacity="0.8" />
-						<path d={`M${sx(a.t) - 6},0L${sx(a.t) + 6},0L${sx(a.t)},10Z`} fill={sevColor[a.severity]} />
+			<!-- detected motion -->
+			{#each motion?.segments ?? [] as m, i (i)}
+				{#if inView(m.t0, m.t1)}
+					{@const g = span(m.t0, m.t1)}
+					<rect x={g.a} y={SPEC_H + WAVE_H - 5} width={Math.max(1, g.w)} height="4" fill="var(--color-tron-text-secondary)" opacity="0.75"><title>Motion {fmt(m.t0)}–{fmt(m.t1)}</title></rect>
+				{/if}
+			{/each}
+			<!-- step bands: measured solid, estimated lighter and hatched -->
+			{#each steps as st (st.index)}
+				{#if inView(st.t0, st.t1)}
+					{@const g = span(st.t0, st.t1)}
+					<g opacity={st.measured ? 1 : 0.6}>
+						<rect x={g.a} y={SPEC_H + WAVE_H + 2} width={g.w} height={BAND_H - 4} fill={colorOf(st.kind)} stroke="var(--color-tron-bg-tertiary)" stroke-width="0.6"><title>Step {st.index}: {st.label} ({fmt(st.t0)}–{fmt(st.t1)}) {st.measured ? 'Measured' : 'Estimated'}</title></rect>
+						{#if !st.measured}
+							<rect x={g.a} y={SPEC_H + WAVE_H + 2} width={g.w} height={BAND_H - 4} fill="url(#sonic-hatch)" pointer-events="none" />
+						{/if}
 					</g>
+					{#if g.w > 14}
+						<text x={g.a + g.w / 2} y={SPEC_H + WAVE_H + BAND_H / 2 + 4} text-anchor="middle" font-size="10" fill="var(--color-tron-text-primary)" pointer-events="none">{st.index}</text>
+					{/if}
 				{/if}
 			{/each}
 			<!-- listen moment -->
 			{#if listenAt != null && listenAt >= v0 && listenAt <= v1}
 				<rect x={sx(Math.max(v0, listenAt - (Number(pre) || 0)))} y={SPEC_H} width={Math.max(1, sx(Math.min(v1, listenAt + (Number(post) || 0))) - sx(Math.max(v0, listenAt - (Number(pre) || 0))))} height={WAVE_H} fill="var(--color-tron-orange)" opacity="0.18" />
 			{/if}
-			<!-- landmarks (adjust step timing) -->
-			{#if adjusting}
-				{#each placement?.segments ?? [] as g, i (i)}
-					{#if g.t1 > v0 && g.t0 < v1}
-						<rect x={Math.max(sx(g.t0), padL)} y={SPEC_H + WAVE_H - 5} width={Math.max(1, Math.min(sx(g.t1), padL + innerW) - Math.max(sx(g.t0), padL))} height="4" fill="var(--color-tron-text-secondary)" opacity="0.6"><title>Loud stretch the analysis found ({fmt(g.t0)}–{fmt(g.t1)})</title></rect>
-					{/if}
-				{/each}
-				{#each edit as l (l.step)}
-					{#if l.t1 > v0 && l.t0 < v1}
-						{@const a = Math.max(sx(l.t0), padL)}
-						{@const b = Math.min(sx(l.t1), padL + innerW)}
-						{@const color = l.source === 'user' ? 'var(--color-tron-green)' : l.found === false ? 'var(--color-tron-red)' : 'var(--color-tron-orange)'}
-						<rect x={a} y="14" width={Math.max(1, b - a)} height={SPEC_H + WAVE_H - 14} fill={color} opacity="0.12" stroke={color} stroke-width="1.5" stroke-dasharray={l.source === 'user' ? undefined : '5,3'} style="cursor: grab" />
-						<line x1={sx(l.t0)} x2={sx(l.t0)} y1="14" y2={SPEC_H + WAVE_H} stroke={color} stroke-width="3" style="cursor: ew-resize" />
-						<line x1={sx(l.t1)} x2={sx(l.t1)} y1="14" y2={SPEC_H + WAVE_H} stroke={color} stroke-width="3" style="cursor: ew-resize" />
-						{#if b - a > 24}
-							<text x={(a + b) / 2} y="11" text-anchor="middle" font-size="10" font-weight="bold" fill={color}>{l.step} {stepByIndex.get(l.step)?.short ?? ''}</text>
-						{/if}
-					{/if}
-				{/each}
-			{/if}
-			<!-- trim handles -->
-			{#each adjusting ? [] : [['start', startS], ['end', endS]] as [name, t] (name)}
-				{#if (t as number) >= v0 && (t as number) <= v1}
-					<line x1={sx(t as number)} x2={sx(t as number)} y1="0" y2={SPEC_H + WAVE_H + BAND_H} stroke="var(--color-tron-green)" stroke-width="2.5" />
-					<rect x={sx(t as number) - 7} y={SPEC_H + WAVE_H / 2 - 14} width="14" height="28" rx="3" fill="var(--color-tron-green)" style="cursor: ew-resize" />
-				{/if}
-			{/each}
 			<!-- playback cursor -->
 			{#if cursor >= v0 && cursor <= v1}
 				<line x1={sx(cursor)} x2={sx(cursor)} y1="0" y2={SPEC_H + WAVE_H + BAND_H} stroke="white" stroke-width="1.5" opacity={playing ? 1 : 0.7} />
@@ -455,169 +358,147 @@
 			{/each}
 		</svg>
 	</div>
-	<div class="flex flex-wrap items-center gap-3 text-xs">
-		{#each [['Oscillation', kindColor.oscillate], ['Move', kindColor.move], ['Repeat', kindColor.repeat], ['Wait', 'rgba(148, 163, 184, 0.35)']] as [name, color] (name)}
-			<span class="inline-flex items-center gap-1"><span class="inline-block h-3 w-5 rounded-sm" style="background: {color}"></span>{name}</span>
-		{/each}
-		<span class="tron-text-muted">{mappedSteps?.length ? 'Steps Fitted' : 'Steps Approximate'}</span>
-	</div>
-
-	<!-- step timing (landmarks) -->
-	<div class="tron-card space-y-3 p-4">
-		<div class="flex flex-wrap items-center gap-3">
-			<h3 class="tron-heading font-semibold">Step Timing</h3>
-			{#if !placement}
-				<span class="tron-text-muted text-xs">No Step Timing</span>
-			{:else if placement.confirmed}
-				<span class="rounded bg-[var(--color-tron-green)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-green)]">Confirmed{placement.by ? ` By ${placement.by}` : ''}{placement.at ? ` · ${new Date(placement.at).toLocaleString()}` : ''}</span>
-			{:else}
-				<span class="rounded bg-[var(--color-tron-orange)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-orange)]">Estimated</span>
-			{/if}
-			{#if placement}
-				<span class="tron-text-muted text-xs">
-					{placement.estimates.filter((l) => l.found !== false).length} of {placement.estimates.length} landmarks found ·
-					{placement.measuredFrom ? `durations from ${placement.measuredFrom} recordings` : 'default durations'}
-				</span>
-			{/if}
-			{#if placement && !adjusting}
-				<button type="button" disabled={working} class="ml-auto rounded bg-[var(--color-tron-cyan)] px-4 font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40" style="min-height: 44px;" onclick={startAdjusting}>Adjust Step Timing</button>
+	{#if motion}
+		<div class="flex flex-wrap items-center gap-3 text-xs">
+			{#each [['Oscillation', kindColor.oscillate], ['Move', kindColor.move], ['Repeat', kindColor.repeat], ['Wait', 'rgba(148, 163, 184, 0.35)']] as [name, color] (name)}
+				<span class="inline-flex items-center gap-1"><span class="inline-block h-3 w-5 rounded-sm" style="background: {color}"></span>{name}</span>
+			{/each}
+			<span class="inline-flex items-center gap-1"><svg width="20" height="12" class="rounded-sm"><rect width="20" height="12" fill="rgba(148, 163, 184, 0.6)" /></svg>Measured</span>
+			<span class="inline-flex items-center gap-1"><svg width="20" height="12" class="rounded-sm" opacity="0.6"><rect width="20" height="12" fill="rgba(148, 163, 184, 0.6)" /><rect width="20" height="12" fill="url(#sonic-hatch)" /></svg>Estimated</span>
+			<span class="inline-flex items-center gap-1"><span class="inline-block h-1 w-5 rounded-sm bg-[var(--color-tron-text-secondary)]"></span>Motion</span>
+			{#if motion.check.hiss.length}
+				<span class="inline-flex items-center gap-1"><span class="inline-block h-3 w-5 rounded-sm" style="background: rgba(148, 163, 184, 0.28)"></span>Room Hiss</span>
 			{/if}
 		</div>
-		{#if adjusting && placement}
-			<div class="flex flex-wrap gap-3 text-xs">
-				<span class="text-[var(--color-tron-orange)]">Estimate</span>
-				<span class="text-[var(--color-tron-red)]">Predicted</span>
-				<span class="text-[var(--color-tron-green)]">Adjusted</span>
-			</div>
-			<div class="max-h-80 overflow-y-auto">
-				<table class="w-full text-left text-xs">
-					<thead class="sticky top-0 bg-[var(--color-tron-bg-secondary)] text-[var(--color-tron-text-secondary)]">
-						<tr><th class="py-1">Step</th><th>Landmark</th><th>Estimate</th><th>Start (s)</th><th>End (s)</th><th>Length (s)</th><th></th></tr>
+	{/if}
+
+	<!-- listening -->
+	<div class="tron-card space-y-3 p-4">
+		<h3 class="tron-heading font-semibold">Listen</h3>
+		<div class="flex flex-wrap items-end gap-3 text-sm">
+			<span>Moment <b class="font-mono">{listenAt == null ? '—' : fmt(listenAt)}</b></span>
+			<label class="flex flex-col">
+				<span class="tron-text-muted text-xs">Before (s)</span>
+				<input type="number" step="0.1" min="0" max="30" bind:value={pre} class="tron-input w-24" style="min-height: 44px;" />
+			</label>
+			<label class="flex flex-col">
+				<span class="tron-text-muted text-xs">After (s)</span>
+				<input type="number" step="0.1" min="0" max="30" bind:value={post} class="tron-input w-24" style="min-height: 44px;" />
+			</label>
+			<button type="button" disabled={listenAt == null} class="rounded bg-[var(--color-tron-orange)] px-4 font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40" style="min-height: 44px;" onclick={playClip}>Play Clip</button>
+		</div>
+
+		{#if listenAt != null && steps.length}
+			<SonicCompare moment={listenAt} {steps} {audioSrc} {udi} others={compare} {pre} {post} onBeforePlay={() => audio?.pause()} />
+		{/if}
+	</div>
+
+	<!-- motion timing -->
+	<div class="tron-card space-y-3 p-4">
+		<div class="flex flex-wrap items-center gap-3">
+			<h3 class="tron-heading font-semibold">Motion Timing</h3>
+			{#if motion && earlier}<span class="tron-text-muted text-xs">Earlier Runs {earlier.n}</span>{/if}
+		</div>
+		{#if !motion}
+			<p class="tron-text-muted text-sm">Re-Analyze For Motion Timing</p>
+		{:else}
+			<p class="tron-text-muted text-xs">
+				Steps Matched {motion.matched.groups} Of {motion.matched.of}
+				{#if notHeard}<span class="ml-3">Not Heard {notHeard}</span>{/if}
+			</p>
+			<div class="overflow-x-auto">
+				<table class="w-full text-right text-xs">
+					<thead class="text-[var(--color-tron-text-secondary)]">
+						<tr>
+							<th class="py-1 text-left">Steps</th>
+							<th>Start (s)</th>
+							<th>Length (s)</th>
+							<th>Expected (s)</th>
+							<th>Gap Before (s)</th>
+							<th>Expected Gap (s)</th>
+							{#if earlier}<th>Earlier Runs (s)</th>{/if}
+							<th></th>
+						</tr>
 					</thead>
 					<tbody>
-						{#each edit as l (l.step)}
-							{@const est = estimateOf(l.step)}
+						{#each motion.groups as g (g.id)}
 							<tr class="border-t border-[var(--color-tron-border)]/40">
-								<td class="py-1 font-mono">{l.step}</td>
-								<td>{stepByIndex.get(l.step)?.short ?? ''}</td>
-								<td class="font-mono {est?.found === false ? 'text-[var(--color-tron-red)]' : 'tron-text-muted'}">{est ? `${fmt(est.t0)}–${fmt(est.t1)}` : '—'}</td>
-								<td><input type="number" step="0.05" value={l.t0} onchange={(e) => setLm(l.step, { t0: Number((e.currentTarget as HTMLInputElement).value) })} class="tron-input w-24 {l.source === 'user' ? 'text-[var(--color-tron-green)]' : ''}" style="min-height: 36px;" /></td>
-								<td><input type="number" step="0.05" value={l.t1} onchange={(e) => setLm(l.step, { t1: Number((e.currentTarget as HTMLInputElement).value) })} class="tron-input w-24 {l.source === 'user' ? 'text-[var(--color-tron-green)]' : ''}" style="min-height: 36px;" /></td>
-								<td class="font-mono">{(l.t1 - l.t0).toFixed(2)}</td>
-								<td class="whitespace-nowrap">
-									<button type="button" title="Play" class="px-2 text-[var(--color-tron-orange)]" style="min-height: 36px;" onclick={() => playRange(l.t0 - 1, l.t1 + 1)}>▶</button>
-									<button type="button" title="Back To Estimate" disabled={l.source !== 'user'} class="px-2 disabled:opacity-30" style="min-height: 36px;" onclick={() => revertLm(l.step)}>↺</button>
+								<td class="py-1 text-left">{g.label}</td>
+								{#if !g.matched && g.unheard}
+									<td colspan="2" class="tron-text-muted">{g.unheard}</td>
+								{:else}
+									<td class="font-mono">{g.matched ? num(g.t0, 1) : '—'}</td>
+									<td class="font-mono">{g.matched ? num(g.durationS, 2) : '—'}</td>
+								{/if}
+								<td class="font-mono">{num(g.expectedS, 2)}</td>
+								<td class="font-mono">{g.matched ? num(g.gapBeforeS, 2) : g.unheard ? '' : '—'}</td>
+								<td class="font-mono">{num(g.expectedGapS, 2)}</td>
+								{#if earlier}<td class="font-mono">{num(earlier.byGroup[g.id], 2)}</td>{/if}
+								<td>
+									{#if g.t0 != null && g.t1 != null}
+										{@const a = g.t0}
+										{@const b = g.t1}
+										<button type="button" title="Play" class="px-3 text-[var(--color-tron-orange)]" style="min-height: 44px;" onclick={() => playGroup(a, b)}>▶</button>
+									{/if}
 								</td>
 							</tr>
 						{/each}
 					</tbody>
 				</table>
 			</div>
-			<div class="flex flex-wrap gap-2 text-sm">
-				<button type="button" disabled={working} class="rounded bg-[var(--color-tron-green)] px-4 font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40" style="min-height: 44px;" onclick={() => { onSavePlacement?.(edit.map((l) => ({ step: l.step, t0: l.t0, t1: l.t1 }))); adjusting = false; }}>
-					Save And Confirm Step Timing
-				</button>
-				<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 44px;" onclick={() => (edit = (placement?.estimates ?? []).map((l) => ({ ...l })))}>Reset All To Estimates</button>
-				<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 44px;" onclick={() => (adjusting = false)}>Cancel</button>
-				{#if placement.confirmed}
-					<button type="button" disabled={working} class="ml-auto rounded border border-[var(--color-tron-red)] px-3 text-[var(--color-tron-red)] disabled:opacity-40" style="min-height: 44px;" onclick={() => { onResetPlacement?.(); adjusting = false; }}>Discard Saved Timing</button>
+		{/if}
+	</div>
+	<!-- hold hum by pause -->
+	{#if motion}
+		<div class="tron-card space-y-3 p-4">
+			<div class="flex flex-wrap items-center gap-3">
+				<h3 class="tron-heading font-semibold">Hold Hum By Pause</h3>
+				<button
+					type="button"
+					class="rounded border px-4 text-sm font-semibold"
+					style="min-height: 44px; min-width: 88px; border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)"
+					aria-expanded={!humPanel.hidden}
+					onclick={() => humPanel.toggle()}>{humPanel.hidden ? 'Show' : 'Hide'}</button
+				>
+				{#if humChart && !humPanel.hidden}
+					<span class="ml-auto flex flex-wrap items-center gap-3 text-xs">
+						<span class="inline-flex items-center gap-1"><span class="inline-block h-0.5 w-5" style="background: var(--color-tron-cyan)"></span>{udi}</span>
+						{#if humChart.hasPrior}
+							<span class="inline-flex items-center gap-1"><svg width="20" height="4"><line x1="0" x2="20" y1="2" y2="2" stroke="var(--color-tron-text-secondary)" stroke-width="2" stroke-dasharray="4 3" /></svg>Earlier Runs</span>
+						{/if}
+					</span>
 				{/if}
 			</div>
-		{/if}
-	</div>
-
-	<!-- trim & verify: the window is placed automatically; this corrects it -->
-	<details class="tron-card space-y-3 p-4">
-		<summary class="tron-heading cursor-pointer font-semibold" style="min-height: 32px;">Correct Window</summary>
-		<div class="flex flex-wrap items-end gap-3 text-sm">
-			<label class="flex flex-col">
-				<span class="tron-text-muted text-xs">Start (s)</span>
-				<input type="number" step="0.1" min="0" max={durationS} bind:value={startS} class="tron-input w-28" style="min-height: 44px;" />
-			</label>
-			<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 44px;" onclick={() => (startS = Math.min(Math.round(cursor * 10) / 10, endS - 1))}>Start At Cursor</button>
-			<label class="flex flex-col">
-				<span class="tron-text-muted text-xs">End (s)</span>
-				<input type="number" step="0.1" min="0" max={durationS} bind:value={endS} class="tron-input w-28" style="min-height: 44px;" />
-			</label>
-			<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 44px;" onclick={() => (endS = Math.max(Math.round(cursor * 10) / 10, startS + 1))}>End At Cursor</button>
-			<span class="tron-text-muted text-xs">
-				Length <b class="font-mono">{fmt(lengthS)} s</b> · Plan {fmt(planTotalS)} s
-			</span>
-		</div>
-		<div class="flex flex-wrap gap-2 text-sm">
-			<button type="button" class="rounded border border-[var(--color-tron-cyan)] px-3 text-[var(--color-tron-cyan)]" style="min-height: 44px;" onclick={() => playRange(startS, startS + 8)}>Play Start</button>
-			<button type="button" class="rounded border border-[var(--color-tron-cyan)] px-3 text-[var(--color-tron-cyan)]" style="min-height: 44px;" onclick={() => playRange(Math.max(startS, endS - 8), endS)}>Play End</button>
-			<button type="button" class="rounded border border-[var(--color-tron-cyan)] px-3 text-[var(--color-tron-cyan)]" style="min-height: 44px;" onclick={() => playRange(startS, endS)}>Play Window</button>
-			<button type="button" class="rounded border border-[var(--color-tron-border)] px-3" style="min-height: 44px;" onclick={() => { startS = suggested.startS; endS = suggested.endS; }}>Reset Window</button>
-			<button type="button" disabled={working || !(lengthS >= 30)} class="ml-auto rounded bg-[var(--color-tron-green)] px-4 font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40" style="min-height: 44px;" onclick={() => onVerify(startS, endS)}>
-				Save Window And Analyze
-			</button>
-		</div>
-		<div class="flex flex-wrap items-center gap-2 border-t border-[var(--color-tron-border)]/50 pt-3 text-sm">
-			<input type="text" bind:value={unusableReason} placeholder="Reason" class="tron-input min-w-[260px] flex-1" style="min-height: 44px;" />
-			<button type="button" disabled={working || !unusableReason.trim()} class="rounded border border-[var(--color-tron-red)] px-3 text-[var(--color-tron-red)] disabled:opacity-40" style="min-height: 44px;" onclick={() => onUnusable(unusableReason)}>Mark Unusable</button>
-		</div>
-		{#if review}
-			<p class="tron-text-muted text-xs">
-				{#if review.status === 'verified'}Window {review.startS}–{review.endS} s, {review.by} {review.at ? `on ${new Date(review.at).toLocaleString()}` : ''}.
-				{:else}Marked unusable by {review.by}{review.reason ? `: ${review.reason}` : ''}.{/if}
-			</p>
-		{/if}
-	</details>
-
-	<!-- anomaly listener -->
-	<div class="tron-card space-y-3 p-4">
-		<div class="flex flex-wrap items-center gap-3">
-			<h3 class="tron-heading font-semibold">Listen</h3>
+			{#if !humPanel.hidden}
+				{#if !humChart}
+					<p class="tron-text-muted text-sm">No Pauses Heard</p>
+				{:else}
+					{@const hc = humChart}
+					<div class="w-full overflow-x-auto">
+						<svg viewBox="0 0 {HW} {HH}" class="w-full rounded bg-[var(--color-tron-bg-tertiary)]" style="min-width: 640px" role="img" aria-label="Hold Hum By Pause">
+							{#each hc.yTicks as v (v)}
+								<line x1={hPadL} x2={HW - hPadR} y1={hc.y(v)} y2={hc.y(v)} stroke="var(--color-tron-border)" stroke-width={v === 0 ? 1.2 : 0.6} opacity={v === 0 ? 0.9 : 0.5} />
+								<text x={hPadL - 6} y={hc.y(v) + 3} text-anchor="end" font-size="11" fill="var(--color-tron-text-secondary)">{v}</text>
+							{/each}
+							{#each hc.xTicks as n (n)}
+								<text x={hc.x(n)} y={HH - hPadB + 16} text-anchor="middle" font-size="11" fill="var(--color-tron-text-secondary)">{n}</text>
+							{/each}
+							<text x={hPadL + (HW - hPadL - hPadR) / 2} y={HH - 6} text-anchor="middle" font-size="12" fill="var(--color-tron-text-secondary)">Pause</text>
+							<text x="14" y={hPadT + (HH - hPadT - hPadB) / 2} text-anchor="middle" font-size="12" fill="var(--color-tron-text-secondary)" transform="rotate(-90 14 {hPadT + (HH - hPadT - hPadB) / 2})">Relative Level (dB)</text>
+							{#if hc.prior}
+								<path d={hc.prior} fill="none" stroke="var(--color-tron-text-secondary)" stroke-width="1.5" stroke-dasharray="5 4" />
+							{/if}
+							<path d={hc.line} fill="none" stroke="var(--color-tron-cyan)" stroke-width="2" />
+							{#each humPoints as p (p.n)}
+								{#if p.earlierDb != null}
+									<circle cx={hc.x(p.n)} cy={hc.y(p.earlierDb)} r="3.5" fill="var(--color-tron-text-secondary)"><title>Pause {p.n}{p.after ? ` After ${p.after.label}` : ''} · Earlier Runs {sign(p.earlierDb)} dB</title></circle>
+								{/if}
+								<circle cx={hc.x(p.n)} cy={hc.y(p.hum.relDb)} r="4.5" fill="var(--color-tron-cyan)"><title>Pause {p.n}{p.after ? ` After ${p.after.label}` : ''} · {fmt(p.hum.t0)}–{fmt(p.hum.t1)} · {sign(p.hum.relDb)} dB · Level {p.hum.levelDb.toFixed(1)} dB{p.earlierDb != null ? ` · Earlier Runs ${sign(p.earlierDb)} dB` : ''}</title></circle>
+							{/each}
+						</svg>
 					</div>
-		<div class="flex flex-wrap items-end gap-3 text-sm">
-			<span>Moment <b class="font-mono">{listenAt == null ? '—' : fmt(listenAt)}</b>{#if selected} · {selected.id} · {selected.kind} · Step {selected.step ?? '—'}{/if}</span>
-			<label class="flex flex-col">
-				<span class="tron-text-muted text-xs">Pre (s)</span>
-				<input type="number" step="0.1" min="0" max="30" bind:value={pre} class="tron-input w-24" style="min-height: 44px;" />
-			</label>
-			<label class="flex flex-col">
-				<span class="tron-text-muted text-xs">Post (s)</span>
-				<input type="number" step="0.1" min="0" max="30" bind:value={post} class="tron-input w-24" style="min-height: 44px;" />
-			</label>
-			<button type="button" disabled={listenAt == null} class="rounded bg-[var(--color-tron-orange)] px-4 font-semibold text-[var(--color-tron-bg-primary)] disabled:opacity-40" style="min-height: 44px;" onclick={playClip}>Play Clip</button>
+				{/if}
+			{/if}
 		</div>
-
-		{#if listenAt != null && mappedSteps?.length}
-			<SonicCompare moment={listenAt} steps={mappedSteps} {audioSrc} {udi} others={compare} {pre} {post} onBeforePlay={() => audio?.pause()} />
-		{:else if listenAt != null}
-			<p class="tron-text-muted text-xs">No Test Window</p>
-		{/if}
-
-		{#if anomalies.length}
-			<div class="flex items-center gap-2 text-xs">
-				<span class="tron-text-muted">Sort</span>
-				<button type="button" class="underline {sortBy === 'time' ? 'font-bold' : ''}" style="min-height: 32px;" onclick={() => (sortBy = 'time')}>Time</button>
-				<button type="button" class="underline {sortBy === 'severity' ? 'font-bold' : ''}" style="min-height: 32px;" onclick={() => (sortBy = 'severity')}>Severity</button>
-			</div>
-			<div class="max-h-96 overflow-y-auto">
-				<table class="w-full text-left text-xs">
-					<thead class="sticky top-0 bg-[var(--color-tron-bg-secondary)] text-[var(--color-tron-text-secondary)]">
-						<tr><th class="py-1">#</th><th>Time (s)</th><th>Step</th><th>Kind</th><th>Frequency (Hz)</th><th class="text-right">Δ (dB)</th><th>Severity</th><th></th></tr>
-					</thead>
-					<tbody>
-						{#each listed as a (a.id)}
-							<tr class="cursor-pointer border-t border-[var(--color-tron-border)]/40 {a.id === selectedId ? 'bg-[var(--color-tron-orange)]/10' : ''}" onclick={() => pick(a)}>
-								<td class="py-1">{a.id}</td>
-								<td class="font-mono">{fmt(a.t)}</td>
-								<td title={a.stepLabel ?? ''}>{a.step ?? '—'}</td>
-								<td title={a.note}>{a.kind}</td>
-								<td>{a.fLo}–{a.fHi}</td>
-								<td class="text-right">{a.deltaDb > 0 ? '+' : ''}{a.deltaDb}</td>
-								<td style="color: {sevColor[a.severity]}">{a.severity}</td>
-								<td><button type="button" class="text-[var(--color-tron-orange)] underline" style="min-height: 32px;" onclick={(e) => { e.stopPropagation(); pick(a); playClip(); }}>▶</button></td>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			</div>
-		{:else if mappedSteps?.length}
-			<p class="text-sm text-[var(--color-tron-green)]">No Anomalies</p>
-		{/if}
-	</div>
+	{/if}
 </div>

@@ -13,7 +13,9 @@
 		values = $bindable([]),
 		multiple = false,
 		name = undefined,
-		onpick = undefined
+		onpick = undefined,
+		filters = true,
+		allLabel = undefined
 	}: {
 		id: string;
 		units: Unit[];
@@ -23,6 +25,10 @@
 		name?: string;
 		/** When given, a click calls this instead of selecting; the page decides what the click means. */
 		onpick?: (uid: string) => void;
+		/** false: no status chips, every unit shown whatever its status. */
+		filters?: boolean;
+		/** Single choice only: a first bubble with this label, on when value is '' and picked as ''. */
+		allLabel?: string;
 	} = $props();
 
 	const isOn = (uid: string) => (multiple ? values.includes(uid) : uid === value);
@@ -41,7 +47,7 @@
 	};
 	const visible = $derived(
 		units
-			.filter((u) => shown[u.status ?? ''] || isOn(u.id))
+			.filter((u) => !filters || shown[u.status ?? ''] || isOn(u.id))
 			.map((u) => ({ ...u, short: short(u.udi) }))
 			.sort((a, b) => a.short.localeCompare(b.short, undefined, { numeric: true }))
 	);
@@ -49,6 +55,7 @@
 
 <div {id} class="space-y-2">
 	{#if name}<input type="hidden" {name} {value} />{/if}
+	{#if filters}
 	<div class="flex flex-wrap gap-2 text-xs">
 		{#each STATUS_FILTERS as f (f.key)}
 			<button
@@ -62,14 +69,28 @@
 			</button>
 		{/each}
 	</div>
+	{/if}
 	<div class="flex flex-wrap gap-2">
+		{#if allLabel && !multiple}
+			<button
+				type="button"
+				onclick={() => pick('')}
+				aria-pressed={value === ''}
+				class="rounded-full border px-3 text-sm transition-colors hover:border-[var(--color-tron-blue)] hover:bg-[var(--color-tron-blue)]/20 hover:text-[var(--color-tron-blue)] {value === ''
+					? 'border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 text-[var(--color-tron-cyan)]'
+					: 'border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)]'}"
+				style="min-height: 40px;"
+			>
+				{allLabel}
+			</button>
+		{/if}
 		{#each visible as u (u.id)}
 			<button
 				type="button"
 				onclick={() => pick(u.id)}
 				aria-pressed={isOn(u.id)}
 				title={u.udi}
-				class="rounded-full border px-3 font-mono text-sm {isOn(u.id)
+				class="rounded-full border px-3 font-mono text-sm transition-colors hover:border-[var(--color-tron-blue)] hover:bg-[var(--color-tron-blue)]/20 hover:text-[var(--color-tron-blue)] {isOn(u.id)
 					? 'border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)]/15 text-[var(--color-tron-cyan)]'
 					: 'border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)]'}"
 				style="min-height: 40px;"

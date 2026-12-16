@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import { goto } from '$app/navigation';
 	import { TronCard, TronBadge, TronButton } from '$lib/components/ui';
+	import UnitPicker from '$lib/components/validation/UnitPicker.svelte';
 
 	let { data, form } = $props();
 
@@ -79,12 +80,9 @@
 	<form method="POST" action="?/create" use:enhance class="tron-card space-y-4 p-6">
 		<h2 class="tron-heading text-sm font-semibold uppercase tracking-wide">New group</h2>
 		<div class="grid gap-4 md:grid-cols-3">
-			<div>
-				<label for="ar-spu" class="tron-label">Unit</label>
-				<select id="ar-spu" name="spuId" bind:value={spuId} class="tron-select w-full" style="min-height: 44px;" required>
-					<option value="" disabled>Choose a unit…</option>
-					{#each data.spus as s (s.id)}<option value={s.id}>{s.udi} — {s.status}{s.assayRun !== 'pending' ? ` · assay run ${s.assayRun}` : ''}</option>{/each}
-				</select>
+			<div class="md:col-span-3">
+				<span class="tron-label">Choose A Unit</span>
+				<UnitPicker id="ar-spu" name="spuId" bind:value={spuId} units={data.spus.map((s: any) => ({ id: s.id, udi: s.udi, status: s.status, detail: s.status + (s.assayRun !== 'pending' ? ` · assay run ${s.assayRun}` : '') }))} />
 			</div>
 			<div><label for="ar-name" class="tron-label">Group name</label><input id="ar-name" name="name" bind:value={name} class="tron-input w-full" style="min-height: 44px;" placeholder="e.g. 0243 triplicate 10/14" required /></div>
 			<div><label for="ar-lot" class="tron-label">Lot (optional)</label><input id="ar-lot" name="lot" class="tron-input w-full" style="min-height: 44px;" /></div>

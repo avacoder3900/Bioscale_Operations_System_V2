@@ -10,6 +10,8 @@
 		chA_Z: number | null; chB_Z: number | null; chC_Z: number | null;
 		chA_T: number | null; chB_T: number | null; chC_T: number | null;
 		chA_mag: number | null; chB_mag: number | null; chC_mag: number | null;
+		/** Set when the device could not read this well. */
+		error?: string;
 		[key: string]: any;
 	}
 
