@@ -211,7 +211,9 @@
 			return { key, file, nameSpuId, state: 'ready', msg: '' };
 		});
 		const named = upFiles.filter((f) => f.state === 'ready' && f.nameSpuId).map((f) => f.nameSpuId);
-		uploadUnits = [...new Set([...uploadUnits, ...named])];
+		// Picking files refreshes Units to the ones the file names give; if no name gives a unit,
+		// the units already picked stay (e.g. one "New Recording.m4a" after Start Sonic Test).
+		if (named.length) uploadUnits = [...new Set(named)];
 	}
 
 	function setFile(key: number, patch: Partial<UpFile>) {
