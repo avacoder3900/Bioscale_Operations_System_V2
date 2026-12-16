@@ -31378,3 +31378,23 @@ Data: the 107 automatic overnight-test uploads (via 'agent', 2026-12-09/10) were
 Alejandro's request (Mongo document, R2 audio, GridFS spectrogram; one AuditLog 'delete' row each). Kept: the
 9 hand uploads (one per SPU 212/214/215/217/226/237/246/249/255) and the 29 Oct 5-6 .m4a. All 38 re-analyzed.
 npm run check: 11 errors (baseline, untouched files). Sonic vitest 12 files pass.
+
+================================================================================
+2026-12-16 — fix/sonic-step-matching — Sonic: split merged repeat moves, oscillation settle time, "Steps Confirmed"
+================================================================================
+Why steps went unconfirmed on the kept recordings: hold hum filled the pauses between repeat moves,
+so two or three 0.24 s moves merged into one 1.6–2.9 s sound; and Steps 27–28 / 43–44 (oscillation then
+wait) ran 1.3 and 2.3 s past the model on every SPU.
+- src/lib/server/sonic/motion.ts: splitAtDips splits a stretch where it drops 6 dB below its own loud level
+  for 0.3 s or more, only for stretches under 6 s (a first version without the 6 s cap cut the 23 s
+  Steps 30–33 group on 0226 in two and lost it). OSC_END_SETTLE_S = 1.3 s added after an oscillation
+  followed by a wait.
+- Labels: "N Of 79 Steps Confirmed" replaces "Groups Matched" (recording page, Compare, Recordings list).
+- Microphone line on both Sonic pages: "Calibrated With Manufacturer's File".
+- scripts/sonic-reanalyze.ts: --ids a,b,c.
+Results (same harness, same 9 WAVs, before → after): 0217 73→77, 0255 67→70, the other 7 unchanged.
+Re-analyzed in BIMS (production DB) with this branch's code: the 9 kept recordings plus 211.m4a.
+Stored now: 0211 70, 0212 79, 0214 79, 0215 78, 0217 77, 0226 79, 0237 78, 0246 79, 0249 79, 0255 72.
+The other 28 Oct recordings still carry the master analysis until this merges and they are re-analyzed.
+Local data clean-up: the 77 scratch WAV copies of the deleted Dec 9–10 uploads removed.
+npm run check: 11 errors, none in Sonic files (existing). Sonic vitest: 12 files / 109 tests pass.

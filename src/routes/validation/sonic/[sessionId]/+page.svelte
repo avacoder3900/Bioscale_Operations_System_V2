@@ -83,7 +83,7 @@
 				{#if S.notes}· {S.notes}{/if}
 			</p>
 			<p class="tron-text-muted mt-1 text-sm">
-				Microphone: {S.analysis?.microphone ? `${S.analysis.microphone.model} ${S.analysis.microphone.serial}${S.analysis.microphone.calibrated ? ', Calibrated' : ''}` : 'Phone, Not Calibrated'}
+				Microphone: {S.analysis?.microphone ? `${S.analysis.microphone.model} ${S.analysis.microphone.serial}${S.analysis.microphone.calibrated ? ", Calibrated With Manufacturer's File" : ''}` : 'Phone, Not Calibrated'}
 			</p>
 		</div>
 		<div class="flex flex-wrap gap-3 text-sm">

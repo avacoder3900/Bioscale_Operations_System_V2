@@ -393,7 +393,7 @@
 		<div>
 			<h1 class="tron-heading text-2xl font-bold">Sonic Fingerprint</h1>
 			<p class="tron-text-muted mt-1 text-sm">
-				Microphone: {data.microphone ? `${data.microphone.label}${data.microphone.calibrated ? ', Calibrated' : ''}` : 'Not Set'}
+				Microphone: {data.microphone ? `${data.microphone.label}${data.microphone.calibrated ? ", Calibrated With Manufacturer's File" : ''}` : 'Not Set'}
 			</p>
 		</div>
 		<a href="/validation/sonic/compare" class="rounded border border-[var(--color-tron-cyan)] px-4 py-2 text-sm text-[var(--color-tron-cyan)] hover:bg-[var(--color-tron-cyan)]/10" style="min-height: 44px; display: inline-flex; align-items: center;">
@@ -652,7 +652,7 @@
 							<span class="rounded bg-[var(--color-tron-red)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-red)]" title={r.unusable.reason ?? ''}>Unusable</span>
 						{/if}
 						{#if r.motion}
-							<span class="rounded bg-[var(--color-tron-cyan)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-cyan)]">Groups Matched {r.motion.matched} Of {r.motion.of}</span>
+							<span class="rounded bg-[var(--color-tron-cyan)]/15 px-2 py-0.5 text-xs text-[var(--color-tron-cyan)]">{r.motion.matched} Of {r.motion.of} Steps Confirmed</span>
 							{#each r.motion.problems as problem (problem)}
 								<span class="rounded bg-[var(--color-tron-text-secondary)]/15 px-2 py-0.5 text-xs">{problem}</span>
 							{/each}
