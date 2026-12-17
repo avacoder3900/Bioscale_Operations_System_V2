@@ -29,9 +29,11 @@ const MOTION_HI = 2500;
 const MOTION_PCT = 0.3; // 30th percentile across bins: broadband motion lifts it, a few hum lines do not
 const CLOSE_S = 0.35; // gaps shorter than this inside motion are not pauses (real pauses are ≥ 1 s)
 const MIN_SEG_S = 0.1;
-const DIP_DB = 6; // a pause inside a stretch: this far below the stretch's loud level (moves vs hold hum)
+const DIP_DB = 4; // a pause inside a stretch: this far below the stretch's loud level (measured: moves stand only 5–6 dB over a loud hold hum)
 const DIP_MIN_S = 0.3; // ...for at least this long (oscillation turnarounds are far shorter)
 const DIP_MAX_RUN_S = 6; // only short stretches are split: merged repeat moves run 1.6–2.9 s; long step groups keep their quiet parts
+const TRIM_DB = 5; // a short sound's lead-in or tail this far below its loud part is hold hum, not the move
+const TRIM_MAX_RUN_S = 1; // only single moves are trimmed (hum-lengthened moves run 0.6–0.82 s; Steps 2–5 pieces run 1.3 s+); step groups like Steps 2–5 keep their quiet parts
 const OSC_END_SETTLE_S = 1.3; // measured: Steps 27–28 and 43–44 (oscillation then wait) ran 1.3 and 2.3 s past the model on every SPU
 const BRIDGE_S = 0.3; // a dip below the motion level shorter than this is still the same move
 const EDGE_S = 0.1; // how far a move's start and end may widen while above the lower level
@@ -153,7 +155,7 @@ export function detectSegments(ft: Features, sr: number): { segments: MotionSegm
 		if (last && r[0] - last[1] <= closeF) last[1] = r[1];
 		else merged.push([r[0], r[1]]);
 	}
-	runs = splitAtDips(merged, sm).filter(([a, b]) => (b - a) * HOP_S >= MIN_SEG_S);
+	runs = trimEdges(splitAtDips(merged, sm), sm).filter(([a, b]) => (b - a) * HOP_S >= MIN_SEG_S);
 	const segments = runs.map(([a, b]) => {
 		const lv: number[] = [];
 		for (let f = a; f < b; f++) lv.push(sm[f]);
@@ -200,6 +202,26 @@ function splitAtDips(runs: [number, number][], sm: Float32Array): [number, numbe
 		out.push([start, b]);
 	}
 	return out;
+}
+
+/**
+ * Trim a short stretch's start and end where the level sits TRIM_DB or more below its own loud part.
+ * The motor's hold hum comes on in some pauses and climbs to the motion level just before the next
+ * move, so the move would start up to 0.6 s early and run long.
+ */
+function trimEdges(runs: [number, number][], sm: Float32Array): [number, number][] {
+	const minF = Math.round(MIN_SEG_S / HOP_S);
+	return runs.map(([a, b]) => {
+		if ((b - a) * HOP_S > TRIM_MAX_RUN_S) return [a, b] as [number, number];
+		const lv: number[] = [];
+		for (let f = a; f < b; f++) lv.push(sm[f]);
+		const cut = percentile(lv, 0.9) - TRIM_DB;
+		let s = a;
+		let e = b;
+		while (s < e && sm[s] < cut) s++;
+		while (e > s && sm[e - 1] < cut) e--;
+		return e - s >= minF ? ([s, e] as [number, number]) : ([a, b] as [number, number]);
+	});
 }
 
 // ---------------------------------------------------------------- expected groups
