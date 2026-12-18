@@ -155,6 +155,14 @@
 		await tick();
 		window.scrollTo({ top: 0, behavior: 'smooth' }); // all the way up (2026-12-18): the editor is near the top
 		editorCol?.querySelector<HTMLInputElement>('input[name="name"]')?.focus({ preventScroll: true });
+		// Flash the Make A New Pose title so the click is seen (2026-12-18). Web Animations: works on the http floor server.
+		editorCol?.querySelector<HTMLElement>('[data-new-pose-title]')?.animate(
+			[
+				{ backgroundColor: 'rgba(56,189,248,0.45)', boxShadow: '0 0 0 2px rgba(56,189,248,0.9)' },
+				{ backgroundColor: 'rgba(56,189,248,0)', boxShadow: '0 0 0 2px rgba(56,189,248,0)' }
+			],
+			{ duration: 1500, easing: 'ease-out' }
+		);
 	}
 
 	// Library, grouped: poses made together (a clean-up sent here) share a "<group> · " prefix.

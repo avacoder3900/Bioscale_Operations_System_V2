@@ -342,7 +342,7 @@
 			</h2>
 		{:else}
 			<!-- No pose open: the editor is for making a new one; say so, larger than the Live / Edit Values buttons (text-sizes.ts), same white as other titles (2026-12-18). -->
-			<h2 class="text-[length:var(--teach-pose-editor-new-title)] font-bold tracking-wide" style="color: var(--color-tron-text)">
+			<h2 data-new-pose-title class="-mx-1.5 rounded px-1.5 text-[length:var(--teach-pose-editor-new-title)] font-bold tracking-wide" style="color: var(--color-tron-text)">
 				Make A New Pose
 			</h2>
 		{/if}
