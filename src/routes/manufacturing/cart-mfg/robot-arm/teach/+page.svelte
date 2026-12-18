@@ -147,6 +147,15 @@
 	$effect(() => {
 		if (flash?.createdPoseId && poseById.has(flash.createdPoseId)) editing = flash.createdPoseId;
 	});
+	// + New sits in the Poses card, far below the editor: bring the editor into view and put the cursor in its Name box,
+	// so the click visibly does something even when the editor was already on a new pose (2026-12-18, floor feedback).
+	let editorCol = $state<HTMLDivElement | null>(null);
+	async function newPose() {
+		editing = 'new';
+		await tick();
+		editorCol?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+		editorCol?.querySelector<HTMLInputElement>('input[name="name"]')?.focus({ preventScroll: true });
+	}
 
 	// Library, grouped: poses made together (a clean-up sent here) share a "<group> · " prefix.
 	const grouped = $derived.by(() => {
@@ -426,7 +435,7 @@
 	<!-- Pose editor full width; Poses, Move Sets and Sequences stacked below it, full width so long names fit (2026-12-04). -->
 	<div>
 		<!-- editor column -->
-		<div class="space-y-3">
+		<div class="space-y-3 scroll-mt-4" bind:this={editorCol}>
 			{#key editing}
 				<PoseEditor
 					pose={editPose}
@@ -489,7 +498,7 @@
 					{#if !posesHidden && (activePoses.length || selecting)}
 						<button type="button" class="text-[length:var(--teach-poses-top-button)] underline" style={selecting ? 'color: var(--color-tron-cyan)' : muted} onclick={() => setSelecting(!selecting)}>{selecting ? 'Done' : 'Select'}</button>
 					{/if}
-					<button type="button" class="text-[length:var(--teach-poses-top-button)] underline" style="color: var(--color-tron-cyan)" onclick={() => (editing = 'new')}>+ New</button>
+					<button type="button" class="text-[length:var(--teach-poses-top-button)] underline" style="color: var(--color-tron-cyan)" onclick={newPose}>+ New</button>
 					<button type="button" onclick={() => setPosesHidden(!posesHidden)} class="rounded border px-2 py-0.5 text-[length:var(--teach-poses-top-button)]" style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)" aria-expanded={!posesHidden}>{posesHidden ? 'Show' : 'Hide'}</button>
 				</div>
 			</div>

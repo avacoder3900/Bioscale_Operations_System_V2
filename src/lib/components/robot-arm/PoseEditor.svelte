@@ -337,7 +337,7 @@
 <section class="rounded border p-3 sm:p-4" style="border-color: {live ? '#4ade80' : 'var(--color-tron-border)'}; background: var(--color-tron-surface);">
 	<div class="flex flex-wrap items-center gap-3">
 		<h2 class="text-[length:var(--teach-pose-editor-title,14px)] font-semibold tracking-wide" style="color: var(--color-tron-text)">
-			{pose ? friendlyName(pose.name) : 'Pose Editor'}
+			{pose ? friendlyName(pose.name) : 'New Pose'}
 		</h2>
 		{#if live}<span class="rounded px-2 py-0.5 text-[length:var(--teach-pose-editor-status-chip,11px)] font-semibold" style="background: rgba(74,222,128,0.15); color: #4ade80">LIVE</span>
 		{:else if editing}<span class="rounded px-2 py-0.5 text-[length:var(--teach-pose-editor-status-chip,11px)] font-semibold" style="background: rgba(245,158,11,0.15); color: #fbbf24" title="The numbers are open; the arm does not move">EDITING VALUES</span>{/if}

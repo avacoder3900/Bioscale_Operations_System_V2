@@ -55,6 +55,21 @@ export interface ReturnHomeLoop {
 	runId: string;
 }
 
+/**
+ * A run id for the loop. crypto.randomUUID() exists only in a secure context
+ * (https or localhost); the floor server is plain http://10.77.0.81:5190, where
+ * calling it threw and Return To Home did nothing (2026-12-18). getRandomValues
+ * works on http too.
+ */
+function newRunId(): string {
+	if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+	const b = crypto.getRandomValues(new Uint8Array(16));
+	b[6] = (b[6] & 0x0f) | 0x40;
+	b[8] = (b[8] & 0x3f) | 0x80;
+	const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+	return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 export class ReturnHome {
 	/** The loop in progress, or how the last one ended. Null until the first run (or after reset()). */
 	loop = $state<ReturnHomeLoop | null>(null);
@@ -91,7 +106,7 @@ export class ReturnHome {
 		if (this.running) return;
 		const cam = camera ?? '';
 		this.result = null;
-		this.loop = { running: true, attempt: 0, startedAt: Date.now(), stopping: false, outcome: null, error: null, closing: false, clawClosed: false, clawError: null, frozen: false, runId: crypto.randomUUID() };
+		this.loop = { running: true, attempt: 0, startedAt: Date.now(), stopping: false, outcome: null, error: null, closing: false, clawClosed: false, clawError: null, frozen: false, runId: newRunId() };
 		// Read back through the proxy so every write below is reactive.
 		const loop = this.loop;
 		const clock = setInterval(() => (this.now = Date.now()), 500);
