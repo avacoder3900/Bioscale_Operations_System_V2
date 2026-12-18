@@ -147,13 +147,20 @@
 	$effect(() => {
 		if (flash?.createdPoseId && poseById.has(flash.createdPoseId)) editing = flash.createdPoseId;
 	});
-	// + New sits in the Poses card, far below the editor: scroll to the top of the page and put the cursor in its Name box,
+	// + New sits in the Poses card, far below the editor: scroll the editor into frame and put the cursor in its Name box,
 	// so the click visibly does something even when the editor was already on a new pose (2026-12-18, floor feedback).
 	let editorCol = $state<HTMLDivElement | null>(null);
 	async function newPose() {
 		editing = 'new';
 		await tick();
-		window.scrollTo({ top: 0, behavior: 'smooth' }); // all the way up (2026-12-18): the editor is near the top
+		// Frame the whole editor box: Make A New Pose at its top, Pose Name / Save As New at its bottom (2026-12-18).
+		// Centred when it fits the window; otherwise its top just below the window's top.
+		const box = editorCol?.querySelector<HTMLElement>('section');
+		if (box) {
+			const r = box.getBoundingClientRect();
+			const top = r.height + 16 <= window.innerHeight ? r.top - (window.innerHeight - r.height) / 2 : r.top - 8;
+			window.scrollTo({ top: Math.max(0, window.scrollY + top), behavior: 'smooth' });
+		}
 		editorCol?.querySelector<HTMLInputElement>('input[name="name"]')?.focus({ preventScroll: true });
 		// Flash the Make A New Pose title so the click is seen (2026-12-18). Web Animations: works on the http floor server.
 		editorCol?.querySelector<HTMLElement>('[data-new-pose-title]')?.animate(
