@@ -31411,3 +31411,23 @@ Same 9 WAVs: 0212 79, 0214 79, 0215 79, 0217 79, 0226 79, 0237 79, 0246 78, 0249
 Left: 0246 Step 25 · 12 is a faint move (6 dB over the room, never crosses the threshold); 0255 has 4 s of
 plain hum where Step 35 · 11/12 should be: no move sound to find.
 Sonic vitest 12 files / 109 tests pass.
+
+================================================================================
+2026-12-18 — fix/teach-new-pose-floor-http — Teach + New / Make A New Pose; Return To Home on the http floor server; camera 720p
+Floor feedback (floor server http://10.77.0.81:5190):
+- Teach "+ New" only reset the pose editor far above the Poses card, so nothing visible happened. It now
+  scrolls the whole editor into frame (centred when it fits), focuses Pose Name and flashes the title 2.5 s.
+- No pose open: the editor title reads "Make A New Pose" (22px, white; text-sizes 'new-title'); the name
+  label reads "Pose Name" at 16px like the joint names.
+- Return To Home did nothing on the floor server: crypto.randomUUID() exists only in a secure context
+  (https/localhost) and threw before any request. newRunId() falls back to crypto.getRandomValues.
+- Camera panel default resolution 480p -> 720p (a browser's saved choice still wins).
+Floor camera: the H.264 panel needs WebCodecs (secure context only), so on the http floor page it shows
+No Video without contacting the Pi. Fixed per browser, not in code (operator choice): Chrome flag
+unsafely-treat-insecure-origin-as-secure = http://10.77.0.81:5190,http://10.77.0.1:8000.
+npm run check: 12 errors, none in these files (existing). Robot-arm vitest: 28 files / 496 tests pass.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/A8cuxvM4vBeLvHTamzY1YBtdxKQF
+Source: branch fix/teach-new-pose-floor-http @ commit 33eab847
+Retrieve this exact code: git checkout fix/teach-new-pose-floor-http at commit 33eab847
+  (or: git log fix/teach-new-pose-floor-http --oneline to find it if the branch has since moved on)
+What this deployment is for: Teach Make A New Pose / + New, Return To Home on http, camera default 720p
