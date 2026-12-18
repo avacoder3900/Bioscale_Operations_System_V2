@@ -161,7 +161,7 @@
 				{ backgroundColor: 'rgba(56,189,248,0.45)', boxShadow: '0 0 0 2px rgba(56,189,248,0.9)' },
 				{ backgroundColor: 'rgba(56,189,248,0)', boxShadow: '0 0 0 2px rgba(56,189,248,0)' }
 			],
-			{ duration: 1500, easing: 'ease-out' }
+			{ duration: 2500, easing: 'ease-out' }
 		);
 	}
 
