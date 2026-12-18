@@ -3,8 +3,9 @@
  * analyzeSession the page's Re-Analyze uses (calibration, fingerprint, spectrogram and
  * the motion analysis), one recording at a time, with no unit-journal lines. Unusable
  * recordings get a new analysis but keep their review. A failed recording is retried once.
+ * --ids a,b,c re-analyzes just those recordings instead.
  *
- *   npx tsx --tsconfig scripts/tsconfig.json scripts/sonic-reanalyze.ts --env <path to .env> [--since 2026-12-09T06:00:00Z] [--dry]
+ *   npx tsx --tsconfig scripts/tsconfig.json scripts/sonic-reanalyze.ts --env <path to .env> [--since 2026-12-09T06:00:00Z | --ids a,b] [--dry]
  */
 import * as dotenv from 'dotenv';
 
@@ -16,6 +17,7 @@ const arg = (k: string) => {
 dotenv.config(arg('--env') ? { path: arg('--env') } : undefined);
 const since = new Date(arg('--since') ?? '2026-12-09T06:00:00Z');
 const dry = args.includes('--dry');
+const ids = arg('--ids')?.split(',').filter(Boolean);
 const WHO = { _id: 'claude-code', username: 'claude-code' };
 
 async function main() {
@@ -23,11 +25,11 @@ async function main() {
 	const { connectDB, ValidationSession, mongoose } = await import('../src/lib/server/db');
 	const { analyzeSession } = await import('../src/lib/server/sonic/analyze');
 	await connectDB();
-	const rows = (await ValidationSession.find({ type: 'sonic', createdAt: { $gte: since } })
+	const rows = (await ValidationSession.find(ids ? { type: 'sonic', _id: { $in: ids } } : { type: 'sonic', createdAt: { $gte: since } })
 		.select('_id spuUdi createdAt results.rawData.fileName')
 		.sort({ createdAt: 1 })
 		.lean()) as any[];
-	console.log(`${rows.length} recordings since ${since.toISOString()}${dry ? ' (dry run)' : ''}`);
+	console.log(`${rows.length} recordings ${ids ? 'by id' : `since ${since.toISOString()}`}${dry ? ' (dry run)' : ''}`);
 	let ok = 0;
 	const failed: string[] = [];
 	for (let i = 0; i < rows.length; i++) {

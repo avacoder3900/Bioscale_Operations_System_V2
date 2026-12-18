@@ -88,7 +88,7 @@
 						<span class="inline-block h-3 w-3 rounded-full" style="background: {colorOf.get(s.recordingId) ?? sonicColor(i)}"></span>
 						<span class="font-mono font-semibold">{list[i].label}</span>
 						{#if s.recordingId === ref.id}<span class="tron-text-muted text-xs">Reference</span>{/if}
-						<span>Steps Matched {s.matched} Of {s.of}</span>
+						<span>{s.matched} Of {s.of} Steps Confirmed</span>
 						{#if s.recordingId !== ref.id}
 							<span class="tron-text-muted">·</span>
 							<span>Median Length Difference From {ref.label} <span class="font-mono">{fixed(s.medianAbsDiffS)}</span> s</span>
@@ -131,7 +131,7 @@
 					{/each}
 				</svg>
 			{:else}
-				<p class="tron-text-muted text-sm">No Groups Matched In Both</p>
+				<p class="tron-text-muted text-sm">No Steps Confirmed In Both</p>
 			{/if}
 
 			<!-- table -->

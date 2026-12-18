@@ -405,7 +405,7 @@
 			<p class="tron-text-muted text-sm">Re-Analyze For Motion Timing</p>
 		{:else}
 			<p class="tron-text-muted text-xs">
-				Steps Matched {motion.matched.groups} Of {motion.matched.of}
+				{motion.matched.groups} Of {motion.matched.of} Steps Confirmed
 				{#if notHeard}<span class="ml-3">Not Heard {notHeard}</span>{/if}
 			</p>
 			<div class="overflow-x-auto">
