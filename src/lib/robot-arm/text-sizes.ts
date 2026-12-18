@@ -77,7 +77,8 @@ export const ARM_TEXT = {
 		},
 		// Pose Editor card
 		'pose-editor': {
-			'title': '14px', // ‹name› / Pose Editor
+			'title': '14px', // ‹name› (a saved pose open)
+			'new-title': '22px', // Make A New Pose (no pose open); larger than 'button'
 			'status-chip': '10px', // LIVE, EDITING VALUES, Unsaved Changes
 			'button': '16px', // Stop Live, Go To Pose, Stop Editing / Edit Values, Live, Save Pose, Save As New
 			'link-button': '12px', // Close, Reset To Saved
@@ -90,7 +91,7 @@ export const ARM_TEXT = {
 			'nudge-button': '16px', // −50, −10, −1, +1, +10, +50, ↺
 			'value-box': '16px', // the number box
 			'readout': '16px', // Arm Now ‹armPos›, ‹marker name› ● ‹refValue›
-			'name-label': '12px', // New Pose Name / Name
+			'name-label': '16px', // New Pose Name / Pose Name (same as 'joint-name')
 			'name-box': '14px' // e.g. Over Tray (box), the text box
 		},
 		// Camera Reference card (under the pose editor when a pose is open)

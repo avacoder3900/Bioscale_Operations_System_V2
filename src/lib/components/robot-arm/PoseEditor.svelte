@@ -336,9 +336,16 @@
 
 <section class="rounded border p-3 sm:p-4" style="border-color: {live ? '#4ade80' : 'var(--color-tron-border)'}; background: var(--color-tron-surface);">
 	<div class="flex flex-wrap items-center gap-3">
-		<h2 class="text-[length:var(--teach-pose-editor-title,14px)] font-semibold tracking-wide" style="color: var(--color-tron-text)">
-			{pose ? friendlyName(pose.name) : 'New Pose'}
-		</h2>
+		{#if pose}
+			<h2 class="text-[length:var(--teach-pose-editor-title,14px)] font-semibold tracking-wide" style="color: var(--color-tron-text)">
+				{friendlyName(pose.name)}
+			</h2>
+		{:else}
+			<!-- No pose open: the editor is for making a new one; say so, larger than the Live / Edit Values buttons (text-sizes.ts), same white as other titles (2026-12-18). -->
+			<h2 class="text-[length:var(--teach-pose-editor-new-title)] font-bold tracking-wide" style="color: var(--color-tron-text)">
+				Make A New Pose
+			</h2>
+		{/if}
 		{#if live}<span class="rounded px-2 py-0.5 text-[length:var(--teach-pose-editor-status-chip,11px)] font-semibold" style="background: rgba(74,222,128,0.15); color: #4ade80">LIVE</span>
 		{:else if editing}<span class="rounded px-2 py-0.5 text-[length:var(--teach-pose-editor-status-chip,11px)] font-semibold" style="background: rgba(245,158,11,0.15); color: #fbbf24" title="The numbers are open; the arm does not move">EDITING VALUES</span>{/if}
 		{#if dirty}<span class="text-[length:var(--teach-pose-editor-status-chip,11px)]" style="color: #fbbf24">Unsaved Changes</span>{/if}
@@ -456,8 +463,8 @@
 		{/if}
 		<form method="POST" action="?/createPose" use:enhance={() => async ({ result, update }) => { await update({ reset: false }); if (result.type === 'success') newName = ''; }} class="flex flex-wrap items-end gap-2">
 			<input type="hidden" name="positions" value={JSON.stringify(values)} />
-			<label class="block text-[length:var(--teach-pose-editor-name-label,12px)]" style="color: var(--color-tron-text-secondary)">
-				{pose ? 'New Pose Name' : 'Name'}
+			<label class="block text-[length:var(--teach-pose-editor-name-label,16px)]" style="color: var(--color-tron-text-secondary)">
+				{pose ? 'New Pose Name' : 'Pose Name'}
 				<input name="name" bind:value={newName} required maxlength="80" placeholder="e.g. Over Tray" class="{input} text-[length:var(--teach-pose-editor-name-box,14px)] mt-1 block w-48" style={inputStyle} />
 			</label>
 			<button type="submit" class={btn} style={cyan} disabled={!newName.trim()}>Save As New</button>

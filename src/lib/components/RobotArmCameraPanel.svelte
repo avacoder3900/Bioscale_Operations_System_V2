@@ -85,7 +85,7 @@
 	let directFps = $state<number>(30);
 	let bitrate = $state<number>(0);
 	let size = $state<SizeKey>('M');
-	let resolution = $state<ResolutionKey>('480p');
+	let resolution = $state<ResolutionKey>('720p'); // default 720p (2026-12-18, was 480p); a browser's saved choice still wins
 	let collapsed = $state(false);
 
 	let frameCount = $state(0);

@@ -147,13 +147,13 @@
 	$effect(() => {
 		if (flash?.createdPoseId && poseById.has(flash.createdPoseId)) editing = flash.createdPoseId;
 	});
-	// + New sits in the Poses card, far below the editor: bring the editor into view and put the cursor in its Name box,
+	// + New sits in the Poses card, far below the editor: scroll to the top of the page and put the cursor in its Name box,
 	// so the click visibly does something even when the editor was already on a new pose (2026-12-18, floor feedback).
 	let editorCol = $state<HTMLDivElement | null>(null);
 	async function newPose() {
 		editing = 'new';
 		await tick();
-		editorCol?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+		window.scrollTo({ top: 0, behavior: 'smooth' }); // all the way up (2026-12-18): the editor is near the top
 		editorCol?.querySelector<HTMLInputElement>('input[name="name"]')?.focus({ preventScroll: true });
 	}
 
