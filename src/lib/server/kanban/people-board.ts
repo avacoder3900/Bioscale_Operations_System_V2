@@ -103,6 +103,19 @@ export function mapTask(t: any) {
 }
 export type BoardTask = ReturnType<typeof mapTask>;
 
+/** One sitting: updates within this long of a column's newest one are shown together. */
+export const FRESH_WINDOW_MS = 30 * 60 * 1000;
+
+/** Timestamp at/after which a column's tasks count as "just updated by voice", or 0 if none were. */
+function freshCutoff(tasks: any[]): number {
+	let newest = 0;
+	for (const t of tasks) {
+		const at = t.lastMemoAt ? new Date(t.lastMemoAt).getTime() : 0;
+		if (at > newest) newest = at;
+	}
+	return newest ? newest - FRESH_WINDOW_MS : 0;
+}
+
 /**
  * Everything the people board renders: ordered columns with their tasks, the
  * users who could be added, the project vocabulary, and unassigned work.
@@ -158,11 +171,8 @@ export async function loadPeopleBoard() {
 			const all = byUser.get(String(c.userId)) ?? [];
 			// The tasks this column's latest memo touched go to the top (and are
 			// boxed green on the page); everything else keeps the owner's order.
-			let latest: any = null;
-			for (const t of all) {
-				if (t.lastMemoId && t.lastMemoAt && (!latest || new Date(t.lastMemoAt) > new Date(latest.lastMemoAt))) latest = t;
-			}
-			const fresh = (t: any) => (latest && t.lastMemoId === latest.lastMemoId ? 0 : 1);
+			const cutoff = freshCutoff(all);
+			const fresh = (t: any) => (cutoff && t.lastMemoAt && new Date(t.lastMemoAt).getTime() >= cutoff ? 0 : 1);
 			const mine = all.sort((a, b) => fresh(a) - fresh(b) || order(a, b)).map(mapTask);
 			return {
 				userId: String(u._id),

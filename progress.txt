@@ -31543,3 +31543,20 @@ his task showed no highlight at all is NOT confirmed: a task is only stamped whe
 through applyMemo (the Memo panel or kanban_memo); an edit made by Claude through another kanban MCP
 tool is not stamped. Files: people-board.ts, routes/kanban/people/+page.svelte.
 npm run check: 216 errors, unchanged, none in these files.
+
+================================================================================
+2026-12-21 — test/kanban-v2 — Voice updates told to Claude now reach the People board
+================================================================================
+Alejandro's phone edits "succeeded" but nothing showed on the People board. Prod probe (read-only):
+kanban_memos was empty and no task had lastMemoId; Claude on the phone had used kanban_update_task to
+rewrite descriptions (Metrology tool TASK-290, Cartridge admin DHR UI overlook). Root cause of the
+missing tool: I added kanban_memo without bumping the McpServer version, which is what tells claude.ai
+to reload a connector's cached tool list.
+Changes: McpServer version 3.15.0 -> 3.16.0; kanban_memo and kanban_update_task descriptions now send
+spoken work updates to kanban_memo; kanban_update_task passes stampMemo so the agent PATCH endpoint
+sets lastMemoAt (MCP only - other agent-API callers are not marked), which boxes the task green and
+lifts it to the top even when Claude picks the old tool; the highlight rule is now "updated within 30
+minutes of the column's newest voice update" instead of "same memo id", so a few updates in one
+sitting all show. Chip reads "Updated <day>".
+Files: bims-mcp.ts, api/agent/operations/kanban/tasks/[id]/+server.ts, people-board.ts,
+routes/kanban/people/+page.svelte. npm run check: 216 errors, unchanged, none in these files.

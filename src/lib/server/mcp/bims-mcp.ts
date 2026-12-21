@@ -226,7 +226,7 @@ async function callAgentApi(
 export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 	// Version bump signals clients (claude.ai caches connector tool lists) that
 	// the toolset changed — bump on every tool add/remove/rename.
-	const server = new McpServer({ name: 'bims-operations', version: '3.15.0' });
+	const server = new McpServer({ name: 'bims-operations', version: '3.16.0' });
 
 	// ---------------------------------------------------------------- meta
 
@@ -964,7 +964,8 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		'kanban_memo',
 		{ annotations: WRITE_TOOL,
 			description:
-				'KBV2: turn a spoken or typed WORK MEMO into kanban changes on the People board. This is how people keep their tasks up to date — ' +
+				'KBV2 — THE DEFAULT TOOL WHENEVER A PERSON TALKS ABOUT THEIR WORK. Anything they say about a task of theirs (progress, what they finished, what is next, what is blocking them, a new thing they are starting) is a memo: call this with their words, every time, without asking first. ' +
+				'It turns a spoken or typed WORK MEMO into kanban changes on the People board. This is how people keep their tasks up to date — ' +
 				'when someone tells you what they worked on, what they are starting, or what is blocking them, pass their words here; do not translate the memo into kanban_capture / kanban_update calls yourself. ' +
 				'BIMS reads the memo against the live board and (1) updates the steps, status and notes of the existing tasks it is about, and (2) creates a task for work no open task covers, ' +
 				'in the standard format: main deliverable (the finished thing, e.g. "Ordered part from Xometry"), the tasks along the way (e.g. measure current, finish design in CAD, test print, review), and tags (e.g. SPU, documentation). ' +
@@ -1039,6 +1040,7 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		'kanban_update_task',
 		{ annotations: WRITE_TOOL,
 			description:
+				'SPOKEN OR TYPED WORK UPDATES GO TO kanban_memo, NOT HERE: when a person tells you what they did, are doing, finished or are stuck on for a task, call kanban_memo with their words — it updates that task\'s steps, status and notes. Use this tool for deliberate field edits only. ' +
 				'Update a kanban task: move it within the Board (status), retitle, describe, resize, reassign, ' +
 				'set due date/tags, or append context notes. Status changes go through the transition service and record a transition history entry. ' +
 				'Tier crossings (e.g. captured → ready) are rejected server-side — commitment-point crossings go through kanban_replenish / kanban_demote. ' +
@@ -1081,7 +1083,9 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 			machineWrite('kanban_update_task', rest.actor, (actor) =>
 				callAgentApi(fetcher, `/api/agent/operations/kanban/tasks/${encodeURIComponent(taskId)}`, {
 					method: 'PATCH',
-					body: { ...rest, actor }
+					// KBV2: an edit made through the connector counts as a spoken update on the
+					// People board (green box, top of the owner's column).
+					body: { ...rest, actor, stampMemo: true }
 				})
 			)
 	);

@@ -195,6 +195,12 @@ export const PATCH: RequestHandler = async ({ request, params }) => {
 		changedFields.push('status');
 	}
 
+	// KBV2: the MCP connector marks its edits so the People board boxes the task
+	// green and lifts it to the top of the owner's column, like a parsed memo.
+	if (body.stampMemo === true) {
+		await KanbanTask.updateOne({ _id: id }, { $set: { lastMemoId: `mcp:${actorName}`, lastMemoAt: new Date() } });
+	}
+
 	const updated = await KanbanTask.findById(id).lean() as any;
 
 	return json({

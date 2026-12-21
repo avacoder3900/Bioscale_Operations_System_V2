@@ -34,15 +34,18 @@
 	const availableUsers = $derived(data.availableUsers as Person[]);
 
 	const GREEN = '#10b981';
-	// Per column: the memo that most recently changed any of that person's tasks.
-	const latestMemo = $derived.by(() => {
-		const out: Record<string, string> = {};
+	// Per column: updates within 30 minutes of that column's newest voice update
+	// (a parsed memo or an edit Claude made through the connector) show as fresh.
+	const FRESH_WINDOW_MS = 30 * 60 * 1000;
+	const freshFrom = $derived.by(() => {
+		const out: Record<string, number> = {};
 		for (const c of columns) {
-			let best: Task | null = null;
+			let newest = 0;
 			for (const t of c.tasks) {
-				if (t.lastMemoId && t.lastMemoAt && (!best || t.lastMemoAt > best.lastMemoAt!)) best = t;
+				const at = t.lastMemoAt ? new Date(t.lastMemoAt).getTime() : 0;
+				if (at > newest) newest = at;
 			}
-			if (best?.lastMemoId) out[c.userId] = best.lastMemoId;
+			if (newest) out[c.userId] = newest - FRESH_WINDOW_MS;
 		}
 		return out;
 	});
@@ -571,7 +574,7 @@
 					<div class="flex flex-col gap-2 p-2">
 						{#each col.tasks as t, ti (t.id)}
 							{@const meta = STATUS_META[t.status]}
-							{@const fresh = !!t.lastMemoId && latestMemo[col.userId] === t.lastMemoId}
+							{@const fresh = !!t.lastMemoAt && !!freshFrom[col.userId] && new Date(t.lastMemoAt).getTime() >= freshFrom[col.userId]}
 							<article
 								class="rounded-md border bg-[var(--color-tron-bg-primary)] p-3 {t.status === 'done' && !fresh ? 'opacity-60' : ''}"
 								style="border-color: {overKey === `task:${t.id}` ? 'var(--color-tron-cyan)' : fresh ? GREEN : 'var(--color-tron-border)'};{fresh ? ` border-width: 3px; background: ${GREEN}26; box-shadow: 0 0 10px ${GREEN}99;` : ''}"
@@ -614,7 +617,7 @@
 										<span class="rounded-full bg-[var(--color-tron-bg-tertiary)] px-2 py-0.5 text-[10px] text-[var(--color-tron-text-secondary)]">{t.project}</span>
 									{/if}
 									{#if t.dueDate}<span class="tron-text-muted text-[10px]">Due {fmtDay(t.dueDate)}</span>{/if}
-									{#if fresh}<span class="rounded-full px-2 py-0.5 text-[10px] font-bold" style="background: {GREEN}; color: var(--color-tron-bg-primary);">Memo {fmtDay(t.lastMemoAt)}</span>{/if}
+									{#if fresh}<span class="rounded-full px-2 py-0.5 text-[10px] font-bold" style="background: {GREEN}; color: var(--color-tron-bg-primary);">Updated {fmtDay(t.lastMemoAt)}</span>{/if}
 									{#if t.trackingNumber}<span class="tron-text-muted ml-auto text-[10px]">{t.trackingNumber}</span>{/if}
 								</div>
 								{#if t.tags.length}
