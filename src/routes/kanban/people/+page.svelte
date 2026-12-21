@@ -574,7 +574,7 @@
 							{@const fresh = !!t.lastMemoId && latestMemo[col.userId] === t.lastMemoId}
 							<article
 								class="rounded-md border bg-[var(--color-tron-bg-primary)] p-3 {t.status === 'done' && !fresh ? 'opacity-60' : ''}"
-								style="border-color: {overKey === `task:${t.id}` ? 'var(--color-tron-cyan)' : fresh ? GREEN : 'var(--color-tron-border)'};{fresh ? ` background: ${GREEN}1f; box-shadow: 0 0 0 1px ${GREEN};` : ''}"
+								style="border-color: {overKey === `task:${t.id}` ? 'var(--color-tron-cyan)' : fresh ? GREEN : 'var(--color-tron-border)'};{fresh ? ` border-width: 3px; background: ${GREEN}26; box-shadow: 0 0 10px ${GREEN}99;` : ''}"
 								draggable={data.canWrite}
 								ondragstart={(e) => {
 									e.stopPropagation();

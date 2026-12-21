@@ -155,7 +155,15 @@ export async function loadPeopleBoard() {
 		.filter((c: any) => userById.has(String(c.userId)))
 		.map((c: any) => {
 			const u = userById.get(String(c.userId));
-			const mine = (byUser.get(String(c.userId)) ?? []).sort(order).map(mapTask);
+			const all = byUser.get(String(c.userId)) ?? [];
+			// The tasks this column's latest memo touched go to the top (and are
+			// boxed green on the page); everything else keeps the owner's order.
+			let latest: any = null;
+			for (const t of all) {
+				if (t.lastMemoId && t.lastMemoAt && (!latest || new Date(t.lastMemoAt) > new Date(latest.lastMemoAt))) latest = t;
+			}
+			const fresh = (t: any) => (latest && t.lastMemoId === latest.lastMemoId ? 0 : 1);
+			const mine = all.sort((a, b) => fresh(a) - fresh(b) || order(a, b)).map(mapTask);
 			return {
 				userId: String(u._id),
 				username: u.username as string,

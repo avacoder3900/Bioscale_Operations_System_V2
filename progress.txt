@@ -31532,3 +31532,14 @@ Source: branch master @ commit 2ff8bceaa
 Retrieve this exact code: git checkout master at commit 2ff8bceaa
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: first production release of the People board, memo parser and kanban_memo.
+
+================================================================================
+2026-12-21 — test/kanban-v2 — People board: latest-memo tasks boxed green and moved to the top
+================================================================================
+Alejandro could not see the highlight after updating a task by voice memo. Two changes: the tasks a
+column's latest memo touched now sort to the top of that column (loadPeopleBoard), and the highlight
+is a 3 px green box with a green glow instead of a 1 px border and faint tint (+page.svelte). Why
+his task showed no highlight at all is NOT confirmed: a task is only stamped when the change went
+through applyMemo (the Memo panel or kanban_memo); an edit made by Claude through another kanban MCP
+tool is not stamped. Files: people-board.ts, routes/kanban/people/+page.svelte.
+npm run check: 216 errors, unchanged, none in these files.
