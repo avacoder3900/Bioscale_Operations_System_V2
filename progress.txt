@@ -31519,3 +31519,9 @@ routes/kanban/people/+page.svelte.
 Not verified: still nothing run against the database or the Anthropic API from here.
 npm run check: 216 errors in the worktree (was 215). The one new error is in bims-mcp.ts, which has
 144 because zod is missing from the junctioned node_modules; none in the other touched files.
+Deployment: preview — https://bioscale-operations-system-mongodb-git-test-kanban-v2-brevitest.vercel.app
+  (this commit's own URL: https://bioscale-operations-system-mongodb-bbareoqzz-brevitest.vercel.app)
+Source: branch test/kanban-v2 @ commit ee21b2074
+Retrieve this exact code: git checkout test/kanban-v2 at commit ee21b2074
+  (or: git log test/kanban-v2 --oneline to find it if the branch has since moved on)
+What this deployment is for: testing the memo-only task format, the green memo highlight and kanban_memo.
