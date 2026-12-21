@@ -31431,3 +31431,97 @@ Source: branch fix/teach-new-pose-floor-http @ commit 33eab847
 Retrieve this exact code: git checkout fix/teach-new-pose-floor-http at commit 33eab847
   (or: git log fix/teach-new-pose-floor-http --oneline to find it if the branch has since moved on)
 What this deployment is for: Teach Make A New Pose / + New, Return To Home on http, camera default 720p
+
+================================================================================
+2026-12-21 — test/kanban-v2 — Kanban v2 first cut: People board + voice-memo parser
+================================================================================
+Test branch (worktree .worktrees/kanban-v2, off origin/master). Adds a per-person board next to the
+existing two-tier Board; nothing on the existing Board/Tier 1/Roadmap pages changed.
+
+People board (/kanban/people, new "People" tab): one column per user, each an ordered list of that
+user's tasks. Columns reorder by dragging the header or the arrow buttons; cards reorder within their
+own column the same way (arrows are the touch path). Add Person lists users not yet on the board and,
+for holders of user:write, creates a new user in the same window (same write as /admin/users; the
+account has no role until an admin assigns one). Removing a column leaves the user and tasks alone.
+New Task takes Title, Person, Project, Final Output, Deliverables (up to 6) and Due Date. Each card
+shows status, project, final output and the deliverables as click-to-cycle checkpoints.
+
+Memo (same page): Record (MediaRecorder), Upload Audio, or typed/dictated text. Audio goes to the
+existing /api/agent/transcribe (Whisper, daily cap, cost log); the text goes to /api/kanban/memo, which
+asks Claude (structured output, KANBAN_MEMO_MODEL, default claude-opus-5-5) for a plan: speaker, memo
+date (spoken date > file date > upload time), new tasks (person, project, final output, 3-4
+deliverables) and updates to existing tasks (per-deliverable status + note, task status, due date).
+The plan is shown for review with a checkbox per change; Apply Automatically skips the review. Every
+id the model returns is checked against the live board before anything is written.
+
+Data: KanbanTask gains project, deliverables[] and personRank (final output = dor.deliverable). New
+collections kanban_people_board (column list/order, one shared doc) and kanban_memos (transcript,
+plan, per-operation results). Memo transcripts ARE stored (work log), unlike Ask BIMS voice input.
+No status is written directly: creation goes through captureTask, status through transitionTask, and
+a Tier 1 -> Board crossing through processTask + replenish as the acting user, so kanban:replenish,
+the Definition of Ready, the ready cap and WIP limits all still apply; a refusal is reported per
+change instead of failing the memo.
+
+Files: src/lib/server/kanban/people-board.ts, memo.ts; src/lib/server/db/models/kanban-task.ts,
+kanban-people-board.ts, kanban-memo.ts, index.ts; src/routes/kanban/people/; src/routes/api/kanban/
+people/ and memo/; src/lib/components/kanban/KanbanNav.svelte; .env.example.
+
+Not done / not verified: nothing has been run against a database or the Anthropic API (no keys on
+this machine) - type-checked only. New index { 'assignee._id': 1, personRank: 1 } is declared but not
+created (scripts/ensure-indexes.ts not run). No MCP tool for memos yet. Not pushed, no deployment.
+npm run check: 215 errors in the worktree, none in these files. The count is above the 11-12 baseline
+because the worktree junctions the main checkout's node_modules, which lacks zod, @xyflow/svelte and
+@dagrejs/dagre that master now imports (143 of the errors are bims-mcp.ts alone).
+
+Pushed 2026-12-21. Vercel preview build succeeded (first run of this code anywhere).
+Deployment: preview — https://bioscale-operations-system-mongodb-git-test-kanban-v2-brevitest.vercel.app
+  (this commit's own URL: https://bioscale-operations-system-mongodb-kzcqvogmd-brevitest.vercel.app)
+Source: branch test/kanban-v2 @ commit a79369c83
+Retrieve this exact code: git checkout test/kanban-v2 at commit a79369c83
+  (or: git log test/kanban-v2 --oneline to find it if the branch has since moved on)
+What this deployment is for: first live test of the People board and the voice-memo parser.
+Note: previews share the production Atlas database, so tasks, columns, users and memos created
+on this preview are real rows. Preview env keys (ANTHROPIC_API_KEY, OPENAI_API_KEY) not confirmed
+from here: the local Vercel CLI token is expired.
+
+================================================================================
+2026-12-21 — test/kanban-v2 — Memo-only task format (main deliverable, steps, tags), green memo highlight, kanban_memo MCP tool
+================================================================================
+Asked for by Alejandro after the first preview: (1) highlight green the tasks the most recent voice
+memo edited; (2) new tasks made by the parser carry a main deliverable ("Ordered part from Xometry"),
+the tasks along the way (measure current, finish design in CAD, test print, ...) and tags (SPU,
+documentation); (3) people edit tasks only through voice memos given to Claude in the phone app.
+
+Highlight: applyMemo stamps lastMemoId / lastMemoAt (new KanbanTask fields) on every task a memo
+created or actually changed. On the People board each column finds its newest stamp and shows every
+task from that same memo with a green border, green tint and a "Memo <day>" chip.
+
+Format: no new storage for the first two parts - main deliverable is still dor.deliverable and the
+tasks along the way are still deliverables[]; the card and the review panel now label them that way.
+Tags use the existing KanbanTask.tags, folded onto the live vocabulary by normalizeTags; the parser is
+given the tags in use and told to reuse them. Updates can add tags (addTags). Note: a task tagged
+"software" needs dor.handoffBrief before it can be committed to the Board (existing DoR rule), so a
+memo that starts such a task will report that refusal.
+
+Memo-only editing: New Task, Edit, the status dropdown, click-to-cycle steps and Assign are removed
+from /kanban/people. Column and card ordering, Add Person and the Memo panel stay. The
+/api/kanban/people task ops are still on the server, unused by the page.
+
+Phone app: new MCP tool kanban_memo (src/lib/server/mcp/bims-mcp.ts) -> POST
+/api/agent/operations/kanban/memo. Takes the memo verbatim + actor, parses and applies in one call as
+that user (preview: true returns the plan only). Both /api/mcp routes get maxDuration 120 because the
+parse runs in-process and the project default is 30 s.
+
+Files: kanban-task.ts, people-board.ts, memo.ts, bims-mcp.ts, api/mcp/+server.ts,
+api/mcp/k/[key]/+server.ts, api/agent/operations/kanban/memo/+server.ts (new),
+routes/kanban/people/+page.svelte.
+
+Not verified: still nothing run against the database or the Anthropic API from here.
+npm run check: 216 errors in the worktree (was 215). The one new error is in bims-mcp.ts, which has
+144 because zod is missing from the junctioned node_modules; none in the other touched files.
+Deployment: preview — https://bioscale-operations-system-mongodb-git-test-kanban-v2-brevitest.vercel.app
+  (this commit's own URL: https://bioscale-operations-system-mongodb-bbareoqzz-brevitest.vercel.app)
+Source: branch test/kanban-v2 @ commit ee21b2074
+Retrieve this exact code: git checkout test/kanban-v2 at commit ee21b2074
+  (or: git log test/kanban-v2 --oneline to find it if the branch has since moved on)
+What this deployment is for: testing the memo-only task format, the green memo highlight and kanban_memo.

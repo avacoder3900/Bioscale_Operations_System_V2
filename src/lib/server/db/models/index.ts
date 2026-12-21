@@ -39,6 +39,8 @@ export { KanbanTask } from './kanban-task.js';
 export { KanbanCounter, nextTrackingNumber } from './kanban-counter.js';
 export { PlanningDocument } from './planning-document.js';
 export { KanbanCanvasLayout } from './kanban-canvas-layout.js';
+export { KanbanPeopleBoard } from './kanban-people-board.js';
+export { KanbanMemo } from './kanban-memo.js';
 export { Customer } from './customer.js';
 export { WorkInstruction } from './work-instruction.js';
 export { DeviceAssemblyWI } from './device-assembly-wi.js';

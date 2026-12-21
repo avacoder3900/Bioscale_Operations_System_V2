@@ -961,6 +961,33 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 	);
 
 	server.registerTool(
+		'kanban_memo',
+		{ annotations: WRITE_TOOL,
+			description:
+				'KBV2: turn a spoken or typed WORK MEMO into kanban changes on the People board. This is how people keep their tasks up to date — ' +
+				'when someone tells you what they worked on, what they are starting, or what is blocking them, pass their words here; do not translate the memo into kanban_capture / kanban_update calls yourself. ' +
+				'BIMS reads the memo against the live board and (1) updates the steps, status and notes of the existing tasks it is about, and (2) creates a task for work no open task covers, ' +
+				'in the standard format: main deliverable (the finished thing, e.g. "Ordered part from Xometry"), the tasks along the way (e.g. measure current, finish design in CAD, test print, review), and tags (e.g. SPU, documentation). ' +
+				'Pass the memo in the speaker\'s own words, complete — include names, projects, dates and details exactly as said; do not summarize or restructure. ' +
+				'If a NEW task is described without a clear main deliverable or steps, ask the speaker for them before calling, then include their answer in the memo text. ' +
+				'Changes are applied immediately (preview: true returns the plan without writing). The response lists per-task results, any change a kanban gate refused, and unresolved items to read back to the speaker.',
+			inputSchema: z.object({
+				memo: z.string().describe("The memo, verbatim in the speaker's words (up to ~20,000 characters)."),
+				recordedAt: z.string().optional().describe('ISO date/time the memo was spoken, when that is not now (e.g. a recording made earlier).'),
+				preview: z.boolean().optional().describe('true = return the proposed plan only; nothing is written to tasks.'),
+				actor: ACTOR_FIELD
+			})
+		},
+		async (args) =>
+			machineWrite('kanban_memo', args.actor, (actor) =>
+				callAgentApi(fetcher, '/api/agent/operations/kanban/memo', {
+					method: 'POST',
+					body: { memo: args.memo, recordedAt: args.recordedAt, preview: args.preview, actor }
+				})
+			)
+	);
+
+	server.registerTool(
 		'kanban_capture_bulk',
 		{ annotations: WRITE_TOOL,
 			description:
