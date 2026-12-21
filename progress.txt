@@ -31472,3 +31472,14 @@ created (scripts/ensure-indexes.ts not run). No MCP tool for memos yet. Not push
 npm run check: 215 errors in the worktree, none in these files. The count is above the 11-12 baseline
 because the worktree junctions the main checkout's node_modules, which lacks zod, @xyflow/svelte and
 @dagrejs/dagre that master now imports (143 of the errors are bims-mcp.ts alone).
+
+Pushed 2026-12-21. Vercel preview build succeeded (first run of this code anywhere).
+Deployment: preview — https://bioscale-operations-system-mongodb-git-test-kanban-v2-brevitest.vercel.app
+  (this commit's own URL: https://bioscale-operations-system-mongodb-kzcqvogmd-brevitest.vercel.app)
+Source: branch test/kanban-v2 @ commit a79369c83
+Retrieve this exact code: git checkout test/kanban-v2 at commit a79369c83
+  (or: git log test/kanban-v2 --oneline to find it if the branch has since moved on)
+What this deployment is for: first live test of the People board and the voice-memo parser.
+Note: previews share the production Atlas database, so tasks, columns, users and memos created
+on this preview are real rows. Preview env keys (ANTHROPIC_API_KEY, OPENAI_API_KEY) not confirmed
+from here: the local Vercel CLI token is expired.
