@@ -15,6 +15,8 @@
 	// immediately right of Roadmap. Following it leaves the kanban layout.
 	const tabs = [
 		{ href: '/kanban', label: 'Board' },
+		// KBV2 (test/kanban-v2): one column per person, fed by voice memos.
+		{ href: '/kanban/people', label: 'People' },
 		{ href: '/kanban/inventory', label: 'Tier 1' },
 		{ href: '/kanban/roadmap', label: 'Roadmap' },
 		{ href: '/spu/cleaning', label: 'Cleaning', requires: 'cleaning' },

@@ -31431,3 +31431,44 @@ Source: branch fix/teach-new-pose-floor-http @ commit 33eab847
 Retrieve this exact code: git checkout fix/teach-new-pose-floor-http at commit 33eab847
   (or: git log fix/teach-new-pose-floor-http --oneline to find it if the branch has since moved on)
 What this deployment is for: Teach Make A New Pose / + New, Return To Home on http, camera default 720p
+
+================================================================================
+2026-12-21 — test/kanban-v2 — Kanban v2 first cut: People board + voice-memo parser
+================================================================================
+Test branch (worktree .worktrees/kanban-v2, off origin/master). Adds a per-person board next to the
+existing two-tier Board; nothing on the existing Board/Tier 1/Roadmap pages changed.
+
+People board (/kanban/people, new "People" tab): one column per user, each an ordered list of that
+user's tasks. Columns reorder by dragging the header or the arrow buttons; cards reorder within their
+own column the same way (arrows are the touch path). Add Person lists users not yet on the board and,
+for holders of user:write, creates a new user in the same window (same write as /admin/users; the
+account has no role until an admin assigns one). Removing a column leaves the user and tasks alone.
+New Task takes Title, Person, Project, Final Output, Deliverables (up to 6) and Due Date. Each card
+shows status, project, final output and the deliverables as click-to-cycle checkpoints.
+
+Memo (same page): Record (MediaRecorder), Upload Audio, or typed/dictated text. Audio goes to the
+existing /api/agent/transcribe (Whisper, daily cap, cost log); the text goes to /api/kanban/memo, which
+asks Claude (structured output, KANBAN_MEMO_MODEL, default claude-opus-5-5) for a plan: speaker, memo
+date (spoken date > file date > upload time), new tasks (person, project, final output, 3-4
+deliverables) and updates to existing tasks (per-deliverable status + note, task status, due date).
+The plan is shown for review with a checkbox per change; Apply Automatically skips the review. Every
+id the model returns is checked against the live board before anything is written.
+
+Data: KanbanTask gains project, deliverables[] and personRank (final output = dor.deliverable). New
+collections kanban_people_board (column list/order, one shared doc) and kanban_memos (transcript,
+plan, per-operation results). Memo transcripts ARE stored (work log), unlike Ask BIMS voice input.
+No status is written directly: creation goes through captureTask, status through transitionTask, and
+a Tier 1 -> Board crossing through processTask + replenish as the acting user, so kanban:replenish,
+the Definition of Ready, the ready cap and WIP limits all still apply; a refusal is reported per
+change instead of failing the memo.
+
+Files: src/lib/server/kanban/people-board.ts, memo.ts; src/lib/server/db/models/kanban-task.ts,
+kanban-people-board.ts, kanban-memo.ts, index.ts; src/routes/kanban/people/; src/routes/api/kanban/
+people/ and memo/; src/lib/components/kanban/KanbanNav.svelte; .env.example.
+
+Not done / not verified: nothing has been run against a database or the Anthropic API (no keys on
+this machine) - type-checked only. New index { 'assignee._id': 1, personRank: 1 } is declared but not
+created (scripts/ensure-indexes.ts not run). No MCP tool for memos yet. Not pushed, no deployment.
+npm run check: 215 errors in the worktree, none in these files. The count is above the 11-12 baseline
+because the worktree junctions the main checkout's node_modules, which lacks zod, @xyflow/svelte and
+@dagrejs/dagre that master now imports (143 of the errors are bims-mcp.ts alone).

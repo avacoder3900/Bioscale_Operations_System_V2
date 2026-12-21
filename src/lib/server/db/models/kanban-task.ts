@@ -42,6 +42,25 @@ const kanbanTaskSchema = new Schema({
 	spawnedFrom: String, // task that was in wip when this option was captured (provenance, ≠ parentTaskId)
 	// KB2-16: the project subdoc and board discriminator are gone — tags carry both jobs.
 	assignee: operatorRef,
+	// KBV2 (Kanban v2 people board, test/kanban-v2): the work stream this task
+	// belongs to, in the owner's words ("optical bench", "deck calibration").
+	// Free text on purpose — voice memos name projects loosely; tags keep their
+	// KB2-16 job. The task's FINAL OUTPUT is dor.deliverable (same meaning).
+	project: String,
+	// KBV2: the 3–4 checkpoints on the way to the final output. Voice memos
+	// update these one memo at a time (src/lib/server/kanban/memo.ts).
+	deliverables: [{
+		_id: { type: String, default: () => generateId() },
+		title: { type: String, required: true },
+		status: { type: String, enum: ['pending', 'in_progress', 'done'], default: 'pending' },
+		note: String, // latest progress note
+		updatedAt: Date,
+		updatedBy: String, // username
+		memoId: String // memo that last touched it, if any
+	}],
+	// KBV2: order inside the assignee's column on the people board. Personal
+	// arrangement only — NOT the ready-queue rank, which stays `rank`.
+	personRank: { type: Number, default: 0 },
 	dueDate: Date,
 	tags: [String],
 	source: String,
@@ -124,6 +143,7 @@ const kanbanTaskSchema = new Schema({
 kanbanTaskSchema.index({ status: 1, rank: 1 });
 kanbanTaskSchema.index({ 'assignee._id': 1, status: 1 });
 kanbanTaskSchema.index({ tags: 1 });
+kanbanTaskSchema.index({ 'assignee._id': 1, personRank: 1 });
 kanbanTaskSchema.index({ archived: 1, archivedAt: -1 });
 kanbanTaskSchema.index({ parentTaskId: 1 });
 // Sparse+unique: legacy tasks with no number stay legal, new ones can't collide.
