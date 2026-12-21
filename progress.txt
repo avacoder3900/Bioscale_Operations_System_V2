@@ -31483,3 +31483,39 @@ What this deployment is for: first live test of the People board and the voice-m
 Note: previews share the production Atlas database, so tasks, columns, users and memos created
 on this preview are real rows. Preview env keys (ANTHROPIC_API_KEY, OPENAI_API_KEY) not confirmed
 from here: the local Vercel CLI token is expired.
+
+================================================================================
+2026-12-21 — test/kanban-v2 — Memo-only task format (main deliverable, steps, tags), green memo highlight, kanban_memo MCP tool
+================================================================================
+Asked for by Alejandro after the first preview: (1) highlight green the tasks the most recent voice
+memo edited; (2) new tasks made by the parser carry a main deliverable ("Ordered part from Xometry"),
+the tasks along the way (measure current, finish design in CAD, test print, ...) and tags (SPU,
+documentation); (3) people edit tasks only through voice memos given to Claude in the phone app.
+
+Highlight: applyMemo stamps lastMemoId / lastMemoAt (new KanbanTask fields) on every task a memo
+created or actually changed. On the People board each column finds its newest stamp and shows every
+task from that same memo with a green border, green tint and a "Memo <day>" chip.
+
+Format: no new storage for the first two parts - main deliverable is still dor.deliverable and the
+tasks along the way are still deliverables[]; the card and the review panel now label them that way.
+Tags use the existing KanbanTask.tags, folded onto the live vocabulary by normalizeTags; the parser is
+given the tags in use and told to reuse them. Updates can add tags (addTags). Note: a task tagged
+"software" needs dor.handoffBrief before it can be committed to the Board (existing DoR rule), so a
+memo that starts such a task will report that refusal.
+
+Memo-only editing: New Task, Edit, the status dropdown, click-to-cycle steps and Assign are removed
+from /kanban/people. Column and card ordering, Add Person and the Memo panel stay. The
+/api/kanban/people task ops are still on the server, unused by the page.
+
+Phone app: new MCP tool kanban_memo (src/lib/server/mcp/bims-mcp.ts) -> POST
+/api/agent/operations/kanban/memo. Takes the memo verbatim + actor, parses and applies in one call as
+that user (preview: true returns the plan only). Both /api/mcp routes get maxDuration 120 because the
+parse runs in-process and the project default is 30 s.
+
+Files: kanban-task.ts, people-board.ts, memo.ts, bims-mcp.ts, api/mcp/+server.ts,
+api/mcp/k/[key]/+server.ts, api/agent/operations/kanban/memo/+server.ts (new),
+routes/kanban/people/+page.svelte.
+
+Not verified: still nothing run against the database or the Anthropic API from here.
+npm run check: 216 errors in the worktree (was 215). The one new error is in bims-mcp.ts, which has
+144 because zod is missing from the junctioned node_modules; none in the other touched files.

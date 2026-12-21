@@ -20,6 +20,7 @@ import { processTask } from './process.js';
 import { replenish, ReplenishError } from './replenish.js';
 import { transitionTask, TransitionError, type TransitionVia } from './transition.js';
 import { tierOf, isKanbanStatus, type KanbanStatus } from '$lib/shared/kanban-status';
+import { normalizeTags } from './tags.js';
 
 export const DELIVERABLE_STATUSES = ['pending', 'in_progress', 'done'] as const;
 export type DeliverableStatus = (typeof DELIVERABLE_STATUSES)[number];
@@ -85,6 +86,9 @@ export function mapTask(t: any) {
 		title: t.title as string,
 		status: t.status as KanbanStatus,
 		project: (t.project ?? null) as string | null,
+		tags: (t.tags ?? []) as string[],
+		lastMemoId: (t.lastMemoId ?? null) as string | null,
+		lastMemoAt: (t.lastMemoAt ?? null) as string | null,
 		finalOutput: (t.dor?.deliverable ?? null) as string | null,
 		deliverables,
 		dueDate: (t.dueDate ?? null) as string | null,
@@ -121,7 +125,7 @@ export async function loadPeopleBoard() {
 		]
 	})
 		.select(
-			'trackingNumber title status project dor.deliverable deliverables dueDate blockedReason waitingOn assignee personRank completedDate updatedAt createdAt'
+			'trackingNumber title status project tags lastMemoId lastMemoAt dor.deliverable deliverables dueDate blockedReason waitingOn assignee personRank completedDate updatedAt createdAt'
 		)
 		.lean()) as any[];
 
@@ -307,6 +311,7 @@ export interface CreatePersonTaskInput {
 	project?: string;
 	finalOutput?: string;
 	deliverables?: unknown; // string[] (titles)
+	tags?: unknown; // string[]
 	dueDate?: Date;
 	description?: string;
 	source?: string;
@@ -332,6 +337,7 @@ export async function createPersonTask(input: CreatePersonTaskInput, actor: Acto
 		description: input.description?.trim() || undefined,
 		assignee,
 		dueDate: input.dueDate,
+		tags: await normalizeTags(input.tags),
 		source: input.source ?? 'people-board',
 		sourceRef: input.sourceRef,
 		dor: finalOutput ? { deliverable: finalOutput } : undefined
@@ -494,6 +500,33 @@ export async function addDeliverables(taskId: string, titles: string[], actor: A
 	await task.save();
 	await audit(taskId, actor.username, { event: 'deliverables-added', added: clean, memoId, via: actor.via });
 	return { added: clean };
+}
+
+/** Add tags to a task (memo: "tag that as SPU"). Folded onto the existing vocabulary; returns what was new. */
+export async function addTags(taskId: string, raw: unknown, actor: Actor, memoId?: string) {
+	await connectDB();
+	const task: any = await KanbanTask.findById(taskId).select('tags').lean();
+	if (!task) throw new PeopleBoardError('Task not found.', 404);
+	const have = new Set(((task.tags ?? []) as string[]).map((t) => t.toLowerCase()));
+	const added = (await normalizeTags(raw)).filter((t) => !have.has(t.toLowerCase()));
+	if (!added.length) return { added };
+	await KanbanTask.updateOne(
+		{ _id: taskId },
+		{
+			$push: {
+				tags: { $each: added },
+				activityLog: { _id: generateId(), action: 'updated', details: { tagsAdded: added, memoId, via: actor.via }, createdAt: new Date(), createdBy: actor.username }
+			}
+		}
+	);
+	await audit(taskId, actor.username, { event: 'tags-added', added, memoId, via: actor.via });
+	return { added };
+}
+
+/** Mark a task as changed by a memo — drives the green highlight on the people board. */
+export async function stampMemo(taskId: string, memoId: string, at: Date) {
+	await connectDB();
+	await KanbanTask.updateOne({ _id: taskId }, { $set: { lastMemoId: memoId, lastMemoAt: at } });
 }
 
 /** Progress note as a task comment — the per-memo trail on the card. */

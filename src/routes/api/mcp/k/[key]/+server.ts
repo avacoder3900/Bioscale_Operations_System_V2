@@ -35,3 +35,7 @@ const handleMcp: RequestHandler = async (event) => {
 export const POST = handleMcp;
 export const GET = handleMcp;
 export const DELETE = handleMcp;
+
+// KBV2: kanban_memo runs the memo parser in-process (one Claude call over the open board),
+// which does not fit the 30 s project default.
+export const config = { maxDuration: 120 };

@@ -15,11 +15,14 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { connectDB, KanbanTask, KanbanMemo, User, AuditLog, generateId } from '$lib/server/db';
+import { canonicalTagMap, normalizeTags } from './tags.js';
 import {
 	createPersonTask,
 	setDeliverable,
 	addDeliverables,
 	addProgressNote,
+	addTags,
+	stampMemo,
 	moveTaskStatus,
 	updatePersonTask,
 	DELIVERABLE_STATUSES,
@@ -67,8 +70,9 @@ export interface MemoNewTask {
 	assignee: string | null; // username
 	title: string;
 	project: string | null;
-	finalOutput: string | null;
-	deliverables: string[];
+	finalOutput: string | null; // the MAIN DELIVERABLE — what exists when the task is done
+	deliverables: string[]; // the tasks along the way, in order
+	tags: string[];
 	dueDate: string | null; // YYYY-MM-DD
 	status: MemoTaskStatus | null; // null = leave captured
 	note: string | null;
@@ -81,6 +85,7 @@ export interface MemoTaskUpdate {
 	dueDate: string | null;
 	deliverableUpdates: Array<{ deliverableId: string; status: string; note: string | null }>;
 	addDeliverables: string[];
+	addTags: string[];
 }
 export interface MemoPlan {
 	speaker: string | null; // username
@@ -107,13 +112,14 @@ const PLAN_SCHEMA = {
 			items: {
 				type: 'object',
 				additionalProperties: false,
-				required: ['assignee', 'title', 'project', 'finalOutput', 'deliverables', 'dueDate', 'status', 'note'],
+				required: ['assignee', 'title', 'project', 'finalOutput', 'deliverables', 'tags', 'dueDate', 'status', 'note'],
 				properties: {
 					assignee: nullable('string'),
 					title: { type: 'string' },
 					project: nullable('string'),
 					finalOutput: nullable('string'),
 					deliverables: { type: 'array', items: { type: 'string' } },
+					tags: { type: 'array', items: { type: 'string' } },
 					dueDate: nullable('string'),
 					status: nullableEnum(MEMO_TASK_STATUSES),
 					note: nullable('string')
@@ -125,7 +131,7 @@ const PLAN_SCHEMA = {
 			items: {
 				type: 'object',
 				additionalProperties: false,
-				required: ['taskId', 'note', 'status', 'blockedReason', 'dueDate', 'deliverableUpdates', 'addDeliverables'],
+				required: ['taskId', 'note', 'status', 'blockedReason', 'dueDate', 'deliverableUpdates', 'addDeliverables', 'addTags'],
 				properties: {
 					taskId: { type: 'string' },
 					note: nullable('string'),
@@ -145,7 +151,8 @@ const PLAN_SCHEMA = {
 							}
 						}
 					},
-					addDeliverables: { type: 'array', items: { type: 'string' } }
+					addDeliverables: { type: 'array', items: { type: 'string' } },
+					addTags: { type: 'array', items: { type: 'string' } }
 				}
 			}
 		},
@@ -155,17 +162,22 @@ const PLAN_SCHEMA = {
 
 const SYSTEM_PROMPT = `You turn a spoken work memo into updates for a small lab team's task board.
 
-The board has one column per person. Each task has a title, a project, a final output (what will exist when it is done), and three or four deliverables — the checkpoints on the way to that output. People record short memos about what they worked on; the memo is transcribed speech, so expect filler, false starts, and misheard names. Your job is to read one memo and return the board changes it implies, so nobody has to update the board by hand.
+The board has one column per person. Nobody edits the board by hand: people record short voice memos about what they worked on, and what you return is the only way their tasks get created and updated. The memo is transcribed speech, so expect filler, false starts, and misheard names.
 
-You are given the people on the team, the open tasks with their ids and deliverables, the known project names, who submitted the memo, and the date the memo was recorded or uploaded.
+Every task has the same three parts, and for a new task you look for all three in what the person said:
+1. The main deliverable (finalOutput) — the one concrete thing that will exist when the task is finished. Example: "Ordered part from Xometry".
+2. The tasks along the way (deliverables) — the steps that lead to the main deliverable, in the order they will be done. Example: "Measure current part", "Finish design in CAD", "Test print", "Add real parts to test print", "Review".
+3. The tags — short labels for what the work touches. Example: "SPU", "documentation".
+
+You are given the people on the team, the open tasks with their ids and steps, the known project names, the tags already in use, who submitted the memo, and the date the memo was recorded or uploaded.
 
 How to read a memo:
 - Work out who it is about. If the speaker names themselves or someone else, use that person; otherwise the memo is about whoever submitted it. Match spoken names to the usernames and real names in the team list, allowing for transcription errors. Return usernames exactly as listed.
 - Work out when the work happened. Only set memoDate when the memo itself says ("yesterday", "on Friday", "December 3rd") — resolve it against the recorded date and return YYYY-MM-DD. Otherwise return null and the recorded date is used.
 - For each piece of work mentioned, first look for an existing open task it belongs to, preferring that person's tasks and matching on meaning rather than exact words. Progress on existing work is an update, not a new task. Create a new task only when the memo describes work that no listed task covers.
-- When a memo reports progress, map it onto that task's deliverables: mark a deliverable done when the memo says that step is finished, in_progress when it is underway, and put the specifics (numbers, results, what is left) in its note. A memo usually moves one or two deliverables; leave the others alone. If the progress fits no existing deliverable and is a real checkpoint, add it with addDeliverables.
-- Set a task's status only when the memo supports it: in_progress when they are working on it, blocked when something is stopping them (give blockedReason in their words), review when it is waiting on someone to check it, done only when the whole final output is finished — not when one deliverable is.
-- For a new task, write a short imperative title, pick the project from the known list when one fits (otherwise name it as the speaker did), state the final output as a concrete thing that will exist, and propose three or four deliverables in the order they would be done. Base them on what the memo says; where the memo is thin, keep them few and general rather than inventing detail.
+- For a new task: write a short imperative title. State the main deliverable as a finished thing, in the speaker's terms ("Ordered part from Xometry", not "Order a part"). List the tasks along the way as short steps, usually three to six, in working order; use the steps the speaker named, and where they named few, add only the obvious ones that the main deliverable requires rather than inventing detail. If the memo says some steps are already finished, still list them — then set the task in_progress and say which are done in the note. Pick tags from the tags already in use whenever one fits, spelled exactly as listed; add a new tag only when the speaker names a subject none of them covers. One to three tags is typical. Pick the project from the known list when one fits, otherwise name it as the speaker did, or null if they named none.
+- When a memo reports progress on an existing task, map it onto that task's steps: mark a step done when the memo says it is finished, in_progress when it is underway, and put the specifics (numbers, results, what is left) in its note. A memo usually moves one or two steps; leave the others alone. If the progress fits no existing step and is a real step toward the main deliverable, add it with addDeliverables. Use addTags only when the memo brings in a subject the task's tags do not cover.
+- Set a task's status only when the memo supports it: in_progress when they are working on it, blocked when something is stopping them (give blockedReason in their words), review when it is waiting on someone to check it, done only when the main deliverable itself exists — not when one step is.
 - The note on an update is one or two plain sentences recording what this memo reported, written so someone reading the card later understands what happened that day.
 
 Use only task ids and deliverable ids from the lists you are given. Anything you cannot place with reasonable confidence — a name that matches nobody, work that could belong to two tasks, an instruction you cannot act on — goes in unresolved as a short sentence for a human, and is left out of the changes. A memo with nothing actionable returns empty lists. summary is one sentence describing what the memo covered.`;
@@ -180,12 +192,13 @@ async function buildContext() {
 		.select('_id username firstName lastName')
 		.lean()) as any[];
 	const tasks = (await KanbanTask.find({ archived: { $ne: true }, status: { $in: OPEN_STATUSES } })
-		.select('trackingNumber title status project dor.deliverable deliverables assignee dueDate')
+		.select('trackingNumber title status project tags dor.deliverable deliverables assignee dueDate')
 		.sort({ updatedAt: -1 })
 		.limit(300)
 		.lean()) as any[];
 	const projects = [...new Set(tasks.map((t) => (t.project ?? '').trim()).filter(Boolean))].sort();
-	return { users, tasks, projects };
+	const tagMap = await canonicalTagMap();
+	return { users, tasks, projects, tagMap };
 }
 
 function contextText(ctx: Awaited<ReturnType<typeof buildContext>>): string {
@@ -200,12 +213,14 @@ function contextText(ctx: Awaited<ReturnType<typeof buildContext>>): string {
 		owner: t.assignee?.username ?? null,
 		status: t.status,
 		project: t.project ?? null,
+		tags: t.tags?.length ? t.tags : undefined,
 		finalOutput: t.dor?.deliverable ?? null,
 		deliverables: (t.deliverables ?? []).map((d: any) => ({ deliverableId: String(d._id), title: d.title, status: d.status }))
 	}));
 	return [
 		`<team>\n${JSON.stringify(team)}\n</team>`,
 		`<known_projects>\n${JSON.stringify(ctx.projects)}\n</known_projects>`,
+		`<tags_in_use>\n${JSON.stringify([...ctx.tagMap.values()].sort())}\n</tags_in_use>`,
 		`<open_tasks>\n${JSON.stringify(tasks)}\n</open_tasks>`
 	].join('\n\n');
 }
@@ -225,6 +240,8 @@ const isoDay = (v: unknown): string | null => {
 };
 const titles = (v: unknown): string[] =>
 	Array.isArray(v) ? (v.map((x) => str(x, 200)).filter(Boolean) as string[]).slice(0, 6) : [];
+const tagList = (v: unknown): string[] =>
+	Array.isArray(v) ? (v.map((x) => str(x, 40)).filter(Boolean) as string[]).slice(0, 6) : [];
 const memoStatus = (v: unknown): MemoTaskStatus | null =>
 	typeof v === 'string' && (MEMO_TASK_STATUSES as readonly string[]).includes(v) ? (v as MemoTaskStatus) : null;
 
@@ -258,6 +275,7 @@ export async function sanitizePlan(raw: any): Promise<MemoPlan> {
 			project: str(n.project, 80),
 			finalOutput: str(n.finalOutput, 600),
 			deliverables: titles(n.deliverables),
+			tags: await normalizeTags(tagList(n.tags), ctx.tagMap),
 			dueDate: isoDay(n.dueDate),
 			status: memoStatus(n.status),
 			note: str(n.note, 1000)
@@ -284,7 +302,8 @@ export async function sanitizePlan(raw: any): Promise<MemoPlan> {
 			blockedReason: str(u.blockedReason, 400),
 			dueDate: isoDay(u.dueDate),
 			deliverableUpdates,
-			addDeliverables: titles(u.addDeliverables)
+			addDeliverables: titles(u.addDeliverables),
+			addTags: await normalizeTags(tagList(u.addTags), ctx.tagMap)
 		});
 	}
 
@@ -357,7 +376,7 @@ export async function parseMemo(input: ParseMemoInput) {
 	}
 
 	if ((response.stop_reason as string) === 'refusal') {
-		throw new MemoError('refused', 'The parser declined this memo. Add the tasks by hand.', 422);
+		throw new MemoError('refused', 'The parser declined this memo. Reword it and send it again.', 422);
 	}
 	if (response.stop_reason === 'max_tokens') {
 		throw new MemoError('bad_output', 'The memo produced too many changes to return at once. Split it into shorter memos.', 422);
@@ -438,6 +457,7 @@ export async function applyMemo(memoId: string, actor: Actor, planOverride?: unk
 		day: 'numeric',
 		timeZone: 'America/Chicago'
 	});
+	const appliedAt = new Date();
 	const stamp = (note: string) => `Memo ${day} (${speaker}): ${note}`;
 	const results: MemoOpResult[] = [];
 
@@ -451,6 +471,7 @@ export async function applyMemo(memoId: string, actor: Actor, planOverride?: unk
 					project: n.project ?? undefined,
 					finalOutput: n.finalOutput ?? undefined,
 					deliverables: n.deliverables,
+					tags: n.tags,
 					dueDate: n.dueDate ? new Date(`${n.dueDate}T12:00:00Z`) : undefined,
 					source: 'memo',
 					sourceRef: `memo:${memoId}`
@@ -458,6 +479,7 @@ export async function applyMemo(memoId: string, actor: Actor, planOverride?: unk
 				actor
 			);
 			r.taskId = created.taskId;
+			await stampMemo(created.taskId, memoId, appliedAt);
 			r.done.push(`Created ${created.trackingNumber ?? 'task'}`);
 			if (n.note) await addProgressNote(created.taskId, stamp(n.note), actor);
 			if (n.status) {
@@ -482,8 +504,12 @@ export async function applyMemo(memoId: string, actor: Actor, planOverride?: unk
 			}
 			if (u.addDeliverables.length) {
 				const added = await addDeliverables(u.taskId, u.addDeliverables, actor, memoId);
-				if (added.added.length) r.done.push(`Added ${added.added.length} deliverable(s)`);
-				if (added.added.length < u.addDeliverables.length) r.problems.push('Deliverable limit reached — some were not added.');
+				if (added.added.length) r.done.push(`Added ${added.added.length} step(s)`);
+				if (added.added.length < u.addDeliverables.length) r.problems.push('Step limit reached — some were not added.');
+			}
+			if (u.addTags.length) {
+				const tagged = await addTags(u.taskId, u.addTags, actor, memoId);
+				if (tagged.added.length) r.done.push(`Tagged ${tagged.added.join(', ')}`);
 			}
 			if (u.dueDate) {
 				await updatePersonTask(u.taskId, { dueDate: new Date(`${u.dueDate}T12:00:00Z`) }, actor);
@@ -504,13 +530,15 @@ export async function applyMemo(memoId: string, actor: Actor, planOverride?: unk
 			r.ok = false;
 			r.problems.push(e?.message ?? 'Update failed');
 		}
+		// Highlight on the board only if this memo actually changed the task.
+		if (r.done.length) await stampMemo(u.taskId, memoId, appliedAt);
 		results.push(r);
 	}
 
 	memo.status = 'applied';
 	memo.plan = plan;
 	memo.results = results;
-	memo.appliedAt = new Date();
+	memo.appliedAt = appliedAt;
 	memo.appliedBy = actor.username;
 	memo.markModified('plan');
 	memo.markModified('results');

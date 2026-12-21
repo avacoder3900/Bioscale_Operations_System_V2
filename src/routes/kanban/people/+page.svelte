@@ -1,10 +1,13 @@
 <script lang="ts">
 	// KBV2 — the people board (branch test/kanban-v2). One column per person;
-	// columns and cards reorder by drag or by the arrow buttons (touch). Memos
-	// (recorded, uploaded or typed) are parsed into a plan, reviewed, applied.
+	// columns and cards reorder by drag or by the arrow buttons (touch). Task
+	// CONTENT is never edited here: it is created and updated only by memos
+	// (this page's Memo panel, or kanban_memo from Claude in the phone app).
+	// The tasks a column's latest memo touched are highlighted green.
 	import { invalidateAll } from '$app/navigation';
 	import KanbanModal from '$lib/components/kanban/KanbanModal.svelte';
 	import { STATUS_META, type KanbanStatus } from '$lib/shared/kanban-status';
+	import { tagColor } from '$lib/shared/tag-color';
 
 	let { data } = $props();
 
@@ -16,6 +19,9 @@
 		title: string;
 		status: KanbanStatus;
 		project: string | null;
+		tags: string[];
+		lastMemoId: string | null;
+		lastMemoAt: string | null;
 		finalOutput: string | null;
 		deliverables: Deliverable[];
 		dueDate: string | null;
@@ -26,6 +32,20 @@
 	type Person = { id: string; username: string; name: string; openTasks: number };
 	const unassigned = $derived(data.unassigned as Task[]);
 	const availableUsers = $derived(data.availableUsers as Person[]);
+
+	const GREEN = '#10b981';
+	// Per column: the memo that most recently changed any of that person's tasks.
+	const latestMemo = $derived.by(() => {
+		const out: Record<string, string> = {};
+		for (const c of columns) {
+			let best: Task | null = null;
+			for (const t of c.tasks) {
+				if (t.lastMemoId && t.lastMemoAt && (!best || t.lastMemoAt > best.lastMemoAt!)) best = t;
+			}
+			if (best?.lastMemoId) out[c.userId] = best.lastMemoId;
+		}
+		return out;
+	});
 
 	// Local copy so a drag shows instantly; re-synced whenever the load re-runs.
 	let columns = $state<Column[]>([]);
@@ -119,86 +139,7 @@
 		void saveTaskOrder(col.userId, move(col.tasks, from, to));
 	}
 
-	// ---- card actions -------------------------------------------------------
-	const NEXT_DELIVERABLE: Record<string, string> = { pending: 'in_progress', in_progress: 'done', done: 'pending' };
 	const DELIVERABLE_LABEL: Record<string, string> = { pending: 'Pending', in_progress: 'In Progress', done: 'Done' };
-
-	async function cycleDeliverable(task: Task, d: Deliverable) {
-		if (!data.canWrite) return;
-		await board({ op: 'setDeliverable', taskId: task.id, deliverableId: d.id, status: NEXT_DELIVERABLE[d.status] });
-		await invalidateAll();
-	}
-
-	let blocking = $state<{ task: Task; reason: string } | null>(null);
-	async function setStatus(task: Task, to: string, reason?: string) {
-		if (to === task.status) return;
-		if (to === 'blocked' && !reason) {
-			blocking = { task, reason: '' };
-			return;
-		}
-		const out = await board({ op: 'setStatus', taskId: task.id, to, reason });
-		if (out) banner = null;
-		await invalidateAll();
-	}
-	const STATUS_CHOICES: { value: KanbanStatus; label: string }[] = [
-		{ value: 'wip', label: 'In Progress' },
-		{ value: 'review', label: 'In Review' },
-		{ value: 'blocked', label: 'Blocked' },
-		{ value: 'done', label: 'Done' }
-	];
-
-	// ---- task modal ---------------------------------------------------------
-	type TaskForm = {
-		taskId: string | null;
-		title: string;
-		assignee: string;
-		project: string;
-		finalOutput: string;
-		dueDate: string;
-		deliverables: { id?: string; title: string }[];
-	};
-	let taskForm = $state<TaskForm | null>(null);
-
-	function openNewTask(userId = '') {
-		taskForm = {
-			taskId: null,
-			title: '',
-			assignee: userId,
-			project: '',
-			finalOutput: '',
-			dueDate: '',
-			deliverables: [{ title: '' }, { title: '' }, { title: '' }]
-		};
-	}
-	function openEditTask(t: Task) {
-		taskForm = {
-			taskId: t.id,
-			title: t.title,
-			assignee: t.assigneeId ?? '',
-			project: t.project ?? '',
-			finalOutput: t.finalOutput ?? '',
-			dueDate: t.dueDate ? String(t.dueDate).slice(0, 10) : '',
-			deliverables: t.deliverables.length ? t.deliverables.map((d) => ({ id: d.id, title: d.title })) : [{ title: '' }]
-		};
-	}
-	async function saveTask() {
-		if (!taskForm) return;
-		const f = taskForm;
-		const body = {
-			title: f.title,
-			assignee: f.assignee || null,
-			project: f.project,
-			finalOutput: f.finalOutput,
-			dueDate: f.dueDate || null
-		};
-		const out = f.taskId
-			? await board({ op: 'updateTask', taskId: f.taskId, ...body, deliverables: f.deliverables })
-			: await board({ op: 'createTask', ...body, deliverables: f.deliverables.map((d) => d.title) });
-		if (!out) return;
-		taskForm = null;
-		banner = null;
-		await invalidateAll();
-	}
 
 	// ---- people modal -------------------------------------------------------
 	let peopleOpen = $state(false);
@@ -388,9 +329,8 @@
 		<h2 class="tron-text-primary text-2xl font-bold">People Board</h2>
 		{#if data.canWrite}
 			<div class="flex flex-wrap items-center gap-2">
-				<button type="button" class={btn} onclick={() => (memoOpen = !memoOpen)}>Memo</button>
+				<button type="button" class={btnPrimary} onclick={() => (memoOpen = !memoOpen)}>Memo</button>
 				<button type="button" class={btn} onclick={() => (peopleOpen = true)}>Add Person</button>
-				<button type="button" class={btnPrimary} onclick={() => openNewTask()}>New Task</button>
 			</div>
 		{/if}
 	</div>
@@ -484,11 +424,22 @@
 								<p class="tron-text-muted text-xs">
 									{n.assignee ?? review.plan.speaker ?? data.me.username}{n.project ? ` · ${n.project}` : ''}{n.dueDate ? ` · Due ${n.dueDate}` : ''}{n.status ? ` · ${MEMO_STATUS_LABEL[n.status]}` : ''}
 								</p>
-								{#if n.finalOutput}<p class="tron-text-secondary text-xs">{n.finalOutput}</p>{/if}
+								{#if n.finalOutput}
+									<p class="tron-text-muted pt-1 text-[10px] font-bold uppercase tracking-wide">Main Deliverable</p>
+									<p class="tron-text-secondary text-xs">{n.finalOutput}</p>
+								{/if}
 								{#if n.deliverables.length}
+									<p class="tron-text-muted pt-1 text-[10px] font-bold uppercase tracking-wide">Tasks Along The Way</p>
 									<ol class="tron-text-secondary list-decimal pl-5 text-xs">
 										{#each n.deliverables as d}<li>{d}</li>{/each}
 									</ol>
+								{/if}
+								{#if n.tags?.length}
+									<div class="flex flex-wrap gap-1 pt-1">
+										{#each n.tags as tag}
+											<span class="rounded-full px-2 py-0.5 text-[10px] font-bold" style="background: {tagColor(tag)}26; color: {tagColor(tag)};">{tag}</span>
+										{/each}
+									</div>
 								{/if}
 							</div>
 						</label>
@@ -514,6 +465,9 @@
 								{#each u.addDeliverables as d}
 									<p class="tron-text-secondary text-xs"><span class="font-bold">Add</span> · {d}</p>
 								{/each}
+								{#if u.addTags?.length}
+									<p class="tron-text-secondary text-xs"><span class="font-bold">Tag</span> · {u.addTags.join(', ')}</p>
+								{/if}
 							</div>
 						</label>
 					{/each}
@@ -609,7 +563,6 @@
 							<div class="flex shrink-0 items-center gap-0.5">
 								<button type="button" class={iconBtn} disabled={ci === 0} onclick={() => shiftColumn(col.userId, -1)} aria-label="Move Column Left" title="Move Column Left">◀</button>
 								<button type="button" class={iconBtn} disabled={ci === columns.length - 1} onclick={() => shiftColumn(col.userId, 1)} aria-label="Move Column Right" title="Move Column Right">▶</button>
-								<button type="button" class={iconBtn} onclick={() => openNewTask(col.userId)} aria-label="New Task" title="New Task">+</button>
 								<button type="button" class={iconBtn} onclick={() => removePerson(col.userId)} aria-label="Remove Column" title="Remove Column">×</button>
 							</div>
 						{/if}
@@ -618,9 +571,10 @@
 					<div class="flex flex-col gap-2 p-2">
 						{#each col.tasks as t, ti (t.id)}
 							{@const meta = STATUS_META[t.status]}
+							{@const fresh = !!t.lastMemoId && latestMemo[col.userId] === t.lastMemoId}
 							<article
-								class="rounded-md border bg-[var(--color-tron-bg-primary)] p-3 {t.status === 'done' ? 'opacity-60' : ''}"
-								style="border-color: {overKey === `task:${t.id}` ? 'var(--color-tron-cyan)' : 'var(--color-tron-border)'};"
+								class="rounded-md border bg-[var(--color-tron-bg-primary)] p-3 {t.status === 'done' && !fresh ? 'opacity-60' : ''}"
+								style="border-color: {overKey === `task:${t.id}` ? 'var(--color-tron-cyan)' : fresh ? GREEN : 'var(--color-tron-border)'};{fresh ? ` background: ${GREEN}1f; box-shadow: 0 0 0 1px ${GREEN};` : ''}"
 								draggable={data.canWrite}
 								ondragstart={(e) => {
 									e.stopPropagation();
@@ -660,30 +614,34 @@
 										<span class="rounded-full bg-[var(--color-tron-bg-tertiary)] px-2 py-0.5 text-[10px] text-[var(--color-tron-text-secondary)]">{t.project}</span>
 									{/if}
 									{#if t.dueDate}<span class="tron-text-muted text-[10px]">Due {fmtDay(t.dueDate)}</span>{/if}
+									{#if fresh}<span class="rounded-full px-2 py-0.5 text-[10px] font-bold" style="background: {GREEN}; color: var(--color-tron-bg-primary);">Memo {fmtDay(t.lastMemoAt)}</span>{/if}
 									{#if t.trackingNumber}<span class="tron-text-muted ml-auto text-[10px]">{t.trackingNumber}</span>{/if}
 								</div>
+								{#if t.tags.length}
+									<div class="mt-1.5 flex flex-wrap gap-1">
+										{#each t.tags as tag (tag)}
+											<span class="rounded-full px-2 py-0.5 text-[10px] font-bold" style="background: {tagColor(tag)}26; color: {tagColor(tag)};">{tag}</span>
+										{/each}
+									</div>
+								{/if}
 
 								{#if t.finalOutput}
-									<p class="tron-text-secondary mt-2 text-xs">{t.finalOutput}</p>
+									<p class="tron-text-muted mt-2 text-[10px] font-bold uppercase tracking-wide">Main Deliverable</p>
+									<p class="tron-text-secondary text-xs">{t.finalOutput}</p>
 								{/if}
 								{#if t.status === 'blocked' && t.blockedReason}
 									<p class="mt-1 text-xs" style="color: var(--color-tron-red);">{t.blockedReason}</p>
 								{/if}
 
 								{#if t.deliverables.length}
-									<div class="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--color-tron-bg-tertiary)]">
+									<p class="tron-text-muted mt-2 text-[10px] font-bold uppercase tracking-wide">Tasks Along The Way · {doneCount(t)}/{t.deliverables.length}</p>
+									<div class="mt-1 h-1 w-full overflow-hidden rounded-full bg-[var(--color-tron-bg-tertiary)]">
 										<div class="h-full rounded-full" style="width: {(doneCount(t) / t.deliverables.length) * 100}%; background: #10b981;"></div>
 									</div>
 									<ul class="mt-2 space-y-1">
 										{#each t.deliverables as d (d.id)}
 											<li>
-												<button
-													type="button"
-													class="flex w-full items-start gap-2 text-left text-xs"
-													disabled={!data.canWrite || busy}
-													onclick={() => cycleDeliverable(t, d)}
-													title={DELIVERABLE_LABEL[d.status]}
-												>
+												<div class="flex w-full items-start gap-2 text-left text-xs" title={DELIVERABLE_LABEL[d.status]}>
 													<span
 														class="mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border text-[9px] font-bold"
 														style={d.status === 'done'
@@ -696,33 +654,12 @@
 														<span class={d.status === 'done' ? 'tron-text-muted line-through' : 'tron-text-secondary'}>{d.title}</span>
 														{#if d.note}<span class="tron-text-muted block">{d.note}</span>{/if}
 													</span>
-												</button>
+												</div>
 											</li>
 										{/each}
 									</ul>
 								{/if}
 
-								{#if data.canWrite}
-									<div class="mt-3 flex items-center gap-2">
-										<select
-											class="min-w-0 flex-1 rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)] px-2 py-1 text-xs text-[var(--color-tron-text-secondary)]"
-											aria-label="Status"
-											value={t.status}
-											disabled={busy}
-											onchange={(e) => {
-												const to = e.currentTarget.value;
-												e.currentTarget.value = t.status;
-												void setStatus(t, to);
-											}}
-										>
-											{#if !STATUS_CHOICES.some((c) => c.value === t.status)}
-												<option value={t.status}>{meta.label}</option>
-											{/if}
-											{#each STATUS_CHOICES as c}<option value={c.value}>{c.label}</option>{/each}
-										</select>
-										<button type="button" class="text-xs text-[var(--color-tron-text-secondary)] hover:text-[var(--color-tron-cyan)]" onclick={() => openEditTask(t)}>Edit</button>
-									</div>
-								{/if}
 							</article>
 						{/each}
 						{#if !col.tasks.length}
@@ -742,104 +679,12 @@
 				{#each unassigned as t (t.id)}
 					<li class="flex items-center justify-between gap-3 text-sm">
 						<a href="/kanban/task/{t.id}" class="tron-text-secondary min-w-0 truncate hover:underline">{t.trackingNumber ? `${t.trackingNumber} · ` : ''}{t.title}</a>
-						{#if data.canWrite}
-							<button type="button" class="shrink-0 text-xs text-[var(--color-tron-text-secondary)] hover:text-[var(--color-tron-cyan)]" onclick={() => openEditTask(t)}>Assign</button>
-						{/if}
 					</li>
 				{/each}
 			</ul>
 		</section>
 	{/if}
 </div>
-
-<!-- Task modal -->
-{#if taskForm}
-	<KanbanModal title={taskForm.taskId ? 'Edit Task' : 'New Task'} onclose={() => (taskForm = null)} maxWidth="max-w-xl">
-		<form
-			class="space-y-3"
-			onsubmit={(e) => {
-				e.preventDefault();
-				void saveTask();
-			}}
-		>
-			<label class="block space-y-1">
-				<span class="tron-text-muted text-xs font-bold uppercase tracking-wide">Title</span>
-				<input class={field} bind:value={taskForm.title} required />
-			</label>
-			<div class="grid gap-3 sm:grid-cols-2">
-				<label class="block space-y-1">
-					<span class="tron-text-muted text-xs font-bold uppercase tracking-wide">Person</span>
-					<select class={field} bind:value={taskForm.assignee}>
-						<option value="">Unassigned</option>
-						{#each columns as c (c.userId)}<option value={c.userId}>{c.name}</option>{/each}
-						{#each availableUsers as u (u.id)}<option value={u.id}>{u.name}</option>{/each}
-					</select>
-				</label>
-				<label class="block space-y-1">
-					<span class="tron-text-muted text-xs font-bold uppercase tracking-wide">Project</span>
-					<input class={field} list="kbv2-projects" bind:value={taskForm.project} />
-					<datalist id="kbv2-projects">
-						{#each data.projects as p}<option value={p}></option>{/each}
-					</datalist>
-				</label>
-			</div>
-			<label class="block space-y-1">
-				<span class="tron-text-muted text-xs font-bold uppercase tracking-wide">Final Output</span>
-				<textarea class={field} rows="2" bind:value={taskForm.finalOutput}></textarea>
-			</label>
-			<div class="space-y-1">
-				<span class="tron-text-muted text-xs font-bold uppercase tracking-wide">Deliverables</span>
-				{#each taskForm.deliverables as d, i (i)}
-					<div class="flex items-center gap-2">
-						<span class="tron-text-muted w-4 text-xs">{i + 1}</span>
-						<input class={field} bind:value={d.title} />
-						<button
-							type="button"
-							class={iconBtn}
-							aria-label="Remove Deliverable"
-							title="Remove Deliverable"
-							onclick={() => taskForm && (taskForm.deliverables = taskForm.deliverables.filter((_, j) => j !== i))}
-						>×</button>
-					</div>
-				{/each}
-				{#if taskForm.deliverables.length < 6}
-					<button type="button" class="text-xs text-[var(--color-tron-cyan)] hover:underline" onclick={() => taskForm && (taskForm.deliverables = [...taskForm.deliverables, { title: '' }])}>
-						Add Deliverable
-					</button>
-				{/if}
-			</div>
-			<label class="block space-y-1">
-				<span class="tron-text-muted text-xs font-bold uppercase tracking-wide">Due Date</span>
-				<input type="date" class={field} bind:value={taskForm.dueDate} />
-			</label>
-			<div class="flex justify-end gap-2 pt-2">
-				<button type="button" class={btn} onclick={() => (taskForm = null)}>Cancel</button>
-				<button type="submit" class={btnPrimary} disabled={busy || !taskForm.title.trim()}>Save</button>
-			</div>
-		</form>
-	</KanbanModal>
-{/if}
-
-<!-- Blocked reason -->
-{#if blocking}
-	<KanbanModal title="Blocked Reason" onclose={() => (blocking = null)}>
-		<form
-			class="space-y-3"
-			onsubmit={(e) => {
-				e.preventDefault();
-				const b = blocking;
-				blocking = null;
-				if (b) void setStatus(b.task, 'blocked', b.reason);
-			}}
-		>
-			<textarea class={field} rows="3" bind:value={blocking.reason} required></textarea>
-			<div class="flex justify-end gap-2">
-				<button type="button" class={btn} onclick={() => (blocking = null)}>Cancel</button>
-				<button type="submit" class={btnPrimary} disabled={!blocking.reason.trim()}>Save</button>
-			</div>
-		</form>
-	</KanbanModal>
-{/if}
 
 <!-- People modal -->
 {#if peopleOpen}

@@ -61,6 +61,10 @@ const kanbanTaskSchema = new Schema({
 	// KBV2: order inside the assignee's column on the people board. Personal
 	// arrangement only — NOT the ready-queue rank, which stays `rank`.
 	personRank: { type: Number, default: 0 },
+	// KBV2: the voice memo that last changed this task, and when it was applied.
+	// The people board highlights the tasks its latest memo touched.
+	lastMemoId: String,
+	lastMemoAt: Date,
 	dueDate: Date,
 	tags: [String],
 	source: String,
