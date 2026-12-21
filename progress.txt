@@ -31525,3 +31525,10 @@ Source: branch test/kanban-v2 @ commit ee21b2074
 Retrieve this exact code: git checkout test/kanban-v2 at commit ee21b2074
   (or: git log test/kanban-v2 --oneline to find it if the branch has since moved on)
 What this deployment is for: testing the memo-only task format, the green memo highlight and kanban_memo.
+
+Merged to master 2026-12-21 as PR #167 (merge commit 2ff8bceaa).
+Deployment: production — https://bioscale-operations-system-mongodb-718whjklx-brevitest.vercel.app
+Source: branch master @ commit 2ff8bceaa
+Retrieve this exact code: git checkout master at commit 2ff8bceaa
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: first production release of the People board, memo parser and kanban_memo.
