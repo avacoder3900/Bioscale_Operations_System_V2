@@ -1,9 +1,14 @@
 /**
- * KBV2 — voice / text memo → kanban changes (branch test/kanban-v2).
+ * KBV2 — voice / text memo → kanban changes.
  *
  *   parseMemo()  transcript + board context → a PLAN (structured output from
- *                Claude): who is speaking, when the work happened, which tasks
- *                to create, which existing tasks/deliverables to update.
+ *                Claude over the API): who is speaking, when the work happened,
+ *                which tasks to create, which existing tasks/steps to update.
+ *                Used by the People board's Memo panel.
+ *   memoBoard()  the same board context, for a caller that writes the plan
+ *                itself (Claude in the phone app, through MCP).
+ *   recordPlan() stores a plan the caller wrote, with the words it came from.
+ *                No API call is made here.
  *   applyMemo()  runs a plan through the people-board service, one operation
  *                at a time, and records what actually happened per operation.
  *
@@ -252,15 +257,21 @@ const memoStatus = (v: unknown): MemoTaskStatus | null =>
  */
 export async function sanitizePlan(raw: any): Promise<MemoPlan> {
 	const ctx = await buildContext();
-	const usernames = new Set(ctx.users.map((u) => String(u.username).toLowerCase()));
+	// Lower-cased lookup, canonical spelling out: usernames can carry capitals and spaces.
+	const usernames = new Map(ctx.users.map((u) => [String(u.username).toLowerCase(), String(u.username)]));
 	const taskById = new Map(ctx.tasks.map((t) => [String(t._id), t]));
+	// A caller may point at a task by its tracking number ("TASK-290") instead of its id.
+	const taskByNumber = new Map(
+		ctx.tasks.filter((t) => t.trackingNumber).map((t) => [String(t.trackingNumber).toUpperCase(), t])
+	);
 	const unresolved: string[] = Array.isArray(raw?.unresolved)
 		? (raw.unresolved.map((x: unknown) => str(x, 300)).filter(Boolean) as string[]).slice(0, 20)
 		: [];
 	const user = (v: unknown): string | null => {
 		const s = str(v, 60)?.toLowerCase() ?? null;
 		if (!s) return null;
-		if (usernames.has(s)) return s;
+		const known = usernames.get(s);
+		if (known) return known;
 		unresolved.push(`No user matches '${s}'.`);
 		return null;
 	};
@@ -284,7 +295,8 @@ export async function sanitizePlan(raw: any): Promise<MemoPlan> {
 
 	const updates: MemoTaskUpdate[] = [];
 	for (const u of Array.isArray(raw?.updates) ? raw.updates.slice(0, 30) : []) {
-		const task = taskById.get(String(u?.taskId ?? ''));
+		const ref = String(u?.taskId ?? '').trim();
+		const task = taskById.get(ref) ?? taskByNumber.get(ref.toUpperCase());
 		if (!task) {
 			unresolved.push(`An update pointed at a task that is not open on the board (${str(u?.taskId, 40) ?? 'no id'}).`);
 			continue;
@@ -390,24 +402,135 @@ export async function parseMemo(input: ParseMemoInput) {
 	}
 
 	const plan = await sanitizePlan(raw);
-	const speakerUser = ctx.users.find((u) => u.username === (plan.speaker ?? input.submitter.username.toLowerCase()));
-	const memoDate = plan.memoDate ? new Date(`${plan.memoDate}T12:00:00Z`) : recordedAt;
+	return saveParsedMemo({
+		ctx,
+		plan,
+		transcript,
+		source: input.source,
+		recordedAt,
+		submitter: input.submitter,
+		model: response.model,
+		usage: { inputTokens: response.usage.input_tokens, outputTokens: response.usage.output_tokens }
+	});
+}
+
+async function saveParsedMemo(a: {
+	ctx: Awaited<ReturnType<typeof buildContext>>;
+	plan: MemoPlan;
+	transcript: string;
+	source: MemoSource;
+	recordedAt: Date;
+	submitter: { _id?: string; username: string };
+	model: string;
+	usage?: { inputTokens: number; outputTokens: number };
+}) {
+	const { ctx, plan } = a;
+	const speakerName = (plan.speaker ?? a.submitter.username).toLowerCase();
+	const speakerUser = ctx.users.find((u) => String(u.username).toLowerCase() === speakerName);
+	const memoDate = plan.memoDate ? new Date(`${plan.memoDate}T12:00:00Z`) : a.recordedAt;
 
 	const memo = await KanbanMemo.create({
 		_id: generateId(),
-		source: input.source,
-		transcript,
+		source: a.source,
+		transcript: a.transcript,
 		memoDate,
-		submittedBy: { _id: input.submitter._id, username: input.submitter.username },
+		submittedBy: { _id: a.submitter._id, username: a.submitter.username },
 		speaker: speakerUser ? { _id: String(speakerUser._id), username: speakerUser.username } : undefined,
 		status: 'parsed',
 		summary: plan.summary,
 		plan,
-		model: response.model,
-		usage: { inputTokens: response.usage.input_tokens, outputTokens: response.usage.output_tokens }
+		model: a.model,
+		usage: a.usage
 	});
 
 	return { memoId: String(memo._id), memoDate: memoDate.toISOString(), plan, taskLabels: labelsFor(plan, ctx.tasks) };
+}
+
+// ---------------------------------------------------------------------------
+// Caller-written plans (Claude in the phone app, through MCP)
+// ---------------------------------------------------------------------------
+
+function checkTranscript(raw: string | undefined): string {
+	const transcript = raw?.trim();
+	if (!transcript) throw new MemoError('bad_input', 'The memo is empty.');
+	if (transcript.length > MAX_TRANSCRIPT_CHARS) {
+		throw new MemoError('bad_input', `The memo is too long (${transcript.length} characters, limit ${MAX_TRANSCRIPT_CHARS}). Split it into shorter memos.`, 413);
+	}
+	return transcript;
+}
+
+/**
+ * Store a plan the caller wrote itself, together with the words it came from.
+ * Nothing is sent to the Anthropic API: the caller (Claude in the phone app)
+ * already did the reading. The plan gets the same sanitizing as a parsed one,
+ * and applyMemo() runs it through the same doors.
+ */
+export async function recordPlan(input: ParseMemoInput & { plan: unknown }) {
+	const transcript = checkTranscript(input.transcript);
+	const ctx = await buildContext();
+	const plan = await sanitizePlan(input.plan);
+	if (!plan.newTasks.length && !plan.updates.length) {
+		throw new MemoError(
+			'bad_input',
+			'No change in this plan could be used.' +
+				(plan.unresolved.length ? ` ${plan.unresolved.join(' ')}` : ' Give newTasks and/or updates, with task ids from kanban_my_tasks.'),
+			422
+		);
+	}
+	const recordedAt = input.recordedAt && !Number.isNaN(input.recordedAt.getTime()) ? input.recordedAt : new Date();
+	return saveParsedMemo({ ctx, plan, transcript, source: input.source, recordedAt, submitter: input.submitter, model: 'caller' });
+}
+
+/** Check a caller-written plan against the live board without storing or changing anything. */
+export async function previewPlan(raw: unknown) {
+	const ctx = await buildContext();
+	const plan = await sanitizePlan(raw);
+	return { plan, taskLabels: labelsFor(plan, ctx.tasks) };
+}
+
+/**
+ * What a caller needs to write a plan: the team, the tags and projects in use,
+ * today's date, and the open tasks with their step ids. `person` (a username)
+ * puts that person's tasks first and in full; everyone else's tasks come
+ * trimmed to what is needed to recognise them.
+ */
+export async function memoBoard(person?: string | null) {
+	const ctx = await buildContext();
+	const who = person?.trim().toLowerCase() || null;
+	const me = who ? ctx.users.find((u) => String(u.username).toLowerCase() === who) : null;
+	if (who && !me) throw new MemoError('not_found', `No active user '${person}'.`, 404);
+
+	const shape = (t: any, full: boolean) => {
+		const steps = (t.deliverables ?? []).map((d: any) => ({ deliverableId: String(d._id), title: d.title, status: d.status }));
+		return {
+			taskId: String(t._id),
+			number: t.trackingNumber ?? undefined,
+			title: t.title,
+			owner: t.assignee?.username ?? null,
+			status: t.status,
+			tags: t.tags?.length ? t.tags : undefined,
+			project: full ? (t.project ?? undefined) : undefined,
+			mainDeliverable: full || steps.length ? (t.dor?.deliverable ?? undefined) : undefined,
+			dueDate: full && t.dueDate ? new Date(t.dueDate).toISOString().slice(0, 10) : undefined,
+			steps: steps.length ? steps : undefined
+		};
+	};
+	const mine = me ? ctx.tasks.filter((t) => String(t.assignee?._id ?? '') === String(me._id)) : [];
+	const mineIds = new Set(mine.map((t) => String(t._id)));
+	const now = new Date();
+	return {
+		today: now.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }),
+		weekday: now.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'America/Chicago' }),
+		person: me ? me.username : null,
+		team: ctx.users.map((u) => ({
+			username: u.username,
+			name: [u.firstName, u.lastName].filter(Boolean).join(' ') || undefined
+		})),
+		tagsInUse: [...ctx.tagMap.values()].sort(),
+		projects: ctx.projects,
+		myTasks: mine.map((t) => shape(t, true)),
+		otherOpenTasks: ctx.tasks.filter((t) => !mineIds.has(String(t._id))).map((t) => shape(t, false))
+	};
 }
 
 /** Titles for the task/deliverable ids in a plan, so the UI can show a readable preview. */

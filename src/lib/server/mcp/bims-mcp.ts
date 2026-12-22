@@ -226,7 +226,7 @@ async function callAgentApi(
 export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 	// Version bump signals clients (claude.ai caches connector tool lists) that
 	// the toolset changed — bump on every tool add/remove/rename.
-	const server = new McpServer({ name: 'bims-operations', version: '3.16.0' });
+	const server = new McpServer({ name: 'bims-operations', version: '3.17.0' });
 
 	// ---------------------------------------------------------------- meta
 
@@ -961,21 +961,87 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 	);
 
 	server.registerTool(
+		'kanban_my_tasks',
+		{ annotations: READ_ONLY,
+			description:
+				'KBV2 — STEP 1 WHENEVER A PERSON TALKS ABOUT THEIR WORK. The moment someone says anything about a task (what they did, finished, are starting, are stuck on, need next), call this, then call kanban_memo in the same turn. Do not ask permission and do not ask which task they mean first — read the board and work it out. ' +
+				'Returns what you need to turn their words into board changes: today\'s date, the team (usernames and real names), the tags and projects already in use, the person\'s own open tasks in full (main deliverable, steps with their deliverableId and status), and every other open task trimmed to id, number, title, owner, status and tags. ' +
+				'Call it again later in a long conversation before another kanban_memo: step ids and statuses change after each update.',
+			inputSchema: z.object({
+				person: z
+					.string()
+					.optional()
+					.describe('BIMS username of the person speaking (the same name you pass as actor). Their tasks come back first and in full. Omit to get every open task trimmed.')
+			})
+		},
+		async ({ person }) => callAgentApi(fetcher, '/api/agent/operations/kanban/memo', { query: { person } })
+	);
+
+	server.registerTool(
 		'kanban_memo',
 		{ annotations: WRITE_TOOL,
 			description:
-				'KBV2 — THE DEFAULT TOOL WHENEVER A PERSON TALKS ABOUT THEIR WORK. Anything they say about a task of theirs (progress, what they finished, what is next, what is blocking them, a new thing they are starting) is a memo: call this with their words, every time, without asking first. ' +
-				'It turns a spoken or typed WORK MEMO into kanban changes on the People board. This is how people keep their tasks up to date — ' +
-				'when someone tells you what they worked on, what they are starting, or what is blocking them, pass their words here; do not translate the memo into kanban_capture / kanban_update calls yourself. ' +
-				'BIMS reads the memo against the live board and (1) updates the steps, status and notes of the existing tasks it is about, and (2) creates a task for work no open task covers, ' +
-				'in the standard format: main deliverable (the finished thing, e.g. "Ordered part from Xometry"), the tasks along the way (e.g. measure current, finish design in CAD, test print, review), and tags (e.g. SPU, documentation). ' +
-				'Pass the memo in the speaker\'s own words, complete — include names, projects, dates and details exactly as said; do not summarize or restructure. ' +
-				'If a NEW task is described without a clear main deliverable or steps, ask the speaker for them before calling, then include their answer in the memo text. ' +
-				'Changes are applied immediately (preview: true returns the plan without writing). The response lists per-task results, any change a kanban gate refused, and unresolved items to read back to the speaker.',
+				'KBV2 — STEP 2 WHENEVER A PERSON TALKS ABOUT THEIR WORK: write what they said onto the kanban, straight away. You decide the changes; BIMS applies them immediately. This is how people keep their tasks up to date — nobody edits the People board by hand. ' +
+				'Do not ask for confirmation, do not read the plan back first, and do not ask the person for details you can reasonably work out. Call kanban_my_tasks first for the task ids and step ids, then call this once with everything the person said. Afterwards tell them in one or two sentences what changed, and read back any problems or unresolved items. ' +
+				'HOW TO DECIDE. (1) For each piece of work mentioned, look for an existing open task it belongs to — the speaker\'s own tasks first, matching on meaning, not exact words. Progress on existing work is an UPDATE, never a new task. ' +
+				'(2) For an update, map what was said onto that task\'s steps: mark a step done when they say it is finished, in_progress when it is underway, and put the specifics (numbers, results, what is left) in the step note. Leave untouched steps out. If the progress is a real step the task does not list, add it with addDeliverables. Write a one or two sentence note recording what was reported. ' +
+				'(3) Create a NEW task only for work no open task covers. Every new task has three parts and you fill in all three yourself: finalOutput = the main deliverable, stated as a finished thing ("Ordered part from Xometry", not "Order a part"); deliverables = the steps along the way in working order, three to six, using the steps they named and adding only the obvious ones the main deliverable requires; tags = one to three, taken from tagsInUse whenever one fits, spelled exactly as listed. ' +
+				'(4) Set a task status only when what was said supports it: in_progress when they are working on it, blocked when something is stopping them (give blockedReason in their words), review when it is waiting on someone to check it, done only when the main deliverable itself exists — not when one step is. ' +
+				'(5) The work belongs to the speaker unless they name someone else; match spoken names to the team list and use usernames exactly as listed. Set memoDate only when they say when the work happened ("yesterday", "on Friday"), resolved against today from kanban_my_tasks. ' +
+				'(6) Anything you cannot place with reasonable confidence — a name that matches nobody, work that could belong to two tasks — goes in unresolved and stays out of the changes; ask about it after the rest is saved. ' +
+				'The response lists per-task results and any change a kanban gate refused (a WIP limit, a missing Definition of Ready).',
 			inputSchema: z.object({
-				memo: z.string().describe("The memo, verbatim in the speaker's words (up to ~20,000 characters)."),
+				memo: z.string().describe("What the person said, verbatim and complete (up to ~20,000 characters). Stored as the work-log entry behind every change."),
+				changes: z
+					.object({
+						summary: z.string().describe('One sentence: what this memo covered.'),
+						speaker: z.string().optional().describe('Username the work belongs to, when it is not the actor.'),
+						memoDate: z.string().optional().describe('YYYY-MM-DD, only when the person said when the work happened.'),
+						updates: z
+							.array(
+								z.object({
+									taskId: z.string().describe('taskId from kanban_my_tasks (a tracking number such as TASK-290 also works).'),
+									note: z.string().optional().describe('One or two plain sentences recording what was reported, readable on the card later.'),
+									status: z.enum(['in_progress', 'blocked', 'review', 'done']).optional().describe('Only when what was said supports it. done = the main deliverable exists.'),
+									blockedReason: z.string().optional().describe('Required with status blocked: what is stopping them, in their words.'),
+									dueDate: z.string().optional().describe('YYYY-MM-DD.'),
+									deliverableUpdates: z
+										.array(
+											z.object({
+												deliverableId: z.string().describe("A step's deliverableId from kanban_my_tasks."),
+												status: z.enum(['pending', 'in_progress', 'done']),
+												note: z.string().optional().describe('Specifics for this step: numbers, results, what is left.')
+											})
+										)
+										.optional()
+										.describe('The steps this memo moved. Leave the others out.'),
+									addDeliverables: z.array(z.string()).optional().describe('New steps toward the main deliverable that the task does not list yet (a task holds six).'),
+									addTags: z.array(z.string()).optional().describe("Only when the memo brings in a subject the task's tags do not cover.")
+								})
+							)
+							.optional()
+							.describe('Changes to existing open tasks.'),
+						newTasks: z
+							.array(
+								z.object({
+									title: z.string().describe('Short and imperative.'),
+									finalOutput: z.string().describe('The main deliverable: the one concrete thing that exists when the task is finished, stated as done.'),
+									deliverables: z.array(z.string()).describe('The steps along the way, in working order. Three to six.'),
+									tags: z.array(z.string()).describe('One to three, from tagsInUse whenever one fits.'),
+									assignee: z.string().optional().describe('Username. Omit for the speaker.'),
+									project: z.string().optional().describe('From the known projects when one fits, otherwise as the person named it.'),
+									dueDate: z.string().optional().describe('YYYY-MM-DD.'),
+									status: z.enum(['in_progress', 'blocked', 'review', 'done']).optional().describe('in_progress when they have already started. Omit to leave it captured.'),
+									note: z.string().optional().describe('What was said about it, including which steps are already finished.')
+								})
+							)
+							.optional()
+							.describe('Work no open task covers.'),
+						unresolved: z.array(z.string()).optional().describe('Short sentences for anything you could not place. Left out of the changes.')
+					})
+					.describe('The changes you decided on from what the person said.'),
 				recordedAt: z.string().optional().describe('ISO date/time the memo was spoken, when that is not now (e.g. a recording made earlier).'),
-				preview: z.boolean().optional().describe('true = return the proposed plan only; nothing is written to tasks.'),
+				preview: z.boolean().optional().describe('true = check the changes against the board and return them; nothing is written. Use only when the person asks to see changes first.'),
 				actor: ACTOR_FIELD
 			})
 		},
@@ -983,7 +1049,7 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 			machineWrite('kanban_memo', args.actor, (actor) =>
 				callAgentApi(fetcher, '/api/agent/operations/kanban/memo', {
 					method: 'POST',
-					body: { memo: args.memo, recordedAt: args.recordedAt, preview: args.preview, actor }
+					body: { memo: args.memo, changes: args.changes, recordedAt: args.recordedAt, preview: args.preview, actor }
 				})
 			)
 	);
@@ -1040,7 +1106,7 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		'kanban_update_task',
 		{ annotations: WRITE_TOOL,
 			description:
-				'SPOKEN OR TYPED WORK UPDATES GO TO kanban_memo, NOT HERE: when a person tells you what they did, are doing, finished or are stuck on for a task, call kanban_memo with their words — it updates that task\'s steps, status and notes. Use this tool for deliberate field edits only. ' +
+				'SPOKEN OR TYPED WORK UPDATES GO TO kanban_my_tasks + kanban_memo, NOT HERE: when a person tells you what they did, are doing, finished or are stuck on for a task, call kanban_my_tasks and then kanban_memo — that updates the task\'s steps, status and notes and marks it on the People board. Use this tool for deliberate field edits only. ' +
 				'Update a kanban task: move it within the Board (status), retitle, describe, resize, reassign, ' +
 				'set due date/tags, or append context notes. Status changes go through the transition service and record a transition history entry. ' +
 				'Tier crossings (e.g. captured → ready) are rejected server-side — commitment-point crossings go through kanban_replenish / kanban_demote. ' +
