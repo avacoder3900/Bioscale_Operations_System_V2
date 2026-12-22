@@ -31605,3 +31605,30 @@ src/routes/api/agent/operations/kanban/memo/+server.ts; api/mcp/+server.ts and a
 npm run check: 217 errors in the worktree (was 216). The new one is an implicit-any on the
 kanban_my_tasks handler in bims-mcp.ts, the same missing-zod artifact as that file's other 145; none
 in the other touched files.
+
+Deployment: preview — https://bioscale-operations-system-mongodb-2xhw4vfbb.vercel.app
+Source: branch test/kanban-v2 @ commit 457ebbc4d
+Retrieve this exact code: git checkout test/kanban-v2 at commit 457ebbc4d
+  (or: git log test/kanban-v2 --oneline to find it if the branch has since moved on)
+What this deployment is for: build check for the caller-written kanban_memo and kanban_my_tasks.
+
+Merged to master 2026-12-22 as PR #168 (merge commit 9fc475ae9).
+Deployment: production — https://bioscale-operations-system-mongodb-im42yg4ft-brevitest.vercel.app
+Source: branch master @ commit 9fc475ae9
+Retrieve this exact code: git checkout master at commit 9fc475ae9
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Claude on the phone writing kanban changes itself, no server-side parser.
+
+Not logged at the time: master @ 3c5aaf33a (2026-12-21, the two People-board follow-up fixes) also
+went to production; its Vercel status was success.
+
+Checked after the production deploy:
+- The live connector refused a kanban_memo call without a changes object, so 3.17.0 is serving.
+- memoBoard and previewPlan run from this machine against the production board, read-only:
+  alejandro 8 open tasks, Giovanni Victorio 2, 175 others, about 37,000 characters in all; a plan
+  naming "GIOVANNI VICTORIO", a tracking number, lower-case tags, an unknown task id and an unknown
+  step id came back with the stored username, the task id, the tags in use, and the two unknowns
+  dropped (the task one reported in unresolved).
+NOT checked: a real write. applyMemo has still never run in production, and this session's connector
+kept the old tool list, so kanban_my_tasks could not be called from here. First real test is a
+spoken update from the phone after the connector reloads.
