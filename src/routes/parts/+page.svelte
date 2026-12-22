@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import { TronCard, TronButton, TronBadge } from '$lib/components/ui';
 	import { SvelteSet, SvelteURLSearchParams } from 'svelte/reactivity';
+	import { SPU_PART_CLASSIFICATIONS, CARTRIDGE_PART_CATEGORIES } from '$lib/part-categories';
 
 	let { data, form } = $props();
 
@@ -531,7 +532,10 @@
 					</div>
 					<div>
 						<label for="sp-cat" class="tron-text-muted mb-1 block text-xs uppercase">Classification</label>
-						<input id="sp-cat" name="category" class="tron-input w-full" />
+						<select id="sp-cat" name="category" class="tron-input w-full">
+							<option value=""></option>
+							{#each SPU_PART_CLASSIFICATIONS as c (c)}<option value={c}>{c}</option>{/each}
+						</select>
 					</div>
 					<div>
 						<label for="sp-cost" class="tron-text-muted mb-1 block text-xs uppercase">Unit Cost ($)</label>
@@ -1269,7 +1273,10 @@
 					</div>
 					<div>
 						<label for="cp-cat" class="tron-text-muted mb-1 block text-xs uppercase">Category</label>
-						<input id="cp-cat" name="category" class="tron-input w-full" />
+						<input id="cp-cat" name="category" list="cp-cat-options" class="tron-input w-full" />
+						<datalist id="cp-cat-options">
+							{#each CARTRIDGE_PART_CATEGORIES as c (c)}<option value={c}></option>{/each}
+						</datalist>
 					</div>
 					<div>
 						<label for="cp-mfr" class="tron-text-muted mb-1 block text-xs uppercase">Manufacturer</label>

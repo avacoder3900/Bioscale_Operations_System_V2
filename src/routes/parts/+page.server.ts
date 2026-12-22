@@ -1,6 +1,7 @@
 import { fail } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
 import { connectDB, PartDefinition, generateId, AuditLog, InventoryTransaction } from '$lib/server/db';
+import { normalizePartCategory } from '$lib/part-categories';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals }) => {
@@ -274,12 +275,12 @@ export const actions: Actions = {
 		if (existing) return fail(400, { error: 'Part number already exists' });
 
 		const unitCostRaw = form.get('unitCost')?.toString().trim();
-		await PartDefinition.create({
+		const created = await PartDefinition.create({
 			_id: generateId(),
 			partNumber,
 			name,
 			description: form.get('description')?.toString().trim() || undefined,
-			category: form.get('category')?.toString().trim() || undefined,
+			category: normalizePartCategory(form.get('category')?.toString()),
 			unitOfMeasure: form.get('unit')?.toString().trim() || 'ea',
 			minimumOrderQty: form.get('reorderPoint') ? Number(form.get('reorderPoint')) : undefined,
 			// Schema stores unitCost as String (known type quirk)
@@ -287,6 +288,15 @@ export const actions: Actions = {
 			bomType: 'spu',
 			isBom: true,
 			createdBy: locals.user!._id
+		});
+		await AuditLog.create({
+			_id: generateId(),
+			tableName: 'part_definitions',
+			recordId: created._id,
+			action: 'INSERT',
+			newData: { partNumber, name, category: created.category ?? null, bomType: 'spu' },
+			changedAt: new Date(),
+			changedBy: locals.user!.username
 		});
 		return { success: true, message: `Created ${partNumber}` };
 	},
@@ -397,7 +407,7 @@ export const actions: Actions = {
 		await PartDefinition.create({
 			_id, partNumber, name,
 			description: form.get('description')?.toString().trim() || undefined,
-			category: form.get('category')?.toString().trim() || 'Subassembly',
+			category: normalizePartCategory(form.get('category')?.toString()) ?? 'Subassembly',
 			bomType: 'spu',
 			isSubassembly: true,
 			components,
@@ -513,7 +523,7 @@ export const actions: Actions = {
 			_id: generateId(),
 			partNumber,
 			name,
-			category: form.get('category')?.toString().trim() || undefined,
+			category: normalizePartCategory(form.get('category')?.toString()),
 			manufacturer: form.get('manufacturer')?.toString().trim() || undefined,
 			supplier: form.get('supplier')?.toString().trim() || undefined,
 			unitCost: form.get('unitCost')?.toString().trim() || undefined,

@@ -31605,3 +31605,35 @@ src/routes/api/agent/operations/kanban/memo/+server.ts; api/mcp/+server.ts and a
 npm run check: 217 errors in the worktree (was 216). The new one is an implicit-any on the
 kanban_my_tasks handler in bims-mcp.ts, the same missing-zod artifact as that file's other 145; none
 in the other touched files.
+
+================================================================================
+2026-12-22 — feat/iso-conformity-quick-wins — ISO 13485 quick wins: quick-scan lots stop claiming a CoC passed; lot traceability fields; one spelling per part classification
+================================================================================
+First code pass from the ISO gap review of work instructions, tools and parts (read against prod:
+129 receiving lots, all "accepted", 128 on the CoC pathway, 3 with a certificate attached, 0 with a
+PO; 68 active parts with classifications split across "Non-Critical" / "non-critical" and 4 blank).
+
+Root cause of the lot finding: quickScan in parts/accession/+page.server.ts hardcoded
+inspectionPathway 'coc' AND cocMeetsStandards true on every lot, so the record said a certificate
+had been reviewed and met standards when nobody had looked at one.
+
+- parts/accession/+page.server.ts — quickScan no longer sets cocMeetsStandards (stays unset until a
+  person confirms it). Pathway now follows the part ('ip' if the part says so, else 'coc'). The lot
+  takes supplier from the part master, plus optional vendorLotNumber and poReference from the form;
+  all three go into the AuditLog row. Status stays 'accepted' so builds and WI-01 can still consume
+  the lot: this is a records fix, not a new gate.
+- parts/accession/+page.svelte — Vendor Lot Number and PO Number inputs on Quick Scan Receiving,
+  cleared after each receive so a value cannot carry onto the next bag.
+- src/lib/part-categories.ts (+ test) — canonical classification lists and normalizePartCategory():
+  a known value is stored one way whatever the typing; unknown values are kept as typed.
+- parts/+page.server.ts — create, createSubassembly and createCartridgePart normalise category.
+  create (SPU part) wrote no AuditLog at all; it does now.
+- parts/+page.svelte — SPU part Classification is a select (Critical / Non-Critical); cartridge part
+  Category offers the canonical list and still accepts free text.
+
+Not done here, on purpose: no production data was changed (existing lots still carry
+cocMeetsStandards true and the odd category spellings need a reviewed backfill), no negative-stock
+block (it would stop floor scans), no required-field changes on the part forms.
+
+npm run check: 217 errors repo-wide (existing baseline), zero in the touched files.
+vitest src/lib/part-categories.test.ts: 3 passed.

@@ -25,6 +25,8 @@
 	let qsBagBarcode = $state('');
 	let qsQuantity = $state('');
 	let qsNotes = $state('');
+	let qsVendorLot = $state('');
+	let qsPo = $state('');
 	let qsLookupStatus = $state<'idle' | 'checking' | 'available' | 'exists'>('idle');
 	let qsLookupInfo = $state('');
 	let qsScans = $state<Array<{ barcode: string; partNumber: string; quantity: number; lotNumber: string }>>([]);
@@ -151,6 +153,8 @@
 		qsPartId = '';
 		qsBagBarcode = '';
 		qsQuantity = '';
+		qsVendorLot = '';
+		qsPo = '';
 		qsLookupStatus = 'idle';
 		qsLookupInfo = '';
 	}
@@ -386,6 +390,16 @@
 						>
 							Receive
 						</button>
+					</div>
+				</div>
+				<div class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+					<div>
+						<label for="qs-vendor-lot" class="block text-xs text-[var(--color-tron-text-secondary)] mb-1">Vendor Lot Number</label>
+						<input id="qs-vendor-lot" name="vendorLotNumber" type="text" bind:value={qsVendorLot} class="w-full bg-[var(--color-tron-bg-secondary)] text-[var(--color-tron-text)] placeholder:text-[var(--color-tron-text-secondary)] border border-[var(--color-tron-border)] rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-[var(--color-tron-cyan)] focus:border-[var(--color-tron-cyan)] outline-none" />
+					</div>
+					<div>
+						<label for="qs-po" class="block text-xs text-[var(--color-tron-text-secondary)] mb-1">PO Number</label>
+						<input id="qs-po" name="poReference" type="text" bind:value={qsPo} class="w-full bg-[var(--color-tron-bg-secondary)] text-[var(--color-tron-text)] placeholder:text-[var(--color-tron-text-secondary)] border border-[var(--color-tron-border)] rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-[var(--color-tron-cyan)] focus:border-[var(--color-tron-cyan)] outline-none" />
 					</div>
 				</div>
 				<div class="mt-3">
