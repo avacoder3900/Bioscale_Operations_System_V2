@@ -1,10 +1,18 @@
 /**
- * KBV2 — memo → kanban for machine callers (MCP tool kanban_memo: a voice
- * memo spoken to Claude in the phone app).
+ * KBV2 — memo → kanban for machine callers (a voice memo spoken to Claude in
+ * the phone app, through the MCP tools kanban_my_tasks and kanban_memo).
  *
+ *   GET  ?person=<username>       the board a caller needs to write a plan:
+ *                                 team, tags, projects, open tasks, step ids
+ *   POST { memo, actor, changes, recordedAt?, preview? }
+ *                                 `changes` is the plan the caller wrote from
+ *                                 what the person said. No Anthropic API call
+ *                                 is made: the caller already did the reading.
  *   POST { memo, actor, recordedAt?, preview? }
+ *                                 no `changes`: BIMS parses the memo itself
+ *                                 (needs ANTHROPIC_API_KEY with credit).
  *
- * Same parser and same apply path as the People board's Memo panel
+ * Same sanitizing and same apply path as the People board's Memo panel
  * (src/lib/server/kanban/memo.ts). By default the plan is applied straight
  * away — there is no review screen on a phone call; `preview: true` returns
  * the plan without writing any task. `actor` is the human the memo belongs
@@ -14,11 +22,22 @@
 import { json, error } from '@sveltejs/kit';
 import { connectDB, User } from '$lib/server/db';
 import { requireAgentApiKey } from '$lib/server/api-auth';
-import { parseMemo, applyMemo, MemoError } from '$lib/server/kanban/memo';
+import { parseMemo, recordPlan, previewPlan, memoBoard, applyMemo, MemoError } from '$lib/server/kanban/memo';
 import type { Actor } from '$lib/server/kanban/people-board';
 import type { RequestHandler } from './$types';
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export const GET: RequestHandler = async ({ request, url }) => {
+	requireAgentApiKey(request);
+	await connectDB();
+	try {
+		return json({ success: true, data: await memoBoard(url.searchParams.get('person')) });
+	} catch (e) {
+		if (e instanceof MemoError) throw error(e.status, e.message);
+		throw e;
+	}
+};
 
 export const POST: RequestHandler = async ({ request }) => {
 	requireAgentApiKey(request);
@@ -37,13 +56,15 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	const recordedAt = typeof body.recordedAt === 'string' ? new Date(body.recordedAt) : undefined;
 
+	const callerPlan = body.changes && typeof body.changes === 'object' ? body.changes : null;
+
 	try {
-		const parsed = await parseMemo({
-			transcript: memo,
-			source: 'mcp',
-			recordedAt,
-			submitter: { _id: actor._id, username: actor.username }
-		});
+		if (callerPlan && body.preview === true) {
+			const checked = await previewPlan(callerPlan);
+			return json({ success: true, data: { applied: false, plan: checked.plan, taskLabels: checked.taskLabels } });
+		}
+		const input = { transcript: memo, source: 'mcp' as const, recordedAt, submitter: { _id: actor._id, username: actor.username } };
+		const parsed = callerPlan ? await recordPlan({ ...input, plan: callerPlan }) : await parseMemo(input);
 		if (body.preview === true) {
 			return json({ success: true, data: { applied: false, memoId: parsed.memoId, memoDate: parsed.memoDate, plan: parsed.plan } });
 		}

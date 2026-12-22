@@ -318,7 +318,10 @@ async function resolveAssignee(userIdOrName?: string | null): Promise<{ _id: str
 	if (!key) return null;
 	const user: any =
 		(await User.findById(key).select('_id username isActive').lean()) ??
-		(await User.findOne({ username: key.toLowerCase() }).select('_id username isActive').lean());
+		// Case-insensitive: some usernames carry capitals and spaces ("Giovanni Victorio").
+		(await User.findOne({ username: new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') })
+			.select('_id username isActive')
+			.lean());
 	if (!user || user.isActive === false) throw new PeopleBoardError(`No active user '${key}'.`, 404);
 	return { _id: String(user._id), username: user.username };
 }

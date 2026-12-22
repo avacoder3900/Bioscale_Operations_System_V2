@@ -31560,3 +31560,48 @@ minutes of the column's newest voice update" instead of "same memo id", so a few
 sitting all show. Chip reads "Updated <day>".
 Files: bims-mcp.ts, api/agent/operations/kanban/tasks/[id]/+server.ts, people-board.ts,
 routes/kanban/people/+page.svelte. npm run check: 216 errors, unchanged, none in these files.
+
+================================================================================
+2026-12-22 — test/kanban-v2 — Claude on the phone now decides the kanban changes itself (kanban_my_tasks + kanban_memo)
+================================================================================
+Alejandro's goal, restated by him: speaking to Claude on the phone about kanban tasks triggers a tool
+that starts editing those tasks straight away, with Claude deciding what to update from what was said.
+
+Why the old path could not do that. kanban_memo passed the words to BIMS, and BIMS paid a second
+Claude over the API to decide. A live preview call through the claude.ai connector on 2026-12-22
+reached BIMS and failed at that second hop: Anthropic 400 "credit balance is too low". So the
+connector and ANTHROPIC_API_KEY on production are fine; the API account has no credit. Production
+had never applied a memo (no kanban_memos collection, no task with lastMemoAt).
+
+Change: the phone path makes no API call.
+- New read tool kanban_my_tasks -> GET /api/agent/operations/kanban/memo?person=<username>
+  (memoBoard): today, team, tags and projects in use, the person's open tasks in full with step ids,
+  every other open task trimmed to id/number/title/owner/status/tags.
+- kanban_memo now takes memo (the words, stored as the work-log entry) plus changes (the plan Claude
+  wrote: updates[] with step updates, notes, status, added steps/tags; newTasks[] with main
+  deliverable, steps, tags). recordPlan() sanitizes it against the live board exactly as a parsed plan
+  is, stores the memo with model 'caller', and applyMemo() runs it through the same doors. preview:
+  true checks the changes and stores nothing. A POST without changes still uses the server parser.
+- Tool descriptions carry the rules that were the parser's system prompt, and tell Claude to act
+  without asking or reading the plan back, and to fill in a new task's main deliverable, steps and
+  tags itself (the old description told it to ask the speaker first).
+- McpServer version 3.16.0 -> 3.17.0 so claude.ai reloads the tool list.
+
+Two bugs found on the way, both from usernames with capitals ("Giovanni Victorio", who has a column):
+sanitizePlan returned usernames lower-cased, and resolveAssignee looked users up by lower-cased name,
+so a memo creating or attributing a task to him would have failed. sanitizePlan now returns the
+stored spelling and resolveAssignee matches case-insensitively. An update may also name a task by
+tracking number (TASK-290) instead of id.
+
+Production data: ran scripts/ensure-indexes.ts --apply. Created kanban_tasks { assignee._id,
+personRank } and kanban_memos { createdAt } and { speaker._id, createdAt }. 205 models, all ok after.
+
+The web Memo panel on /kanban/people still uses the server parser, so it stays broken until the
+Anthropic API account has credit. Ask BIMS and the device-monitor review read the same key.
+
+Files: src/lib/server/kanban/memo.ts, people-board.ts; src/lib/server/mcp/bims-mcp.ts;
+src/routes/api/agent/operations/kanban/memo/+server.ts; api/mcp/+server.ts and api/mcp/k/[key]/+server.ts
+(comment only).
+npm run check: 217 errors in the worktree (was 216). The new one is an implicit-any on the
+kanban_my_tasks handler in bims-mcp.ts, the same missing-zod artifact as that file's other 145; none
+in the other touched files.
