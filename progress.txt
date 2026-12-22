@@ -31637,3 +31637,9 @@ block (it would stop floor scans), no required-field changes on the part forms.
 
 npm run check: 217 errors repo-wide (existing baseline), zero in the touched files.
 vitest src/lib/part-categories.test.ts: 3 passed.
+
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/9dRjrsiaF4UMT4yNc4cDm7p6Smzw (Vercel inspector link; build reported success)
+Source: branch master @ commit f9c2869ae (pushed directly from feat/iso-conformity-quick-wins at Alejandro's instruction, no PR)
+Retrieve this exact code: git checkout master at commit f9c2869ae
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: ISO quick wins on parts receiving and part classification, live for the floor
