@@ -31688,3 +31688,10 @@ shared "interns" assignee). tests/contracts/02-kanban.test.ts was already stale 
 
 npm run check: 217 errors repo-wide (existing baseline), none in the touched files.
 vitest src/lib/server/kanban/people-board.test.ts: 6 passed.
+
+PR: https://github.com/avacoder3900/Bioscale_Operations_System_V2/pull/169
+Deployment: preview — https://bioscale-operations-system-mongodb-git-feat-ka-503556-brevitest.vercel.app (Vercel build passed)
+Source: branch feat/kanban-active-tasks @ commit bf4b14499
+Retrieve this exact code: git checkout feat/kanban-active-tasks at commit bf4b14499
+  (or: git log feat/kanban-active-tasks --oneline to find it if the branch has since moved on)
+What this deployment is for: TASK-298 acceptance checks — Active Tasks front page, Prioritize, Push To Tier 1
