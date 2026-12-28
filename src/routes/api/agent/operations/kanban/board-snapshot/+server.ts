@@ -1,6 +1,7 @@
 import { json, error } from '@sveltejs/kit';
 import { requireAgentApiKey } from '$lib/server/api-auth';
 import { deriveChains } from '$lib/server/kanban/chains';
+import { byPriority } from '$lib/server/kanban/people-board';
 import { connectDB, KanbanTask } from '$lib/server/db';
 import { ALL_STATUSES, LINK_INVERSE, isKanbanStatus, type KanbanLinkType } from '$lib/shared/kanban-status';
 import type { RequestHandler } from './$types';
@@ -35,7 +36,7 @@ export const GET: RequestHandler = async ({ request, url }) => {
 	// Always load the full active set for link resolution (titles of the far
 	// side must resolve even when that task is filtered out of the response).
 	const all = (await KanbanTask.find({ archived: { $ne: true } })
-		.select('_id trackingNumber title status rank sizeClass assignee dueDate tags parentTaskId links dor itemType classOfService activityLog statusChangedAt')
+		.select('_id trackingNumber title status rank sizeClass assignee dueDate tags parentTaskId links dor itemType classOfService activityLog statusChangedAt prioritized prioritizedBy prioritizedAt')
 		.sort({ rank: 1 })
 		.lean()) as any[];
 	const byId = new Map<string, any>(all.map((t) => [t._id, t]));
@@ -88,6 +89,10 @@ export const GET: RequestHandler = async ({ request, url }) => {
 			classOfService: t.classOfService ?? 'standard',
 			sizeClass: t.sizeClass ?? null,
 			assignee: t.assignee,
+			// TASK-298: an admin's "work on this first" flag for the assignee.
+			prioritized: t.prioritized === true,
+			prioritizedBy: t.prioritized ? (t.prioritizedBy ?? null) : null,
+			prioritizedAt: t.prioritized ? (t.prioritizedAt ?? null) : null,
 			dueDate: t.dueDate,
 			tags: t.tags,
 			parentTaskId: t.parentTaskId ?? null,
@@ -120,6 +125,25 @@ export const GET: RequestHandler = async ({ request, url }) => {
 					}
 				: {})
 		});
+	}
+
+	// TASK-298: within a column, each person's prioritized tasks come before
+	// their other tasks (newest flag first). Only that person's own slots are
+	// refilled, so the rank order between people is untouched.
+	for (const col of COLUMNS) {
+		const list = tasksByStatus[col];
+		if (!list?.some((t) => t.prioritized)) continue;
+		const slots = new Map<string, number[]>();
+		list.forEach((t, i) => {
+			const uid = t.assignee?._id ? String(t.assignee._id) : null;
+			if (!uid) return;
+			if (!slots.has(uid)) slots.set(uid, []);
+			slots.get(uid)!.push(i);
+		});
+		for (const idx of slots.values()) {
+			const ordered = idx.map((i) => list[i]).sort(byPriority);
+			idx.forEach((i, k) => (list[i] = ordered[k]));
+		}
 	}
 
 	return json({

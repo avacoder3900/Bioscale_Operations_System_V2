@@ -1802,7 +1802,7 @@
 				</div>
 				<div class="min-w-[220px] flex-1">
 					{#if ts.belowFloor}
-						<p class="text-red-300">Below the {ts.minRolls}-roll floor — {#if !ts.config.notificationsEnabled}notifications off (development), nothing sent.{:else}{ts.openRestockTaskId ? 'restock card open on the' : 'a restock card goes to the'} <a href="/kanban" class="underline">kanban board</a> + email.{/if}</p>
+						<p class="text-red-300">Below the {ts.minRolls}-roll floor — {#if !ts.config.notificationsEnabled}notifications off (development), nothing sent.{:else}{ts.openRestockTaskId ? 'restock card open on the' : 'a restock card goes to the'} <a href="/kanban/board" class="underline">kanban board</a> + email.{/if}</p>
 					{/if}
 					<!-- Development settings (admin): notifications toggle -->
 					<details class="mt-1">

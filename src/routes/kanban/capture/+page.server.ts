@@ -149,7 +149,7 @@ export const actions: Actions = {
 				actor: { username: locals.user.username, via: 'ui' }
 			});
 			// Land where it can be seen in its slot.
-			redirect(303, result.landing === 'committed' ? '/kanban' : '/kanban/inventory');
+			redirect(303, result.landing === 'committed' ? '/kanban/board' : '/kanban/inventory');
 		} catch (e) {
 			if (e instanceof TransitionError) return fail(400, { error: e.message, code: e.code });
 			if (e instanceof ReplenishError) {

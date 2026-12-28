@@ -192,7 +192,7 @@
 	{#if form?.committed}
 		<div class="mb-4 rounded border border-[rgba(0,255,136,0.3)] bg-[rgba(0,255,136,0.1)] px-4 py-3 text-sm" style="color: var(--color-tron-green);">
 			Committed — now #{form.rank} in the ready queue ({form.readyCount}/{form.readyCap}).
-			<a href="/kanban" class="ml-2 underline">Open the Board</a>
+			<a href="/kanban/board" class="ml-2 underline">Open the Board</a>
 		</div>
 	{/if}
 	{#if form?.success}

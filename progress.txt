@@ -31643,3 +31643,48 @@ Source: branch master @ commit f9c2869ae (pushed directly from feat/iso-conformi
 Retrieve this exact code: git checkout master at commit f9c2869ae
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: ISO quick wins on parts receiving and part classification, live for the floor
+
+================================================================================
+2026-12-28 — feat/kanban-active-tasks — Active Tasks is the kanban front page; admin Prioritize + Push To Tier 1 (TASK-298)
+================================================================================
+The Board is being phased out as the main kanban page. The page people land on is now each person's
+assigned work, and an admin can flag a card "work on this first" or send it back to Tier 1.
+
+Decisions Alejandro made before the build: both buttons; Push To Tier 1 keeps the assignee and hides
+that one task (no change to which statuses the view shows, so the assigned 'captured' tasks stay);
+/kanban redirects to Active Tasks and the Board moves to /kanban/board.
+
+- routes/kanban/+server.ts (new) — GET /kanban redirects to /kanban/people. The Board page and its
+  form actions moved unchanged (git mv) to routes/kanban/board/.
+- components/kanban/KanbanNav.svelte — People renamed Active Tasks and first; Board last. Other tabs
+  keep their order. page-titles.ts gets /kanban/board and /kanban/people.
+- Links that meant the Board now say so: capture's "committed" redirect, the task page's "Open the
+  Board", the buckets restock-card link.
+- models/kanban-task.ts — prioritized / prioritizedBy / prioritizedAt and parkedAt / parkedBy /
+  parkedReason. No index, no migration, no existing task written.
+- server/kanban/people-board.ts — setPrioritized() and pushToTier1(), both gated by
+  requireReplenisher (kanban:replenish or admin, the commitment-point gate), both writing the task
+  activity log and an AuditLog row. Push goes through demote() when the task is on the Board (a wip
+  task is refused by demote, message shown verbatim); a task already in Tier 1 has no status to
+  change and is only marked parked. A pushed task is hidden from Active Tasks while it is in Tier 1
+  and comes back when it is committed again (replenishment.promotedAt > parkedAt). Prioritized open
+  tasks sort to the top of the column, newest flag first, ahead of the green "just updated" ones.
+- api/kanban/people — ops setPrioritized and pushToTier1. people/+page.server.ts returns
+  canPrioritize. people/+page.svelte — heading Active Tasks, amber border + Priority badge visible to
+  everyone, Prioritize/Unprioritize and Push To Tier 1 (reason modal) for admins only.
+- MCP: kanban_update_task accepts optional `prioritized` (PATCH tasks/[id] refuses before any write
+  unless the named actor holds kanban:replenish); kanban_my_tasks returns prioritized and lists
+  those first in myTasks; kanban_board_snapshot returns prioritized/By/At and puts a person's
+  prioritized tasks ahead of their others inside a column without moving anyone else's slots. No
+  tool names or required parameters changed.
+
+Open point for review: PERM-05 treats admin-gated kanban actions as human-only on the machine
+surface (kanban_demote never executes). The brief asked for `prioritized` on kanban_update_task, so
+it executes, checked against the actor name the caller supplies. Push To Tier 1 was not exposed.
+
+Not done: the optional connector gaps in the brief (username for assignedTo, user ids in team, a
+shared "interns" assignee). tests/contracts/02-kanban.test.ts was already stale (asserts `projects`,
+/kanban/list) and was left alone.
+
+npm run check: 217 errors repo-wide (existing baseline), none in the touched files.
+vitest src/lib/server/kanban/people-board.test.ts: 6 passed.

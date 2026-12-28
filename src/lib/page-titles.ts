@@ -44,6 +44,8 @@ export const PAGE_TITLES: Record<string, TitleEntry> = {
 
 	// Kanban
 	'/kanban': { parts: ['Kanban'] },
+	'/kanban/board': { parts: ['Board', 'Kanban'] },
+	'/kanban/people': { parts: ['Active Tasks', 'Kanban'] },
 	'/kanban/archived': { parts: ['Archived', 'Kanban'] },
 	'/kanban/capture': { parts: ['Capture', 'Kanban'] },
 	'/kanban/eod': { parts: ['End Of Day', 'Kanban'] },

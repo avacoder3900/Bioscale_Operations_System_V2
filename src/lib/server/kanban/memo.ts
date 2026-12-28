@@ -22,6 +22,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { connectDB, KanbanTask, KanbanMemo, User, AuditLog, generateId } from '$lib/server/db';
 import { canonicalTagMap, normalizeTags } from './tags.js';
 import {
+	byPriority,
 	createPersonTask,
 	setDeliverable,
 	addDeliverables,
@@ -197,7 +198,7 @@ async function buildContext() {
 		.select('_id username firstName lastName')
 		.lean()) as any[];
 	const tasks = (await KanbanTask.find({ archived: { $ne: true }, status: { $in: OPEN_STATUSES } })
-		.select('trackingNumber title status project tags dor.deliverable deliverables assignee dueDate')
+		.select('trackingNumber title status project tags dor.deliverable deliverables assignee dueDate prioritized prioritizedAt')
 		.sort({ updatedAt: -1 })
 		.limit(300)
 		.lean()) as any[];
@@ -509,13 +510,16 @@ export async function memoBoard(person?: string | null) {
 			owner: t.assignee?.username ?? null,
 			status: t.status,
 			tags: t.tags?.length ? t.tags : undefined,
+			// TASK-298: an admin's "work on this first" flag.
+			prioritized: t.prioritized === true,
 			project: full ? (t.project ?? undefined) : undefined,
 			mainDeliverable: full || steps.length ? (t.dor?.deliverable ?? undefined) : undefined,
 			dueDate: full && t.dueDate ? new Date(t.dueDate).toISOString().slice(0, 10) : undefined,
 			steps: steps.length ? steps : undefined
 		};
 	};
-	const mine = me ? ctx.tasks.filter((t) => String(t.assignee?._id ?? '') === String(me._id)) : [];
+	// TASK-298: prioritized first (newest flag on top); the sort is stable, so the rest keeps its order.
+	const mine = (me ? ctx.tasks.filter((t) => String(t.assignee?._id ?? '') === String(me._id)) : []).sort(byPriority);
 	const mineIds = new Set(mine.map((t) => String(t._id)));
 	const now = new Date();
 	return {
