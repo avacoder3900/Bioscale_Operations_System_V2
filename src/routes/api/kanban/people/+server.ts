@@ -16,6 +16,8 @@ import {
 	setDeliverable,
 	reorderPersonTasks,
 	moveTaskStatus,
+	setPrioritized,
+	pushToTier1,
 	PeopleBoardError,
 	type Actor
 } from '$lib/server/kanban/people-board';
@@ -101,6 +103,13 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 				});
 				return json(res, { status: res.ok ? 200 : 400 });
 			}
+			// TASK-298: admin-only (kanban:replenish / admin) — enforced in the service.
+			case 'setPrioritized':
+				if (!body.taskId) return json({ error: 'Missing taskId' }, { status: 400 });
+				return json(await setPrioritized(String(body.taskId), body.prioritized === true, actor));
+			case 'pushToTier1':
+				if (!body.taskId) return json({ error: 'Missing taskId' }, { status: 400 });
+				return json(await pushToTier1(String(body.taskId), typeof body.reason === 'string' ? body.reason : '', actor));
 			default:
 				return json({ error: `Unknown op '${body.op}'` }, { status: 400 });
 		}

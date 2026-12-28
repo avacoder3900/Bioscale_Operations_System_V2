@@ -65,6 +65,17 @@ const kanbanTaskSchema = new Schema({
 	// The people board highlights the tasks its latest memo touched.
 	lastMemoId: String,
 	lastMemoAt: Date,
+	// TASK-298: an admin's "work on this first" flag for the assignee. Sorts the
+	// card to the top of their Active Tasks column (newest flag first).
+	prioritized: { type: Boolean, default: false },
+	prioritizedBy: String, // username
+	prioritizedAt: Date,
+	// TASK-298: "Push To Tier 1" — the task keeps its assignee but is hidden
+	// from Active Tasks while it sits in Tier 1. A later commit to the Board
+	// (replenishment.promotedAt > parkedAt) brings it back for good.
+	parkedAt: Date,
+	parkedBy: String, // username
+	parkedReason: String,
 	dueDate: Date,
 	tags: [String],
 	source: String,

@@ -1,5 +1,5 @@
 <script lang="ts">
-	// KBV2 — the people board (branch test/kanban-v2). One column per person;
+	// KBV2 — Active Tasks, the kanban front page (TASK-298; was the people board). One column per person;
 	// columns and cards reorder by drag or by the arrow buttons (touch). Task
 	// CONTENT is never edited here: it is created and updated only by memos
 	// (this page's Memo panel, or kanban_memo from Claude in the phone app).
@@ -27,6 +27,9 @@
 		dueDate: string | null;
 		blockedReason: string | null;
 		assigneeId: string | null;
+		prioritized: boolean;
+		prioritizedBy: string | null;
+		prioritizedAt: string | null;
 	};
 	type Column = { userId: string; username: string; name: string; tasks: Task[] };
 	type Person = { id: string; username: string; name: string; openTasks: number };
@@ -34,6 +37,8 @@
 	const availableUsers = $derived(data.availableUsers as Person[]);
 
 	const GREEN = '#10b981';
+	// TASK-298: an admin's "work on this first" flag.
+	const PRIORITY = '#fbbf24';
 	// Per column: updates within 30 minutes of that column's newest voice update
 	// (a parsed memo or an edit Claude made through the connector) show as fresh.
 	const FRESH_WINDOW_MS = 30 * 60 * 1000;
@@ -140,6 +145,22 @@
 		const to = col.tasks.findIndex((t) => t.id === target.id);
 		if (from < 0 || to < 0) return;
 		void saveTaskOrder(col.userId, move(col.tasks, from, to));
+	}
+
+	// ---- admin: prioritize / push to tier 1 (TASK-298) ----------------------
+	async function togglePriority(t: Task) {
+		if (await board({ op: 'setPrioritized', taskId: t.id, prioritized: !t.prioritized })) await invalidateAll();
+	}
+	let pushTask = $state<Task | null>(null);
+	let pushReason = $state('');
+	async function confirmPush() {
+		if (!pushTask || !pushReason.trim()) return;
+		const out = await board({ op: 'pushToTier1', taskId: pushTask.id, reason: pushReason.trim() });
+		if (!out) return;
+		banner = { kind: 'ok', text: `${pushTask.title} is back in Tier 1.` };
+		pushTask = null;
+		pushReason = '';
+		await invalidateAll();
 	}
 
 	const DELIVERABLE_LABEL: Record<string, string> = { pending: 'Pending', in_progress: 'In Progress', done: 'Done' };
@@ -323,13 +344,15 @@
 		'rounded-lg bg-[var(--color-tron-cyan)] px-3 py-1.5 text-sm font-bold text-[var(--color-tron-bg-primary)] hover:opacity-90 disabled:opacity-40';
 	const field =
 		'w-full rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-primary)] px-3 py-2 text-sm text-[var(--color-tron-text-primary)] focus:border-[var(--color-tron-cyan)] focus:outline-none';
+	const btnSmall =
+		'rounded border border-[var(--color-tron-border)] px-2 py-1 text-xs font-medium text-[var(--color-tron-text-secondary)] hover:border-[var(--color-tron-cyan)] hover:text-[var(--color-tron-cyan)] disabled:opacity-40';
 	const iconBtn =
 		'flex h-6 w-6 items-center justify-center rounded text-xs text-[var(--color-tron-text-secondary)] hover:bg-[var(--color-tron-bg-tertiary)] hover:text-[var(--color-tron-cyan)] disabled:opacity-30';
 </script>
 
 <div class="space-y-5">
 	<div class="flex flex-wrap items-center justify-between gap-3">
-		<h2 class="tron-text-primary text-2xl font-bold">People Board</h2>
+		<h2 class="tron-text-primary text-2xl font-bold">Active Tasks</h2>
 		{#if data.canWrite}
 			<div class="flex flex-wrap items-center gap-2">
 				<button type="button" class={btnPrimary} onclick={() => (memoOpen = !memoOpen)}>Memo</button>
@@ -575,9 +598,10 @@
 						{#each col.tasks as t, ti (t.id)}
 							{@const meta = STATUS_META[t.status]}
 							{@const fresh = !!t.lastMemoAt && !!freshFrom[col.userId] && new Date(t.lastMemoAt).getTime() >= freshFrom[col.userId]}
+							{@const top = t.prioritized && t.status !== 'done'}
 							<article
 								class="rounded-md border bg-[var(--color-tron-bg-primary)] p-3 {t.status === 'done' && !fresh ? 'opacity-60' : ''}"
-								style="border-color: {overKey === `task:${t.id}` ? 'var(--color-tron-cyan)' : fresh ? GREEN : 'var(--color-tron-border)'};{fresh ? ` border-width: 3px; background: ${GREEN}26; box-shadow: 0 0 10px ${GREEN}99;` : ''}"
+								style="border-color: {overKey === `task:${t.id}` ? 'var(--color-tron-cyan)' : top ? PRIORITY : fresh ? GREEN : 'var(--color-tron-border)'};{fresh ? ` border-width: 3px; background: ${GREEN}26; box-shadow: 0 0 10px ${GREEN}99;` : ''}{top ? ` border-width: 3px; box-shadow: 0 0 10px ${PRIORITY}99;` : ''}"
 								draggable={data.canWrite}
 								ondragstart={(e) => {
 									e.stopPropagation();
@@ -612,6 +636,7 @@
 								</div>
 
 								<div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+									{#if top}<span class="rounded-full px-2 py-0.5 text-[10px] font-bold" style="background: {PRIORITY}; color: var(--color-tron-bg-primary);" title={t.prioritizedBy ? `Prioritized by ${t.prioritizedBy}${t.prioritizedAt ? ` · ${fmtDay(t.prioritizedAt)}` : ''}` : undefined}>Priority</span>{/if}
 									<span class="rounded-full px-2 py-0.5 text-[10px] font-bold" style="background: {meta.color}26; color: {meta.color};">{meta.label}</span>
 									{#if t.project}
 										<span class="rounded-full bg-[var(--color-tron-bg-tertiary)] px-2 py-0.5 text-[10px] text-[var(--color-tron-text-secondary)]">{t.project}</span>
@@ -663,6 +688,12 @@
 									</ul>
 								{/if}
 
+								{#if data.canPrioritize && t.status !== 'done'}
+									<div class="mt-3 flex flex-wrap gap-2 border-t border-[var(--color-tron-border)] pt-2">
+										<button type="button" class={btnSmall} disabled={busy} onclick={() => togglePriority(t)}>{t.prioritized ? 'Unprioritize' : 'Prioritize'}</button>
+										<button type="button" class={btnSmall} disabled={busy} onclick={() => { pushTask = t; pushReason = ''; }}>Push To Tier 1</button>
+									</div>
+								{/if}
 							</article>
 						{/each}
 						{#if !col.tasks.length}
@@ -688,6 +719,26 @@
 		</section>
 	{/if}
 </div>
+
+<!-- Push To Tier 1 (TASK-298) -->
+{#if pushTask}
+	<KanbanModal title="Push To Tier 1" onclose={() => (pushTask = null)} maxWidth="max-w-md">
+		<form
+			class="space-y-4"
+			onsubmit={(e) => {
+				e.preventDefault();
+				void confirmPush();
+			}}
+		>
+			<p class="tron-text-primary text-sm font-bold">{pushTask.trackingNumber ? `${pushTask.trackingNumber} · ` : ''}{pushTask.title}</p>
+			<textarea class={field} rows="3" placeholder="Reason" bind:value={pushReason} required></textarea>
+			<div class="flex justify-end gap-2">
+				<button type="button" class={btn} onclick={() => (pushTask = null)}>Cancel</button>
+				<button type="submit" class={btnPrimary} disabled={busy || !pushReason.trim()}>Push To Tier 1</button>
+			</div>
+		</form>
+	</KanbanModal>
+{/if}
 
 <!-- People modal -->
 {#if peopleOpen}

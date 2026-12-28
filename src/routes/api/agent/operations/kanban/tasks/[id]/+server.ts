@@ -5,6 +5,8 @@ import { requireAgentApiKey } from '$lib/server/api-auth';
 import { transitionTask, TransitionError, addLink, removeLink, setParent, readLinks } from '$lib/server/kanban/transition';
 import { normalizeTags } from '$lib/server/kanban/tags';
 import { SIZE_CLASSES, isKanbanLinkType } from '$lib/shared/kanban-status';
+import { setPrioritized, PeopleBoardError } from '$lib/server/kanban/people-board';
+import { requireReplenisher, ReplenishError } from '$lib/server/kanban/replenish';
 import type { RequestHandler } from './$types';
 
 export const PATCH: RequestHandler = async ({ request, params }) => {
@@ -24,6 +26,20 @@ export const PATCH: RequestHandler = async ({ request, params }) => {
 	} = body;
 
 	const actorName = typeof actor === 'string' && actor.trim() ? actor.trim() : 'agent';
+
+	// TASK-298: `prioritized` is an admin flag. The named actor must hold
+	// kanban:replenish (or be an admin) — refused here, before anything is written.
+	const wantsPriority = typeof body.prioritized === 'boolean';
+	if (wantsPriority) {
+		try {
+			await requireReplenisher(actorName);
+		} catch (e) {
+			if (e instanceof ReplenishError) {
+				return json({ error: e.message, code: e.code }, { status: e.code === 'PERMISSION_DENIED' ? 403 : 400 });
+			}
+			throw e;
+		}
+	}
 
 	const $set: any = {};
 	const changedFields: string[] = [];
@@ -150,7 +166,7 @@ export const PATCH: RequestHandler = async ({ request, params }) => {
 	}
 	if (linkResults.some((r) => r.added || r.removed)) changedFields.push('links');
 
-	if (changedFields.length === 0 && !wantsStatusChange && !wantsLinks && !wantsParent) {
+	if (changedFields.length === 0 && !wantsStatusChange && !wantsLinks && !wantsParent && !wantsPriority) {
 		return json({ success: true, data: { id: task._id, message: 'No changes applied' } });
 	}
 
@@ -170,6 +186,20 @@ export const PATCH: RequestHandler = async ({ request, params }) => {
 			changedBy: actorName,
 			changedAt: now
 		});
+	}
+
+	// TASK-298: priority flag — its own activity-log + audit row (setPrioritized).
+	if (wantsPriority) {
+		try {
+			const r = await setPrioritized(id, body.prioritized, { username: actorName, via: 'agent-api' });
+			if (r.changed) changedFields.push('prioritized');
+		} catch (e) {
+			if (e instanceof PeopleBoardError) return json({ error: e.message }, { status: e.status });
+			if (e instanceof ReplenishError) {
+				return json({ error: e.message, code: e.code }, { status: e.code === 'PERMISSION_DENIED' ? 403 : 400 });
+			}
+			throw e;
+		}
 	}
 
 	// Status changes go through the transition service — tier crossings,
@@ -214,6 +244,7 @@ export const PATCH: RequestHandler = async ({ request, params }) => {
 			updatedAt: updated.updatedAt,
 			// Additive echoes so callers can verify without a snapshot read.
 			tags: updated.tags ?? [],
+			prioritized: updated.prioritized === true,
 			parentTaskId: updated.parentTaskId ?? null,
 			dor: { deliverable: updated.dor?.deliverable ?? null, handoffBrief: updated.dor?.handoffBrief ?? null },
 			links: wantsLinks ? await readLinks(id) : undefined,

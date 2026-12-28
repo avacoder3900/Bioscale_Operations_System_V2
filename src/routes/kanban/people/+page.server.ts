@@ -1,5 +1,5 @@
 /**
- * KBV2 — the people board (branch test/kanban-v2): one column per person,
+ * KBV2 — Active Tasks, the kanban front page (TASK-298; was the people board): one column per person,
  * each an ordered list of their tasks with project, final output and
  * deliverables. Read-only load; writes go through /api/kanban/people and
  * /api/kanban/memo.
@@ -24,6 +24,8 @@ export const load: PageServerLoad = async ({ locals }) => {
 			memos,
 			me: { id: String(locals.user._id), username: locals.user.username },
 			canWrite: hasPermission(locals.user, 'kanban:write') || isAdmin(locals.user),
+			// TASK-298: Prioritize / Push To Tier 1 use the commitment-point gate.
+			canPrioritize: hasPermission(locals.user, 'kanban:replenish') || isAdmin(locals.user),
 			// Mirrors the server check on the createUser op exactly.
 			canCreateUser: hasPermission(locals.user, 'user:write'),
 			memoConfigured: !!process.env.ANTHROPIC_API_KEY,

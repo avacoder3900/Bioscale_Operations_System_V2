@@ -889,7 +889,7 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		{ annotations: READ_ONLY,
 			description:
 				`The kanban board: tasks grouped by column (${BOARD_STATUSES.join(', ')}). ` +
-				'Every task carries tags, parentTaskId, links (declared + derived) and resolved blockedBy / blocks lists. ' +
+				'Every task carries tags, parentTaskId, links (declared + derived), resolved blockedBy / blocks lists and prioritized (an admin\'s "work on this first" flag; within a column a person\'s prioritized tasks come before their others). ' +
 				'KB2-16: projects are gone — tags carry grouping. Call this before creating or updating tasks so you have current task ids. ' +
 				'It is large: narrow with statuses / tag and pass includeActivity:false unless you need the activity feed.',
 			inputSchema: z.object({
@@ -966,6 +966,7 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 			description:
 				'KBV2 — STEP 1 WHENEVER A PERSON TALKS ABOUT THEIR WORK. The moment someone says anything about a task (what they did, finished, are starting, are stuck on, need next), call this, then call kanban_memo in the same turn. Do not ask permission and do not ask which task they mean first — read the board and work it out. ' +
 				'Returns what you need to turn their words into board changes: today\'s date, the team (usernames and real names), the tags and projects already in use, the person\'s own open tasks in full (main deliverable, steps with their deliverableId and status), and every other open task trimmed to id, number, title, owner, status and tags. ' +
+				'Tasks an admin flagged "work on this first" carry prioritized:true and come first in myTasks. ' +
 				'Call it again later in a long conversation before another kanban_memo: step ids and statuses change after each update.',
 			inputSchema: z.object({
 				person: z
@@ -1122,6 +1123,10 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 				waitingOn: z.string().optional().describe('Required when moving to waiting: the named external dependency.'),
 				waitingUntil: z.string().optional().describe('Required when moving to waiting: ISO follow-up date.'),
 				assignedTo: z.string().optional().describe('User _id to reassign to.'),
+				prioritized: z
+					.boolean()
+					.optional()
+					.describe('TASK-298: true flags the task as "work on this first" for its assignee (top of their Active Tasks column, visible badge); false clears it. Admin-only — the actor must hold kanban:replenish, otherwise the call is refused.'),
 				dueDate: z.string().optional().describe('ISO date string.'),
 				estimateDays: z
 					.number()

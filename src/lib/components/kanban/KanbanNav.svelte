@@ -14,9 +14,9 @@
 	// it is scheduled work like everything else here so it rides in this tab bar
 	// immediately right of Roadmap. Following it leaves the kanban layout.
 	const tabs = [
-		{ href: '/kanban', label: 'Board' },
-		// KBV2 (test/kanban-v2): one column per person, fed by voice memos.
-		{ href: '/kanban/people', label: 'People' },
+		// TASK-298: each person's assigned work is the front page (/kanban
+		// redirects here). KBV2: one column per person, fed by voice memos.
+		{ href: '/kanban/people', label: 'Active Tasks' },
 		{ href: '/kanban/inventory', label: 'Tier 1' },
 		{ href: '/kanban/roadmap', label: 'Roadmap' },
 		{ href: '/spu/cleaning', label: 'Cleaning', requires: 'cleaning' },
@@ -27,7 +27,9 @@
 		{ href: '/kanban/eod', label: 'EOD check-in' },
 		{ href: '/kanban/flow', label: 'Flow' },
 		{ href: '/kanban/policy', label: 'Policy' },
-		{ href: '/kanban/archived', label: 'Archive' }
+		{ href: '/kanban/archived', label: 'Archive' },
+		// TASK-298: the Board is being phased out as the main page; it stays, far right.
+		{ href: '/kanban/board', label: 'Board' }
 	];
 
 	const visibleTabs = $derived(
@@ -35,7 +37,6 @@
 	);
 
 	function isActive(href: string, path: string): boolean {
-		if (href === '/kanban') return path === '/kanban';
 		return path === href || path.startsWith(`${href}/`);
 	}
 </script>

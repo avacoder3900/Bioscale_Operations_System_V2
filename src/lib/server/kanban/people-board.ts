@@ -17,7 +17,7 @@ import bcrypt from 'bcryptjs';
 import { connectDB, KanbanTask, KanbanPeopleBoard, User, AuditLog, generateId } from '$lib/server/db';
 import { captureTask } from './capture.js';
 import { processTask } from './process.js';
-import { replenish, ReplenishError } from './replenish.js';
+import { replenish, demote, requireReplenisher, ReplenishError } from './replenish.js';
 import { transitionTask, TransitionError, type TransitionVia } from './transition.js';
 import { tierOf, isKanbanStatus, type KanbanStatus } from '$lib/shared/kanban-status';
 import { normalizeTags } from './tags.js';
@@ -97,11 +97,31 @@ export function mapTask(t: any) {
 		assigneeId: (t.assignee?._id ?? null) as string | null,
 		assigneeName: (t.assignee?.username ?? null) as string | null,
 		personRank: (t.personRank ?? 0) as number,
+		prioritized: t.prioritized === true,
+		prioritizedBy: (t.prioritized ? (t.prioritizedBy ?? null) : null) as string | null,
+		prioritizedAt: (t.prioritized ? (t.prioritizedAt ?? null) : null) as string | null,
 		completedDate: (t.completedDate ?? null) as string | null,
 		updatedAt: (t.updatedAt ?? null) as string | null
 	};
 }
 export type BoardTask = ReturnType<typeof mapTask>;
+
+/**
+ * TASK-298: pushed to Tier 1 and not committed to the Board since. Such a task
+ * keeps its assignee but stays off Active Tasks until it is committed again.
+ */
+export function isParked(t: any): boolean {
+	if (!t.parkedAt || tierOf(t.status) !== 1) return false;
+	const promotedAt = t.replenishment?.promotedAt ? new Date(t.replenishment.promotedAt).getTime() : 0;
+	return promotedAt <= new Date(t.parkedAt).getTime();
+}
+
+/** TASK-298: prioritized open work first, most recently prioritized on top. Done never counts. */
+export function byPriority(a: any, b: any): number {
+	const at = a.prioritized && a.status !== 'done' ? new Date(a.prioritizedAt ?? 0).getTime() || 1 : 0;
+	const bt = b.prioritized && b.status !== 'done' ? new Date(b.prioritizedAt ?? 0).getTime() || 1 : 0;
+	return bt - at;
+}
 
 /** One sitting: updates within this long of a column's newest one are shown together. */
 export const FRESH_WINDOW_MS = 30 * 60 * 1000;
@@ -138,7 +158,7 @@ export async function loadPeopleBoard() {
 		]
 	})
 		.select(
-			'trackingNumber title status project tags lastMemoId lastMemoAt dor.deliverable deliverables dueDate blockedReason waitingOn assignee personRank completedDate updatedAt createdAt'
+			'trackingNumber title status project tags lastMemoId lastMemoAt dor.deliverable deliverables dueDate blockedReason waitingOn assignee personRank completedDate updatedAt createdAt prioritized prioritizedBy prioritizedAt parkedAt replenishment.promotedAt'
 		)
 		.lean()) as any[];
 
@@ -146,6 +166,7 @@ export async function loadPeopleBoard() {
 	const unassigned: any[] = [];
 	for (const t of tasks) {
 		const uid = t.assignee?._id ? String(t.assignee._id) : null;
+		if (uid && isParked(t)) continue; // TASK-298: pushed to Tier 1 — lives on the Tier 1 page only
 		if (!uid) {
 			if (t.status !== 'done') unassigned.push(t);
 			continue;
@@ -169,11 +190,12 @@ export async function loadPeopleBoard() {
 		.map((c: any) => {
 			const u = userById.get(String(c.userId));
 			const all = byUser.get(String(c.userId)) ?? [];
-			// The tasks this column's latest memo touched go to the top (and are
-			// boxed green on the page); everything else keeps the owner's order.
+			// TASK-298: prioritized work leads the column. Then the tasks this
+			// column's latest memo touched (boxed green on the page); everything
+			// else keeps the owner's order.
 			const cutoff = freshCutoff(all);
 			const fresh = (t: any) => (cutoff && t.lastMemoAt && new Date(t.lastMemoAt).getTime() >= cutoff ? 0 : 1);
-			const mine = all.sort((a, b) => fresh(a) - fresh(b) || order(a, b)).map(mapTask);
+			const mine = all.sort((a, b) => byPriority(a, b) || fresh(a) - fresh(b) || order(a, b)).map(mapTask);
 			return {
 				userId: String(u._id),
 				username: u.username as string,
@@ -568,6 +590,82 @@ export async function addProgressNote(taskId: string, note: string, actor: Actor
 			}
 		}
 	);
+}
+
+/**
+ * TASK-298 — flag (or unflag) a task as "work on this first" for its assignee.
+ * Admin-only: the same gate as the commitment point (kanban:replenish / admin),
+ * checked against the named actor whatever the channel.
+ */
+export async function setPrioritized(taskId: string, on: boolean, actor: Actor) {
+	const admin = await requireReplenisher(actor.username);
+	await connectDB();
+	const task: any = await KanbanTask.findById(taskId).select('title status prioritized archived').lean();
+	if (!task || task.archived) throw new PeopleBoardError('Task not found.', 404);
+	if (on && task.status === 'done') throw new PeopleBoardError('A done task cannot be prioritized.');
+	if ((task.prioritized === true) === on) return { changed: false, prioritized: on };
+
+	const now = new Date();
+	await KanbanTask.updateOne(
+		{ _id: taskId },
+		{
+			...(on
+				? { $set: { prioritized: true, prioritizedBy: admin.username, prioritizedAt: now } }
+				: { $set: { prioritized: false }, $unset: { prioritizedBy: '', prioritizedAt: '' } }),
+			$push: {
+				activityLog: {
+					_id: generateId(),
+					action: on ? 'prioritized' : 'unprioritized',
+					details: { via: actor.via },
+					createdAt: now,
+					createdBy: admin.username
+				}
+			}
+		}
+	);
+	await audit(taskId, admin.username, { event: on ? 'prioritized' : 'unprioritized', prioritized: on, via: actor.via });
+	return { changed: true, prioritized: on };
+}
+
+/**
+ * TASK-298 — send a task back to the Tier 1 backlog and take it off the
+ * assignee's Active Tasks. Committed work is unwound through demote() (the one
+ * legal Board → Tier 1 path, reason required); a task already in Tier 1 has no
+ * status to change. Either way it keeps its assignee, is marked parked, and
+ * loses any priority flag. Admin-only, same gate as demote.
+ */
+export async function pushToTier1(taskId: string, reason: string, actor: Actor) {
+	const admin = await requireReplenisher(actor.username);
+	const why = reason?.trim();
+	if (!why) throw new PeopleBoardError('A reason is required.');
+	await connectDB();
+	const task: any = await KanbanTask.findById(taskId).select('title status archived prioritized').lean();
+	if (!task || task.archived) throw new PeopleBoardError('Task not found.', 404);
+	if (task.status === 'done') throw new PeopleBoardError('A done task cannot be pushed to Tier 1.');
+
+	const from = task.status as KanbanStatus;
+	if (tierOf(from) === 2) {
+		await demote({ taskId, actorUsername: admin.username, via: actor.via, reason: why });
+	}
+	const now = new Date();
+	await KanbanTask.updateOne(
+		{ _id: taskId },
+		{
+			$set: { parkedAt: now, parkedBy: admin.username, parkedReason: why, prioritized: false },
+			$unset: { prioritizedBy: '', prioritizedAt: '' },
+			$push: {
+				activityLog: {
+					_id: generateId(),
+					action: 'pushed_to_tier1',
+					details: { reason: why, from, demoted: tierOf(from) === 2, via: actor.via },
+					createdAt: now,
+					createdBy: admin.username
+				}
+			}
+		}
+	);
+	await audit(taskId, admin.username, { event: 'pushed-to-tier1', reason: why, from, demoted: tierOf(from) === 2, via: actor.via });
+	return { pushed: true, demoted: tierOf(from) === 2 };
 }
 
 /**
