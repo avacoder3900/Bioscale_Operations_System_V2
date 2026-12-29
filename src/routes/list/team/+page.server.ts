@@ -1,4 +1,4 @@
-/** Team: one card per person with counts, their oldest item and their top three. */
+/** Team: one card per person with counts, their oldest item and every open item in their list order. */
 import { redirect } from '@sveltejs/kit';
 import { requirePermission, hasPermission, isAdmin } from '$lib/server/permissions';
 import { countHolding, loadTeam } from '$lib/server/list/service';
@@ -13,7 +13,19 @@ export const load: PageServerLoad = async ({ locals }) => {
 	const [team, holdingCount, budget] = await Promise.all([loadTeam(), countHolding(), isManager ? rankBudget() : null]);
 	return JSON.parse(
 		JSON.stringify({
-			team: team.map((row) => ({ ...row, items: row.items.slice(0, 3) })),
+			// Every open item, in the person's own list order; only the fields a compact row shows.
+			team: team.map((row) => ({
+				...row,
+				items: row.items.map((i) => ({
+					id: i.id,
+					trackingNumber: i.trackingNumber,
+					title: i.title,
+					listStatus: i.listStatus,
+					daysOnList: i.daysOnList,
+					waitingOn: i.waitingOn,
+					managerPinned: i.managerPinned
+				}))
+			})),
 			holdingCount,
 			isManager,
 			canWrite: hasPermission(locals.user, 'kanban:write') || isAdmin(locals.user),

@@ -11,7 +11,7 @@
 		doing: number;
 		waiting: number;
 		oldestDays: number;
-		items: ListItem[];
+		items: Pick<ListItem, 'id' | 'trackingNumber' | 'title' | 'listStatus' | 'daysOnList' | 'waitingOn' | 'managerPinned'>[];
 		agentDoing: number;
 		handsOnDoing: number;
 		rankedAt: string | null;
@@ -35,6 +35,8 @@
 	const team = $derived(data.team as Row[]);
 	const card =
 		'block rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)] p-3 hover:border-[var(--color-tron-cyan)]';
+	// A person's card holds one link per item, so the card itself is not a link.
+	const personCard = 'rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)] p-3';
 	const ageStyle = (days: number) =>
 		days >= 7 ? 'color: var(--color-tron-red);' : days >= 3 ? 'color: #f59e0b;' : 'color: var(--color-tron-text-secondary);';
 </script>
@@ -62,31 +64,42 @@
 
 <div class="space-y-2">
 	{#each team as row (row.user._id)}
-		<a class={card} href={row.user._id === data.me.id ? '/list' : `/list/person/${row.user._id}`}>
-			<div class="flex flex-wrap items-baseline justify-between gap-2">
-				<p class="tron-text-primary text-base font-bold">{personName(row.user)}</p>
+		<section class={personCard} data-team-person={row.user._id}>
+			<a class="group flex flex-wrap items-baseline justify-between gap-2" href={row.user._id === data.me.id ? '/list' : `/list/person/${row.user._id}`}>
+				<p class="tron-text-primary text-base font-bold group-hover:text-[var(--color-tron-cyan)]">
+					{personName(row.user)}
+					<span class="tron-text-muted text-sm font-normal" data-open-count>{row.open} Open</span>
+				</p>
 				<p class="tron-text-secondary text-sm">
 					{row.doing} Doing · {row.open - row.doing - row.waiting} On List · {row.waiting} Waiting
 				</p>
-			</div>
+			</a>
 			{#if row.open}
 				<p class="mt-0.5 flex flex-wrap gap-x-3 text-xs">
 					<span style={ageStyle(row.oldestDays)}>Oldest {row.oldestDays}d</span>
 					<span class="tron-text-secondary" data-pairing-counts>Agent {row.agentDoing} · Hands On {row.handsOnDoing}</span>
 					{#if row.rankedAt}<span class="tron-text-muted">Ranked {time(row.rankedAt)}</span>{/if}
 				</p>
-				<ul class="mt-2 space-y-1">
+				<ul class="mt-2 divide-y divide-[var(--color-tron-border)]">
 					{#each row.items as item (item.id)}
-						<li class="flex items-center gap-2 text-sm">
-							<span class="{chip} shrink-0" style="background: {LIST_STATUS_META[item.listStatus].color}22; color: {LIST_STATUS_META[item.listStatus].color};">
-								{LIST_STATUS_META[item.listStatus].label}
-							</span>
-							<span class="tron-text-secondary min-w-0 truncate">{item.title}</span>
+						<li>
+							<a class="flex items-center gap-2 rounded px-1 py-1 text-sm hover:bg-[var(--color-tron-bg-tertiary)]" href="/list/item/{item.id}" data-team-item={item.id}>
+								<span class="{chip} w-16 shrink-0 justify-center" style="background: {LIST_STATUS_META[item.listStatus].color}22; color: {LIST_STATUS_META[item.listStatus].color};">
+									{LIST_STATUS_META[item.listStatus].label}
+								</span>
+								<span class="tron-text-secondary min-w-0 flex-1 truncate" title={item.title}>{item.title}</span>
+								{#if item.managerPinned}<span class="tron-text-muted shrink-0 text-xs">Pinned</span>{/if}
+								{#if item.listStatus === 'waiting' && item.waitingOn}
+									<span class="tron-text-muted hidden max-w-40 shrink-0 truncate text-xs sm:inline">On {item.waitingOn}</span>
+								{/if}
+								{#if item.trackingNumber}<span class="tron-text-muted hidden shrink-0 font-mono text-xs sm:inline">{item.trackingNumber}</span>{/if}
+								<span class="w-8 shrink-0 text-right text-xs" style={ageStyle(item.daysOnList)}>{item.daysOnList}d</span>
+							</a>
 						</li>
 					{/each}
 				</ul>
 			{/if}
-		</a>
+		</section>
 	{/each}
 	<a class={card} href="/list/holding">
 		<div class="flex items-baseline justify-between gap-2">
