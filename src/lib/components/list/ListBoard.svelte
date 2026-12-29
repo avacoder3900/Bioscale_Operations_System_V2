@@ -18,6 +18,7 @@
 		selectable = false,
 		selected = $bindable([]),
 		allowedWorkAreas = null,
+		inlineActions = false,
 		onerror
 	}: {
 		items: ListItem[];
@@ -37,6 +38,8 @@
 		selected?: string[];
 		/** Work areas the viewer may start a session in (for the edit sheet's picker). */
 		allowedWorkAreas?: readonly string[] | null;
+		/** Rows put their action buttons on the title's line (holding). */
+		inlineActions?: boolean;
 		onerror?: (message: string) => void;
 	} = $props();
 
@@ -189,6 +192,7 @@
 			{showScores}
 			{isManager}
 			{allowedWorkAreas}
+			{inlineActions}
 			onreplace={replace}
 			{onerror}
 		/>

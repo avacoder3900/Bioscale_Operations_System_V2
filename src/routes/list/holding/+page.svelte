@@ -80,6 +80,7 @@
 	selectable={bulk}
 	bind:selected
 	flat
+	inlineActions
 	emptyText={data.triageClosed ? 'Holding is clear. Your triage item was closed.' : 'Holding is clear.'}
 	onerror={(m) => (error = m)}
 />

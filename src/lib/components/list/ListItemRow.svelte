@@ -21,6 +21,7 @@
 		showScores = false,
 		isManager = false,
 		allowedWorkAreas = null,
+		inlineActions = false,
 		onreplace,
 		onerror
 	}: {
@@ -42,6 +43,8 @@
 		isManager?: boolean;
 		/** Work areas the viewer may start a session in (the picker's `allowed`). */
 		allowedWorkAreas?: readonly string[] | null;
+		/** Put the action buttons on the title's line, right-aligned and compact (holding). They wrap under the title on narrow screens. */
+		inlineActions?: boolean;
 		/** The server's item after a change made inside the row (deliverables). */
 		onreplace?: (item: ListItem) => void;
 		onerror?: (message: string) => void;
@@ -149,15 +152,38 @@
 		send({ assigneeId: giveTo, ...(givePin ? { patch: { managerPinned: true } } : {}), ...(note ? { note } : {}) });
 	}
 	const modeLabel = (value: string, label: string) => (suggested === value && edit.workMode === value ? `${label} (Suggested)` : label);
+	// In line with the title the buttons are shorter from the `sm` breakpoint up; below it they keep the full touch height.
+	const small = $derived(inlineActions ? ' sm:min-h-9 sm:px-2.5' : '');
 </script>
+
+{#snippet actions()}
+	{#if status === 'holding'}
+		<button type="button" class="{btnPrimary}{small}" disabled={busy} onclick={() => send({ assigneeId: 'me' })}>Take</button>
+		<button type="button" class="{btn}{small}" disabled={busy} onclick={() => openPanel('give')}>Give To…</button>
+	{:else if status === 'done' || status === 'dropped'}
+		<button type="button" class="{btn}{small}" disabled={busy} onclick={() => send({ status: 'on_list' })}>Back To On List</button>
+	{:else}
+		{#if status !== 'doing'}
+			<button type="button" class="{btnPrimary}{small}" disabled={busy} onclick={() => send({ status: 'doing' })}>Start</button>
+		{/if}
+		<button type="button" class="{status === 'doing' ? btnPrimary : btn}{small}" disabled={busy} onclick={done}>Done</button>
+		{#if status !== 'waiting'}
+			<button type="button" class="{btn}{small}" disabled={busy} onclick={() => openPanel('wait')}>Wait</button>
+		{/if}
+		{#if !mine}
+			<button type="button" class="{btn}{small}" disabled={busy} onclick={() => send({ assigneeId: 'me' })}>Take</button>
+		{/if}
+	{/if}
+	<button type="button" class="{btn}{small} {inlineActions ? '' : 'ml-auto'}" disabled={busy} aria-expanded={panel === 'more'} onclick={() => openPanel('more')}>More</button>
+{/snippet}
 
 <div
 	class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)] p-3 {busy ? 'opacity-60' : ''}"
 	style={status === 'doing' ? `border-left: 3px solid ${LIST_STATUS_META.doing.color};` : ''}
 	data-item-id={item.id}
 >
-	<div class="flex items-start gap-2">
-		<div class="min-w-0 flex-1">
+	<div class={inlineActions ? 'flex flex-wrap items-center gap-2 sm:flex-nowrap' : 'flex items-start gap-2'} data-row-head>
+		<div class={inlineActions ? 'min-w-0 flex-1 basis-full sm:basis-0' : 'min-w-0 flex-1'}>
 			<p class="tron-text-primary break-words text-base font-semibold leading-snug {status === 'done' || status === 'dropped' ? 'line-through opacity-70' : ''}">
 				{item.title}
 			</p>
@@ -234,29 +260,19 @@
 				<button type="button" class="{btn} min-h-9 w-11 px-0" disabled={!canMoveDown || busy} onclick={() => onmove?.(item.id, 1)} aria-label="Move Down">▼</button>
 			</div>
 		{/if}
+		{#if canWrite && inlineActions}
+			<div class="ml-auto flex flex-none flex-wrap items-center justify-end gap-2" data-row-actions>
+				{@render actions()}
+			</div>
+		{/if}
 	</div>
 
 	{#if canWrite}
-		<div class="mt-3 flex flex-wrap items-center gap-2">
-			{#if status === 'holding'}
-				<button type="button" class={btnPrimary} disabled={busy} onclick={() => send({ assigneeId: 'me' })}>Take</button>
-				<button type="button" class={btn} disabled={busy} onclick={() => openPanel('give')}>Give To…</button>
-			{:else if status === 'done' || status === 'dropped'}
-				<button type="button" class={btn} disabled={busy} onclick={() => send({ status: 'on_list' })}>Back To On List</button>
-			{:else}
-				{#if status !== 'doing'}
-					<button type="button" class={btnPrimary} disabled={busy} onclick={() => send({ status: 'doing' })}>Start</button>
-				{/if}
-				<button type="button" class={status === 'doing' ? btnPrimary : btn} disabled={busy} onclick={done}>Done</button>
-				{#if status !== 'waiting'}
-					<button type="button" class={btn} disabled={busy} onclick={() => openPanel('wait')}>Wait</button>
-				{/if}
-				{#if !mine}
-					<button type="button" class={btn} disabled={busy} onclick={() => send({ assigneeId: 'me' })}>Take</button>
-				{/if}
-			{/if}
-			<button type="button" class="{btn} ml-auto" disabled={busy} aria-expanded={panel === 'more'} onclick={() => openPanel('more')}>More</button>
-		</div>
+		{#if !inlineActions}
+			<div class="mt-3 flex flex-wrap items-center gap-2" data-row-actions>
+				{@render actions()}
+			</div>
+		{/if}
 
 		<!-- SPAWN SLOT: the Sessions package's button (PRD 07). Shown on open items only. -->
 		{#if open && !item.review}
