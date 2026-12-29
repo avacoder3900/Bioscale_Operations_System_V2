@@ -2,7 +2,8 @@
  * Hub PRD 06 §6.4–6.8: what a stored voice note DOES.
  *
  *   spike    → list items through the list service (one without an LLM key).
- *   meeting  → stored; with an LLM key, proposed items land in holding.
+ *   meeting  → stored; with an LLM key it is parsed into draft plans, loose tasks
+ *              proposed in holding, decisions and open questions (meeting-parts.ts).
  *   eod      → stored; with an LLM key, the memo parser (kanban/memo.ts) reads
  *              it. Changes to the speaker's own items apply at once; changes
  *              to other people's items wait on the KanbanMemo (results[n].state
@@ -23,6 +24,7 @@ import { cutTitle, firstSentence, spikeItemTitle, REFILE_KINDS, type NoteKind } 
 import { extractItems, extractSpike, hasLlmKey, splitTranscript, MAX_LLM_TRANSCRIPT_CHARS, MAX_PROCESSABLE_CHARS, type DraftItem } from './llm';
 import type { FollowUp } from '$lib/server/list/follow-up';
 import { recordVoiceWrite, voiceReason } from './audit';
+import { runMeetingParts } from './meeting-parts';
 import { labDay } from './checkin';
 import { SERVICE_USERNAME } from './ingest';
 
@@ -235,43 +237,15 @@ async function runSpike(memo: any): Promise<EffectOutcome> {
 }
 
 async function runMeeting(memo: any): Promise<EffectOutcome> {
-	// A chunked meeting that stopped part-way (R27) carries on; a finished one proposes nothing more.
-	const partWay = (memo.effects?.chunksDone ?? 0) < (memo.effects?.chunksTotal ?? 0);
-	if (memo.createdTaskIds?.length && !partWay) return { status: 'ok', message: `Proposed ${plural(memo.createdTaskIds.length, 'item')} in holding` };
-	const transcript: string = (memo.transcript ?? '').trim();
-	// R27: past the hard limit the note is stored and not processed, key or no key.
-	if (transcript.length > MAX_PROCESSABLE_CHARS) throw new Error(tooLong(transcript));
-	if (!hasLlmKey()) return { status: 'skipped', message: 'Stored. No LLM key, so no items were proposed.' };
-	if (!transcript) return { status: 'skipped', message: 'Stored' };
-	const people = await team();
-	const project = memo.restTitle ? cutTitle(memo.restTitle, 80) : undefined;
-	// R27: one call per chunk. Items are created chunk by chunk, so a retry after a
-	// failed chunk only adds what is missing; createItems() drops repeated titles.
-	const chunks = transcript.length > MAX_LLM_TRANSCRIPT_CHARS ? splitTranscript(transcript) : [transcript];
-	let ids: string[] = memo.createdTaskIds ?? [];
-	const from = partWay && memo.effects.chunksTotal === chunks.length ? memo.effects.chunksDone : 0;
-	if (chunks.length > 1) await VoiceMemo.updateOne({ _id: memo._id }, { $set: { 'effects.chunksTotal': chunks.length, 'effects.chunksDone': from } });
-	for (let i = from; i < chunks.length; i++) {
-		const items = await llmDrafts(memo, 'meeting', MEETING_MAX_ITEMS, people, { text: chunks[i], index: i + 1, of: chunks.length });
-		// R26: every item goes to holding; a suggested owner is the first line of the description.
-		ids = await createItems(
-			memo,
-			'voice:meeting',
-			items.map((it) => ({
-				title: it.title,
-				description: [it.owner && it.owner !== 'holding' ? `Suggested owner: ${it.owner}` : null, it.description, footer(memo)]
-					.filter(Boolean)
-					.join('\n\n'),
-				doneWhen: it.doneWhen,
-				assigneeId: null,
-				project,
-				tags: it.tags,
-				dueDate: it.dueDate
-			}))
-		);
-		if (chunks.length > 1) await VoiceMemo.updateOne({ _id: memo._id }, { $set: { 'effects.chunksDone': i + 1 } });
-	}
-	return { status: 'ok', message: ids.length ? `Proposed ${plural(ids.length, 'item')} in holding` : 'Stored. Nothing to propose.', llmUsed: true };
+	// Hub PRD 14 C2: a meeting is parsed into draft plans, loose tasks (proposed to
+	// holding as before), decisions and open questions. See meeting-parts.ts.
+	return runMeetingParts(memo, {
+		actor: actorFor(memo),
+		team,
+		createItems: (drafts) => createItems(memo, 'voice:meeting', drafts),
+		footer: footer(memo),
+		cutTitle
+	});
 }
 
 const tooLong = (transcript: string) => `Transcript too long to process (${transcript.length} characters). Split the recording.`;

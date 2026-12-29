@@ -1,5 +1,6 @@
 <script lang="ts">
-	// Plan detail. The text is shown exactly as filed (read-only).
+	// Plan detail. A draft opens in the editor (hub PRD 14 C3); a final plan shows its text exactly as filed (read-only).
+	import PlanEditor from './PlanEditor.svelte';
 	import { LIST_STATUS_META, type ListStatus } from '$lib/shared/list-status';
 	import { chip } from '$lib/components/list/list-client';
 
@@ -11,6 +12,13 @@
 	const card = 'rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)]';
 </script>
 
+<svelte:head><title>{data.plan.title}</title></svelte:head>
+
+{#if data.draft}
+	{#key data.draft.id}
+		<PlanEditor draft={data.draft} people={data.people} canWrite={data.canWrite} waitingDays={data.waitingDays} meeting={data.meeting} />
+	{/key}
+{:else}
 <header class="space-y-1">
 	<a href="/list/plans" class="tron-text-muted text-sm underline">Plans</a>
 	<h2 class="tron-text-primary flex flex-wrap items-center gap-2 break-words text-2xl font-bold">
@@ -18,8 +26,15 @@
 		{#if data.plan.version}<span class="{chip} tron-text-muted bg-[var(--color-tron-bg-tertiary)]">{data.plan.version}</span>{/if}
 	</h2>
 	<p class="tron-text-secondary text-sm">
-		Filed {fmt(data.plan.createdAt)} by {data.plan.authoredBy}{data.plan.filedVia ? ` via ${data.plan.filedVia}` : ''} · {done}/{spawned.length} Items Done
+		{#if data.plan.finalizedAt}
+			Finalized {fmt(data.plan.finalizedAt)} by {data.plan.finalizedBy?.username ?? data.plan.authoredBy} · {done}/{spawned.length} Items Done
+		{:else}
+			Filed {fmt(data.plan.createdAt)} by {data.plan.authoredBy}{data.plan.filedVia ? ` via ${data.plan.filedVia}` : ''} · {done}/{spawned.length} Items Done
+		{/if}
 	</p>
+	{#if data.meeting}
+		<p class="tron-text-secondary text-sm">From <a class="underline" href="/list/voice/meeting/{data.meeting.id}">{data.meeting.title}</a></p>
+	{/if}
 	{#if data.predecessor}
 		<p class="tron-text-secondary text-sm">Supersedes <a class="underline" href="/list/plans/{data.predecessor._id}">{data.predecessor.title} {data.predecessor.version ?? ''}</a></p>
 	{/if}
@@ -54,3 +69,4 @@
 <section class="{card} p-3">
 	<pre class="tron-text-primary max-w-full overflow-x-auto whitespace-pre-wrap break-words text-xs leading-relaxed" style="font-family: ui-monospace, monospace;">{data.plan.content}</pre>
 </section>
+{/if}

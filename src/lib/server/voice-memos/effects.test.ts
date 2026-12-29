@@ -9,6 +9,9 @@ const state = vi.hoisted(() => ({
 	notes: [] as any[],
 	created: [] as any[],
 	llm: null as null | ((input?: any) => Promise<any>),
+	/** The meeting parser's stand-in (PRD 14 C2), and the drafts it was asked to make. */
+	meeting: null as null | ((input?: any) => Promise<any>),
+	drafts: [] as any[],
 	plan: null as any,
 	applied: [] as any[],
 	kmemos: [] as any[],
@@ -142,6 +145,18 @@ vi.mock('./llm', () => ({
 	})
 }));
 
+// PRD 14 C2: the meeting branch. The LLM call and the plan service are stand-ins; meeting-parts.ts itself is real.
+vi.mock('./meeting-llm', async (orig) => ({
+	...(await orig<typeof import('./meeting-llm')>()),
+	parseMeetingChunk: vi.fn(async (input: any) => state.meeting!(input))
+}));
+vi.mock('$lib/server/plans/service', () => ({
+	replaceMemoDrafts: vi.fn(async (m: any, plans: any[], actor: any) => {
+		state.drafts.push({ memoId: m._id, plans, actor });
+		return { planIds: plans.map((_, i) => `draft${i + 1}`), drafts: plans.length };
+	})
+}));
+
 import { runEffects, refileMemo, rerunMemo, decideProposals, eodMessage, defaultOwnerId, actorFor } from './effects';
 
 const jacob = { _id: 'u1', username: 'jacob' };
@@ -186,6 +201,8 @@ beforeEach(() =>
 		notes: [],
 		created: [],
 		llm: null,
+		meeting: null,
+		drafts: [],
 		plan: null,
 		applied: [],
 		kmemos: [],
@@ -323,61 +340,74 @@ describe('spike, with an LLM key', () => {
 	});
 });
 
-describe('meeting', () => {
-	it('without a key it is stored and nothing is proposed', async () => {
+describe('meeting (PRD 14 C2: parsed into parts; the parser itself is tested in meeting-parts.test.ts)', () => {
+	const parts = (over: any = {}) => ({ plans: [], looseTasks: [], decisions: [], openQuestions: [], ...over });
+	const loose = (title: string, over: any = {}) => ({ title, description: '', doneWhen: '', ownerUsername: null, ...over });
+	const aPlan = { title: 'Task standard', context: '', goal: 'A goal', deliverable: '', steps: [loose('Write the task standard document')] };
+
+	it('without a key it is stored with empty parts and says it is not parsed yet', async () => {
 		const m = memo({ kind: 'meeting' });
-		expect(await runEffects(m._id)).toEqual({ status: 'skipped', message: 'Stored. No LLM key, so no items were proposed.' });
+		expect(await runEffects(m._id)).toEqual({ status: 'skipped', message: 'Not parsed yet. No LLM key is set, so the meeting was only stored.' });
+		expect(m.parts).toEqual({ decisions: [], openQuestions: [], looseTasks: [], planIds: [], parsedAt: null });
 		expect(state.created).toHaveLength(0);
+		expect(state.drafts).toHaveLength(0);
 	});
 
-	it('with a key every item lands in holding, the suggested owner on the first line', async () => {
-		state.llm = async () => [{ title: 'Chase the supplier', description: 'Lead time slipped.', owner: 'alejandro', dueDate: null, tags: [] }];
+	it('with a key: plans become drafts as the speaker, loose tasks land in holding with the suggested owner first, the rest is stored on the memo', async () => {
+		state.llm = async () => [];
+		state.meeting = async () =>
+			parts({
+				plans: [aPlan],
+				looseTasks: [loose('Chase the supplier', { description: 'Lead time slipped.', doneWhen: 'A date is confirmed.', ownerUsername: 'alejandro' })],
+				decisions: ['A task is a short line plus a description.'],
+				openQuestions: ['Is email an input?']
+			});
 		const m = memo({ kind: 'meeting', restTitle: 'ops weekly' });
-		await runEffects(m._id);
-		expect(state.created[0].input).toMatchObject({ assigneeId: null, source: 'voice:meeting', sourceRef: m._id, project: 'ops weekly' });
-		expect(state.created[0].input.description.startsWith('Suggested owner: alejandro')).toBe(true);
+		expect(await runEffects(m._id)).toEqual({ status: 'ok', message: '1 draft plan, 1 loose task in holding, 1 decision, 1 open question' });
+		expect(state.drafts).toEqual([{ memoId: m._id, plans: [aPlan], actor: jacob }]);
+		expect(state.created[0].input).toMatchObject({ assigneeId: null, source: 'voice:meeting', sourceRef: m._id, project: 'ops weekly', doneWhen: 'A date is confirmed.' });
+		expect(state.created[0].input.description.startsWith('Suggested owner: alejandro\n\nLead time slipped.')).toBe(true);
+		expect(m.parts).toMatchObject({ decisions: ['A task is a short line plus a description.'], openQuestions: ['Is email an input?'], planIds: ['draft1'] });
+		expect(m.parts.parsedAt).toBeInstanceOf(Date);
+		expect(m.effects).toMatchObject({ status: 'ok', llmUsed: true });
+		expect(m.tasksCreated).toBe(1);
 	});
 
-	it('R27: a long transcript is read in chunks, one call each; a title repeated across chunks is created once', async () => {
-		const calls: any[] = [];
-		state.llm = async (input) => {
-			calls.push(input);
-			return [
-				{ title: 'Order Tips', description: null, owner: null, dueDate: null, tags: [] },
-				{ title: `Item from part ${input.part.index}`, description: null, owner: null, dueDate: null, tags: [] }
-			];
-		};
+	it('a long transcript is read in chunks; a loose task repeated across chunks is proposed once', async () => {
+		state.llm = async () => [];
+		state.meeting = async (input) => parts({ looseTasks: [loose('Order Tips'), loose(`Item from part ${input.part.index}`)] });
 		const m = memo({ kind: 'meeting', transcript: 'x'.repeat(40000) });
-		expect(await runEffects(m._id)).toEqual({ status: 'ok', message: 'Proposed 4 items in holding' });
-		expect(calls.map((c) => [c.part, c.transcript.length])).toEqual([
-			[{ index: 1, of: 3 }, 18000],
-			[{ index: 2, of: 3 }, 18000],
-			[{ index: 3, of: 3 }, 4000]
-		]);
+		expect(await runEffects(m._id)).toEqual({ status: 'ok', message: '0 draft plans, 4 loose tasks in holding, 0 decisions, 0 open questions' });
 		expect(state.created.map((c) => c.input.title)).toEqual(['Order Tips', 'Item from part 1', 'Item from part 2', 'Item from part 3']);
-		expect(m.tasksCreated).toBe(4);
+		expect(m.effects).toMatchObject({ chunksTotal: 3, chunksDone: 3 });
 	});
 
-	it('R27: a chunk that fails leaves the earlier items; the retry adds only what is missing', async () => {
+	it('a parser failure fails the effect, keeps the note, and a retry proposes each loose task once', async () => {
 		let fail = true;
-		state.llm = async (input) => {
-			if (input.part.index === 2 && fail) throw new Error('overloaded');
-			return [{ title: `Item ${input.part.index}`, description: null, owner: null, dueDate: null, tags: [] }];
+		state.llm = async () => [];
+		state.meeting = async () => {
+			if (fail) throw new Error('overloaded');
+			return parts({ looseTasks: [loose('Order Tips')] });
 		};
-		const m = memo({ kind: 'meeting', transcript: 'y'.repeat(30000) });
+		const m = memo({ kind: 'meeting' });
 		expect(await runEffects(m._id)).toEqual({ status: 'failed', message: 'overloaded' });
-		expect(state.created).toHaveLength(1);
+		expect(m.effects).toMatchObject({ status: 'failed', error: 'overloaded' });
+		expect(state.created).toHaveLength(0);
 		fail = false;
-		expect((await rerunMemo(m._id, jacob)).effect).toEqual({ status: 'ok', message: 'Proposed 2 items in holding' });
-		expect(state.created.map((c) => c.input.title)).toEqual(['Item 1', 'Item 2']);
-		expect(m.effects).toMatchObject({ chunksTotal: 2, chunksDone: 2 });
+		expect((await rerunMemo(m._id, jacob)).effect).toEqual({ status: 'ok', message: '0 draft plans, 1 loose task in holding, 0 decisions, 0 open questions' });
+		// Queued again (the meeting page's Re-run): drafts are replaced, the loose task is not proposed twice.
+		m.effects.status = 'pending';
+		await runEffects(m._id);
+		expect(state.created.map((c) => c.input.title)).toEqual(['Order Tips']);
+		expect(state.drafts).toHaveLength(2);
 	});
 
 	it('R27: past 120 000 characters it is stored and not processed, key or no key', async () => {
 		const message = 'Transcript too long to process (120001 characters). Split the recording.';
 		const a = memo({ kind: 'meeting', transcript: 'x'.repeat(120001) });
 		expect(await runEffects(a._id)).toEqual({ status: 'failed', message });
-		state.llm = async () => [{ title: 'Never', description: null, owner: null, dueDate: null, tags: [] }];
+		state.llm = async () => [];
+		state.meeting = async () => parts({ looseTasks: [loose('Never')] });
 		const b = memo({ kind: 'meeting', transcript: 'x'.repeat(120001) });
 		expect(await runEffects(b._id)).toEqual({ status: 'failed', message });
 		expect(b.effects.error).toBe(message);

@@ -108,6 +108,33 @@ const voiceMemoSchema = new Schema(
 			unresolvedDismissedAt: { type: Date, default: null },
 			unresolvedDismissedBy: { type: String, default: null }
 		},
+		/**
+		 * Hub PRD 14 C1, meeting notes only: what the meeting parser found. Draft
+		 * plans live in planning_documents (planIds); loose tasks are also proposed
+		 * to Holding (createdTaskIds). Absent until a meeting has been through the
+		 * parser; empty lists with no parsedAt mean "not parsed yet".
+		 */
+		parts: {
+			type: new Schema(
+				{
+					decisions: { type: [String], default: [] },
+					openQuestions: { type: [String], default: [] },
+					looseTasks: {
+						type: [
+							new Schema(
+								{ title: String, description: String, doneWhen: String, ownerUsername: { type: String, default: null } },
+								{ _id: false }
+							)
+						],
+						default: []
+					},
+					planIds: { type: [String], default: [] },
+					parsedAt: { type: Date, default: null }
+				},
+				{ _id: false }
+			),
+			default: undefined
+		},
 		/** Transcript or title changed after effects ran ok; a person presses Re-run. */
 		staleAfterEffects: { type: Boolean, default: false },
 

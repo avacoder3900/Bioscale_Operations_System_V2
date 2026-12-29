@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { invalidateAll } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
 
 	let { data } = $props();
 
@@ -155,6 +155,24 @@
 			simResult = `${out.outcome}${out.effect ? ` · ${out.effect.status}: ${out.effect.message}` : ''}`;
 		});
 
+	// Add A Meeting (hub PRD 14 C3): a transcript pasted in takes the same path as a recorded meeting.
+	// svelte-ignore state_referenced_locally
+	let meeting = $state({ title: '', date: data.today as string, transcript: '' });
+	const meetingWords = $derived(meeting.transcript.trim() ? meeting.transcript.trim().split(/\s+/).length : 0);
+	async function addMeeting() {
+		if (busy) return;
+		busy = 'meeting';
+		error = null;
+		try {
+			const out = await api('/api/list-voice/meetings', meeting);
+			await goto(`/list/voice/meeting/${out.memoId}`);
+		} catch (e: any) {
+			error = e?.message ?? 'Something went wrong';
+		} finally {
+			busy = null;
+		}
+	}
+
 	const tabHref = (t: string) => `?tab=${t}${data.isThisWeek ? '' : `&week=${data.monday}`}`;
 	const weekHref = (w: string) => `?tab=${data.tab}&week=${w}`;
 	const btn =
@@ -204,6 +222,23 @@
 					{#if simResult}<span class={`text-sm ${muted}`} role="status">{simResult}</span>{/if}
 				</div>
 			</section>
+		{/if}
+
+		{#if data.canWrite}
+			<details class="rounded-lg border border-[var(--color-tron-border)] p-3">
+				<summary class="cursor-pointer text-sm font-semibold text-[var(--color-tron-text-primary)]">Add A Meeting</summary>
+				<div class="mt-2 space-y-2">
+					<input class={input} placeholder="Meeting Title" aria-label="Meeting Title" maxlength="160" bind:value={meeting.title} />
+					<input class={`${input} max-w-[12rem]`} type="date" aria-label="Meeting Date" max={data.today} bind:value={meeting.date} />
+					<textarea class={input} rows="8" placeholder="Transcript" aria-label="Transcript" bind:value={meeting.transcript}></textarea>
+					<div class="flex flex-wrap items-center gap-2">
+						<button type="button" class={btn} disabled={busy === 'meeting' || !meeting.title.trim() || !meeting.transcript.trim()} onclick={addMeeting}>
+							{busy === 'meeting' ? 'Adding…' : 'Add Meeting'}
+						</button>
+						{#if meetingWords}<span class={`text-sm ${muted}`}>{meetingWords} words</span>{/if}
+					</div>
+				</div>
+			</details>
 		{/if}
 
 		<div class="flex flex-wrap gap-2">
@@ -263,6 +298,9 @@
 						{effectLine(m)}
 						{#if m.staleAfterEffects}· Edited after it was processed{/if}
 					</div>
+					{#if m.kind === 'meeting'}
+						<a class="text-sm underline decoration-dotted" style="color: var(--color-tron-cyan);" href="/list/voice/meeting/{m.id}">Open Meeting</a>
+					{/if}
 					{#if m.ambiguousInitials}
 						<div class="text-sm" style="color: var(--color-tron-orange, #f59e0b);" role="status">Initials {m.ambiguousInitials} match two people</div>
 					{/if}

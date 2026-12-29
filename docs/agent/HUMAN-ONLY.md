@@ -40,6 +40,8 @@ not call the check with that id, or (for a page) also accepts a key. It also fai
 | `newsletter_generate` | `src/routes/api/hub/newsletter/generate/+server.ts` | `POST` (admin; PRD 14 §7) |
 | `newsletter_edit` | `src/routes/api/hub/newsletter/[id]/+server.ts` | `PATCH` (admin; drafts only) |
 | `newsletter_publish` | `src/routes/api/hub/newsletter/[id]/publish/+server.ts` | `POST` (admin) |
+| `plan_finalize` | `src/routes/api/list/plans/[id]/finalize/+server.ts` | `POST` (kanban:write; PRD 14 §4 C3) |
+| `plan_discard` | `src/routes/api/list/plans/[id]/discard/+server.ts` | `POST` (kanban:write; drafts only) |
 | `kanban_set_standing_target` | `src/routes/api/agent/operations/kanban/standing/+server.ts` | `POST` (signed-in person; the body's `actor` is ignored) |
 
 PRD 05 (2026-12-29) removed six ids together with their routes and MCP tools: `kanban_replenish`,

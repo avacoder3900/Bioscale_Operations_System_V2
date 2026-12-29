@@ -31918,3 +31918,51 @@ A dev server that was already running keeps the old Mongoose model and refuses t
 Tests: list, components/list, voice-memos, kanban: 402 pass; 4 fail in effects.test.ts "meeting", from
 package C's uncommitted meeting change in the same tree, not from this package. `npm run check`: 11
 errors (baseline). Verified on local bims_dev over HTTP and in a headless browser at phone width.
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 14 package C: meetings parsed into parts, draft plans, plan review
+================================================================================
+A meeting note no longer just proposes items to holding. It is parsed into four parts: plans the
+meeting agreed (a goal and steps), loose tasks, decisions and open questions. Plans become DRAFT
+planning documents linked to the memo; a person edits and finalizes them, and only then do tasks
+exist. Loose tasks are proposed to holding exactly as before. Decisions and open questions are kept
+on the memo (voice_memos.parts), which is also what the newsletter reads.
+
+Data (additive, all optional): planning_documents gets status 'draft', filedVia 'voice',
+sourceMemoId, goal, deliverable, steps[{ title, description, doneWhen, ownerUsername, taskId }],
+reviewer, reviewTaskId, finalizedAt, finalizedBy, finalizingAt, and an index on sourceMemoId (not
+created on boot: run scripts/ensure-indexes.ts --apply). voice_memos gets parts { decisions,
+openQuestions, looseTasks, planIds, parsedAt }. No new collection. Plans filed with kanban_file_plan
+are untouched and still read-only.
+
+Parser: voice-memos/meeting-llm.ts (one Anthropic call per chunk, same call shape as llm.ts, the
+task standard imported from list/task-standard.ts; a "plan" with no goal or no steps is demoted to
+loose tasks in code, not only in the prompt) and meeting-parts.ts (the effect: chunk, merge, replace
+the memo's own drafts that are still drafts, never touch a finalized plan, propose loose tasks once).
+effects.ts runMeeting() now only hands over to it. No LLM key: the meeting is stored with empty
+parts, "Not parsed yet", and a Re-Run button; a failed call fails the effect and keeps the note.
+
+Plans: src/lib/server/plans (logic.ts pure, service.ts). "Ask what's missing" lists gaps as
+questions using checkTask / titleProblems, no LLM. Finalize is human-only (plan_finalize, also
+plan_discard; both in HUMAN_ONLY_ACTIONS and docs/agent/HUMAN-ONLY.md): content rendered to markdown
+and frozen, one list item per step with source 'plan' and sourceRef 'plan:<id>', owners applied or
+holding; a try that stops part-way resumes without duplicates. Discard deletes the draft and keeps
+its text in the audit log.
+
+Plan review (C4): creating a draft puts "Review plan: <title>" on the reviewer's list (source
+'system:plan-review', sourceRef 'plan-review:<id>', so it is exempt from the task standard and never
+counted as one of the plan's items). Reviewer: hub_settings.planReviewer (a username, read off the
+document; no screen and no schema field yet), else the speaker's manager if users ever carry one,
+else jacob. It closes on Finalize or Discard, and is dropped when a re-run replaces the draft.
+
+UI: /list/voice "Add A Meeting" (title, date, pasted transcript) and "Open Meeting" on meeting
+cards; /list/voice/meeting/[id] (Plans, Loose Tasks, Decisions, Open Questions, Transcript, state
+chip, Re-Run); /list/plans shows drafts with their age and reviewer and can start a draft by hand;
+/list/plans/[planId] opens a draft in the editor (PlanEditor.svelte). API: /api/list/plans (POST),
+/api/list/plans/[id] (GET, PATCH), .../finalize, .../discard, /api/list-voice/meetings (POST),
+/api/list-voice/meetings/[id] (GET), .../rerun.
+
+Tests: 65 new (plans/logic 15, plans/service 18, meeting-llm 13, meeting-parts 10, meeting-service
+9) and the meeting block of effects.test.ts rewritten (35 pass). npm run check: no error from this
+package (11 baseline; a 12th, list-client.test.ts, comes from another package's uncommitted work).
+The running dev server on 5173 keeps the old cached Mongoose models: restart it before using drafts.
