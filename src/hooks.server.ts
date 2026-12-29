@@ -54,6 +54,11 @@ const handleAuth: Handle = async ({ event, resolve }) => {
 		event.locals.session = session;
 	}
 
+	// Hub PRD 15 R5: a signed-out open of the phone app comes back to it after sign-in.
+	if (!event.locals.user && (event.url.pathname === '/app' || event.url.pathname.startsWith('/app/'))) {
+		throw redirect(302, '/login?next=/app');
+	}
+
 	// PERM-03/04: the new permission model (docs/prds/PERM-00). Shadow (log-only)
 	// by default; deny-by-default enforcement when PERMISSIONS_ENFORCE=true.
 	await applyRoutePolicy({ user: event.locals.user, request: event.request, url: event.url });
