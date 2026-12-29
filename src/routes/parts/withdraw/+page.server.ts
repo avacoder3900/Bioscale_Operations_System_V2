@@ -1,7 +1,7 @@
 import { fail } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
-import { connectDB, PartDefinition, InventoryTransaction, AuditLog, generateId } from '$lib/server/db';
-import { recordTransaction } from '$lib/server/services/inventory-transaction';
+import { connectDB, PartDefinition, InventoryTransaction } from '$lib/server/db';
+import { withdrawPart, WithdrawError } from '$lib/server/services/inventory-withdraw';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals }) => {
@@ -30,51 +30,16 @@ export const actions: Actions = {
 		await connectDB();
 
 		const form = await request.formData();
-		const partId = form.get('partId')?.toString().trim();
-		const qtyStr = form.get('quantity')?.toString().trim();
-		const reason = form.get('reason')?.toString().trim();
-
-		if (!partId) return fail(400, { error: 'Select a part' });
-		if (!qtyStr || isNaN(Number(qtyStr)) || Number(qtyStr) <= 0) {
-			return fail(400, { error: 'Enter a valid quantity greater than 0' });
+		try {
+			// Shared with the phone app (hub PRD 15 R9).
+			const r = await withdrawPart(
+				{ partId: form.get('partId')?.toString(), quantity: form.get('quantity')?.toString(), reason: form.get('reason')?.toString() },
+				{ _id: locals.user!._id, username: locals.user!.username }
+			);
+			return { success: true, message: r.message };
+		} catch (e) {
+			if (e instanceof WithdrawError) return fail(e.status, { error: e.message });
+			throw e;
 		}
-		if (!reason) return fail(400, { error: 'Provide a reason' });
-
-		const quantity = Number(qtyStr);
-
-		const part = await PartDefinition.findById(partId).lean() as any;
-		if (!part) return fail(404, { error: 'Part not found' });
-
-		const txId = await recordTransaction({
-			transactionType: 'consumption',
-			partDefinitionId: partId,
-			quantity,
-			operatorId: locals.user!._id,
-			operatorUsername: locals.user!.username,
-			notes: `Withdraw: ${reason}`
-		});
-
-		await AuditLog.create({
-			_id: generateId(),
-			tableName: 'inventory_transactions',
-			recordId: txId,
-			action: 'INSERT',
-			newData: {
-				transactionType: 'consumption',
-				partNumber: part.partNumber,
-				partName: part.name,
-				quantity,
-				reason
-			},
-			changedAt: new Date(),
-			changedBy: locals.user!.username
-		});
-
-		const updatedPart = await PartDefinition.findById(partId).select('inventoryCount').lean() as any;
-
-		return {
-			success: true,
-			message: `Withdrew ${quantity} of ${part.partNumber} — ${part.name}. New stock: ${updatedPart?.inventoryCount ?? '?'}`
-		};
 	}
 };

@@ -31798,3 +31798,38 @@ docs/agent/HUMAN-ONLY.md; docs/MCP-SERVER.md has a "Daily list tools" section. T
 field and its dual-write are untouched (Step D is later). Tests: list-tools.test.ts (55),
 mcp/tools.test.ts (11). Checked over real MCP HTTP on a local server (port 5188, bims_dev): capture,
 update, reorder, subtasks, disposition, snapshot. `npm run check`: 11 errors (baseline).
+
+================================================================================
+2026-12-29 — feat/phone-app — Hub PRD 15: installable phone app at /app (first cut)
+================================================================================
+A small app inside BIMS for the home screen of a phone: its own frame (top bar, five-tab bar,
+safe-area padding) under /app, no desktop header and no Ask BIMS there. Spec: ~/hub/prds/15-phone-app.md
+(22 open questions listed there). Two-factor and approvals are left out of this cut.
+
+Tabs: Stock (/app/stock: search parts, quantity stepper, reason, deduct; warns before going below
+zero), SPU (/app/spu, /app/spu/[spuId]: find a unit, send it to servicing), WI (/app/wi,
+/app/wi/[sectionId]: the SPU assembly work instruction one step at a time, read-only, position in
+?step=), Tasks (/app/tasks: my list, add, start, done, send agent through the existing spawn route),
+Agents (/app/agents: live and recent sessions, runner state, stop).
+
+One code path per write: the body of the /parts/withdraw action moved to
+src/lib/server/services/inventory-withdraw.ts (withdrawPart) and the body of the /spu/[spuId]
+openService action to src/lib/server/services/spu-service.ts (openServiceRecord); the desktop actions
+and the phone actions call the same functions, behaviour unchanged. Tasks and Agents write through
+the existing /api/list and /api/hub routes; nothing under src/routes/list, src/lib/server/list,
+src/routes/api/hub or src/lib/server/hub was edited.
+
+Install files: GET /app/manifest.webmanifest (a route, since static/ is closed) with icons in
+src/lib/assets/app-icons; the app layout adds the manifest link and the iOS tags. No service worker.
+
+Auth files touched (SECURITY.md read first): src/hooks.server.ts sends a signed-out /app visit to
+/login?next=/app; src/routes/login/+page.server.ts lands on /app only when next is exactly "/app",
+otherwise on / as before (checked: https://example.com, //evil.com and /app/../admin all land on /).
+src/routes/+layout.svelte hides the header, page padding and Ask BIMS under /app. Titles added to
+src/lib/page-titles.ts.
+
+Checked on a local server (port 5183) against a private copy of the dev database (bims_dev_phone):
+all eight routes render at 390x844; a deduct and a send-to-servicing made from the phone and from
+the desktop actions store matching transaction, audit and service rows. Not checked: an install on a
+real iPhone, Stop on a live session, a spawn from the phone. `npm run check:ci`: 12 errors
+(baseline 12), no new ones.

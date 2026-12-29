@@ -42,6 +42,15 @@ export const PAGE_TITLES: Record<string, TitleEntry> = {
 	'/invite/accept': { parts: ['Accept Invite'] },
 	'/capture': { parts: ['Capture'] },
 
+	// Phone app (hub PRD 15)
+	'/app/stock': { parts: ['Stock', 'BIMS'] },
+	'/app/spu': { parts: ['SPU', 'BIMS'] },
+	'/app/spu/[spuId]': { parts: ['SPU', 'BIMS'], id: (d) => d.spu?.udi },
+	'/app/wi': { parts: ['WI', 'BIMS'] },
+	'/app/wi/[sectionId]': { parts: ['WI', 'BIMS'], id: (d) => d.section?.label },
+	'/app/tasks': { parts: ['Tasks', 'BIMS'] },
+	'/app/agents': { parts: ['Agents', 'BIMS'] },
+
 	// Kanban
 	'/list': { parts: ['My List'] },
 	'/list/holding': { parts: ['Holding', 'List'] },

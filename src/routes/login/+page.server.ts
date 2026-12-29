@@ -6,9 +6,17 @@ import { generateSessionToken, createSession, setSessionTokenCookie } from '$lib
 import { floorEnabled } from '$lib/server/floor/config';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ locals }) => {
+/**
+ * Where a sign-in lands. Hub PRD 15 R5: the phone app sends `?next=/app`; that exact
+ * value is the only one honoured, so `next` can never send anyone off this site.
+ */
+function landing(url: URL): '/' | '/app' {
+	return url.searchParams.get('next') === '/app' ? '/app' : '/';
+}
+
+export const load: PageServerLoad = async ({ locals, url }) => {
 	if (locals.user) {
-		redirect(302, '/');
+		redirect(302, landing(url));
 	}
 	return {};
 };
@@ -29,7 +37,7 @@ export const actions: Actions = {
 			const r = await floorLogin(await floorAuthCtx(), username, password, event.getClientAddress?.() ?? '');
 			if (!r.ok) return fail(r.status, { error: r.error });
 			setSessionTokenCookie(event, r.token, r.expiresAt);
-			redirect(302, '/');
+			redirect(302, landing(event.url));
 		}
 
 		try {
@@ -55,7 +63,7 @@ export const actions: Actions = {
 			return fail(500, { error: 'Server error. Try again shortly.' });
 		}
 
-		redirect(302, '/');
+		redirect(302, landing(event.url));
 	}
 };
 

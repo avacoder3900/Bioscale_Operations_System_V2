@@ -35,6 +35,9 @@
 		$page.url.pathname.startsWith('/manufacturing/cart-mfg/post-mortem-inspect')
 	);
 
+	// The phone app (hub PRD 15) has its own frame under /app: no BIMS header, no page padding, no Ask BIMS.
+	const isPhoneApp = $derived($page.url.pathname === '/app' || $page.url.pathname.startsWith('/app/'));
+
 	// Navigation timeout — if client-side routing is stuck for >10s, force a full page load
 	$effect(() => {
 		const nav = $navigating;
@@ -233,7 +236,7 @@
 <GridBackground>
 	<div class="min-h-screen">
 		<!-- Header — hidden on /cv routes (CV has its own layout header) -->
-		<header class="border-b border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)] {hideChromeOnTouch ? '[@media(pointer:coarse)]:hidden' : ''}" class:hidden={$page.url.pathname.startsWith('/cv')}>
+		<header class="border-b border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)] {hideChromeOnTouch ? '[@media(pointer:coarse)]:hidden' : ''}" class:hidden={$page.url.pathname.startsWith('/cv') || isPhoneApp}>
 			<div class="mx-auto px-4 sm:px-6 lg:px-8">
 				<div class="flex h-14 items-center justify-between">
 					<a href="/" class="flex shrink-0 items-center gap-2">
@@ -423,7 +426,7 @@
 		</header>
 
 		<!-- Main Content -->
-		<main class="px-4 py-4 sm:px-6">
+		<main class={isPhoneApp ? '' : 'px-4 py-4 sm:px-6'}>
 			{#if (data as any).user && ((data as any).user.mustChangePassword || !(data as any).user.passwordChangedAt)}
 				<!-- PRD 02 R7: no recorded password change yet -->
 				<a href="/account#password" class="mb-3 block rounded border border-[var(--color-tron-red)] px-3 py-2 text-sm text-[var(--color-tron-red)]">
@@ -435,6 +438,8 @@
 	</div>
 </GridBackground>
 
-<div class={hideChromeOnTouch ? '[@media(pointer:coarse)]:hidden' : ''}>
-	<AskBimsWidget />
-</div>
+{#if !isPhoneApp}
+	<div class={hideChromeOnTouch ? '[@media(pointer:coarse)]:hidden' : ''}>
+		<AskBimsWidget />
+	</div>
+{/if}
