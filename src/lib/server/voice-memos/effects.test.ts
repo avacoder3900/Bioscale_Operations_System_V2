@@ -252,6 +252,29 @@ describe('spike, no LLM key', () => {
 	});
 });
 
+describe('spike, task standard (PRD 14 A3)', () => {
+	it('no key: the title is the first sentence capped at nine words and the description is the whole transcript', async () => {
+		const transcript = 'Cut the aluminum shim on the cricut and try one layer on three devices. Use the 0.5 mm stock.';
+		const m = memo({ restTitle: null, transcript });
+		await runEffects(m._id);
+		const { title, description, doneWhen } = state.created[0].input;
+		expect(title).toBe('Cut the aluminum shim on the cricut and try');
+		expect(description).toContain(transcript);
+		// Nothing is invented: the flag asks for the done criteria later.
+		expect(doneWhen).toBeUndefined();
+	});
+
+	it('with a key: the done-when sentence from the model is stored on the item, and an empty one is left out', async () => {
+		state.llm = async () => [
+			{ title: 'Cut aluminum shim on the Cricut', description: 'One layer first.', doneWhen: 'Three shims cut and one fitted.', owner: null, dueDate: null, tags: [] },
+			{ title: 'Try one shim layer on three devices', description: null, doneWhen: null, owner: null, dueDate: null, tags: [] }
+		];
+		const m = memo();
+		await runEffects(m._id);
+		expect(state.created.map((c) => c.input.doneWhen)).toEqual(['Three shims cut and one fitted.', undefined]);
+	});
+});
+
 describe('spike, with an LLM key', () => {
 	it('splits into several items; unknown owners fall back to the owner rule', async () => {
 		state.llm = async () => [

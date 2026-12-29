@@ -49,7 +49,19 @@
 
 <header class="flex flex-wrap items-baseline justify-between gap-2">
 	<h2 class="tron-text-primary text-2xl font-bold">Holding</h2>
-	<p class="tron-text-secondary text-sm">{data.total} {data.total === 1 ? 'Item' : 'Items'}</p>
+	<div class="flex flex-wrap items-center gap-2">
+		{#if data.needsDetailCount || data.needsOnly}
+			<a
+				class="{btn} {data.needsOnly ? 'border-[var(--color-tron-cyan)] text-[var(--color-tron-cyan)]' : ''}"
+				href={data.needsOnly ? '/list/holding' : '/list/holding?needs=1'}
+				aria-current={data.needsOnly ? 'true' : undefined}
+				data-needs-filter
+			>
+				Needs Detail <span class="tron-text-muted ml-1.5 text-xs">{data.needsDetailCount}</span>
+			</a>
+		{/if}
+		<p class="tron-text-secondary text-sm">{data.total} {data.total === 1 ? 'Item' : 'Items'}</p>
+	</div>
 </header>
 
 {#if data.canWrite}
@@ -81,7 +93,7 @@
 	bind:selected
 	flat
 	inlineActions
-	emptyText={data.triageClosed ? 'Holding is clear. Your triage item was closed.' : 'Holding is clear.'}
+	emptyText={data.needsOnly ? 'Every holding item has the detail it needs.' : data.triageClosed ? 'Holding is clear. Your triage item was closed.' : 'Holding is clear.'}
 	onerror={(m) => (error = m)}
 />
 

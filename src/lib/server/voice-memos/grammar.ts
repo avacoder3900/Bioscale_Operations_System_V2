@@ -10,6 +10,7 @@
  * callback (speakers.ts resolveInitials bound to the active users), so initials
  * only ever count when they name exactly one person.
  */
+import { shortLineFrom } from '$lib/server/list/task-standard';
 import {
 	EOD_ANYWHERE,
 	experimentRefFromTag,
@@ -250,6 +251,7 @@ export function spikeItemTitle(m: {
 	// A re-filed note never went through the grammar: its title is used as it stands.
 	let base = (m.restTitle ?? (m.matchedBy === 'refiled' ? m.title : '') ?? '').trim();
 	if (base.length < 3) base = firstSentence(m.transcript).replace(/[.!?]+$/, '');
-	base = cutTitle(base);
+	// PRD 14 A3: with no model to write it, the short line is the first sentence capped at nine words.
+	base = cutTitle(shortLineFrom(base));
 	return base || `Spike from ${m.speakerName} ${m.day}`;
 }

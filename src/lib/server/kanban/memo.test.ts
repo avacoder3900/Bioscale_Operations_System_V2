@@ -92,6 +92,7 @@ vi.mock('@anthropic-ai/sdk', () => {
 	return { default: Anthropic };
 });
 
+import { TASK_STANDARD_TEXT } from '$lib/server/list/task-standard';
 import { applyMemo, decideMemoOperations, parseMemo, recordPlan, sanitizePlan, needsConfirm, LIST_STATUS_MAP, MemoError } from './memo';
 
 const jacob = { _id: 'u1', username: 'jacob', firstName: 'Jacob', lastName: 'Quick' };
@@ -220,6 +221,48 @@ describe('applyMemo — every write is the list service (R32)', () => {
 	});
 });
 
+describe('task standard (hub PRD 14 A2, A3)', () => {
+	it('a new task keeps its description and done-when; the older finalOutput name still works', async () => {
+		const p = await sanitizePlan(
+			plan({
+				newTasks: [
+					{ title: 'Cut aluminum shim on the Cricut', description: ' One layer first. ', doneWhen: 'Three shims cut.' },
+					{ title: 'Order tips for the Hamilton', finalOutput: 'Tips ordered.' },
+					{ title: 'Label finished-goods area' }
+				]
+			})
+		);
+		expect(p.newTasks.map((n) => [n.description, n.doneWhen, n.finalOutput])).toEqual([['One layer first.', 'Three shims cut.', 'Three shims cut.'], [null, 'Tips ordered.', 'Tips ordered.'], [null, null, null]]);
+		const m = stored(p);
+		await applyMemo(m._id, { ...ref(jacob), via: 'ui' });
+		expect(calls('createListItem').map(([i]) => i.description)).toEqual(['One layer first.', undefined, undefined]);
+		expect(calls('updatePersonTask').map(([id, patch]) => [id, patch])).toEqual([['new1', { finalOutput: 'Three shims cut.' }], ['new2', { finalOutput: 'Tips ordered.' }]]);
+	});
+
+	it('an update fills a missing description and done-when', async () => {
+		const m = stored(plan({ updates: [update('mine', { description: 'We are almost out of 200 uL tips.', doneWhen: 'Two boxes are on the shelf.' })] }));
+		const out = await applyMemo(m._id, { ...ref(jacob), via: 'ui' });
+		expect(calls('updateItem')).toEqual([['mine', { description: 'We are almost out of 200 uL tips.' }, ref(jacob)]]);
+		expect(calls('updatePersonTask').map(([id, patch]) => [id, patch])).toEqual([['mine', { finalOutput: 'Two boxes are on the shelf.' }]]);
+		expect(out.results[0].done).toEqual(['Description added', 'Done criteria added']);
+	});
+
+	it('it never replaces a part that is already there, and keeps the voice-note line under a filled description', async () => {
+		Object.assign(state.tasks[0], { description: 'Already explained.', dor: { deliverable: 'Already agreed.' } });
+		Object.assign(state.tasks[2], { description: 'Voice note vm9, recorded Dec 28, 2026, 3:02 PM' });
+		const m = stored(plan({ updates: [update('mine', { description: 'New words.', doneWhen: 'New finish.' }), update('hold', { description: 'The gasket is torn at the hinge.' })] }));
+		const out = await applyMemo(m._id, { ...ref(jacob), via: 'ui' });
+		expect(calls('updateItem')).toEqual([['hold', { description: 'The gasket is torn at the hinge.\n\nVoice note vm9, recorded Dec 28, 2026, 3:02 PM' }, ref(jacob)]]);
+		expect(calls('updatePersonTask')).toEqual([]);
+		expect(out.results[0].done).toEqual([]);
+	});
+
+	it('a stored operation from before these fields existed still runs', async () => {
+		const { description: _d, doneWhen: _w, ...old } = update('mine', { status: 'done', description: null, doneWhen: null });
+		expect((await sanitizePlan(plan({ updates: [old] }))).updates[0]).toMatchObject({ status: 'done', description: null, doneWhen: null });
+	});
+});
+
 describe('end of day: other people’s items wait (R31, R33)', () => {
 	it('needsConfirm: only an item owned by someone else', () => {
 		expect(needsConfirm({ assignee: ref(jacob) }, 'u1')).toBe(false);
@@ -345,5 +388,22 @@ describe('parseMemo — the LLM path, mocked', () => {
 		await recordPlan({ transcript: 'did it', source: 'text', submitter: ref(jacob), plan: plan({ updates: [update('mine', { status: 'done' })] }) });
 		expect(state.memos.map((m) => [m.origin, m.voiceMemoId])).toEqual([['mcp', null], ['panel', null]]);
 		expect(state.requests).toHaveLength(0);
+	});
+});
+
+describe('parseMemo — task standard (hub PRD 14 A3)', () => {
+	it('the parser is given the standard, what each task still needs, and must answer with description and doneWhen', async () => {
+		process.env.ANTHROPIC_API_KEY = 'test-key';
+		Object.assign(state.tasks[1], { description: 'Deck 3 drifts.', dor: { deliverable: 'Offsets saved.' } });
+		state.llm = () => reply(plan());
+		await parseMemo({ transcript: 'Finished the tip order.', source: 'voice', submitter: ref(jacob) });
+		const req = state.requests[0];
+		expect(req.system[0].text).toContain(TASK_STANDARD_TEXT);
+		const open = JSON.parse(/<open_tasks>\n([\s\S]*?)\n<\/open_tasks>/.exec(req.system[1].text)![1]);
+		expect(open.find((t: any) => t.taskId === 'mine').needs).toEqual(['description', 'done_when']);
+		expect(open.find((t: any) => t.taskId === 'theirs').needs).toBeUndefined();
+		const schema = req.output_config.format.schema.properties;
+		expect(schema.newTasks.items.required).toEqual(expect.arrayContaining(['title', 'description', 'doneWhen']));
+		expect(schema.updates.items.required).toEqual(expect.arrayContaining(['description', 'doneWhen']));
 	});
 });

@@ -11,6 +11,7 @@
 		{ href: '/list/sessions', label: 'Sessions' },
 		{ href: '/list/plans', label: 'Plans' },
 		{ href: '/list/voice/journal', label: 'Journal' },
+		{ href: '/list/newsletter', label: 'Newsletter' },
 		{ href: '/list/voice/checkin', label: 'EOD check-in' },
 		{ href: '/list/archive', label: 'Archive' }
 	];

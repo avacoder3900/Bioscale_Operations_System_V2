@@ -5,7 +5,7 @@
 	import WorkAreaPicker from '$lib/components/hub/WorkAreaPicker.svelte';
 	import Deliverables from './Deliverables.svelte';
 	import { suggestWorkMode } from '$lib/shared/list-pairing';
-	import { btn, btnPrimary, chip, field, personName, titleProblem, type ItemChange, type ListItem, type Person } from './list-client';
+	import { btn, btnPrimary, chip, field, fixHref, needsChip, personName, titleProblem, type ItemChange, type ListItem, type Person } from './list-client';
 
 	let {
 		item,
@@ -187,6 +187,7 @@
 			<p class="tron-text-primary break-words text-base font-semibold leading-snug {status === 'done' || status === 'dropped' ? 'line-through opacity-70' : ''}">
 				{item.title}
 			</p>
+			{#if item.summary}<p class="tron-text-muted mt-0.5 truncate text-sm" title={item.summary} data-row-summary>{item.summary}</p>{/if}
 			<div class="mt-1.5 flex flex-wrap items-center gap-1.5">
 				{#if item.trackingNumber}<span class="tron-text-muted text-xs">{item.trackingNumber}</span>{/if}
 				{#if showOwner || status === 'done' || status === 'dropped'}
@@ -229,6 +230,7 @@
 				{#if item.activeSession}
 					<a href="/list/sessions" class="{chip} text-[var(--color-tron-bg-primary)]" style="background: #10b981;">Agent {item.activeSession.status}</a>
 				{/if}
+				{#if item.needsText}<a href={fixHref(item)} class={needsChip} data-needs={item.needs.join(',')}>{item.needsText}</a>{/if}
 			</div>
 			{#if status === 'waiting' && (item.waitingOn || item.waitingReason)}
 				<p class="mt-1 break-words text-sm" style="color: #f59e0b;">

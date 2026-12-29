@@ -11,6 +11,7 @@ import {
 } from '$lib/shared/list-status';
 import { STATUS_DATE_FIELD, type KanbanStatus } from '$lib/shared/kanban-status';
 import { dateKey, LAB_TIMEZONE } from '$lib/server/cleaning/recurrence';
+import { checkTask, descriptionLead, needsChip, type MissingKind } from './task-standard.js';
 
 export type Actor = { _id: string; username: string };
 export const SYSTEM_ACTOR: Actor = { _id: 'system', username: 'system' };
@@ -62,6 +63,15 @@ export type ListItem = {
 	managerNote: string | null;
 	/** PRD 04 R31: set on an ownerless legacy item that sits in holding but was Doing or Waiting on the old board. */
 	derivedStatus: ListStatus | null;
+	// Hub PRD 14 Package A (additive). Worked out on read, never stored.
+	/** "Done when": one sentence a second person could check (stored in dor.deliverable). */
+	doneWhen: string | null;
+	/** First sentence of the description, for the muted line under the title; null when there is nothing to add. */
+	summary: string | null;
+	/** What the task standard says is missing; empty on closed, routine and review items. */
+	needs: MissingKind[];
+	/** The chip: "Needs: Done Criteria"; null when nothing is missing. */
+	needsText: string | null;
 };
 
 export type ListErrorCode =
@@ -178,6 +188,9 @@ export function mapListItem(t: any, now: Date = new Date()): ListItem {
 					occurrenceDate: String(t.routine.occurrenceDate ?? '')
 				}
 			: null;
+	const doneWhen = typeof t.dor?.deliverable === 'string' && t.dor.deliverable.trim() ? t.dor.deliverable.trim() : null;
+	// Closed items are history: nothing to ask for.
+	const needs = isOpenStatus(shown) || shown === 'holding' ? checkTask(t).missing : [];
 	return {
 		id: String(t._id),
 		trackingNumber: t.trackingNumber ?? null,
@@ -220,7 +233,11 @@ export function mapListItem(t: any, now: Date = new Date()): ListItem {
 			: null,
 		reviewPending: false,
 		managerNote: managerNoteOf(t),
-		derivedStatus: shown === 'holding' && raw !== 'holding' ? raw : null
+		derivedStatus: shown === 'holding' && raw !== 'holding' ? raw : null,
+		doneWhen,
+		summary: descriptionLead(t.description, t.title),
+		needs,
+		needsText: needsChip(needs)
 	};
 }
 

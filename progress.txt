@@ -31798,3 +31798,54 @@ docs/agent/HUMAN-ONLY.md; docs/MCP-SERVER.md has a "Daily list tools" section. T
 field and its dual-write are untouched (Step D is later). Tests: list-tools.test.ts (55),
 mcp/tools.test.ts (11). Checked over real MCP HTTP on a local server (port 5188, bims_dev): capture,
 update, reorder, subtasks, disposition, snapshot. `npm run check`: 11 errors (baseline).
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 14 Package A: task standard, short line, needs-detail flag
+================================================================================
+One standard for what a list item looks like, and a flag for items that fall short. No schema change:
+the short line is `title`, done-when is the existing `dor.deliverable`, steps are `deliverables[]`.
+- New src/lib/server/list/task-standard.ts: TASK_STANDARD_TEXT (the rules every writer is given),
+  checkTask(task) -> { ok, missing: clear_title | description | done_when | steps }, title rules
+  (3 to 9 words, banned words, speech, full stop, ticket prefix), shortLineFrom, descriptionLead,
+  spawnRefusal. Pure. docs/agent/TASK-STANDARD.md carries the same text; a unit test fails on drift.
+- The flag is computed on read in mapListItem (ListItem gains doneWhen, summary, needs, needsText),
+  never stored. Routine, review, system and closed items are exempt.
+- UI: a quiet "Needs: …" chip on every row and on the item page (opens the item page on the first
+  missing part); a muted first-sentence line under the row title; inline Description on the item page;
+  "Final Output" is now headed "Done When"; "Needs Detail" filter with a count on Holding (?needs=1)
+  and Team.
+- Spawn: requestSession (hub/sessions.ts) refuses a flagged item with 409 `needs_detail` and a message
+  naming the item and what it lacks; the button is disabled too.
+- Writers: voice-memos/llm.ts (prompt carries the standard; items return title, description, doneWhen),
+  effects.ts (done-when stored through createListItem's new optional `doneWhen`), grammar.ts (no-LLM
+  spike title = first sentence capped at nine words), kanban/memo.ts (prompt carries the standard; new
+  tasks take description + doneWhen, `finalOutput` still accepted; updates can FILL a missing
+  description or done-when and never replace one; open tasks list `needs` in the parser context),
+  mcp/bims-mcp.ts (capture / capture_bulk / update / memo descriptions carry the standard; kanban_memo
+  accepts optional description and doneWhen).
+Tests: task-standard.test.ts (new, 21), plus additions in voice-memos (llm, effects, grammar) and
+kanban/memo. List, voice-memo, kanban, hub and mcp unit tests pass except
+hub/analysis-collections.test.ts, which fails on the newsletter package's new `newsletters`
+collection (not part of this change). Loaded on the local dev server (bims_dev): /list,
+/list/holding, /list/holding?needs=1, /list/team, an item page with ?fix=done_when; POST spawn on a
+flagged item answers 409 needs_detail. `npm run check`: 11 errors (baseline).
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 14 package F: weekly newsletter draft
+================================================================================
+New `newsletters` collection (models/newsletter.ts: week = Monday in lab time, markdown, sources[],
+status draft/published, generatedAt, llmUsed, llmError). src/lib/server/newsletter/: gather.ts (pure:
+sorts the week's end-of-day notes, finalized plans, meeting decisions read from parts.decisions when
+present, finished tasks, experiment notes and tasks due soon into material with numbered sources, and
+writes the plain listing used with no model), llm.ts (one structured-output call per issue, same shape
+as voice-memos/llm.ts; references checked against the ones sent), service.ts (reads voice_memos,
+planning_documents and kanban_tasks only; generate, edit draft, publish; audit rows). A failed or
+missing model falls back to the plain listing and records why. Routes: POST
+/api/hub/newsletter/generate, PATCH /api/hub/newsletter/[id], POST /api/hub/newsletter/[id]/publish
+(all admin and signed-in only), GET /api/cron/newsletter-draft (vercel.json, Fridays 21:00 UTC, leaves
+a draft, skips a published week). Pages /list/newsletter and /list/newsletter/[id] (drafts shown to
+admins only); one tab added to ListTabs. No email is sent. Tests: newsletter/*.test.ts (32). Checked on
+the local dev server against bims_dev with no model key: cron and generate wrote the plain draft, both
+pages loaded, edit, publish and the refusals answered as intended. The model path ran only against a
+replaced call in tests. The `{ week: 1 }` unique index needs scripts/ensure-indexes.ts --apply.
+`npm run check`: 11 errors (baseline).

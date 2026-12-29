@@ -39,7 +39,18 @@ export type ListItem = {
 	reviewPending: boolean;
 	managerNote: string | null;
 	derivedStatus: ListStatus | null;
+	// Hub PRD 14 Package A. Worked out by the server on every read.
+	doneWhen: string | null;
+	/** First sentence of the description, for the muted line under the title. */
+	summary: string | null;
+	needs: MissingKind[];
+	/** The chip: "Needs: Done Criteria"; null when nothing is missing. */
+	needsText: string | null;
 };
+/** What the task standard can find missing (mirrors $lib/server/list/task-standard.ts). */
+export type MissingKind = 'clear_title' | 'description' | 'done_when' | 'steps';
+/** The item page, opened on the first missing part. */
+export const fixHref = (item: Pick<ListItem, 'id' | 'needs'>) => `/list/item/${encodeURIComponent(item.id)}${item.needs[0] ? `?fix=${item.needs[0]}` : ''}`;
 export type ListOrder = 'ai' | 'hand';
 export type PairingHint = {
 	kind: 'start_agent' | 'start_hands_on' | 'start_both';
@@ -215,3 +226,5 @@ export const btnPrimary =
 export const field =
 	'min-h-11 w-full rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-primary)] px-3 text-base text-[var(--color-tron-text-primary)] focus:border-[var(--color-tron-cyan)] focus:outline-none';
 export const chip = 'inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-semibold leading-none';
+/** The quiet needs-detail chip (PRD 14 A2): an outline, no fill. */
+export const needsChip = `${chip} border border-dashed border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)] hover:border-[var(--color-tron-cyan)] hover:text-[var(--color-tron-cyan)]`;

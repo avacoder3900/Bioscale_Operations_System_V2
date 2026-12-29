@@ -5,6 +5,7 @@
  */
 import { connectDB, AgentSession, HubSetting, KanbanTask, AuditLog, generateId } from '$lib/server/db';
 import { deriveListStatus } from '$lib/shared/list-status';
+import { checkTask, spawnRefusal } from '$lib/server/list/task-standard';
 import {
 	LIVE_STATUSES,
 	RUNNER_HELD_STATUSES,
@@ -206,6 +207,9 @@ export async function requestSession(taskId: string, actor: HubActor, opts: { wo
 	const task = (await KanbanTask.findById(taskId).lean()) as any;
 	if (!task || task.archived === true) throw new HubError(404, 'Item not found.');
 	if (['done', 'dropped'].includes(deriveListStatus(task))) throw new HubError(409, 'This item is closed.');
+	// PRD 14 A2 / D4: an item that is not specified well enough may sit on a list, but is never handed to an agent.
+	const standard = checkTask(task);
+	if (!standard.ok) throw new HubError(409, spawnRefusal(task.title, standard.missing), { code: 'needs_detail', missing: standard.missing });
 
 	await sweepLazy();
 	const live = await liveSessionOf(String(task._id));

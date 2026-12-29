@@ -20,7 +20,7 @@
 	} from './sessions-client';
 	import { getStepUpStatus, passkeysSupported, stepUpWithPasskey, type StepUpStatus } from '$lib/passkeys/client';
 
-	type Item = { id: string; title: string; trackingNumber?: string | null; activeSession?: { id: string; status: string; sessionName: string | null } | null };
+	type Item = { id: string; title: string; trackingNumber?: string | null; activeSession?: { id: string; status: string; sessionName: string | null } | null; needs?: string[] };
 	let { item }: { item: Item } = $props();
 
 	// The full session once we have fetched it; until then the short form from the list.
@@ -88,7 +88,9 @@
 			? 'Agent sessions are switched off'
 			: canSpawn === false
 				? 'You do not have permission to start agent sessions'
-				: null
+				: item.needs?.length
+					? 'Fill in what this item needs before starting an agent' // PRD 14 A2; the server refuses too
+					: null
 	);
 
 	let timer: ReturnType<typeof setInterval> | null = null;

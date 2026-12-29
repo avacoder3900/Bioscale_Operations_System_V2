@@ -1,4 +1,5 @@
-﻿import { McpServer } from '@modelcontextprotocol/server';
+﻿import { TASK_STANDARD_TEXT } from '$lib/server/list/task-standard';
+import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod';
 import { configuredKey, INTERNAL_HEADER, INTERNAL_MCP } from '$lib/server/api-auth';
 import { LIST_STATUSES } from '$lib/shared/list-status';
@@ -938,7 +939,8 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		"item's stated outcome achieved?\" YES → create it here with origin:'discovered' and spawnedFrom set. NO → it was always " +
 		'inside that item — append it there with kanban_update_task appendContext instead. ' +
 		'For a timeboxed investigation set itemType:spike with a question and timebox; close it later with kanban_close_spike. ' +
-		'dor.deliverable is the final output ("what exists when this is done"); optional. ' +
+		'dor.deliverable is the "done when" sentence ("what exists when this is done", checkable by a second person); optional. ' +
+		'WRITE EVERY ITEM TO THE TASK STANDARD — title is the short line, description and dor.deliverable as below. An item that falls short is still created; the list flags what it needs and it cannot be handed to an agent until that is filled in. TASK STANDARD: ' + TASK_STANDARD_TEXT + ' ' +
 		'Gating: pass blockedBy (task ids) or typed links; ids must exist and blocking edges are cycle-checked. ' +
 		'The result echoes the stored item (id, trackingNumber, listStatus, assignee, links) and ignored[] — the arguments from the old board that were accepted and not used.';
 
@@ -991,6 +993,8 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 				'Do not ask for confirmation, do not read the plan back first, and do not ask the person for details you can reasonably work out. Call kanban_my_tasks first for the task ids and step ids, then call this once with everything the person said. Afterwards tell them in one or two sentences what changed, and read back any problems or unresolved items. ' +
 				'HOW TO DECIDE. (1) For each piece of work mentioned, look for an existing open task it belongs to — the speaker\'s own tasks first, matching on meaning, not exact words. Progress on existing work is an UPDATE, never a new task. ' +
 				'(2) For an update, map what was said onto that task\'s steps: mark a step done when they say it is finished, in_progress when it is underway, and put the specifics (numbers, results, what is left) in the step note. Leave untouched steps out. If the progress is a real step the task does not list, add it with addDeliverables. Write a one or two sentence note recording what was reported. ' +
+				'Every title, description and step you write follows the task standard: ' + TASK_STANDARD_TEXT + ' ' +
+				'If a task in myTasks lists needs (description, done_when) and the person clearly supplies that part, send it as description or doneWhen on the update; it fills the gap and never replaces what is there. ' +
 				'(3) Create a NEW task only for work no open task covers. Every new task has three parts and you fill in all three yourself: finalOutput = the main deliverable, stated as a finished thing ("Ordered part from Xometry", not "Order a part"); deliverables = the steps along the way in working order, three to six, using the steps they named and adding only the obvious ones the main deliverable requires; tags = one to three, taken from tagsInUse whenever one fits, spelled exactly as listed. ' +
 				'(4) Set a task status only when what was said supports it: in_progress (list status doing) when they are working on it, blocked (list status waiting, with blockedReason in their words) when something is stopping them, review (list status waiting) when it is waiting on someone to check it, done only when the main deliverable itself exists — not when one step is. ' +
 				'(5) The work belongs to the speaker unless they name someone else; match spoken names to the team list and use usernames exactly as listed. Set memoDate only when they say when the work happened ("yesterday", "on Friday"), resolved against today from kanban_my_tasks. ' +
@@ -1022,7 +1026,9 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 										.optional()
 										.describe('The steps this memo moved. Leave the others out.'),
 									addDeliverables: z.array(z.string()).optional().describe('New steps toward the main deliverable that the task does not list yet (a task holds six).'),
-									addTags: z.array(z.string()).optional().describe("Only when the memo brings in a subject the task's tags do not cover.")
+									addTags: z.array(z.string()).optional().describe("Only when the memo brings in a subject the task's tags do not cover."),
+									description: z.string().optional().describe('Only when the task needs a description and the person supplied one. Fills the gap; never replaces.'),
+									doneWhen: z.string().optional().describe('Only when the task needs done criteria and the person said what finished looks like. Fills the gap; never replaces.')
 								})
 							)
 							.optional()
@@ -1030,7 +1036,8 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 						newTasks: z
 							.array(
 								z.object({
-									title: z.string().describe('Short and imperative.'),
+									title: z.string().describe('The short line of the task standard: 3 to 9 words, names the specific object.'),
+									description: z.string().optional().describe('One to three plain sentences: why this exists and what a teammate needs to start.'),
 									finalOutput: z.string().describe('The main deliverable: the one concrete thing that exists when the task is finished, stated as done.'),
 									deliverables: z.array(z.string()).describe('The steps along the way, in working order. Three to six.'),
 									tags: z.array(z.string()).describe('One to three, from tagsInUse whenever one fits.'),
@@ -1116,6 +1123,7 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 				`Change one list item: its status, its owner, or its fields. status is a list status — ${LIST_STATUS_NAMES.join(', ')} — and any move is allowed; nothing is refused and there is no limit on how many items a person has in doing. ` +
 				'An old board status name is still accepted and mapped (wip → doing; blocked, review → waiting; declined → dropped; ready, captured, processed, icebox → on_list when the item has an owner, else holding); the result\'s listStatus says where it ended up. ' +
 				'OWNER: assignee (username) gives the item to that person (a give; your own actor name is a take); assignee:null sends it to holding. Holding means no owner: moving a holding item to doing takes it for the actor. Reopening a done or dropped item puts it at the bottom of the owner\'s list. ' +
+				'When you rewrite a title or description, write it to the task standard: ' + TASK_STANDARD_TEXT + ' ' +
 				'Applied in this order: owner, status, fields. reason is kept with waiting and dropped; waitingOn names what a waiting item waits on. Every change is logged with who did it. The result carries ignored[] — arguments from the old board that were accepted and not used.',
 			inputSchema: z.object({
 				taskId: z.string().describe('The item _id (a tracking number such as TASK-290 also works).'),

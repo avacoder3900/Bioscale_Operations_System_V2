@@ -80,7 +80,7 @@ async function team() {
 }
 
 /** Create the drafts that are not there yet, recording each id on the memo as it is made. */
-async function createItems(memo: any, source: 'voice:spike' | 'voice:meeting', drafts: { title: string; description: string; assigneeId: string | null; project?: string; tags?: string[]; dueDate?: string | null }[]) {
+async function createItems(memo: any, source: 'voice:spike' | 'voice:meeting', drafts: { title: string; description: string; doneWhen?: string | null; assigneeId: string | null; project?: string; tags?: string[]; dueDate?: string | null }[]) {
 	const actor = actorFor(memo);
 	const already: any[] = await KanbanTask.find({ source, sourceRef: String(memo._id) }).select('_id title').lean();
 	const have = new Set(already.map((t) => String(t.title).toLowerCase()));
@@ -96,6 +96,7 @@ async function createItems(memo: any, source: 'voice:spike' | 'voice:meeting', d
 			{
 				title,
 				description: d.description,
+				...(d.doneWhen ? { doneWhen: d.doneWhen } : {}),
 				assigneeId: d.assigneeId,
 				project: d.project,
 				tags: d.tags,
@@ -150,6 +151,7 @@ async function runSpike(memo: any): Promise<EffectOutcome> {
 			drafts = items.map((it) => ({
 				title: it.title,
 				description: [it.description, footer(memo)].filter(Boolean).join('\n\n'),
+				doneWhen: it.doneWhen,
 				assigneeId: it.owner === 'holding' ? null : it.owner ? (byName.get(it.owner) ?? fallback) : fallback,
 				tags: it.tags,
 				dueDate: it.dueDate
@@ -209,6 +211,7 @@ async function runMeeting(memo: any): Promise<EffectOutcome> {
 				description: [it.owner && it.owner !== 'holding' ? `Suggested owner: ${it.owner}` : null, it.description, footer(memo)]
 					.filter(Boolean)
 					.join('\n\n'),
+				doneWhen: it.doneWhen,
 				assigneeId: null,
 				project,
 				tags: it.tags,

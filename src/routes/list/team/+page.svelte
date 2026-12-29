@@ -2,7 +2,7 @@
 	import { LIST_STATUS_META } from '$lib/shared/list-status';
 	import { invalidateAll } from '$app/navigation';
 	import ListBanner from '$lib/components/list/ListBanner.svelte';
-	import { btn, chip, personName, rankAll, type ListItem, type Person } from '$lib/components/list/list-client';
+	import { btn, chip, fixHref, personName, rankAll, type ListItem, type Person } from '$lib/components/list/list-client';
 
 	let { data } = $props();
 	type Row = {
@@ -11,7 +11,7 @@
 		doing: number;
 		waiting: number;
 		oldestDays: number;
-		items: Pick<ListItem, 'id' | 'trackingNumber' | 'title' | 'listStatus' | 'daysOnList' | 'waitingOn' | 'managerPinned'>[];
+		items: Pick<ListItem, 'id' | 'trackingNumber' | 'title' | 'listStatus' | 'daysOnList' | 'waitingOn' | 'managerPinned' | 'needs' | 'needsText'>[];
 		agentDoing: number;
 		handsOnDoing: number;
 		rankedAt: string | null;
@@ -32,7 +32,11 @@
 		await invalidateAll();
 		ranking = false;
 	}
-	const team = $derived(data.team as Row[]);
+	// PRD 14 A2: show only the items the task standard flags.
+	let needsOnly = $state(false);
+	const team = $derived(
+		(data.team as Row[]).map((row) => (needsOnly ? { ...row, items: row.items.filter((i) => i.needs.length) } : row)).filter((row) => !needsOnly || row.items.length)
+	);
 	const card =
 		'block rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)] p-3 hover:border-[var(--color-tron-cyan)]';
 	// A person's card holds one link per item, so the card itself is not a link.
@@ -45,6 +49,11 @@
 
 <header class="flex flex-wrap items-center justify-between gap-2">
 	<h2 class="tron-text-primary text-2xl font-bold">Team</h2>
+	{#if data.needsDetailCount || needsOnly}
+		<button type="button" class="{btn} {needsOnly ? 'border-[var(--color-tron-cyan)] text-[var(--color-tron-cyan)]' : ''}" aria-pressed={needsOnly} onclick={() => (needsOnly = !needsOnly)} data-needs-filter>
+			Needs Detail <span class="tron-text-muted ml-1.5 text-xs">{data.needsDetailCount}</span>
+		</button>
+	{/if}
 	{#if data.isManager}
 		<div class="flex flex-wrap items-center gap-2">
 			{#if data.rankCost}
@@ -59,7 +68,7 @@
 {#if ranked}<p class="tron-text-secondary text-sm" role="status">{ranked}</p>{/if}
 
 {#if team.length === 0}
-	<p class="tron-text-muted py-8 text-center text-sm">No one has items yet.</p>
+	<p class="tron-text-muted py-8 text-center text-sm">{needsOnly ? 'Every item has the detail it needs.' : 'No one has items yet.'}</p>
 {/if}
 
 <div class="space-y-2">
@@ -83,11 +92,12 @@
 				<ul class="mt-2 divide-y divide-[var(--color-tron-border)]">
 					{#each row.items as item (item.id)}
 						<li>
-							<a class="flex items-center gap-2 rounded px-1 py-1 text-sm hover:bg-[var(--color-tron-bg-tertiary)]" href="/list/item/{item.id}" data-team-item={item.id}>
+							<a class="flex items-center gap-2 rounded px-1 py-1 text-sm hover:bg-[var(--color-tron-bg-tertiary)]" href={needsOnly ? fixHref(item) : `/list/item/${item.id}`} data-team-item={item.id}>
 								<span class="{chip} w-16 shrink-0 justify-center" style="background: {LIST_STATUS_META[item.listStatus].color}22; color: {LIST_STATUS_META[item.listStatus].color};">
 									{LIST_STATUS_META[item.listStatus].label}
 								</span>
 								<span class="tron-text-secondary min-w-0 flex-1 truncate" title={item.title}>{item.title}</span>
+								{#if item.needsText}<span class="tron-text-muted {needsOnly ? '' : 'hidden sm:inline'} max-w-56 shrink-0 truncate text-xs" title={item.needsText} data-needs={item.needs.join(',')}>{item.needsText}</span>{/if}
 								{#if item.managerPinned}<span class="tron-text-muted shrink-0 text-xs">Pinned</span>{/if}
 								{#if item.listStatus === 'waiting' && item.waitingOn}
 									<span class="tron-text-muted hidden max-w-40 shrink-0 truncate text-xs sm:inline">On {item.waitingOn}</span>

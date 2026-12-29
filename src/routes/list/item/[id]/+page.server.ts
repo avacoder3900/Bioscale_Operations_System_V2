@@ -5,9 +5,10 @@ import { loadItemDetail } from '$lib/server/list/detail';
 import { ListError, listPeople } from '$lib/server/list/service';
 import { isListManager } from '$lib/server/list/http';
 import { allowedWorkAreas } from '$lib/server/hub/work-areas';
+import { MISSING_KINDS } from '$lib/server/list/task-standard';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ locals, params }) => {
+export const load: PageServerLoad = async ({ locals, params, url }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'kanban:read');
 	const [detail, people] = await Promise.all([
@@ -20,6 +21,8 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 	return JSON.parse(
 		JSON.stringify({
 			detail,
+			// PRD 14 A2: the missing part a needs-detail chip sent the person here to fill.
+			fix: ((f) => (f && (MISSING_KINDS as readonly string[]).includes(f) ? f : null))(url.searchParams.get('fix')),
 			people,
 			isManager: isListManager(locals.user),
 			allowedWorkAreas: allowedWorkAreas(locals.user),

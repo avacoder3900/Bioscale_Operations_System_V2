@@ -1,10 +1,12 @@
 <script lang="ts">
 	// Item detail (hub PRD 05 §8). Phone-first single column. No process, sizing or limit controls.
+	import { onMount, tick } from 'svelte';
 	import { invalidateAll } from '$app/navigation';
 	import { LIST_STATUS_META, type ListStatus } from '$lib/shared/list-status';
 	import ListBanner from '$lib/components/list/ListBanner.svelte';
 	import Deliverables from '$lib/components/list/Deliverables.svelte';
 	import SpawnButton from '$lib/components/hub/SpawnButton.svelte';
+	import StationPhoto from '$lib/components/routine/StationPhoto.svelte';
 	import WorkAreaPicker from '$lib/components/hub/WorkAreaPicker.svelte';
 	import { WORK_AREA_LABEL, isWorkArea } from '$lib/components/hub/work-areas';
 	import {
@@ -15,6 +17,7 @@
 		changeItem,
 		chip,
 		field,
+		needsChip,
 		optimisticItem,
 		personName,
 		removeLink,
@@ -22,6 +25,7 @@
 		titleProblem,
 		type ItemChange,
 		type ListItem,
+		type MissingKind,
 		type Person
 	} from '$lib/components/list/list-client';
 
@@ -65,11 +69,14 @@
 	let comments = $state<Comment[]>((data.detail?.comments as Comment[] | undefined) ?? []);
 	// svelte-ignore state_referenced_locally
 	let finalOutput = $state<string>(data.detail?.finalOutput ?? '');
+	// svelte-ignore state_referenced_locally
+	let description = $state<string>(data.detail?.item?.description ?? '');
 	$effect(() => {
 		item = (detail?.item as ListItem | undefined) ?? null;
 		links = (detail?.links as Link[] | undefined) ?? [];
 		comments = (detail?.comments as Comment[] | undefined) ?? [];
 		finalOutput = detail?.finalOutput ?? '';
+		description = detail?.item?.description ?? '';
 	});
 	const activity = $derived((detail?.activity as Activity[] | undefined) ?? []);
 	const sessions = $derived((detail?.sessions as Session[] | undefined) ?? []);
@@ -169,6 +176,22 @@
 		e.preventDefault();
 		if (item && (await run(saveItemExtras(item.id, { finalOutput })))) await invalidateAll();
 	}
+	function saveDescription(e: SubmitEvent) {
+		e.preventDefault();
+		if (item) send({ patch: { description } });
+	}
+	/** PRD 14 A2: put the cursor on a missing part. The title is edited in the Details form; steps are the Deliverables section. */
+	async function focusFix(kind: MissingKind) {
+		if (kind === 'clear_title' && panel !== 'edit') openPanel('edit');
+		await tick();
+		const el = document.querySelector<HTMLElement>(`[data-fix="${kind}"]`);
+		el?.scrollIntoView({ block: 'center' });
+		el?.focus();
+	}
+	onMount(() => {
+		const fix = data.fix as MissingKind | null;
+		if (fix && editable && item?.needs.includes(fix)) focusFix(fix);
+	});
 	async function archive() {
 		if (item && (await run(saveItemExtras(item.id, { archive: true })))) await invalidateAll();
 	}
@@ -222,6 +245,13 @@
 			{#if item.routine}<span class={chip} style="background: rgba(168, 85, 247, 0.2); color: #a855f7;">{item.routine.kind === 'pm' ? 'PM' : item.routine.kind === 'supply' ? 'Supply' : 'Cleaning'}</span>{/if}
 			{#if item.managerPinned}<span class={chip} style="background: rgba(245, 158, 11, 0.2); color: #f59e0b;">{item.pinnedBy ? `Pinned By ${item.pinnedBy}` : 'Pinned'}</span>{/if}
 			{#if item.review}<span class={chip} style="background: rgba(59, 130, 246, 0.2); color: #3b82f6;">Review</span>{/if}
+			{#if item.needsText}
+				{#if editable}
+					<button type="button" class={needsChip} onclick={() => focusFix(item!.needs[0])} data-needs={item.needs.join(',')}>{item.needsText}</button>
+				{:else}
+					<span class={needsChip} data-needs={item.needs.join(',')}>{item.needsText}</span>
+				{/if}
+			{/if}
 		</div>
 		{#if status === 'waiting' && (item.waitingOn || item.waitingReason)}
 			<p class="break-words text-sm" style="color: #f59e0b;">{[item.waitingOn, item.waitingReason].filter(Boolean).join(' · ')}</p>
@@ -297,7 +327,7 @@
 		{#if panel === 'edit'}
 			<form class="space-y-2" onsubmit={saveEdit}>
 				<label class="tron-text-muted block text-xs">Title
-					<input class={field} type="text" bind:value={edit.title} aria-invalid={!!titleError} />
+					<input class={field} type="text" bind:value={edit.title} aria-invalid={!!titleError} data-fix="clear_title" />
 				</label>
 				{#if titleError}<p class="text-sm" style="color: var(--color-tron-red);" role="alert">{titleError}</p>{/if}
 				<label class="tron-text-muted block text-xs">Description
@@ -334,7 +364,15 @@
 				<button type="submit" class={btnPrimary} disabled={!!titleError || busy}>Save</button>
 			</form>
 		{:else}
-			{#if item.description}<p class="tron-text-primary whitespace-pre-wrap break-words text-sm">{item.description}</p>{/if}
+			{#if editable}
+				<form class="space-y-2" onsubmit={saveDescription} data-inline="description">
+					<textarea class="{field} py-2" rows="3" maxlength="4000" placeholder="Description" aria-label="Description" data-fix="description" bind:value={description}></textarea>
+					<button type="submit" class={btn} disabled={busy || description.trim() === (item.description ?? '')}>Save</button>
+				</form>
+			{:else if item.description}
+				<p class="tron-text-primary whitespace-pre-wrap break-words text-sm">{item.description}</p>
+			{/if}
+			<StationPhoto routine={item.routine} />
 			<dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
 				<dt class="tron-text-muted">Project</dt>
 				<dd class="tron-text-primary break-words">{item.project ?? '—'}</dd>
@@ -369,10 +407,10 @@
 	{/if}
 
 	<section class={card} data-section="final-output">
-		<h3 class={heading}>Final Output</h3>
+		<h3 class={heading}>Done When</h3>
 		{#if editable}
 			<form class="space-y-2" onsubmit={saveFinal}>
-				<textarea class="{field} py-2" rows="2" maxlength="2000" aria-label="Final Output" bind:value={finalOutput}></textarea>
+				<textarea class="{field} py-2" rows="2" maxlength="2000" placeholder="Done When" aria-label="Done When" data-fix="done_when" bind:value={finalOutput}></textarea>
 				<button type="submit" class={btn} disabled={busy || finalOutput.trim() === (detail?.finalOutput ?? '')}>Save</button>
 			</form>
 		{:else}
@@ -380,7 +418,7 @@
 		{/if}
 	</section>
 
-	<section class={card} data-section="deliverables">
+	<section class={card} data-section="deliverables" data-fix="steps" tabindex="-1">
 		<h3 class={heading}>Deliverables</h3>
 		<Deliverables {item} canWrite={editable} onreplace={(next) => (item = next)} onerror={(m) => (error = m)} />
 	</section>

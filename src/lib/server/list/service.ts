@@ -35,6 +35,7 @@ import {
 	type ListOrder,
 	type WorkMode
 } from './logic.js';
+import { checkTask } from './task-standard.js';
 
 export { ListError, mapListItem, SYSTEM_ACTOR } from './logic.js';
 export type { Actor, ListItem } from './logic.js';
@@ -213,6 +214,8 @@ export async function createListItem(
 		reviewerId?: string | null;
 		review?: { ofTaskId: string; sessionId: string; reviewerId: string };
 		links?: { taskId: string; type: 'blocks' | 'blocked_by' | 'relates_to'; note?: string }[];
+		/** PRD 14 A1 (additive): one sentence a second person could check; stored in dor.deliverable. */
+		doneWhen?: string | null;
 	},
 	actor: Actor
 ): Promise<ListItem> {
@@ -261,6 +264,7 @@ export async function createListItem(
 			trackingNumber,
 			title,
 			description: input.description?.trim() || undefined,
+			...(typeof input.doneWhen === 'string' && input.doneWhen.trim() ? { dor: { deliverable: input.doneWhen.trim().slice(0, 2000) } } : {}),
 			status: legacy,
 			listStatus,
 			itemType: routine ? 'chore' : 'deliverable',
@@ -570,7 +574,7 @@ export async function reorderList(userId: string, orderedTaskIds: string[], acto
 // ---------------------------------------------------------------------------
 
 const LIST_FIELDS =
-	'trackingNumber title description status listStatus assignee project tags dueDate workMode workArea onListSince completedDate statusChangedAt personRank listPriority priorityReason managerPinned routine source sourceRef waitingOn waitingReason blockedReason deliverables updatedAt createdAt rankedAt rankedBy handOrderedOn pinnedBy pinnedAt reviewerId review archived';
+	'trackingNumber title description status listStatus assignee project tags dueDate workMode workArea onListSince completedDate statusChangedAt personRank listPriority priorityReason managerPinned routine source sourceRef waitingOn waitingReason blockedReason deliverables updatedAt createdAt rankedAt rankedBy handOrderedOn pinnedBy pinnedAt reviewerId review archived dor.deliverable estimateDays effortDays itemType';
 /** How many of an item's latest comments are read to find a manager note (R26). */
 const NOTE_COMMENTS = 5;
 
@@ -651,6 +655,32 @@ export async function loadHoldingPage(
 export async function countHolding(): Promise<number> {
 	await connectDB();
 	return KanbanTask.countDocuments({ archived: { $ne: true }, status: { $in: OPEN_LEGACY }, $or: NO_ASSIGNEE });
+}
+
+/** Most holding items read at once for the needs-detail filter. The flag is worked out on read, so it cannot be a database query. */
+export const NEEDS_DETAIL_SCAN = 1000;
+const CHECK_FIELDS = 'title description dor.deliverable estimateDays effortDays itemType deliverables._id routine review source';
+
+/** PRD 14 A2: how many holding items the task standard flags. */
+export async function countHoldingNeedsDetail(): Promise<number> {
+	await connectDB();
+	const tasks = (await KanbanTask.find({ archived: { $ne: true }, status: { $in: OPEN_LEGACY }, $or: NO_ASSIGNEE })
+		.select(CHECK_FIELDS)
+		.limit(NEEDS_DETAIL_SCAN)
+		.lean()) as any[];
+	return tasks.filter((t) => !checkTask(t).ok).length;
+}
+
+/** PRD 14 A2: the holding items that need detail, newest first (no paging: the filter reads up to NEEDS_DETAIL_SCAN items). */
+export async function loadHoldingNeedsDetail(): Promise<ListItem[]> {
+	await connectDB();
+	const tasks = (await KanbanTask.find({ archived: { $ne: true }, status: { $in: OPEN_LEGACY }, $or: NO_ASSIGNEE })
+		.select(LIST_FIELDS)
+		.slice('comments', -NOTE_COMMENTS)
+		.sort({ createdAt: -1 })
+		.limit(NEEDS_DETAIL_SCAN)
+		.lean()) as any[];
+	return (await toItems(tasks.filter((t) => !checkTask(t).ok))).filter((i) => i.needs.length > 0);
 }
 
 function displayName(u: any): string | undefined {

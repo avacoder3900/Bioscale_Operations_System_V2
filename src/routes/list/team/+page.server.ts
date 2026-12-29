@@ -23,10 +23,14 @@ export const load: PageServerLoad = async ({ locals }) => {
 					listStatus: i.listStatus,
 					daysOnList: i.daysOnList,
 					waitingOn: i.waitingOn,
-					managerPinned: i.managerPinned
+					managerPinned: i.managerPinned,
+					needs: i.needs,
+					needsText: i.needsText
 				}))
 			})),
 			holdingCount,
+			// PRD 14 A2: open items on anyone's list that the task standard flags.
+			needsDetailCount: team.reduce((n, row) => n + row.items.filter((i) => i.needs.length).length, 0),
 			isManager,
 			canWrite: hasPermission(locals.user, 'kanban:write') || isAdmin(locals.user),
 			rankCost: budget ? { spentUsd: budget.spentUsd, capUsd: budget.capUsd } : null,

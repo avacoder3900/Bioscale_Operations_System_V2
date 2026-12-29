@@ -13,7 +13,7 @@ function item(over: Partial<ListItem> = {}): ListItem {
 		onListSince: null, daysOnList: 4, personRank: 2, listPriority: null, priorityReason: null, managerPinned: false, routine: null,
 		source: null, sourceRef: null, waitingOn: null, waitingReason: null, deliverables: [], activeSession: null, updatedAt: '',
 		rankedAt: null, rankedBy: null, handOrderedOn: null, pinnedBy: null, pinnedAt: null, reviewerId: null, review: null,
-		reviewPending: false, managerNote: null, derivedStatus: null,
+		reviewPending: false, managerNote: null, derivedStatus: null, doneWhen: null, summary: null, needs: [], needsText: null,
 		...over
 	};
 }

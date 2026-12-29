@@ -73,7 +73,7 @@ export function describeActivity(action: string, details: unknown): { label: str
 				const parts = [d.status && String(d.status).replace('_', ' '), d.note && `note: ${d.note}`].filter(Boolean).join(' · ');
 				return { label: 'Deliverable', text: `${d.deliverable}${parts ? ` · ${parts}` : ''}` };
 			}
-			if ('finalOutput' in d) return { label: 'Final Output', text: d.finalOutput ? String(d.finalOutput) : 'Cleared' };
+			if ('finalOutput' in d) return { label: 'Done When', text: d.finalOutput ? String(d.finalOutput) : 'Cleared' };
 			if (d.linkAdded) return { label: 'Link Added', text: String(d.linkAdded.title ?? d.linkAdded.taskId ?? '') };
 			if (d.linkRemoved) return { label: 'Link Removed', text: '' };
 			if (d.archived) return { label: 'Archived', text: '' };

@@ -50,7 +50,7 @@ describe('describeActivity', () => {
 			label: 'Deliverable',
 			text: 'Draft · in progress'
 		});
-		expect(describeActivity('list.update', { finalOutput: null, via: 'list' })).toEqual({ label: 'Final Output', text: 'Cleared' });
+		expect(describeActivity('list.update', { finalOutput: null, via: 'list' })).toEqual({ label: 'Done When', text: 'Cleared' });
 	});
 	it('still shows entries written by the old board', () => {
 		expect(describeActivity('task_moved', { fromStatus: 'ready', toStatus: 'wip' })).toEqual({ label: 'Moved', text: 'ready → wip' });

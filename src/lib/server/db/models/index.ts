@@ -259,3 +259,4 @@ export { AuthAttempt } from './auth-attempt.js';
 export { WebauthnChallenge } from './webauthn-challenge.js';
 // Daily list ranking runs (hub PRD 13).
 export { ListRankRun } from './list-rank-run.js';
+export { Newsletter } from './newsletter.js';

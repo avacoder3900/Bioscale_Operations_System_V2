@@ -134,6 +134,14 @@ describe('item titles', () => {
 		);
 	});
 
+	it('with no model the short line is the first sentence capped at nine words (PRD 14 A3)', () => {
+		const base = { speakerName: 'jacob', day: '2026-12-29', restTitle: null };
+		expect(spikeItemTitle({ ...base, transcript: 'Cut the aluminum shim on the cricut and try one layer on three devices. Then report back.' })).toBe(
+			'Cut the aluminum shim on the cricut and try'
+		);
+		expect(spikeItemTitle({ ...base, restTitle: 'weld the carts and the machine frame before the next build day starts' }).split(' ')).toHaveLength(9);
+	});
+
 	it('firstSentence', () => {
 		expect(firstSentence('One. Two.')).toBe('One.');
 		expect(firstSentence('No stop here')).toBe('No stop here');
