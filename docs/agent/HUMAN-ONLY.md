@@ -58,7 +58,7 @@ row here and its entry in `HUMAN_ONLY_ACTIONS` in the same change, or the unit t
 | --- | --- | --- | --- |
 | `AGENT_API_KEY` | Scripts, bridges, legacy agents | Routes that call `requireAgentApiKey` | `agent-shared` |
 | `MCP_API_KEY` | The Claude connector | `/api/mcp` only | `mcp-connector` |
-| `MCP_INTERNAL_KEY` | The MCP server calling the agent API on the same deployment | Agent API, only with `x-bims-internal: mcp` and no forwarding header | `mcp-connector` |
+| `MCP_INTERNAL_KEY` | The MCP server calling the agent API on the same deployment | Agent API, only with `x-bims-internal: mcp` | `mcp-connector` |
 | `HUB_RUNNER_KEY` | The Mini's runner | `/api/hub/runner/**` only | `hub-runner:<X-Hub-Runner-Id>` |
 | `FLOOR_SYNC_KEY` | The floor server | Floor sync routes; no fallback to `AGENT_API_KEY` | unchanged |
 | `CRON_SECRET` | Vercel Cron | `/api/cron/**` | unchanged |

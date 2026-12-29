@@ -6,7 +6,6 @@
  *   AGENT_API_KEY      → 'agent-shared'    scripts, bridges, legacy agents
  *   MCP_INTERNAL_KEY   → 'mcp-connector'   the MCP server calling the agent API on this same
  *                                          deployment; only with header `x-bims-internal: mcp`
- *                                          and only when the request did not come through a proxy
  *
  * Rules for every key (the pattern in `bims-api/auth.ts`):
  *   - a value shorter than MIN_KEY_LENGTH is treated as unset, so a placeholder is never a key;
@@ -96,17 +95,17 @@ export function hasKeyHeader(request: Request): boolean {
 }
 
 /** Headers a proxy or edge adds to a request from outside. SvelteKit's `event.fetch` adds none. */
-const FORWARDING_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'x-real-ip', 'x-vercel-id', 'forwarded', 'via', 'cf-connecting-ip'];
-
 /**
- * True when the request is the deployment calling itself through `event.fetch`:
- * it names itself with `x-bims-internal: mcp`, carries no forwarding header (every
- * request that reaches Vercel from outside carries `x-forwarded-for` and
- * `x-vercel-id`), and, when an Origin header is present, it is this host.
+ * True when the request names itself as the MCP server's own call with
+ * `x-bims-internal: mcp` and, when an Origin header is present, it is this host.
+ *
+ * It does NOT look at forwarding headers. On Vercel `/api/mcp` and the agent routes
+ * are separate functions, so the MCP server's `event.fetch` reaches them over the
+ * network and arrives with `x-forwarded-for` and `x-vercel-id` like any other call.
+ * What keeps this path closed is MCP_INTERNAL_KEY itself: only this deployment holds it.
  */
 export function isInternalMcpCall(request: Request): boolean {
 	if (request.headers.get(INTERNAL_HEADER) !== INTERNAL_MCP) return false;
-	if (FORWARDING_HEADERS.some((h) => request.headers.has(h))) return false;
 	const origin = request.headers.get('origin');
 	if (origin) {
 		try {

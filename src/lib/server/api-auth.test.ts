@@ -99,17 +99,20 @@ describe('requireAgentApiKey', () => {
 describe('MCP_INTERNAL_KEY — only the deployment calling itself', () => {
 	const internal = { 'x-api-key': INTERNAL, 'x-bims-internal': 'mcp' };
 
-	it('accepted with x-bims-internal: mcp on a call with no forwarding header', () => {
+	it('accepted with x-bims-internal: mcp', () => {
 		expect(requireAgentApiKey(req(internal))).toBe('mcp-connector');
 		// event.fetch copies the outer request's Authorization header; x-api-key still wins.
 		expect(requireAgentApiKey(req({ ...internal, authorization: `Bearer ${OTHER}` }))).toBe('mcp-connector');
 	});
 
-	it('refused without the header, with another header value, or through a proxy', () => {
+	it('refused without the header or with another header value', () => {
 		expect(status(() => requireAgentApiKey(req({ 'x-api-key': INTERNAL })))).toBe(401);
 		expect(status(() => requireAgentApiKey(req({ 'x-api-key': INTERNAL, 'x-bims-internal': 'other' })))).toBe(401);
+	});
+
+	it('accepted through a proxy: on Vercel the MCP function reaches the agent routes over the network', () => {
 		for (const fwd of ['x-forwarded-for', 'x-real-ip', 'x-vercel-id', 'forwarded', 'via']) {
-			expect(status(() => requireAgentApiKey(req({ ...internal, [fwd]: '203.0.113.9' })))).toBe(401);
+			expect(requireAgentApiKey(req({ ...internal, [fwd]: '203.0.113.9' }))).toBe('mcp-connector');
 		}
 	});
 
