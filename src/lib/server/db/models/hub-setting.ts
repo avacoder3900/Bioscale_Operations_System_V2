@@ -13,7 +13,9 @@ const hubSettingSchema = new Schema(
 		// PRD 07 § 5.2: when a runner last called BIMS, and when the "runner silent" email went out.
 		runnerLastSeenAt: { type: Date, default: null },
 		runnerLastSeenId: { type: String, default: null },
-		runnerAlertSentAt: { type: Date, default: null }
+		runnerAlertSentAt: { type: Date, default: null },
+		// PRD 14 §5 D1: which numbered workstation is the chemistry bench. Not decided yet: unset = none.
+		chemistryBenchStation: { type: Number, default: undefined }
 	},
 	{ collection: 'hub_settings', versionKey: false }
 );

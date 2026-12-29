@@ -31860,3 +31860,31 @@ newsletter_publish added to HUMAN_ONLY_ACTIONS with rows in docs/agent/HUMAN-ONL
 calling requireHuman with its own id; Title Case on buttons, chips and headings (issue headings too).
 The plain-words rules stay in newsletter/llm.ts: task-standard.ts has no separate text for them.
 Tests: newsletter, hub, machine-actor and mcp/tools (159 pass). `npm run check`: 11 errors (baseline).
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 14 package D: workstation cleaning seed, onboarding goals
+================================================================================
+D1. Workstations are cleaning schedules with a new optional `rotation` ('one_per_person' | 'everyone')
+plus `stationNumber`, `label`, `checklist`, `photoUrl`, `allowedUsernames`, `listTags` (all optional).
+The PRD 12 cleaning source (routine/generate.ts) hands schedules with a rotation to routine/stations.ts:
+each working day every available person on the cleaning roster gets one station, moving along one
+station a day (rules in routine/station-logic.ts, 22 tests). The day decides the rotation, the roster
+cursor does not move, a second run creates nothing, and a station still open from an earlier day stays
+with its person. `hub_settings.chemistryBenchStation` (unset by default: not decided) restricts that
+station to jacob, andres, rachel. New page /list/routine/stations (checklist, photo link, who may clean
+it, on/off, chemistry bench picker, next working day preview); GET /api/routine/stations/[id]; the item
+page shows the reference photo (components/routine/StationPhoto.svelte) and the checklist is in the
+item description. Photo is an https link field: Box and R2 uploads need keys the dev machine does not
+have. scripts/seed-routine-workstations.ts: dry-run by default, --apply, idempotent, refuses a
+non-local database unless --allow-remote (routine/local-uri.ts, 3 tests). Also seeds, switched off,
+"Record end-of-day note" (everyone) and "Receive and log deliveries" (roster round-robin).
+D2. `users.goals` (strengths, weaknesses, growth, dated revisions); /list/person/<id or username>/goals
+(own page editable, managers read all, others 403); /list/goals for managers (everyone's "want to grow
+in" beside open holding items; others are sent to their own page); a practice sprint is a normal list
+item tagged `practice` with `estimateDays`. Rules in people/goals-logic.ts (10 tests).
+Shared files touched with one small additive edit each: ListTabs.svelte (Goals tab), the item page
+(StationPhoto, landed in e374cdc5), person page (Goals link), routine page (Stations link).
+Verified on local bims_dev: seed dry-run, apply (12 created), second apply (0 created); cleaning
+generate for today made 6 station items, one per roster member, second run 0; pages and form actions
+answered as intended for jacob and intern1. Tests: routine, people, list, hub, voice-memos (430 pass).
+`npm run check`: 11 errors (baseline).

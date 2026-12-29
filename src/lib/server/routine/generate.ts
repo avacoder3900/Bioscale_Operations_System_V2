@@ -20,6 +20,7 @@ import { expandOccurrences, describeFrequency, todayKey } from '$lib/server/clea
 import { createListItem } from '$lib/server/list/service';
 import { pmOccurrences, pmRecordExists, writeMissedPmRecord } from './pm.js';
 import { supplyOccurrences } from './supply.js';
+import { rotationOccurrences } from './stations.js';
 import {
 	runGenerate,
 	type DueOccurrence,
@@ -45,6 +46,7 @@ async function cleaningOccurrences(dateKey: string): Promise<DueOccurrence[]> {
 	const areaById = new Map(areas.map((a) => [String(a._id), a]));
 	const out: DueOccurrence[] = [];
 	for (const s of schedules) {
+		if (s.rotation) continue; // workstations and other rotating schedules: stations.ts (PRD 14 §5 D1)
 		const hits = expandOccurrences(
 			{ _id: s._id, frequency: s.frequency, startDate: s.startDate, endDate: s.endDate ?? null },
 			dateKey,
@@ -62,10 +64,11 @@ async function cleaningOccurrences(dateKey: string): Promise<DueOccurrence[]> {
 			title: areaName ? `${s.title} — ${areaName}` : String(s.title),
 			description,
 			fixedOwnerId: s.assignedTo?._id ? String(s.assignedTo._id) : null,
-			tags: ['cleaning'],
+			tags: s.listTags?.length ? s.listTags.map(String) : ['cleaning'],
 			sort: [Number(area?.sortOrder ?? 0), areaName, String(s.title), String(s._id)]
 		});
 	}
+	out.push(...(await rotationOccurrences(dateKey, schedules, areaById)));
 	return out;
 }
 

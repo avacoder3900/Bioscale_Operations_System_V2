@@ -557,6 +557,9 @@
 				<p class="mt-2 text-sm">
 					<a class="text-[var(--color-tron-cyan)] hover:underline" href="/spu/cleaning">Edit Areas And Schedules</a>
 				</p>
+				<p class="mt-2 text-sm">
+					<a class="text-[var(--color-tron-cyan)] hover:underline" href="/list/routine/stations">Stations, Checklists And Photos</a>
+				</p>
 			</section>
 		{/if}
 

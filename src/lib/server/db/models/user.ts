@@ -109,6 +109,27 @@ const userSchema = new Schema({
 		default: undefined
 	},
 
+	// Hub PRD 14 §5 D2: onboarding goals. The three top fields are the current text;
+	// every save that changes something adds a dated revision.
+	goals: {
+		type: {
+			_id: false,
+			strengths: String,
+			weaknesses: String,
+			growth: String,
+			updatedAt: Date,
+			revisions: [{
+				_id: { type: String, default: () => generateId() },
+				strengths: String,
+				weaknesses: String,
+				growth: String,
+				savedAt: Date,
+				savedBy: String
+			}]
+		},
+		default: undefined
+	},
+
 	deactivatedAt: Date,
 	deactivatedBy: {
 		_id: String,

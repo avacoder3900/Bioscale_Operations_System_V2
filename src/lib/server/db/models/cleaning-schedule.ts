@@ -26,7 +26,19 @@ const cleaningScheduleSchema = new Schema({
 	endDate: String,                             // 'YYYY-MM-DD' | null = open ended
 	assignedTo: { _id: String, username: String },
 	isActive: { type: Boolean, default: true },
-	createdBy: { _id: String, username: String }
+	createdBy: { _id: String, username: String },
+
+	// Hub PRD 14 §5 D1 (all optional; a schedule without `rotation` behaves as before).
+	// 'one_per_person': a workstation. Each working day every available person on the
+	// cleaning roster gets one such schedule (src/lib/server/routine/station-logic.ts).
+	// 'everyone': one item per available person.
+	rotation: { type: String, enum: ['one_per_person', 'everyone'] },
+	stationNumber: Number,
+	label: String, // a second name shown after the title, e.g. "SPU station (Geonosis)"
+	checklist: { type: [String], default: undefined },
+	photoUrl: String, // reference photo of the clean state
+	allowedUsernames: { type: [String], default: undefined }, // empty or absent = anyone
+	listTags: { type: [String], default: undefined } // tags for the list item; absent = ['cleaning']
 }, { timestamps: true });
 
 cleaningScheduleSchema.index({ isActive: 1, areaId: 1 });

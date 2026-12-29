@@ -8,6 +8,7 @@
 		{ href: '/list/team', label: 'Team' },
 		{ href: '/list/voice', label: 'Voice' },
 		{ href: '/list/routine', label: 'Routine' },
+		{ href: '/list/goals', label: 'Goals' },
 		{ href: '/list/sessions', label: 'Sessions' },
 		{ href: '/list/plans', label: 'Plans' },
 		{ href: '/list/voice/journal', label: 'Journal' },
