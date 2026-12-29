@@ -16,7 +16,7 @@
 	let error = $state('');
 	let confirmPublish = $state(false);
 
-	const KIND: Record<string, string> = { eod: 'End-of-day notes', meeting: 'Meetings', plan: 'Plans', task: 'Tasks', experiment: 'Experiment notes' };
+	const KIND: Record<string, string> = { eod: 'End-of-Day Notes', meeting: 'Meetings', plan: 'Plans', task: 'Tasks', experiment: 'Experiment Notes' };
 	const groups = $derived(
 		Object.keys(KIND)
 			.map((kind) => ({ kind, label: KIND[kind], items: sources.filter((s) => s.kind === kind) }))
@@ -82,7 +82,7 @@
 			<button type="button" class={btn} onclick={() => (editing = false)} disabled={busy}>Cancel</button>
 		{:else if confirmPublish}
 			<span class="tron-text-secondary text-sm">Publish this issue to the team? It cannot be edited after.</span>
-			<button type="button" class={btnPrimary} onclick={publish} disabled={busy}>{busy ? 'Publishing…' : 'Yes, publish'}</button>
+			<button type="button" class={btnPrimary} onclick={publish} disabled={busy}>{busy ? 'Publishing…' : 'Yes, Publish'}</button>
 			<button type="button" class={btn} onclick={() => (confirmPublish = false)} disabled={busy}>Cancel</button>
 		{:else}
 			<button type="button" class={btn} onclick={startEdit}>Edit</button>
@@ -96,7 +96,7 @@
 	<textarea
 		bind:value={text}
 		rows="24"
-		aria-label="Newsletter text"
+		aria-label="Newsletter Text"
 		class="w-full rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-tertiary)] p-3 text-sm tron-text-primary"
 		style="font-family: ui-monospace, monospace;"
 	></textarea>

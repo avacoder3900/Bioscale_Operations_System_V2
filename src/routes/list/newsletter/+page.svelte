@@ -34,7 +34,7 @@
 
 <header class="flex flex-wrap items-baseline justify-between gap-2">
 	<h2 class="tron-text-primary text-2xl font-bold">Newsletter</h2>
-	<p class="tron-text-secondary text-sm">{issues.length} {issues.length === 1 ? 'issue' : 'issues'}</p>
+	<p class="tron-text-secondary text-sm">{issues.length} {issues.length === 1 ? 'Issue' : 'Issues'}</p>
 </header>
 
 {#if data.isAdmin}
@@ -42,11 +42,11 @@
 		<div class="flex flex-wrap items-center gap-2">
 			<label class="tron-text-secondary text-sm" for="newsletter-week">Week</label>
 			<select id="newsletter-week" value={week} onchange={(e) => (picked = e.currentTarget.value)} class="min-h-11 rounded border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-tertiary)] px-2 text-sm tron-text-primary">
-				<option value={data.thisWeek}>This week ({fmtDay(data.thisWeek)})</option>
-				<option value={data.lastWeek}>Last week ({fmtDay(data.lastWeek)})</option>
+				<option value={data.thisWeek}>This Week ({fmtDay(data.thisWeek)})</option>
+				<option value={data.lastWeek}>Last Week ({fmtDay(data.lastWeek)})</option>
 			</select>
 			<button type="button" class={btnPrimary} onclick={generate} disabled={busy || existing?.status === 'published'}>
-				{busy ? 'Writing…' : existing?.status === 'draft' ? 'Rewrite draft' : 'Write draft'}
+				{busy ? 'Writing…' : existing?.status === 'draft' ? 'Rewrite Draft' : 'Write Draft'}
 			</button>
 		</div>
 		{#if existing?.status === 'published'}
@@ -77,7 +77,7 @@
 				</div>
 				<p class="tron-text-secondary mt-1 flex flex-wrap gap-x-3 text-xs">
 					<span>{fmtDay(n.week)} to {fmtDay(n.weekEnd)}</span>
-					<span>{n.sourceCount} {n.sourceCount === 1 ? 'source' : 'sources'}</span>
+					<span>{n.sourceCount} {n.sourceCount === 1 ? 'Source' : 'Sources'}</span>
 					{#if n.status === 'published' && n.publishedAt}
 						<span>Published {fmt(n.publishedAt)}{n.publishedBy ? ` by ${n.publishedBy}` : ''}</span>
 					{:else if n.generatedAt}

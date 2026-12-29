@@ -103,7 +103,7 @@ export const NOT_GRANTED = [
 	'tool_confirmations', 'voice_memo_captures', 'voice_memo_digests', 'work_instruction_images',
 	'work_instructions', 'workflow_violations',
 	// added 2026-12-29 by the hub list / maintenance packages; not reviewed for analysis use
-	'list_rank_runs', 'pm_records', 'pm_schedules'
+	'list_rank_runs', 'pm_records', 'pm_schedules', 'newsletters'
 ];
 
 export const ALLOWED = Object.values(ALLOWED_GROUPS).flat();

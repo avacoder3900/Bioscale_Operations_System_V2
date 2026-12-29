@@ -38,7 +38,7 @@ export interface RawInput {
 	plans: any[];
 	/** Tasks finished around the week (the function keeps the ones inside it). */
 	doneTasks: any[];
-	/** Open tasks: used for "Coming up" (due soon) and the experiment in progress. */
+	/** Open tasks: used for "Coming Up" (due soon) and the experiment in progress. */
 	openTasks: any[];
 }
 
@@ -233,7 +233,7 @@ export function sourceLinks(refs: string[], sources: Source[]): string {
 	return links.length ? ` (${links.join(', ')})` : '';
 }
 
-export const HEADINGS = { changed: 'What changed', experiment: 'Top experiment right now', decisions: 'Decisions', comingUp: 'Coming up' } as const;
+export const HEADINGS = { changed: 'What Changed', experiment: 'Top Experiment Right Now', decisions: 'Decisions', comingUp: 'Coming Up' } as const;
 
 /**
  * The issue when no model writes it: the week's raw items under the four
@@ -252,12 +252,12 @@ export function fallbackMarkdown(m: Material, why?: string | null): string {
 	out.push(`## ${HEADINGS.changed}`, '');
 	if (!m.doneTasks.length && !m.plans.length && !m.eodNotes.length) out.push('Nothing was recorded this week.', '');
 	if (m.doneTasks.length) {
-		out.push('### Finished tasks', '');
+		out.push('### Finished Tasks', '');
 		for (const t of m.doneTasks) out.push(`- **${mdText(t.title)}**${who(t.owner)}, ${shortDay(t.day)}.${t.description ? ` ${mdSentence(t.description)}` : ''}${src(t.ref)}`);
 		out.push('');
 	}
 	if (m.plans.length) {
-		out.push('### Plans finalized', '');
+		out.push('### Plans Finalized', '');
 		for (const p of m.plans) {
 			const about = p.goal ?? p.context;
 			out.push(`- **${mdText(p.title)}**${who(p.by)}, ${shortDay(p.day)}.${about ? ` ${mdSentence(about)}` : ''}${p.steps.length ? ` Steps: ${p.steps.map(mdText).join('; ')}.` : ''}${src(p.ref)}`);
@@ -265,7 +265,7 @@ export function fallbackMarkdown(m: Material, why?: string | null): string {
 		out.push('');
 	}
 	if (m.eodNotes.length) {
-		out.push('### End-of-day notes', '');
+		out.push('### End-of-Day Notes', '');
 		for (const n of m.eodNotes) out.push(`- **${n.speaker ?? 'No person named'}, ${shortDay(n.day)}:** ${mdText(clip(n.text, 600))}${src(n.ref)}`);
 		out.push('');
 	}

@@ -5,10 +5,11 @@
 import { json } from '@sveltejs/kit';
 import { editDraft } from '$lib/server/newsletter/service';
 import { adminActor, errorResponse } from '../http';
+import { requireHuman } from '$lib/server/machine-actor';
 import type { RequestHandler } from './$types';
 
 export const PATCH: RequestHandler = async ({ request, locals, url, params }) => {
-	const gate = await adminActor({ request, locals, url }, 'newsletter_edit');
+	const gate = adminActor(await requireHuman({ request, locals, url }, 'newsletter_edit'));
 	if ('response' in gate) return gate.response;
 	const body = await request.json().catch(() => null);
 	try {

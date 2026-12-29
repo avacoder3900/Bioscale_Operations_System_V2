@@ -154,7 +154,10 @@ export const HUMAN_ONLY_ACTIONS: Record<string, { what: string; where: string }>
 	hub_stop: {
 		what: 'Stopping an agent session',
 		where: 'List → Sessions → the session, Stop'
-	}
+	},
+	newsletter_generate: { what: 'Writing a newsletter draft', where: 'List → Newsletter, Write Draft' },
+	newsletter_edit: { what: 'Editing a newsletter draft', where: 'List → Newsletter → the draft, Edit' },
+	newsletter_publish: { what: 'Publishing a newsletter', where: 'List → Newsletter → the draft, Publish' }
 };
 
 /** Throws if `actionId` is admin-gated. Machine callers are never admins. */

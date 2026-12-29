@@ -6,10 +6,11 @@
 import { json } from '@sveltejs/kit';
 import { publishNewsletter } from '$lib/server/newsletter/service';
 import { adminActor, errorResponse } from '../../http';
+import { requireHuman } from '$lib/server/machine-actor';
 import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async ({ request, locals, url, params }) => {
-	const gate = await adminActor({ request, locals, url }, 'newsletter_publish');
+	const gate = adminActor(await requireHuman({ request, locals, url }, 'newsletter_publish'));
 	if ('response' in gate) return gate.response;
 	try {
 		return json({ newsletter: await publishNewsletter(params.id, gate.actor) });

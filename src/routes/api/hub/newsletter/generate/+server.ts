@@ -7,10 +7,11 @@
 import { json } from '@sveltejs/kit';
 import { generateNewsletter } from '$lib/server/newsletter/service';
 import { adminActor, errorResponse, fail } from '../http';
+import { requireHuman } from '$lib/server/machine-actor';
 import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async ({ request, locals, url }) => {
-	const gate = await adminActor({ request, locals, url }, 'newsletter_generate');
+	const gate = adminActor(await requireHuman({ request, locals, url }, 'newsletter_generate'));
 	if ('response' in gate) return gate.response;
 	const body = await request.json().catch(() => ({}));
 	if (body?.week != null && typeof body.week !== 'string') return fail(400, 'Week must be a date like 2026-12-28.');

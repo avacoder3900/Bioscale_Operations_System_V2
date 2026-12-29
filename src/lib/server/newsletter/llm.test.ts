@@ -52,7 +52,7 @@ describe('renderIssue', () => {
 		);
 		expect(md.split('\n').filter((l) => l.startsWith('## ')).map((l) => l.slice(3))).toEqual([HEADINGS.changed, HEADINGS.experiment, HEADINGS.decisions, HEADINGS.comingUp]);
 		expect(md).toContain(
-			'- **The rail shim is now aluminum.** Why: Paper shims compressed. Blast radius: Assembly should use the new shim. ([Cut aluminum shim on the Cricut](/list/item/t1), [End-of-day note, jacob, 2026-12-22](/list/voice/journal?who=jacob))'
+			'- **The rail shim is now aluminum.** Why: Paper shims compressed. Blast Radius: Assembly should use the new shim. ([Cut aluminum shim on the Cricut](/list/item/t1), [End-of-day note, jacob, 2026-12-22](/list/voice/journal?who=jacob))'
 		);
 		expect(md).toContain('- Plans start as drafts.');
 		expect(md).toContain("No experiment was named in this week's notes.");

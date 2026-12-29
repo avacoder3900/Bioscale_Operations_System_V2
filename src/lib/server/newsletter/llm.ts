@@ -17,9 +17,10 @@ export const newsletterModel = () => process.env.NEWSLETTER_MODEL || process.env
 export const MAX_MATERIAL_CHARS = 90000;
 
 /**
- * Plain-words rules for the issue text.
- * TODO(PRD 14 package A): once src/lib/server/list/task-standard.ts is in, import its
- * plain-words text here instead of keeping this copy.
+ * Plain-words rules for the issue text. Kept here on purpose: TASK_STANDARD_TEXT in
+ * src/lib/server/list/task-standard.ts describes the parts of a task (short line,
+ * done-when, size, owner) and has no separate plain-words text to import. The
+ * "never invent" rule below says the same as its last paragraph.
  */
 export const PLAIN_WORDS_RULES = `- Plain words and short sentences. Sentence case. No jargon, no meeting-speak, no filler, no praise.
 - Name the specific thing: the part, device number, document or experiment, in the words the team used.
@@ -145,7 +146,7 @@ export function renderIssue(issue: Issue, m: Material): string {
 	out.push(`## ${HEADINGS.changed}`, '');
 	if (issue.whatChanged.length) {
 		for (const c of issue.whatChanged) {
-			out.push(`- **${mdText(c.change)}**${c.history ? ` Why: ${mdText(c.history)}` : ''}${c.blastRadius ? ` Blast radius: ${mdText(c.blastRadius)}` : ''}${links(c.refs)}`);
+			out.push(`- **${mdText(c.change)}**${c.history ? ` Why: ${mdText(c.history)}` : ''}${c.blastRadius ? ` Blast Radius: ${mdText(c.blastRadius)}` : ''}${links(c.refs)}`);
 		}
 		out.push('');
 	} else out.push('Nothing was recorded this week.', '');

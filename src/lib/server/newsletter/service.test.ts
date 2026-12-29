@@ -73,7 +73,7 @@ describe('generateNewsletter', () => {
 		expect(state.writeIssue).not.toHaveBeenCalled();
 		expect(n).toMatchObject({ id: 'new-id', week: '2026-12-21', weekEnd: '2026-12-27', status: 'draft', llmUsed: false, title: 'Week of December 21, 2026' });
 		expect(n.llmError).toMatch(/No model key/);
-		expect(n.markdown).toContain('## What changed');
+		expect(n.markdown).toContain('## What Changed');
 		expect(n.markdown).toContain('Cut aluminum shim on the Cricut');
 		expect(n.sources.map((s: any) => s.kind)).toEqual(['eod', 'task']);
 		expect(state.opts.upsert).toBe(true);
@@ -92,7 +92,7 @@ describe('generateNewsletter', () => {
 		expect(n.llmUsed).toBe(true);
 		expect(n.llmError).toBeNull();
 		expect(state.saved.model).toBe('test-model');
-		expect(n.markdown).toContain('- **The rail shim is now aluminum.** Why: The notes do not say why. Blast radius: Not stated. Ask jacob. ([Cut aluminum shim on the Cricut](/list/item/t1))');
+		expect(n.markdown).toContain('- **The rail shim is now aluminum.** Why: The notes do not say why. Blast Radius: Not stated. Ask jacob. ([Cut aluminum shim on the Cricut](/list/item/t1))');
 	});
 
 	it('falls back to the plain listing and records why when the model call fails', async () => {
@@ -102,7 +102,7 @@ describe('generateNewsletter', () => {
 		expect(n.status).toBe('draft');
 		expect(n.llmUsed).toBe(false);
 		expect(n.llmError).toBe('overloaded');
-		expect(n.markdown).toContain('### Finished tasks');
+		expect(n.markdown).toContain('### Finished Tasks');
 		expect(n.markdown).toContain('the summary could not be written');
 	});
 

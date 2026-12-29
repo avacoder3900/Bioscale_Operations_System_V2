@@ -31849,3 +31849,14 @@ the local dev server against bims_dev with no model key: cron and generate wrote
 pages loaded, edit, publish and the refusals answered as intended. The model path ran only against a
 replaced call in tests. The `{ week: 1 }` unique index needs scripts/ensure-indexes.ts --apply.
 `npm run check`: 11 errors (baseline).
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 14 package F follow-ups (newsletter)
+================================================================================
+Note: the package F files landed inside e374cdc5 (the package A commit) because both were staged in the
+shared index. This entry's commit holds the follow-ups: `newsletters` classified NOT_GRANTED for the
+analysis login (scripts/hub/analysis-collections.mjs); newsletter_generate / newsletter_edit /
+newsletter_publish added to HUMAN_ONLY_ACTIONS with rows in docs/agent/HUMAN-ONLY.md, each route now
+calling requireHuman with its own id; Title Case on buttons, chips and headings (issue headings too).
+The plain-words rules stay in newsletter/llm.ts: task-standard.ts has no separate text for them.
+Tests: newsletter, hub, machine-actor and mcp/tools (159 pass). `npm run check`: 11 errors (baseline).

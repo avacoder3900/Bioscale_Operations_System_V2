@@ -37,6 +37,9 @@ not call the check with that id, or (for a page) also accepts a key. It also fai
 | `hub_settings_write` | `src/routes/api/hub/settings/+server.ts` | `POST` (admin) |
 | `hub_spawn` | `src/routes/api/list/items/[id]/spawn/+server.ts` | `POST` (`agent:run`, off switch, password again) |
 | `hub_stop` | `src/routes/api/hub/sessions/[id]/stop/+server.ts` | `POST` (requester, assignee or admin; PRD 07) |
+| `newsletter_generate` | `src/routes/api/hub/newsletter/generate/+server.ts` | `POST` (admin; PRD 14 §7) |
+| `newsletter_edit` | `src/routes/api/hub/newsletter/[id]/+server.ts` | `PATCH` (admin; drafts only) |
+| `newsletter_publish` | `src/routes/api/hub/newsletter/[id]/publish/+server.ts` | `POST` (admin) |
 | `kanban_set_standing_target` | `src/routes/api/agent/operations/kanban/standing/+server.ts` | `POST` (signed-in person; the body's `actor` is ignored) |
 
 PRD 05 (2026-12-29) removed six ids together with their routes and MCP tools: `kanban_replenish`,
