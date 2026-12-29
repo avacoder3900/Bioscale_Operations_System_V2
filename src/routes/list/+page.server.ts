@@ -3,6 +3,8 @@ import { redirect } from '@sveltejs/kit';
 import { requirePermission, hasPermission, isAdmin } from '$lib/server/permissions';
 import { countHolding, listPeople, loadPersonList, orderOf } from '$lib/server/list/service';
 import { computePairing } from '$lib/server/list/pairing';
+import { suggestOrder } from '$lib/server/list/rank-logic';
+import { getDayActivity } from '$lib/server/list/activity';
 import { isListManager } from '$lib/server/list/http';
 import { dateKey } from '$lib/server/cleaning/recurrence';
 import { allowedWorkAreas } from '$lib/server/hub/work-areas';
@@ -17,10 +19,20 @@ export const load: PageServerLoad = async ({ locals }) => {
 		listPeople(),
 		countHolding()
 	]);
+	const order = orderOf(items);
+	const suggested = suggestOrder(items, { keepOrder: order === 'hand' });
+	const activity = await getDayActivity(meId).catch((err) => {
+		console.error('[list] day activity unavailable', err);
+		return null;
+	});
 	return JSON.parse(
 		JSON.stringify({
-			items,
-			order: orderOf(items),
+			// PRD 14 E1: agent work bracketed with hands-on work that fits inside it. Nothing moves on a hand-ordered day.
+			items: suggested.items,
+			pairs: suggested.pairs,
+			// PRD 14 E3: "Today in BIMS: …" from the audit log; null when there is nothing.
+			activityLine: activity?.text ?? null,
+			order,
 			pairing: computePairing(items),
 			isManager: isListManager(locals.user),
 			allowedWorkAreas: allowedWorkAreas(locals.user),

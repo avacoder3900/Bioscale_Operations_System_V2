@@ -11,6 +11,7 @@ import { connectDB, KanbanTask, AuditLog, generateId } from '$lib/server/db';
 import { deriveListStatus, type ListStatus } from '$lib/shared/list-status';
 import { ListError, effectiveListStatus, type Actor, type ListItem } from './logic.js';
 import { getListItem } from './service.js';
+import { summarizeGit, type GitSummary } from './activity-logic.js';
 import {
 	COMMENT_MAX,
 	DELIVERABLE_MAX,
@@ -60,6 +61,8 @@ export type ItemDetail = {
 	chain: { before: ChainRef[]; after: ChainRef[] };
 	activity: { id: string; action: string; label: string; text: string; createdAt: string | null; createdBy: string | null }[];
 	sessions: Record<string, unknown>[];
+	/** PRD 14 E2: sessions, commits, files changed and branches, added up from the sessions' receipts. */
+	git: GitSummary;
 };
 
 const iso = (v: unknown): string | null => {
@@ -240,7 +243,8 @@ export async function loadItemDetail(taskId: string): Promise<ItemDetail> {
 		links,
 		chain,
 		activity,
-		sessions
+		sessions,
+		git: summarizeGit(sessions)
 	};
 }
 

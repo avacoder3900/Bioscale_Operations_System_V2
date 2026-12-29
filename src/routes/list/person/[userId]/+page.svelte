@@ -5,7 +5,7 @@
 	import QuickAdd from '$lib/components/list/QuickAdd.svelte';
 	import RankLine from '$lib/components/list/RankLine.svelte';
 	import PairingHint from '$lib/components/list/PairingHint.svelte';
-	import { personName, type ListItem, type ListOrder, type Pairing, type Person } from '$lib/components/list/list-client';
+	import { personName, type ListItem, type ListOrder, type Pairing, type Person, type SuggestedPair } from '$lib/components/list/list-client';
 
 	let { data } = $props();
 	const items = $derived(data.items as ListItem[]);
@@ -27,6 +27,7 @@
 		<h2 class="tron-text-primary text-2xl font-bold">{personName(person)}'s List</h2>
 		<p class="tron-text-secondary text-sm">{count('doing')} Doing · {count('on_list')} On List · {count('waiting')} Waiting</p>
 		<RankLine {items} order={data.order as ListOrder} userId={person._id} canRank={data.canWrite && data.isManager} />
+		{#if data.activityLine}<p class="tron-text-muted text-sm" data-activity-line>{data.activityLine}</p>{/if}
 		{#if data.isManager}<p class="text-sm"><a class="text-[var(--color-tron-cyan)] hover:underline" href={`/list/person/${person._id}/goals`}>Goals</a></p>{/if}
 	</header>
 
@@ -42,6 +43,7 @@
 		allowedWorkAreas={data.allowedWorkAreas}
 		order={data.order as ListOrder}
 		isManager={data.isManager}
+		pairs={data.pairs as SuggestedPair[]}
 		{items}
 		{people}
 		meId={data.me.id}

@@ -72,6 +72,11 @@ export type ListItem = {
 	needs: MissingKind[];
 	/** The chip: "Needs: Done Criteria"; null when nothing is missing. */
 	needsText: string | null;
+	// Hub PRD 14 Package E (additive): the existing estimate fields, for the suggested order.
+	/** Duration in working days; for agent work, how long the agent is expected to run. */
+	estimateDays: number | null;
+	/** Hands-on effort in working days, when it differs from the duration. */
+	effortDays: number | null;
 };
 
 export type ListErrorCode =
@@ -176,6 +181,8 @@ export function listSince(t: any): Date | null {
 	return Number.isNaN(d.getTime()) ? null : d;
 }
 
+const positiveDays = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
+
 export function mapListItem(t: any, now: Date = new Date()): ListItem {
 	const since = listSince(t);
 	const shown = effectiveListStatus(t);
@@ -237,7 +244,9 @@ export function mapListItem(t: any, now: Date = new Date()): ListItem {
 		doneWhen,
 		summary: descriptionLead(t.description, t.title),
 		needs,
-		needsText: needsChip(needs)
+		needsText: needsChip(needs),
+		estimateDays: positiveDays(t.estimateDays),
+		effortDays: positiveDays(t.effortDays)
 	};
 }
 

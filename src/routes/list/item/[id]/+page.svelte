@@ -53,8 +53,10 @@
 		endedAt: string | null;
 		lastNote: string | null;
 		error: string | null;
-		receipt: { summary: string | null } | null;
+		branch: string | null;
+		receipt: { summary: string | null; endedReason: string | null; commits: string[]; filesChanged: number | null } | null;
 	};
+	type Git = { sessions: number; commits: number; filesChanged: number; branches: string[]; text: string | null };
 
 	let { data } = $props();
 	const detail = $derived(data.detail);
@@ -82,6 +84,7 @@
 	const chain = $derived((detail?.chain as { before: ChainRef[]; after: ChainRef[] } | undefined) ?? { before: [], after: [] });
 	const activity = $derived((detail?.activity as Activity[] | undefined) ?? []);
 	const sessions = $derived((detail?.sessions as Session[] | undefined) ?? []);
+	const git = $derived((detail?.git as Git | undefined) ?? null);
 	const archived = $derived(detail?.archived === true);
 
 	let error = $state<string | null>(null);
@@ -94,7 +97,7 @@
 	let nextTitle = $state('');
 	const focusOnOpen = (el: HTMLElement) => el.focus();
 	let giveTo = $state('');
-	let edit = $state({ title: '', description: '', project: '', tags: '', dueDate: '', workMode: 'either', workArea: 'none', pinned: false });
+	let edit = $state({ title: '', description: '', project: '', tags: '', dueDate: '', workMode: 'either', estimateDays: '', workArea: 'none', pinned: false });
 	let comment = $state('');
 	let linkRef = $state('');
 	let linkType = $state('relates_to');
@@ -146,6 +149,7 @@
 				tags: item.tags.join(', '),
 				dueDate: item.dueDate ? item.dueDate.slice(0, 10) : '',
 				workMode: item.workMode,
+				estimateDays: item.estimateDays === null ? '' : String(item.estimateDays),
 				workArea: item.workArea,
 				pinned: item.managerPinned
 			};
@@ -163,6 +167,7 @@
 				tags: edit.tags.split(',').map((t) => t.trim()).filter(Boolean),
 				dueDate: edit.dueDate || null,
 				workMode: edit.workMode,
+				estimateDays: String(edit.estimateDays ?? '').trim() === '' ? null : Number(edit.estimateDays),
 				workArea: edit.workArea,
 				...(data.isManager && edit.pinned !== item.managerPinned ? { managerPinned: edit.pinned } : {})
 			}
@@ -381,6 +386,9 @@
 						<option value="hands_on">Hands On</option>
 					</select>
 				</label>
+				<label class="tron-text-muted block text-xs">Estimate (days)
+					<input class={field} type="number" min="0.05" max="60" step="0.05" inputmode="decimal" data-field="estimateDays" bind:value={edit.estimateDays} />
+				</label>
 				<div class="space-y-1">
 					<p class="tron-text-muted text-xs">Work Area</p>
 					<WorkAreaPicker bind:value={edit.workArea} tags={item.tags} allowed={data.allowedWorkAreas} />
@@ -412,6 +420,8 @@
 				<dd class="tron-text-primary">{item.dueDate ? day(item.dueDate) : '—'}</dd>
 				<dt class="tron-text-muted">Work Mode</dt>
 				<dd class="tron-text-primary">{item.workMode === 'agent' ? 'Agent' : item.workMode === 'hands_on' ? 'Hands On' : 'Either'}</dd>
+				<dt class="tron-text-muted">Estimate</dt>
+				<dd class="tron-text-primary" data-estimate>{item.estimateDays === null ? '—' : `${item.estimateDays} d`}{item.effortDays !== null && item.effortDays !== item.estimateDays ? ` · ${item.effortDays} d hands on` : ''}</dd>
 				<dt class="tron-text-muted">Work Area</dt>
 				<dd class="tron-text-primary">{isWorkArea(item.workArea) ? WORK_AREA_LABEL[item.workArea] : 'None'}</dd>
 				<dt class="tron-text-muted">Source</dt>
@@ -506,6 +516,10 @@
 			<a class="tron-text-secondary text-sm underline hover:text-[var(--color-tron-cyan)]" href="/list/sessions">All Sessions</a>
 		</div>
 		{#if sessions.length === 0}<p class="tron-text-muted text-sm">No sessions yet.</p>{/if}
+		{#if git?.text}
+			<p class="tron-text-secondary text-sm" data-git-summary>{git.text}</p>
+			{#if git.branches.length}<p class="tron-text-muted break-all text-xs" data-git-branches>{git.branches.length === 1 ? 'Branch' : 'Branches'}: <span class="font-mono">{git.branches.join(', ')}</span></p>{/if}
+		{/if}
 		<ul class="space-y-2">
 			{#each sessions as s (s.id)}
 				<li class="text-sm">
@@ -517,6 +531,17 @@
 						{s.requestedBy?.username ?? 'Unknown'}{s.forUser && s.forUser.username !== s.requestedBy?.username ? ` for ${s.forUser.username}` : ''} · {when(s.requestedAt)}
 						{#if isWorkArea(s.workArea) && s.workArea !== 'none'} · {WORK_AREA_LABEL[s.workArea]}{/if}
 					</p>
+					{#if s.branch || s.receipt}
+						<p class="tron-text-muted break-all text-xs" data-session-git>
+							{#if s.branch}<span class="font-mono">{s.branch}</span>{/if}
+							{#if s.receipt}{s.branch ? ' · ' : ''}{s.receipt.commits.length} {s.receipt.commits.length === 1 ? 'commit' : 'commits'} · {s.receipt.filesChanged ?? 0} {s.receipt.filesChanged === 1 ? 'file' : 'files'} changed{s.receipt.endedReason ? ` · ${s.receipt.endedReason.replace(/_/g, ' ')}` : ''}{/if}
+						</p>
+					{/if}
+					{#if s.receipt?.commits.length}
+						<ul class="tron-text-secondary list-inside list-disc break-words font-mono text-xs" data-session-commits>
+							{#each s.receipt.commits as c, i (i)}<li>{c}</li>{/each}
+						</ul>
+					{/if}
 					{#if s.receipt?.summary ?? s.error ?? s.lastNote}
 						<p class="tron-text-secondary break-words text-xs">{s.receipt?.summary ?? s.error ?? s.lastNote}</p>
 					{/if}

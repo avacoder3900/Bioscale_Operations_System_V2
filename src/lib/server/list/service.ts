@@ -169,6 +169,17 @@ function parseDue(v: Date | string | null | undefined): Date | null | undefined 
 	return d;
 }
 
+export const ESTIMATE_MAX_DAYS = 60;
+/** An estimate in working days (0 < n ≤ 60, kept to two decimals), or null to clear it. */
+function checkEstimate(v: unknown): number | null {
+	if (v === null || v === '') return null;
+	const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
+	if (!Number.isFinite(n) || n <= 0 || n > ESTIMATE_MAX_DAYS) {
+		throw new ListError('INVALID_INPUT', `Give the estimate in working days, more than 0 and at most ${ESTIMATE_MAX_DAYS}.`);
+	}
+	return Math.round(n * 100) / 100;
+}
+
 function checkWorkMode(v: unknown): WorkMode {
 	if (!(WORK_MODES as readonly string[]).includes(v as string)) {
 		throw new ListError('INVALID_INPUT', `Work mode must be one of ${WORK_MODES.join(', ')}.`);
@@ -227,7 +238,7 @@ export async function createListItem(
 	// PRD 13 R32: an untouched work mode takes the suggestion.
 	const workMode =
 		input.workMode === undefined
-			? suggestWorkMode({ workArea, routine: input.routine, tags: input.tags })
+			? suggestWorkMode({ workArea, routine: input.routine, tags: input.tags, text: `${title} ${input.description ?? ''}` })
 			: checkWorkMode(input.workMode);
 	const dueDate = parseDue(input.dueDate) ?? undefined;
 
@@ -505,6 +516,8 @@ export async function updateItem(
 		tags: string[];
 		dueDate: Date | string | null;
 		workMode: 'agent' | 'hands_on' | 'either';
+		/** PRD 14 E1: working days, 0 < n ≤ 60; null clears it. */
+		estimateDays: number | null;
 		workArea: string;
 		managerPinned: boolean;
 		reviewerId: string | null;
@@ -549,6 +562,15 @@ export async function updateItem(
 	}
 	if (patch?.workMode !== undefined && checkWorkMode(patch.workMode) !== (task.workMode ?? 'either')) {
 		changed.workMode = $set.workMode = patch.workMode;
+	}
+	if (patch?.estimateDays !== undefined) {
+		const next = checkEstimate(patch.estimateDays);
+		const before = typeof task.estimateDays === 'number' ? task.estimateDays : null;
+		if (next !== before) {
+			if (next === null) $unset.estimateDays = '';
+			else $set.estimateDays = next;
+			changed.estimateDays = next;
+		}
 	}
 	if (patch?.workArea !== undefined && checkWorkArea(patch.workArea) !== (task.workArea ?? 'none')) {
 		changed.workArea = $set.workArea = patch.workArea;

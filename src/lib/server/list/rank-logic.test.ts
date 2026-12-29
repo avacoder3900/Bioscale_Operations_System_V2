@@ -15,11 +15,14 @@ import {
 	rankUserMessage,
 	ruleScore,
 	scoreItems,
+	suggestOrder,
+	fitsInside,
 	type ModelCall,
+	type OrderItem,
 	type RankItem
 } from './rank-logic';
 import { compareListOrder, computePairing, listOrderMode, managerNoteOf, mapListItem, type ListItem } from './logic';
-import { suggestWorkMode } from '$lib/shared/list-pairing';
+import { suggestWorkMode, workModeFromText } from '$lib/shared/list-pairing';
 import { reviewDescription, reviewKind, reviewTitle } from './review';
 
 const TODAY = '2026-12-29'; // a Tuesday
@@ -406,5 +409,135 @@ describe('review items (R37, R38)', () => {
 		expect(d).toContain('(5 more)');
 		expect(d).toContain('/list/sessions');
 		expect(d).toContain('/list/item/task1');
+	});
+});
+
+describe('suggestOrder (PRD 14 E1)', () => {
+	type Row = OrderItem & { note?: string };
+	const row = (id: string, workMode: string, over: Partial<Row> = {}): Row => ({
+		id,
+		title: `Item ${id}`,
+		listStatus: 'on_list',
+		workMode,
+		managerPinned: false,
+		estimateDays: null,
+		effortDays: null,
+		...over
+	});
+	const ids = (rows: Row[]) => rows.map((r) => r.id).join(' ');
+
+	it('pairs an agent item with the next hands-on item that fits and brings it up beside it', () => {
+		const out = suggestOrder([
+			row('a', 'agent', { estimateDays: 0.5, title: 'Sort the drawings' }),
+			row('x', 'either'),
+			row('big', 'hands_on', { estimateDays: 1 }),
+			row('h', 'hands_on', { estimateDays: 0.25, title: 'Cut the shim' }),
+			row('z', 'either')
+		]);
+		expect(ids(out.items)).toBe('a h x big z');
+		expect(out.pairs).toEqual([
+			{ agentId: 'a', handsOnId: 'h', text: 'Start the agent on “Sort the drawings”, then do “Cut the shim” while it runs.', sized: true }
+		]);
+	});
+
+	it('keeps the morning rank as the base: unpaired items stay in their order', () => {
+		const out = suggestOrder([row('1', 'either'), row('2', 'hands_on'), row('3', 'either'), row('4', 'agent')]);
+		expect(ids(out.items)).toBe('1 2 3 4');
+		expect(out.pairs).toEqual([]);
+	});
+
+	it('uses each item once and pairs several agents in order', () => {
+		const out = suggestOrder([row('a1', 'agent'), row('a2', 'agent'), row('h1', 'hands_on'), row('h2', 'hands_on'), row('h3', 'hands_on')]);
+		expect(ids(out.items)).toBe('a1 h1 a2 h2 h3');
+		expect(out.pairs.map((p) => `${p.agentId}+${p.handsOnId}`)).toEqual(['a1+h1', 'a2+h2']);
+	});
+
+	it('an item with no estimate is not ruled out, and the pair says the fit was not checked', () => {
+		const out = suggestOrder([row('a', 'agent', { estimateDays: 0.5 }), row('h', 'hands_on')]);
+		expect(out.pairs).toHaveLength(1);
+		expect(out.pairs[0].sized).toBe(false);
+	});
+
+	it('compares the agent run (duration) with the hands-on effort', () => {
+		const agent = row('a', 'agent', { estimateDays: 1, effortDays: 0.1 });
+		expect(fitsInside(agent, row('h', 'hands_on', { estimateDays: 3, effortDays: 0.5 }))).toBe(true);
+		expect(fitsInside(agent, row('h', 'hands_on', { estimateDays: 0.5, effortDays: 2 }))).toBe(false);
+		expect(fitsInside(agent, row('h', 'hands_on', { estimateDays: 1 }))).toBe(true);
+		expect(fitsInside(row('a', 'agent', { estimateDays: 0 }), row('h', 'hands_on', { estimateDays: 5 }))).toBe(true);
+	});
+
+	it('never moves a pinned item and never moves anything past one', () => {
+		// Pinned hands-on item below another pin: it stays where the manager put it.
+		const pinnedHands = suggestOrder([
+			row('a', 'agent', { managerPinned: true }),
+			row('p', 'either', { managerPinned: true }),
+			row('h', 'hands_on', { managerPinned: true })
+		]);
+		expect(ids(pinnedHands.items)).toBe('a p h');
+		expect(pinnedHands.pairs).toEqual([]);
+		// An unpinned hands-on item may not jump over a pin either.
+		const overPin = suggestOrder([row('a', 'agent', { managerPinned: true }), row('p', 'either', { managerPinned: true }), row('h', 'hands_on')]);
+		expect(ids(overPin.items)).toBe('a p h');
+		expect(overPin.pairs).toEqual([]);
+		// Pinned neighbours are bracketed where they already sit.
+		const neighbours = suggestOrder([row('a', 'agent', { managerPinned: true }), row('h', 'hands_on', { managerPinned: true }), row('x', 'either')]);
+		expect(ids(neighbours.items)).toBe('a h x');
+		expect(neighbours.pairs).toHaveLength(1);
+		// Below the last pin, unpinned items move freely; the pin keeps the top.
+		const belowPins = suggestOrder([row('a', 'agent', { managerPinned: true }), row('x', 'either'), row('h', 'hands_on')]);
+		expect(ids(belowPins.items)).toBe('a h x');
+		const pinTop = suggestOrder([row('p', 'either', { managerPinned: true }), row('a', 'agent'), row('x', 'either'), row('h', 'hands_on')]);
+		expect(ids(pinTop.items)).toBe('p a h x');
+	});
+
+	it('with keepOrder nothing moves; only neighbours are paired', () => {
+		const rows = [row('a', 'agent'), row('x', 'either'), row('h', 'hands_on'), row('a2', 'agent'), row('h2', 'hands_on')];
+		const out = suggestOrder(rows, { keepOrder: true });
+		expect(ids(out.items)).toBe('a x h a2 h2');
+		expect(out.pairs.map((p) => `${p.agentId}+${p.handsOnId}`)).toEqual(['a2+h2']);
+	});
+
+	it('only On List items are paired; other statuses keep their places', () => {
+		const out = suggestOrder([
+			row('d', 'agent', { listStatus: 'doing' }),
+			row('a', 'agent'),
+			row('w', 'hands_on', { listStatus: 'waiting' }),
+			row('x', 'either'),
+			row('h', 'hands_on'),
+			row('done', 'hands_on', { listStatus: 'done' })
+		]);
+		expect(ids(out.items)).toBe('d a w h x done');
+		expect(out.pairs.map((p) => `${p.agentId}+${p.handsOnId}`)).toEqual(['a+h']);
+	});
+
+	it('does not change the array it was given, and keeps the extra fields of each item', () => {
+		const rows = [row('a', 'agent', { note: 'keep' }), row('x', 'either'), row('h', 'hands_on')];
+		const before = ids(rows);
+		const out = suggestOrder(rows);
+		expect(ids(rows)).toBe(before);
+		expect(out.items[0].note).toBe('keep');
+		expect(suggestOrder([]).pairs).toEqual([]);
+	});
+});
+
+describe('work mode from the item words (PRD 14 E1)', () => {
+	it('code, drawings and document sorting suit an agent', () => {
+		for (const t of ['Refactor the receipt handler code', 'Update drawings for the rail seat', 'Sort the documents in the QMS folder', 'Draft the SOP for wax filling'])
+			expect(workModeFromText(t)).toBe('agent');
+	});
+	it('bench work is hands-on', () => {
+		for (const t of ['Cut aluminum shim on the Cricut', 'Measure 3 structure bottoms at the rail seat', 'Label finished-goods area for boxed SPUs', 'Pipette 20 cartridges at the bench'])
+			expect(workModeFromText(t)).toBe('hands_on');
+	});
+	it('stays either when the words name neither kind, or both', () => {
+		expect(workModeFromText('Call the supplier about lead times')).toBe('either');
+		expect(workModeFromText('Measure the shim and update the drawing')).toBe('either');
+		expect(workModeFromText('')).toBe('either');
+	});
+	it('suggestWorkMode keeps area, routine and tags ahead of the words', () => {
+		expect(suggestWorkMode({ workArea: 'bims', text: 'Cut the shim' })).toBe('agent');
+		expect(suggestWorkMode({ tags: ['lab'], text: 'Refactor the code' })).toBe('hands_on');
+		expect(suggestWorkMode({ text: 'Cut aluminum shim on the Cricut' })).toBe('hands_on');
+		expect(suggestWorkMode({ tags: ['x'] })).toBe('either');
 	});
 });

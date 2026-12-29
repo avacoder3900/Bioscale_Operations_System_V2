@@ -60,6 +60,7 @@ const FIELD_LABEL: Record<string, string> = {
 	tags: 'tags',
 	dueDate: 'due date',
 	workMode: 'work mode',
+	estimateDays: 'estimate',
 	workArea: 'work area',
 	managerPinned: 'pin',
 	reviewerId: 'reviewer'

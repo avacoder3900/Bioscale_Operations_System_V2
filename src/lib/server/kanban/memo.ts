@@ -38,6 +38,7 @@ import {
 import { createListItem, setItemStatus, assignItem, updateItem, finishWithFollowUp } from '$lib/server/list/service';
 import type { ListStatus } from '$lib/shared/list-status';
 import { TASK_STANDARD_TEXT, checkTask, descriptionBody } from '$lib/server/list/task-standard';
+import { eodDayContext } from '$lib/server/list/activity';
 import { FOLLOW_UP_RULE, FOLLOW_UPS_SCHEMA, refResolver, sanitizeFollowUps, type FollowUp } from '$lib/server/list/follow-up';
 
 const MEMO_MODEL = process.env.KANBAN_MEMO_MODEL || 'claude-opus-5-5';
@@ -486,6 +487,10 @@ export async function parseMemo(input: ParseMemoInput) {
 	const weekday = recordedAt.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'America/Chicago' });
 	const recordedDay = recordedAt.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
 
+	// Hub PRD 14 E2/E3: what BIMS recorded for the speaker that day (session receipts, change counts).
+	// Kept out of the cached board context: it is per person and per day. '' when there is nothing.
+	const recorded = await eodDayContext(input.submitter, recordedDay);
+
 	let response: Anthropic.Message;
 	try {
 		response = await client.messages.create({
@@ -503,6 +508,7 @@ export async function parseMemo(input: ParseMemoInput) {
 					content:
 						`Submitted by: ${input.submitter.username}\n` +
 						`Recorded: ${weekday} ${recordedDay}\n\n` +
+						(recorded ? `${recorded}\n\n` : '') +
 						`<memo>\n${transcript}\n</memo>`
 				}
 			]
@@ -658,7 +664,10 @@ export async function memoBoard(person?: string | null) {
 	const mine = me ? ctx.tasks.filter((t) => String(t.assignee?._id ?? '') === String(me._id)) : [];
 	const mineIds = new Set(mine.map((t) => String(t._id)));
 	const now = new Date();
+	const todayKey = now.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
 	return {
+		// Hub PRD 14 E2/E3: the person's session receipts and BIMS change counts for today, when there are any.
+		recordedToday: me ? (await eodDayContext({ _id: String(me._id), username: String(me.username) }, todayKey)) || undefined : undefined,
 		today: now.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }),
 		weekday: now.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'America/Chicago' }),
 		person: me ? me.username : null,

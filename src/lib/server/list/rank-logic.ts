@@ -277,3 +277,105 @@ export async function scoreItems(
 	for (const [id, s] of scores) if (!s.reason) scores.set(id, { score: s.score, reason: ruleScore(items.find((i) => i.id === id)!, today).reason });
 	return { scores, mode: 'ai', ...called, ok: true, error: null };
 }
+
+// ---------------------------------------------------------------------------
+// Suggested order (hub PRD 14 §6 E1): pair agent work with hands-on work
+// ---------------------------------------------------------------------------
+
+/** What suggestOrder reads. A ListItem fits. */
+export type OrderItem = {
+	id: string;
+	title: string;
+	listStatus: string;
+	workMode: string;
+	managerPinned: boolean;
+	/** Duration in working days: for an agent item, how long the agent is expected to run. */
+	estimateDays?: number | null;
+	/** Hands-on effort in working days, when it differs from the duration. */
+	effortDays?: number | null;
+};
+
+export type SuggestedPair = {
+	agentId: string;
+	handsOnId: string;
+	/** "Start the agent on “X”, then do “Y” while it runs." */
+	text: string;
+	/** Both items carry an estimate, so the fit was checked; false = paired without knowing the sizes. */
+	sized: boolean;
+};
+
+const days = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
+/** How long the agent is expected to run. */
+const runDays = (i: OrderItem) => days(i.estimateDays) ?? days(i.effortDays);
+/** How long the person's hands are busy. */
+const handsDays = (i: OrderItem) => days(i.effortDays) ?? days(i.estimateDays);
+
+/** Does the hands-on item fit inside the agent item's run? An item with no estimate is not ruled out. */
+export function fitsInside(agent: OrderItem, handsOn: OrderItem): boolean {
+	const a = runDays(agent);
+	const h = handsDays(handsOn);
+	return a === null || h === null || h <= a;
+}
+
+export const pairText = (agentTitle: string, handsOnTitle: string) => `Start the agent on ${quote(agentTitle)}, then do ${quote(handsOnTitle)} while it runs.`;
+
+/**
+ * The order to suggest for a person's list, with agent work paired to hands-on
+ * work (PRD 14 E1). No model and no database.
+ *
+ * `items` arrive in list order (pins, then the morning rank or the hand order)
+ * and that order is the base. Among the items still On List, each agent item
+ * takes the next unpaired hands-on item whose estimate fits inside its own, and
+ * that item moves up to sit right after it, so the pair reads top to bottom:
+ * start the agent, then do the hands-on work while it runs.
+ *
+ * It never reorders against a manager pin: a pinned item is never moved and
+ * nothing is moved past one. With `keepOrder` (the owner arranged the list by
+ * hand today) nothing moves at all; only neighbours are paired.
+ *
+ * Items in other statuses keep their places. Each item is in at most one pair.
+ */
+export function suggestOrder<T extends OrderItem>(items: T[], opts: { keepOrder?: boolean } = {}): { items: T[]; pairs: SuggestedPair[] } {
+	const slots: number[] = [];
+	items.forEach((it, i) => {
+		if (it.listStatus === 'on_list') slots.push(i);
+	});
+	const list = slots.map((i) => items[i]);
+	const pairs: SuggestedPair[] = [];
+	const paired = new Set<string>();
+
+	for (let i = 0; i < list.length; i++) {
+		const agent = list[i];
+		if (agent.workMode !== 'agent' || paired.has(agent.id)) continue;
+		for (let j = i + 1; j < list.length; j++) {
+			const hands = list[j];
+			const adjacent = j === i + 1;
+			if (!adjacent && (opts.keepOrder || hands.managerPinned)) break;
+			// Moving the candidate up would carry it past this pinned item, and every later candidate too.
+			if (j > i + 1 && list[j - 1].managerPinned) break;
+			if (hands.workMode !== 'hands_on' || paired.has(hands.id) || !fitsInside(agent, hands)) {
+				if (opts.keepOrder) break;
+				continue;
+			}
+			if (!adjacent) {
+				list.splice(j, 1);
+				list.splice(i + 1, 0, hands);
+			}
+			paired.add(agent.id).add(hands.id);
+			pairs.push({
+				agentId: agent.id,
+				handsOnId: hands.id,
+				text: pairText(agent.title, hands.title),
+				sized: runDays(agent) !== null && handsDays(hands) !== null
+			});
+			i++; // the hands-on item now sits at i + 1; it is spoken for
+			break;
+		}
+	}
+
+	const out = [...items];
+	slots.forEach((slot, k) => {
+		out[slot] = list[k];
+	});
+	return { items: out, pairs };
+}

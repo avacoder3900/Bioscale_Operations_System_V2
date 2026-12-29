@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TITLE_MESSAGE, inView, optimisticItem, optimisticRows, titleProblem, type ListItem } from './list-client';
+import { TITLE_MESSAGE, bracketRows, inView, optimisticItem, optimisticRows, titleProblem, type ListItem } from './list-client';
 
 const people = [
 	{ _id: 'me', username: 'jacob' },
@@ -13,7 +13,7 @@ function item(over: Partial<ListItem> = {}): ListItem {
 		onListSince: null, daysOnList: 4, personRank: 2, listPriority: null, priorityReason: null, managerPinned: false, routine: null,
 		source: null, sourceRef: null, waitingOn: null, waitingReason: null, deliverables: [], activeSession: null, updatedAt: '',
 		rankedAt: null, rankedBy: null, handOrderedOn: null, pinnedBy: null, pinnedAt: null, reviewerId: null, review: null,
-		reviewPending: false, managerNote: null, derivedStatus: null, doneWhen: null, summary: null, needs: [], needsText: null,
+		reviewPending: false, managerNote: null, derivedStatus: null, doneWhen: null, summary: null, needs: [], needsText: null, estimateDays: null, effortDays: null,
 		...over
 	};
 }
@@ -98,5 +98,24 @@ describe('Done, next… (hub PRD 14 B)', () => {
 		expect(optimisticRows([held], held.id, { followUp: { title: 'Next' } }, { ...ctx, view: { kind: 'holding' } })).toEqual([]);
 		const mine = item();
 		expect(optimisticRows([mine], mine.id, { followUp: { title: 'Next' } }, { ...ctx, view: { kind: 'person', ownerId: 'me' } })[0].listStatus).toBe('done');
+	});
+});
+
+describe('bracketRows (PRD 14 E1)', () => {
+	const rows = ['a', 'h', 'x', 'a2', 'y', 'h2'].map((id) => ({ id }));
+	const pair = (agentId: string, handsOnId: string) => ({ agentId, handsOnId, text: `${agentId}+${handsOnId}`, sized: true });
+	it('groups a pair whose rows are neighbours, agent first', () => {
+		const out = bracketRows(rows, [pair('a', 'h')]);
+		expect(out.map((g) => g.items.map((i) => i.id).join('+'))).toEqual(['a+h', 'x', 'a2', 'y', 'h2']);
+		expect(out[0].pair?.text).toBe('a+h');
+		expect(out[1].pair).toBeNull();
+	});
+	it('drops the bracket when the two rows are no longer together', () => {
+		expect(bracketRows(rows, [pair('a2', 'h2')]).every((g) => g.pair === null)).toBe(true);
+		expect(bracketRows(rows, [pair('h', 'a')]).every((g) => g.pair === null)).toBe(true);
+	});
+	it('gives one group per row when there are no pairs', () => {
+		expect(bracketRows(rows, null)).toHaveLength(6);
+		expect(bracketRows([], [pair('a', 'h')])).toEqual([]);
 	});
 });

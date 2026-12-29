@@ -31966,3 +31966,29 @@ Tests: 65 new (plans/logic 15, plans/service 18, meeting-llm 13, meeting-parts 1
 9) and the meeting block of effects.test.ts rewritten (35 pass). npm run check: no error from this
 package (11 baseline; a 12th, list-client.test.ts, comes from another package's uncommitted work).
 The running dev server on 5173 keeps the old cached Mongoose models: restart it before using drafts.
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 14 package E: suggested order, Git and BIMS activity
+================================================================================
+E1. suggestOrder() in list/rank-logic.ts (pure): the list order stays the base; among On List
+items each agent item takes the next hands-on item whose estimate fits inside its own and that
+item moves up beside it. A pinned item never moves and nothing moves past one; on a hand-ordered
+day nothing moves and only neighbours are paired. An item with no estimate is not ruled out (the
+pair carries sized: false). /list and /list/person/<id> show each pair as a light bracket with
+"Start the agent on X, then do Y while it runs" (ListBoard `pairs`, bracketRows in list-client.ts);
+GET /api/list adds `suggested { order, pairs }`. workMode already existed (PRD 13); the estimate
+(estimateDays, effortDays) is now on ListItem and editable on the item page (patch.estimateDays,
+0 < n ≤ 60, null clears). Writers: createListItem reads the item's own words when area, routine
+and tags do not settle the mode (workModeFromText in shared/list-pairing.ts), so spikes, EOD
+notes, meetings and MCP captures all get it with no prompt change.
+E2. Item page Sessions card: "N sessions · N commits · N files changed", branch, and each
+session's commits (ItemDetail.git from summarizeGit). The runner already sends "<hash> <subject>",
+so the report handler is unchanged. E3. getDayActivity(userId, day) in list/activity.ts counts
+audit rows by area (work instructions, inventory, ROG, research, manufacturing, list); the line
+"Today in BIMS: …" shows on /list and the person page. Both feed the EOD parser: parseMemo puts a
+<recorded_today> block (the day's receipts + the one line) in the user message, and memoBoard
+returns it as recordedToday. Fail-soft; no page-view or time tracking.
+Open: the table → area map (AREA_TABLES in activity-logic.ts) is a first reading and needs a
+person to confirm "research" and "ROG". No LLM run was made against the new EOD block.
+Tests: 31 new (suggestOrder 9, work mode words 4, activity-logic 14, bracketRows 3 + fixture).
+npm run check: 11 errors (baseline).

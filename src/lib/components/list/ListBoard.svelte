@@ -3,7 +3,7 @@
 	// a person's list (sectioned) and holding (flat). Re-order by the arrow buttons or by drag.
 	import { invalidateAll } from '$app/navigation';
 	import ListItemRow from './ListItemRow.svelte';
-	import { changeItem, inView, optimisticRows, reorder, type ItemChange, type ListItem, type ListOrder, type ListView, type Person } from './list-client';
+	import { bracketRows, changeItem, inView, optimisticRows, reorder, type ItemChange, type ListItem, type ListOrder, type ListView, type Person, type SuggestedPair } from './list-client';
 
 	let {
 		items,
@@ -19,6 +19,7 @@
 		selected = $bindable([]),
 		allowedWorkAreas = null,
 		inlineActions = false,
+		pairs = [],
 		onerror
 	}: {
 		items: ListItem[];
@@ -40,6 +41,8 @@
 		allowedWorkAreas?: readonly string[] | null;
 		/** Rows put their action buttons on the title's line (holding). */
 		inlineActions?: boolean;
+		/** PRD 14 E1: agent + hands-on pairs to bracket in the On List section. */
+		pairs?: SuggestedPair[];
 		onerror?: (message: string) => void;
 	} = $props();
 
@@ -223,8 +226,17 @@
 					<span class="tron-text-muted text-xs font-medium">{list.length}</span>
 				</h3>
 				<div class="space-y-2" role="list">
-					{#each list as item, i (item.id)}
-						{@render row(item, i, list.length, !!ownerId && canWrite)}
+					{#each bracketRows(list, s.key === 'on_list' ? pairs : []) as g (g.key)}
+						{#if g.pair}
+							<div class="space-y-2 rounded-l-lg border-l-2 border-[var(--color-tron-cyan)] pl-2" data-pair={g.key}>
+								<p class="tron-text-muted text-xs" data-pair-text>{g.pair.text}</p>
+								{#each g.items as item (item.id)}
+									{@render row(item, list.indexOf(item), list.length, !!ownerId && canWrite)}
+								{/each}
+							</div>
+						{:else}
+							{@render row(g.items[0], list.indexOf(g.items[0]), list.length, !!ownerId && canWrite)}
+						{/if}
 					{/each}
 				</div>
 			</section>

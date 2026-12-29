@@ -7,7 +7,7 @@
 	import PairingHint from '$lib/components/list/PairingHint.svelte';
 	import WaitingStrip from '$lib/components/voice/WaitingStrip.svelte';
 	import EodReminder from '$lib/components/voice/EodReminder.svelte';
-	import type { ListItem, ListOrder, Pairing, Person } from '$lib/components/list/list-client';
+	import type { ListItem, ListOrder, Pairing, Person, SuggestedPair } from '$lib/components/list/list-client';
 
 	let { data } = $props();
 	const items = $derived(data.items as ListItem[]);
@@ -36,6 +36,7 @@
 		<a class="underline hover:text-[var(--color-tron-cyan)]" href="/list/holding">{data.holdingCount} Holding</a>
 	</p>
 	<RankLine {items} order={data.order as ListOrder} userId="me" canRank={data.canWrite} />
+	{#if data.activityLine}<p class="tron-text-muted text-sm" data-activity-line>{data.activityLine}</p>{/if}
 </header>
 
 {#if data.canWrite}
@@ -55,6 +56,7 @@
 	allowedWorkAreas={data.allowedWorkAreas}
 	order={data.order as ListOrder}
 	isManager={data.isManager}
+	pairs={data.pairs as SuggestedPair[]}
 	{items}
 	{people}
 	meId={data.me.id}

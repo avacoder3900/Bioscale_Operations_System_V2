@@ -46,12 +46,38 @@ export type ListItem = {
 	needs: MissingKind[];
 	/** The chip: "Needs: Done Criteria"; null when nothing is missing. */
 	needsText: string | null;
+	// Hub PRD 14 Package E: estimates in working days.
+	estimateDays: number | null;
+	effortDays: number | null;
 };
 /** What the task standard can find missing (mirrors $lib/server/list/task-standard.ts). */
 export type MissingKind = 'clear_title' | 'description' | 'done_when' | 'steps';
 /** The item page, opened on the first missing part. */
 export const fixHref = (item: Pick<ListItem, 'id' | 'needs'>) => `/list/item/${encodeURIComponent(item.id)}${item.needs[0] ? `?fix=${item.needs[0]}` : ''}`;
 export type ListOrder = 'ai' | 'hand';
+/** PRD 14 E1: an agent item and the hands-on item to do while it runs (mirrors rank-logic.ts). */
+export type SuggestedPair = { agentId: string; handsOnId: string; text: string; sized: boolean };
+export type RowGroup<T> = { key: string; pair: SuggestedPair | null; items: T[] };
+/**
+ * Rows of one section, with each suggested pair as one group so it can be
+ * bracketed. A pair is kept only while its two rows sit next to each other,
+ * agent first: after a drag or a status change the bracket goes until the
+ * server suggests again.
+ */
+export function bracketRows<T extends { id: string }>(rows: T[], pairs: readonly SuggestedPair[] | null | undefined): RowGroup<T>[] {
+	const byAgent = new Map((pairs ?? []).map((p) => [p.agentId, p] as const));
+	const out: RowGroup<T>[] = [];
+	for (let i = 0; i < rows.length; i++) {
+		const pair = byAgent.get(rows[i].id);
+		if (pair && rows[i + 1]?.id === pair.handsOnId) {
+			out.push({ key: `pair:${pair.agentId}:${pair.handsOnId}`, pair, items: [rows[i], rows[i + 1]] });
+			i++;
+		} else {
+			out.push({ key: rows[i].id, pair: null, items: [rows[i]] });
+		}
+	}
+	return out;
+}
 export type PairingHint = {
 	kind: 'start_agent' | 'start_hands_on' | 'start_both';
 	text: string;

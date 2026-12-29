@@ -85,6 +85,7 @@ export const PATCH: RequestHandler = async ({ params, request, locals }) => {
 					tags: p.tags,
 					dueDate: p.dueDate,
 					workMode: p.workMode,
+					estimateDays: p.estimateDays === null || typeof p.estimateDays === 'number' || typeof p.estimateDays === 'string' ? p.estimateDays : undefined,
 					workArea: p.workArea,
 					managerPinned: typeof p.managerPinned === 'boolean' ? p.managerPinned : undefined,
 					reviewerId: p.reviewerId === null || typeof p.reviewerId === 'string' ? p.reviewerId || null : undefined
