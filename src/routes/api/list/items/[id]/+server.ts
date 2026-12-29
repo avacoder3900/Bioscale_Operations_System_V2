@@ -1,0 +1,87 @@
+/**
+ * GET   /api/list/items/[id] → { item, detail } (comments, links, activity, sessions, final output)
+ * PATCH /api/list/items/[id] — body { status?, reason?, waitingOn?, assigneeId?, patch? } → { item }
+ * Applied in order: assigneeId ('me', a user id, or null = holding), status, patch (field edits).
+ * Also: `finalOutput` (string, '' clears) and `archive: true` (Done or Dropped items only) → { item }.
+ * patch.managerPinned needs list:manage (PRD 13 R23). `closeOriginal: true` with status 'done' on a review item also closes the reviewed item (R42).
+ */
+import { json } from '@sveltejs/kit';
+import { addManagerNote, assignItem, setItemStatus, updateItem, type ListItem } from '$lib/server/list/service';
+import { isListManager, listActor, listBody, listResponse } from '$lib/server/list/http';
+import { archiveItem, loadItemDetail, setFinalOutput } from '$lib/server/list/detail';
+import { getListItem } from '$lib/server/list/service';
+import { isListStatus } from '$lib/shared/list-status';
+import type { RequestHandler } from './$types';
+
+export const GET: RequestHandler = async ({ params, locals }) => {
+	const actor = listActor(locals, 'kanban:read');
+	if (actor instanceof Response) return actor;
+	return listResponse(async () => {
+		const { item, ...detail } = await loadItemDetail(params.id);
+		return json({ item, detail });
+	});
+};
+
+export const PATCH: RequestHandler = async ({ params, request, locals }) => {
+	const actor = listActor(locals, 'kanban:write');
+	if (actor instanceof Response) return actor;
+	const body = await listBody(request);
+	if (body instanceof Response) return body;
+	if (body.status !== undefined && !isListStatus(body.status)) {
+		return json({ error: `'${String(body.status)}' is not a list status.`, code: 'INVALID_STATUS' }, { status: 400 });
+	}
+	if (body.assigneeId !== undefined && body.assigneeId !== null && typeof body.assigneeId !== 'string') {
+		return json({ error: 'assigneeId must be a user id, "me" or null.' }, { status: 400 });
+	}
+	const hasPatch = !!body.patch && typeof body.patch === 'object';
+	// PRD 13 R26: a manager's one-line note with a give.
+	const note = typeof body.note === 'string' ? body.note.trim() : '';
+	if (note && !isListManager(locals.user)) return json({ error: 'Only a manager can add a note.', code: 'FORBIDDEN' }, { status: 403 });
+	const hasFinal = typeof body.finalOutput === 'string';
+	const archive = body.archive === true;
+	if (!hasPatch && body.assigneeId === undefined && body.status === undefined && !hasFinal && !archive) {
+		return json({ error: 'Nothing to change.' }, { status: 400 });
+	}
+	return listResponse(async () => {
+		let item: ListItem | null = null;
+		if (body.assigneeId !== undefined) {
+			const to = body.assigneeId === 'me' ? actor._id : body.assigneeId || null;
+			item = await assignItem(params.id, to, actor);
+		}
+		if (body.status !== undefined) {
+			item = await setItemStatus(params.id, body.status, actor, {
+				reason: typeof body.reason === 'string' ? body.reason : undefined,
+				waitingOn: typeof body.waitingOn === 'string' ? body.waitingOn : undefined
+			});
+			// PRD 13 R42: closing a review item may close the item it reviews, when asked.
+			if (body.status === 'done' && body.closeOriginal === true && item.review?.ofTaskId && !item.review.ofArchived) {
+				await setItemStatus(item.review.ofTaskId, 'done', actor, { reason: 'Reviewed.' });
+			}
+		}
+		if (hasPatch) {
+			const p = body.patch;
+			// Only the contract's keys; anything else in `patch` is ignored.
+			item = await updateItem(
+				params.id,
+				{
+					title: p.title,
+					description: p.description,
+					project: p.project,
+					tags: p.tags,
+					dueDate: p.dueDate,
+					workMode: p.workMode,
+					workArea: p.workArea,
+					managerPinned: typeof p.managerPinned === 'boolean' ? p.managerPinned : undefined,
+					reviewerId: p.reviewerId === null || typeof p.reviewerId === 'string' ? p.reviewerId || null : undefined
+				},
+				actor,
+				{ manager: isListManager(locals.user) }
+			);
+		}
+		if (note && item) item = await addManagerNote(params.id, note, actor);
+		if (hasFinal) await setFinalOutput(params.id, body.finalOutput, actor);
+		if (archive) await archiveItem(params.id, actor);
+		item ??= await getListItem(params.id);
+		return json({ item });
+	});
+};

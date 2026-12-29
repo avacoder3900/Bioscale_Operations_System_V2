@@ -1,29 +1,14 @@
 /**
- * THE single door for kanban status changes and item creation (KB2-01).
+ * Typed links and parent/child structure between kanban_tasks documents.
  *
- * Every path — UI actions, /api/kanban/move, agent API, MCP tools, crons —
- * calls transitionTask() / createKanbanItem(). No other code may write
- * task.status. This is what makes every invariant (tier crossing, WIP limits,
- * blocked-needs-reason) enforceable in exactly one place, and what guarantees
- * humans and Claude produce identical flow records.
+ * Hub PRD 05 (2026-12-29): this file no longer changes status or creates
+ * items. `transitionTask()` and `createKanbanItem()` are deleted — the list
+ * service (src/lib/server/list/service.ts) is the only writer of list state,
+ * and machine callers reach it through ./list-tools.ts. What is left here is
+ * the link graph (declared + derived edges, cycle guard) and re-parenting.
  */
-import { connectDB, KanbanTask, AuditLog, generateId, nextTrackingNumber } from '$lib/server/db';
-import {
-	isKanbanStatus,
-	isTierCrossing,
-	tierOf,
-	STATUS_DATE_FIELD,
-	isKanbanLinkType,
-	LINK_INVERSE,
-	LINK_LABEL,
-	type KanbanStatus,
-	type KanbanItemType,
-	type KanbanOrigin,
-	type KanbanLinkType
-} from '$lib/shared/kanban-status';
-import { checkWipLimit } from './wip-limit.js';
-import { renumberReady, checkMinOrderPoint } from './queue.js';
-import { normalizeTags } from './tags.js';
+import { connectDB, KanbanTask, AuditLog, generateId } from '$lib/server/db';
+import { isKanbanLinkType, LINK_INVERSE, LINK_LABEL, type KanbanLinkType } from '$lib/shared/kanban-status';
 
 export type TransitionVia = 'ui' | 'mcp' | 'agent-api' | 'system';
 export type TransitionActor = { username: string; via: TransitionVia };
@@ -45,167 +30,7 @@ export class TransitionError extends Error {
 	}
 }
 
-export interface TransitionOptions {
-	taskId: string;
-	to: KanbanStatus;
-	actor: TransitionActor;
-	reason?: string; // required for → blocked and → declined
-	waitingOn?: string; // required for → waiting (named external dependency)
-	waitingUntil?: Date; // required for → waiting
-	/** ONLY the replenish/demote endpoints (KB2-02) may pass true. */
-	allowTierCrossing?: boolean;
-}
-
-export async function transitionTask(opts: TransitionOptions) {
-	const { taskId, to, actor } = opts;
-	await connectDB();
-
-	if (!isKanbanStatus(to)) {
-		throw new TransitionError('INVALID_STATUS', `'${to}' is not a kanban status.`);
-	}
-
-	const task: any = await KanbanTask.findById(taskId);
-	if (!task) throw new TransitionError('NOT_FOUND', `Task ${taskId} not found`);
-
-	const from = task.status as KanbanStatus;
-	if (from === to) return { task, changed: false as const };
-
-	// The commitment point — the single most important invariant in KB2.
-	if (isTierCrossing(from, to) && !opts.allowTierCrossing) {
-		const direction = tierOf(to) === 2 ? 'promoted (Tier 1 → Board)' : 'demoted (Board → Tier 1)';
-		throw new TransitionError(
-			'TIER_CROSSING_FORBIDDEN',
-			`Task cannot be ${direction} through a normal update. Commitment-point crossings go through the replenishment path (kanban replenish/demote).`
-		);
-	}
-
-	// Expedite is the emergency lane: exempt from personal WIP limits (its
-	// hard system-wide cap is enforced at replenish, KB2-04). There is no pull
-	// window — any ready task may be pulled; WIP is the only gate on starting.
-	if (to === 'wip' && task.classOfService !== 'expedite') {
-		const incomingIsChore = task.itemType === 'chore' || task.classOfService === 'chore';
-		const wip = await checkWipLimit(task.assignee?._id, taskId, incomingIsChore);
-		if (!wip.ok) {
-			throw new TransitionError(
-				'WIP_LIMIT_EXCEEDED',
-				wip.kind === 'chore_limit_exceeded'
-					? `${wip.assignee} already has ${wip.currentCount} chore(s) in WIP (max ${wip.limit}). Chores are rationed so they don't eat the week.`
-					: `${wip.assignee} is at their WIP limit (${wip.currentCount}/${wip.limit}). Finish or move an item out of WIP first.`,
-				wip
-			);
-		}
-	}
-
-	// Pull policy (KB2-02) removed: the ready queue is pull-anywhere. Any ready
-	// card may be pulled to wip regardless of rank. Rank survives as the
-	// recommended order — a suggestion the puller is free to ignore — and WIP
-	// limits remain the real constraint on how much is in flight at once.
-
-	if (to === 'blocked' && !opts.reason?.trim()) {
-		throw new TransitionError('REASON_REQUIRED', "Moving to 'blocked' requires a reason (what is blocking us?).");
-	}
-	if (to === 'declined' && !opts.reason?.trim()) {
-		throw new TransitionError('REASON_REQUIRED', "Declining requires a reason — declined items are kept for the record.");
-	}
-	if (to === 'waiting' && (!opts.waitingOn?.trim() || !opts.waitingUntil)) {
-		throw new TransitionError(
-			'WAITING_DEPENDENCY_REQUIRED',
-			"Moving to 'waiting' requires a named external dependency (waitingOn) and a follow-up date (waitingUntil)."
-		);
-	}
-
-	const now = new Date();
-	task.status = to;
-	task.statusChangedAt = now;
-
-	const dateField = STATUS_DATE_FIELD[to];
-	if (dateField) task[dateField] = now;
-	// Reopened (Done → back on the board): it isn't complete any more, so it must not
-	// count in cycle-time / throughput metrics until it is done again.
-	if (from === 'done' && to !== 'done') task.completedDate = null;
-	if (tierOf(to) === 2 && !task.committedAt) task.committedAt = now;
-
-	if (to === 'blocked') task.blockedReason = opts.reason!.trim();
-	if (to === 'declined') task.declineReason = opts.reason!.trim();
-	if (to === 'waiting') {
-		task.waitingOn = opts.waitingOn!.trim();
-		task.waitingUntil = opts.waitingUntil;
-		if (opts.reason?.trim()) task.waitingReason = opts.reason.trim();
-	}
-
-	task.transitions.push({
-		_id: generateId(),
-		fromStatus: from,
-		toStatus: to,
-		changedBy: actor.username,
-		via: actor.via,
-		reason: opts.reason?.trim() || undefined,
-		timestamp: now
-	});
-	task.activityLog.push({
-		_id: generateId(),
-		action: 'status_change',
-		details: { from, to, reason: opts.reason?.trim() || undefined, via: actor.via },
-		createdAt: now,
-		createdBy: actor.username
-	});
-
-	await task.save();
-
-	// Leaving the ready queue (pull, demote-by-service, done, etc.) → close the
-	// rank gap and check queue depth. Entering ready happens only via replenish,
-	// which does its own renumber/check.
-	if (from === 'ready' && to !== 'ready') {
-		await renumberReady();
-		await checkMinOrderPoint();
-	}
-
-	await AuditLog.create({
-		_id: generateId(),
-		tableName: 'kanban_tasks',
-		recordId: task._id,
-		action: 'UPDATE',
-		newData: { status: to, from, via: actor.via, reason: opts.reason?.trim() || undefined },
-		changedBy: actor.username,
-		changedAt: now
-	});
-
-	return { task, changed: true as const, from, to };
-}
-
-export interface CreateKanbanItemOptions {
-	title: string;
-	actor: TransitionActor;
-	description?: string;
-	assignee?: { _id: string; username: string } | null;
-	itemType?: KanbanItemType;
-	origin?: KanbanOrigin;
-	spawnedFrom?: string;
-	parentTaskId?: string;
-	dueDate?: Date;
-	tags?: string[];
-	source?: string;
-	sourceRef?: string;
-	spike?: { question: string; timebox: { amount: number; unit: 'hours' | 'days' } };
-	/** KB2-27: workshopped estimate (duration) in working days (> 0). Plan imports set it at capture. */
-	estimateDays?: number;
-	/** KB2-31: hands-on effort in working days when it differs from duration (elapsed-time tasks). */
-	effortDays?: number;
-	/**
-	 * Optional Definition-of-Ready fields at capture. A Tier 1 option may carry
-	 * its deliverable from birth; processing pre-fills from it rather than
-	 * asking twice. Still not required until replenishment (KB2-02 DoR floor).
-	 */
-	dor?: { deliverable?: string; handoffBrief?: string };
-	/**
-	 * KB2-20: links to declare at birth. This is how "a task spawns the task it
-	 * needs" arrives already wired — the caller passes the originating task and
-	 * the relationship, and the new card comes back linked and selectable.
-	 */
-	links?: Array<{ taskId: string; type?: KanbanLinkType; note?: string }>;
-	/** Sugar for links of type 'blocked_by' (MCP-IMPROVEMENTS P1-4). */
-	blockedBy?: string[];
-}
+type DeclaredLink = { taskId: string; type?: KanbanLinkType; note?: string };
 
 /**
  * Cycle guard for the blocking graph (MCP-IMPROVEMENTS P1-4). Edges are
@@ -270,7 +95,7 @@ async function assertNoBlockingCycle(
  * the new id is passed in so the cycle guard can reason about it.
  */
 async function resolveLinks(
-	declared: CreateKanbanItemOptions['links'],
+	declared: DeclaredLink[] | undefined,
 	username: string,
 	now: Date,
 	ownerTaskId?: string
@@ -578,122 +403,4 @@ export async function setParent(taskId: string, parentTaskId: string | null, act
 		changedAt: now
 	});
 	return { changed: true as const, parentTaskId: parentTaskId ?? null, previous };
-}
-
-/**
- * Standard creation path: everything starts as a Tier 1 'captured' option at
- * the bottom of the global Tier 1 rank order (KB2-16: one flat list). There is
- * deliberately no status argument — entering Tier 2 happens only through
- * replenishment (KB2-02).
- */
-export async function createKanbanItem(opts: CreateKanbanItemOptions) {
-	await connectDB();
-	const now = new Date();
-
-	if (opts.itemType === 'spike') {
-		if (!opts.spike?.question?.trim() || !opts.spike?.timebox?.amount) {
-			throw new TransitionError(
-				'REASON_REQUIRED',
-				'A spike cannot be created without a question and a timebox. If the question cannot be written, the uncertainty is not shaped enough to fund yet.'
-			);
-		}
-	}
-
-	// Append to the bottom of the global Tier 1 rank order.
-	const last: any = await KanbanTask.findOne({
-		status: { $in: ['captured', 'processed'] },
-		archived: false
-	})
-		.sort({ rank: -1 })
-		.select('rank')
-		.lean();
-	const rank = (last?.rank ?? 0) + 1;
-
-	// The id is allocated up front so declared links can be cycle-checked
-	// against the task that will own them.
-	const newId = generateId();
-
-	// KB2-20: resolve declared links before insert. A link to a task that does
-	// not exist is a data error, not a silent no-op — fail the create so the
-	// caller learns the id is wrong instead of shipping a dangling edge.
-	// `blockedBy` (P1-4 sugar) folds into blocked_by links here.
-	const declaredLinks = [
-		...(opts.links ?? []),
-		...(opts.blockedBy ?? []).map((taskId) => ({ taskId, type: 'blocked_by' as KanbanLinkType }))
-	];
-	const links = await resolveLinks(declaredLinks, opts.actor.username, now, newId);
-
-	// P1-3: every capture path gets tag hygiene (trim, case-fold onto the
-	// existing vocabulary, de-dupe) — the vocabulary can't fork by casing.
-	const tags = await normalizeTags(opts.tags ?? []);
-
-	// Allocated before insert so the number is on the card from the first read.
-	// If the counter is unreachable the create still proceeds unnumbered rather
-	// than losing the option — backfill-tracking-numbers.ts closes the gap.
-	let trackingNumber: string | undefined;
-	try {
-		trackingNumber = await nextTrackingNumber('task');
-	} catch (err) {
-		console.error('[kanban] tracking number allocation failed, creating unnumbered', err);
-	}
-
-	const dor =
-		opts.dor?.deliverable?.trim() || opts.dor?.handoffBrief?.trim()
-			? {
-					deliverable: opts.dor.deliverable?.trim() || undefined,
-					handoffBrief: opts.dor.handoffBrief?.trim() || undefined
-				}
-			: undefined;
-
-	const task = await KanbanTask.create({
-		_id: newId,
-		trackingNumber,
-		title: opts.title.trim(),
-		description: opts.description || undefined,
-		status: 'captured',
-		rank,
-		itemType: opts.itemType ?? 'deliverable',
-		origin: opts.origin ?? 'planned',
-		spawnedFrom: opts.spawnedFrom || undefined,
-		parentTaskId: opts.parentTaskId || undefined,
-		assignee: opts.assignee ?? undefined,
-		dueDate: opts.dueDate,
-		estimateDays:
-			typeof opts.estimateDays === 'number' && opts.estimateDays > 0 ? opts.estimateDays : undefined,
-		effortDays:
-			typeof opts.effortDays === 'number' && opts.effortDays > 0 ? opts.effortDays : undefined,
-		tags,
-		source: opts.source,
-		sourceRef: opts.sourceRef,
-		spike: opts.spike,
-		dor,
-		links,
-		statusChangedAt: now,
-		createdBy: opts.actor.username,
-		activityLog: [{
-			_id: generateId(),
-			action: 'created',
-			details: {
-				origin: opts.origin ?? 'planned',
-				via: opts.actor.via,
-				spawnedFrom: opts.spawnedFrom,
-				// Born shaped: DoR written at capture, not at processing.
-				...(dor ? { dorSetAtCapture: Object.keys(dor).filter((k) => (dor as any)[k]) } : {})
-			},
-			createdAt: now,
-			createdBy: opts.actor.username
-		}]
-	});
-
-	await AuditLog.create({
-		_id: generateId(),
-		tableName: 'kanban_tasks',
-		recordId: task._id,
-		action: 'INSERT',
-		newData: { title: opts.title.trim(), status: 'captured', origin: opts.origin ?? 'planned', via: opts.actor.via },
-		changedBy: opts.actor.username,
-		changedAt: now
-	});
-
-	return task;
 }

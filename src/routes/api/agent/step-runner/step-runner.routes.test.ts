@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const KEY = 'test-agent-key-0123456789';
+const KEY = 'test-agent-key-0123456789-0123456789';
 
 const svc = vi.hoisted(() => ({
 	runnerAssignment: vi.fn(),
@@ -17,7 +17,7 @@ const svc = vi.hoisted(() => ({
 	runnerCheckCart: vi.fn()
 }));
 
-vi.mock('$env/dynamic/private', () => ({ env: { AGENT_API_KEY: 'test-agent-key-0123456789' } }));
+vi.mock('$env/dynamic/private', () => ({ env: { AGENT_API_KEY: 'test-agent-key-0123456789-0123456789' } }));
 vi.mock('$lib/server/step-program/service', () => {
 	class StepProgramError extends Error {
 		constructor(

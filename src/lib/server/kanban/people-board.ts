@@ -1,25 +1,15 @@
 /**
- * KBV2 — the people board (Kanban v2, branch test/kanban-v2).
+ * What is left of the People board (hub PRD 05 R14): the column configuration
+ * (which people, in what order — the team view reads it) and the deliverable,
+ * tag and progress-note writes on a task. Nothing here writes task status,
+ * owner or order: those belong to the list service
+ * (src/lib/server/list/service.ts).
  *
- * One column per person, each column an ordered list of that person's tasks.
- * This is a VIEW + a thin write layer over the same kanban_tasks the two-tier
- * board uses — nothing here writes task.status directly. Every status change
- * still goes through transitionTask(), and a Tier 1 → Board crossing still
- * goes through processTask() + replenish() (so the actor needs
- * kanban:replenish, the DoR must be complete, the ready cap applies). When a
- * gate refuses, the refusal text is returned to the caller verbatim.
- *
- * v2 additions on the task: `project`, `deliverables[]` (3–4 checkpoints),
- * `personRank` (order inside the assignee's column). The final output is
- * `dor.deliverable`.
+ * The final output is `dor.deliverable`; `deliverables[]` are the steps.
  */
 import bcrypt from 'bcryptjs';
 import { connectDB, KanbanTask, KanbanPeopleBoard, User, AuditLog, generateId } from '$lib/server/db';
-import { captureTask } from './capture.js';
-import { processTask } from './process.js';
-import { replenish, ReplenishError } from './replenish.js';
-import { transitionTask, TransitionError, type TransitionVia } from './transition.js';
-import { tierOf, isKanbanStatus, type KanbanStatus } from '$lib/shared/kanban-status';
+import { type TransitionVia } from './transition.js';
 import { normalizeTags } from './tags.js';
 
 export const DELIVERABLE_STATUSES = ['pending', 'in_progress', 'done'] as const;
@@ -36,10 +26,6 @@ export class PeopleBoardError extends Error {
 		this.status = status;
 	}
 }
-
-/** Statuses that show in a person's column (declined/icebox are parked elsewhere). */
-const COLUMN_STATUSES = ['captured', 'processed', 'ready', 'wip', 'waiting', 'blocked', 'review'];
-const DAY = 86400000;
 
 function isDeliverableStatus(s: unknown): s is DeliverableStatus {
 	return typeof s === 'string' && (DELIVERABLE_STATUSES as readonly string[]).includes(s);
@@ -70,141 +56,6 @@ async function getBoardDoc(): Promise<any> {
 function displayName(u: any): string {
 	const full = [u.firstName, u.lastName].filter(Boolean).join(' ').trim();
 	return full || u.username;
-}
-
-export function mapTask(t: any) {
-	const deliverables = (t.deliverables ?? []).map((d: any) => ({
-		id: String(d._id),
-		title: d.title as string,
-		status: (d.status ?? 'pending') as DeliverableStatus,
-		note: (d.note ?? null) as string | null,
-		updatedAt: (d.updatedAt ?? null) as string | null
-	}));
-	return {
-		id: String(t._id),
-		trackingNumber: (t.trackingNumber ?? null) as string | null,
-		title: t.title as string,
-		status: t.status as KanbanStatus,
-		project: (t.project ?? null) as string | null,
-		tags: (t.tags ?? []) as string[],
-		lastMemoId: (t.lastMemoId ?? null) as string | null,
-		lastMemoAt: (t.lastMemoAt ?? null) as string | null,
-		finalOutput: (t.dor?.deliverable ?? null) as string | null,
-		deliverables,
-		dueDate: (t.dueDate ?? null) as string | null,
-		blockedReason: (t.blockedReason ?? null) as string | null,
-		waitingOn: (t.waitingOn ?? null) as string | null,
-		assigneeId: (t.assignee?._id ?? null) as string | null,
-		assigneeName: (t.assignee?.username ?? null) as string | null,
-		personRank: (t.personRank ?? 0) as number,
-		completedDate: (t.completedDate ?? null) as string | null,
-		updatedAt: (t.updatedAt ?? null) as string | null
-	};
-}
-export type BoardTask = ReturnType<typeof mapTask>;
-
-/** One sitting: updates within this long of a column's newest one are shown together. */
-export const FRESH_WINDOW_MS = 30 * 60 * 1000;
-
-/** Timestamp at/after which a column's tasks count as "just updated by voice", or 0 if none were. */
-function freshCutoff(tasks: any[]): number {
-	let newest = 0;
-	for (const t of tasks) {
-		const at = t.lastMemoAt ? new Date(t.lastMemoAt).getTime() : 0;
-		if (at > newest) newest = at;
-	}
-	return newest ? newest - FRESH_WINDOW_MS : 0;
-}
-
-/**
- * Everything the people board renders: ordered columns with their tasks, the
- * users who could be added, the project vocabulary, and unassigned work.
- */
-export async function loadPeopleBoard() {
-	await connectDB();
-	const board = await getBoardDoc();
-	const users = (await User.find({ isActive: { $ne: false } })
-		.select('_id username firstName lastName wipLimit')
-		.sort({ username: 1 })
-		.lean()) as any[];
-	const userById = new Map(users.map((u) => [String(u._id), u]));
-
-	const weekAgo = new Date(Date.now() - 7 * DAY);
-	const tasks = (await KanbanTask.find({
-		archived: { $ne: true },
-		$or: [
-			{ status: { $in: COLUMN_STATUSES } },
-			{ status: 'done', $or: [{ completedDate: { $gte: weekAgo } }, { statusChangedAt: { $gte: weekAgo } }] }
-		]
-	})
-		.select(
-			'trackingNumber title status project tags lastMemoId lastMemoAt dor.deliverable deliverables dueDate blockedReason waitingOn assignee personRank completedDate updatedAt createdAt'
-		)
-		.lean()) as any[];
-
-	const byUser = new Map<string, any[]>();
-	const unassigned: any[] = [];
-	for (const t of tasks) {
-		const uid = t.assignee?._id ? String(t.assignee._id) : null;
-		if (!uid) {
-			if (t.status !== 'done') unassigned.push(t);
-			continue;
-		}
-		if (!byUser.has(uid)) byUser.set(uid, []);
-		byUser.get(uid)!.push(t);
-	}
-	// Open work in the owner's order (unranked = newest at the bottom); done sinks.
-	const order = (a: any, b: any) => {
-		const ad = a.status === 'done' ? 1 : 0;
-		const bd = b.status === 'done' ? 1 : 0;
-		if (ad !== bd) return ad - bd;
-		const ar = a.personRank || Number.MAX_SAFE_INTEGER;
-		const br = b.personRank || Number.MAX_SAFE_INTEGER;
-		if (ar !== br) return ar - br;
-		return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-	};
-
-	const columns = (board.columns ?? [])
-		.filter((c: any) => userById.has(String(c.userId)))
-		.map((c: any) => {
-			const u = userById.get(String(c.userId));
-			const all = byUser.get(String(c.userId)) ?? [];
-			// The tasks this column's latest memo touched go to the top (and are
-			// boxed green on the page); everything else keeps the owner's order.
-			const cutoff = freshCutoff(all);
-			const fresh = (t: any) => (cutoff && t.lastMemoAt && new Date(t.lastMemoAt).getTime() >= cutoff ? 0 : 1);
-			const mine = all.sort((a, b) => fresh(a) - fresh(b) || order(a, b)).map(mapTask);
-			return {
-				userId: String(u._id),
-				username: u.username as string,
-				name: displayName(u),
-				wipLimit: (typeof u.wipLimit === 'number' ? u.wipLimit : 3) as number,
-				tasks: mine
-			};
-		});
-
-	const onBoard = new Set(columns.map((c: any) => c.userId));
-	const availableUsers = users
-		.filter((u) => !onBoard.has(String(u._id)))
-		.map((u) => ({
-			id: String(u._id),
-			username: u.username as string,
-			name: displayName(u),
-			openTasks: (byUser.get(String(u._id)) ?? []).filter((t) => t.status !== 'done').length
-		}));
-
-	const projects = [...new Set(tasks.map((t) => (t.project ?? '').trim()).filter(Boolean))].sort((a, b) =>
-		a.localeCompare(b)
-	);
-
-	return {
-		columns,
-		availableUsers,
-		projects,
-		unassigned: unassigned
-			.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-			.map(mapTask)
-	};
 }
 
 export async function addColumn(userId: string, actor: Actor) {
@@ -326,78 +177,11 @@ async function resolveAssignee(userIdOrName?: string | null): Promise<{ _id: str
 	return { _id: String(user._id), username: user.username };
 }
 
-export interface CreatePersonTaskInput {
-	title: string;
-	assignee?: string | null; // user _id or username
-	project?: string;
-	finalOutput?: string;
-	deliverables?: unknown; // string[] (titles)
-	tags?: unknown; // string[]
-	dueDate?: Date;
-	description?: string;
-	source?: string;
-	sourceRef?: string;
-}
-
-/**
- * New task in a person's column. Lands 'captured' through the one capture
- * service (tracking number, audit, activity log), then gets its v2 fields and
- * goes to the bottom of the owner's open list.
- */
-export async function createPersonTask(input: CreatePersonTaskInput, actor: Actor) {
-	await connectDB();
-	const title = input.title?.trim();
-	if (!title) throw new PeopleBoardError('A task needs a title.');
-	const assignee = await resolveAssignee(input.assignee);
-	const titles = cleanDeliverableTitles(input.deliverables);
-	const finalOutput = input.finalOutput?.trim() || undefined;
-
-	const created = await captureTask({
-		title,
-		actor: { username: actor.username, via: actor.via },
-		description: input.description?.trim() || undefined,
-		assignee,
-		dueDate: input.dueDate,
-		tags: await normalizeTags(input.tags),
-		source: input.source ?? 'people-board',
-		sourceRef: input.sourceRef,
-		dor: finalOutput ? { deliverable: finalOutput } : undefined
-	});
-
-	const now = new Date();
-	let personRank = 0;
-	if (assignee) {
-		const last: any = await KanbanTask.findOne({ 'assignee._id': assignee._id, archived: { $ne: true } })
-			.sort({ personRank: -1 })
-			.select('personRank')
-			.lean();
-		personRank = (last?.personRank ?? 0) + 1;
-	}
-	await KanbanTask.updateOne(
-		{ _id: created.taskId },
-		{
-			$set: {
-				project: input.project?.trim() || undefined,
-				personRank,
-				deliverables: titles.map((t) => ({
-					_id: generateId(),
-					title: t,
-					status: 'pending',
-					updatedAt: now,
-					updatedBy: actor.username
-				}))
-			}
-		}
-	);
-	return { taskId: created.taskId, trackingNumber: created.trackingNumber, title: created.title, status: created.status };
-}
-
 export interface UpdatePersonTaskInput {
 	title?: string;
 	project?: string | null;
 	finalOutput?: string | null;
 	dueDate?: Date | null;
-	assignee?: string | null; // user _id / username; '' or null = unassign
 	/** Full replacement list. Entries with an id keep their status/note; new ones start pending. */
 	deliverables?: Array<{ id?: string; title: string }>;
 }
@@ -432,20 +216,6 @@ export async function updatePersonTask(taskId: string, patch: UpdatePersonTaskIn
 	if (patch.dueDate !== undefined) {
 		task.dueDate = patch.dueDate ?? undefined;
 		changed.dueDate = patch.dueDate ?? null;
-	}
-	if (patch.assignee !== undefined) {
-		const next = await resolveAssignee(patch.assignee);
-		if ((next?._id ?? null) !== (task.assignee?._id ?? null)) {
-			task.assignee = next ?? undefined;
-			changed.assignee = next?.username ?? null;
-			if (next) {
-				const last: any = await KanbanTask.findOne({ 'assignee._id': next._id, archived: { $ne: true } })
-					.sort({ personRank: -1 })
-					.select('personRank')
-					.lean();
-				task.personRank = (last?.personRank ?? 0) + 1;
-			}
-		}
 	}
 	if (patch.deliverables !== undefined) {
 		const existing = new Map<string, any>((task.deliverables ?? []).map((d: any) => [String(d._id), d]));
@@ -570,105 +340,5 @@ export async function addProgressNote(taskId: string, note: string, actor: Actor
 	);
 }
 
-/**
- * Order of one person's column. Only that person's open tasks are renumbered;
- * ids that are not theirs are ignored. High-frequency presentation write, so
- * (like canvas pins, KB2-30) it is not audit-logged per drag.
- */
-export async function reorderPersonTasks(userId: string, orderedTaskIds: string[]) {
-	await connectDB();
-	const mine = (await KanbanTask.find({ 'assignee._id': userId, archived: { $ne: true } })
-		.select('_id personRank createdAt')
-		.lean()) as any[];
-	const known = new Map(mine.map((t) => [String(t._id), t]));
-	const ops: any[] = [];
-	let r = 1;
-	const assign = (id: string) => {
-		if (known.get(id)?.personRank !== r) ops.push({ updateOne: { filter: { _id: id }, update: { $set: { personRank: r } } } });
-		r++;
-		known.delete(id);
-	};
-	for (const id of orderedTaskIds) if (known.has(id)) assign(id);
-	const rest = [...known.values()].sort(
-		(a, b) =>
-			(a.personRank || Number.MAX_SAFE_INTEGER) - (b.personRank || Number.MAX_SAFE_INTEGER) ||
-			new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-	);
-	for (const t of rest) assign(String(t._id));
-	// personRank is not on the timestamps-relevant path for anyone else; skip updatedAt churn.
-	if (ops.length) await KanbanTask.bulkWrite(ops, { ordered: false, timestamps: false } as any);
-	return { reordered: r - 1 };
-}
-
-export type StatusMoveResult = { ok: true; status: KanbanStatus; steps: string[] } | { ok: false; error: string; status: KanbanStatus | null; steps: string[] };
-
-/**
- * Move a task to `to`, taking the legal path. Same tier → one transition.
- * Tier 1 → Board → process (if still captured) → replenish → transition, all
- * as `actor` and all through the existing services, so every existing gate
- * applies. Never throws for a gate refusal — returns it, with how far it got.
- */
-export async function moveTaskStatus(
-	taskId: string,
-	to: string,
-	actor: Actor,
-	opts: { reason?: string; waitingOn?: string; waitingUntil?: Date } = {}
-): Promise<StatusMoveResult> {
-	await connectDB();
-	const steps: string[] = [];
-	if (!isKanbanStatus(to)) return { ok: false, error: `'${to}' is not a kanban status.`, status: null, steps };
-	let task: any = await KanbanTask.findById(taskId).select('status sizeClass classOfService dor dueDate title').lean();
-	if (!task) return { ok: false, error: 'Task not found.', status: null, steps };
-	const current = () => task.status as KanbanStatus;
-	if (current() === to) return { ok: true, status: to, steps };
-
-	try {
-		if (tierOf(current()) === 1 && tierOf(to) === 2) {
-			if (current() === 'icebox' || current() === 'declined') {
-				return { ok: false, error: `Task is '${current()}' — bring it back to Tier 1 on the Tier 1 page first.`, status: current(), steps };
-			}
-			if (current() === 'captured') {
-				await processTask({
-					taskId,
-					actorUsername: actor.username,
-					via: actor.via,
-					sizeClass: task.sizeClass ?? 'medium',
-					classOfService: task.classOfService ?? 'standard'
-				});
-				steps.push('processed');
-			}
-			const res = await replenish({
-				taskIds: [taskId],
-				actorUsername: actor.username,
-				via: actor.via,
-				note: 'committed from the people board'
-			});
-			const rej = res.rejected.find((r) => r.taskId === taskId);
-			if (rej) {
-				task = await KanbanTask.findById(taskId).select('status').lean();
-				return { ok: false, error: `Could not commit to the Board: ${rej.reason}`, status: current(), steps };
-			}
-			steps.push('committed');
-			if (to === 'ready') return { ok: true, status: 'ready', steps };
-		} else if (tierOf(current()) === 2 && tierOf(to) === 1) {
-			return { ok: false, error: 'Taking committed work off the Board is a demote — use the Board page.', status: current(), steps };
-		}
-
-		await transitionTask({
-			taskId,
-			to,
-			actor: { username: actor.username, via: actor.via },
-			reason: opts.reason,
-			waitingOn: opts.waitingOn,
-			waitingUntil: opts.waitingUntil
-		});
-		steps.push(to);
-		return { ok: true, status: to, steps };
-	} catch (e) {
-		if (e instanceof TransitionError || e instanceof ReplenishError) {
-			const fresh: any = await KanbanTask.findById(taskId).select('status').lean();
-			return { ok: false, error: e.message, status: (fresh?.status ?? null) as KanbanStatus | null, steps };
-		}
-		throw e;
-	}
-}
+// PRD 05 R5 (2026-12-29): moveTaskStatus() — the gate walk from the People board —
+// is deleted with that page. Status changes go through src/lib/server/list/service.ts.

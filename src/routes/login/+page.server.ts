@@ -1,6 +1,7 @@
 import { fail, redirect } from '@sveltejs/kit';
-import { connectDB, User } from '$lib/server/db';
-import bcrypt from 'bcryptjs';
+import { User } from '$lib/server/db';
+import { attemptSignIn, liveSignInDeps } from '$lib/server/sign-in';
+import { requestClient } from '$lib/server/auth-events';
 import { generateSessionToken, createSession, setSessionTokenCookie } from '$lib/server/auth';
 import { floorEnabled } from '$lib/server/floor/config';
 import type { Actions, PageServerLoad } from './$types';
@@ -32,37 +33,16 @@ export const actions: Actions = {
 		}
 
 		try {
-			await connectDB();
-			const userRecord = await User.findOne({ username }).lean();
-
-			if (!userRecord) {
-				const { notifyAdminEvent } = await import('$lib/server/notifications');
-				notifyAdminEvent({
-					event: 'login_failed',
-					summary: `Failed login attempt for unknown username "${username}"`,
-					detailsHtml: `<p>IP: ${event.getClientAddress?.() ?? 'unknown'}</p>`
-				}).catch(() => {});
-				return fail(400, { error: 'Invalid username or password' });
+			const { ip, userAgent } = requestClient(event);
+			const r = await attemptSignIn({ username, password, ip, userAgent }, await liveSignInDeps());
+			if (!r.ok) {
+				if (r.retryAfterSec) event.setHeaders({ 'retry-after': String(r.retryAfterSec) });
+				return fail(r.status, { error: r.error, code: r.code });
 			}
-
-			const validPassword = await bcrypt.compare(password, userRecord.passwordHash);
-
-			if (!validPassword) {
-				const { notifyAdminEvent } = await import('$lib/server/notifications');
-				notifyAdminEvent({
-					event: 'login_failed',
-					summary: `Failed login attempt for user "${username}"`,
-					detailsHtml: `<p>IP: ${event.getClientAddress?.() ?? 'unknown'}</p>`
-				}).catch(() => {});
-				return fail(400, { error: 'Invalid username or password' });
-			}
-
-			if (!userRecord.isActive) {
-				return fail(403, { error: 'Account is deactivated. Contact an administrator.' });
-			}
+			const userRecord = r.user;
 
 			const token = generateSessionToken();
-			const session = await createSession(token, userRecord._id);
+			const session = await createSession(token, userRecord._id, { ip, userAgent });
 			setSessionTokenCookie(event, token, session.expiresAt);
 
 			// Update last login timestamp (non-blocking)
@@ -70,9 +50,9 @@ export const actions: Actions = {
 				(err: Error) => console.error('Failed to update lastLoginAt:', err)
 			);
 		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			console.error('Login error:', message, err);
-			return fail(500, { error: `Server error: ${message}` });
+			// The reason stays in the server log; the page says nothing about the server's insides.
+			console.error('Login error:', err instanceof Error ? err.message : String(err));
+			return fail(500, { error: 'Server error. Try again shortly.' });
 		}
 
 		redirect(302, '/');

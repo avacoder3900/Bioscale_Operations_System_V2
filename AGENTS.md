@@ -39,14 +39,46 @@ All coding is done by sub-agents following the Ralph Loop:
 3. IMPLEMENT → build the story
 4. VALIDATE → `npm run check`, `npm run build`, run contract tests
 5. LOG → append to progress.txt
-6. COMMIT → feature branch only
+6. COMMIT → on your branch (see Branches And Commits below)
 7. PUSH → git push
 8. REPORT → signal completion
 
-### Branch Rules
-- **Never merge directly to `main`**
-- Feature branches merge to `dev` with explicit human approval
-- `main` is production — separate explicit workflow only
+<!-- hub:branches-and-commits:start (identical in AGENTS.md and CLAUDE.md; change both together, scripts/validate-commit-msg.test.mjs compares them) -->
+### Branches And Commits
+
+**Branches.** Production is `master`; Vercel deploys it on every push. There is no `dev` or `main`.
+- **Owners (Jacob, Alejandro)** may push to `master` directly.
+- **Everyone else, every intern and every agent session** works on a branch named
+  `feat/<short-name>` or `fix/<short-name>` (sessions: `hub/<username>/<TASK-123>`), pushes it, and
+  opens a pull request to `master`. Vercel builds a preview for the branch; test there.
+- A pull request merges when the automated check is green. No approving review is required. Use
+  "Squash and merge" unless the branch's history matters.
+- Never deploy from a local machine (`vercel deploy`). Every deployment must trace to a commit.
+- Firmware is different: every change needs Jacob's review before merge.
+
+**Commits.**
+- An agent session never pushes to `master`, whoever started it. It pushes its branch and opens a
+  pull request.
+- The automated check is the job `check` in `.github/workflows/check.yml`. Run the same thing locally
+  with `npm run check:ci` (type check; fails only on errors that are not in
+  `scripts/check-baseline.json`) and `npm run test:unit`. Never add an error to the baseline to get a
+  green check.
+- People write a clear message; no format is enforced on a person's own commits.
+- A commit made by a hub agent session (started with Spawn in BIMS) is authored by the hub bot and
+  names the person who asked in trailers. The `commit-msg` hook (`scripts/hooks/commit-msg`) refuses
+  a session commit that does not look like this:
+
+  ```
+  <type>(<area>): <subject, 72 characters or fewer>     type: feat | fix | docs | chore | refactor | test
+
+  <body: what changed and why, wrapped at 100>
+
+  Task: TASK-123
+  Requested-by: <BIMS username> <the person's GitHub noreply address>
+  Co-authored-by: <Full Name> <the same address>
+  Hub-Session: <agent session id>
+  ```
+<!-- hub:branches-and-commits:end -->
 
 ### Model Selection
 - **Opus** for all coding work on this project (Jacob's preference)

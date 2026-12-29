@@ -12,9 +12,9 @@
  * comes from the payload. route-policy.ts already treats `?key=` requests as the
  * machine surface; this handler is the only check.
  *
- * Every authenticated delivery gets 200 — including notes the allowlist drops
- * and payloads that cannot be parsed — so Voicenotes never retries into a loop.
- * Dropped notes are not persisted; only a one-line log without content.
+ * Every authenticated delivery gets 200 — including payloads that cannot be
+ * parsed — so Voicenotes never retries into a loop. Nothing is dropped (hub
+ * PRD 06): a note that matches no kind is stored as `unsorted`.
  *
  * GET with a valid key returns {ok:true} so the URL can be checked in a browser.
  */
@@ -22,9 +22,8 @@ import { json } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { connectDB, User, VoiceMemoCapture } from '$lib/server/db';
 import { parseKeyMap, usernameForKey } from '$lib/server/voice-memos/keys';
-import { parseVoicenotesPayload, allowlistFromEnv, titleInitials } from '$lib/server/voice-memos/parse';
-import { parseInitialsMap, resolveInitials } from '$lib/server/voice-memos/speakers';
-import { ingestVoicenote } from '$lib/server/voice-memos/ingest';
+import { processVoicenote } from '$lib/server/voice-memos/pipeline';
+import { runAfterResponse } from '$lib/server/after-response';
 import type { RequestHandler } from './$types';
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -46,7 +45,7 @@ export const GET: RequestHandler = async ({ url }) => {
 };
 
 export const POST: RequestHandler = async ({ request, url }) => {
-	let speaker = await resolveSpeaker(url);
+	const speaker = await resolveSpeaker(url);
 	if (!speaker) return unauthorized();
 
 	const text = await request.text();
@@ -59,40 +58,20 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		body = { _unparsed: text.slice(0, 20000) };
 	}
 
-	const parsed = parseVoicenotesPayload(body);
 	const capture = env.VOICENOTES_CAPTURE_RAW === 'true';
 
-	// "EOD GV" in the title files the note under GV, whoever's key delivered it.
-	// The key still authenticates the request and stays on the memo as deliveredBy.
-	const deliveredBy = speaker.username;
-	let initials: string | null = null;
-	const candidates = titleInitials(parsed.title);
-	if (candidates.length) {
-		const users: any[] = await User.find({ isActive: true }).select('_id username firstName lastName').lean();
-		const hit = resolveInitials(
-			candidates,
-			users.map((u) => ({ _id: String(u._id), username: u.username, firstName: u.firstName, lastName: u.lastName })),
-			parseInitialsMap(env.VOICENOTES_INITIALS)
-		);
-		if (hit) {
-			speaker = { _id: hit.user._id, username: hit.user.username };
-			initials = hit.initials;
-		}
-	}
-
+	// The key authenticates the request and stays on the memo as deliveredBy. Initials in
+	// the title ("EOD GV", "JQ spike …") file the note under that person (pipeline.ts).
 	let outcome: string;
 	let memoId: string | undefined;
+	let parsed: { event: string } = { event: '' };
 	try {
-		const result = await ingestVoicenote({
-			parsed,
-			speaker,
-			deliveredBy,
-			initials,
-			raw: body,
-			allowlist: allowlistFromEnv(env.VOICENOTES_TAGS, env.VOICENOTES_SPOKEN_TRIGGERS)
-		});
+		const result = await processVoicenote({ body, keyOwner: speaker });
+		parsed = result.parsed;
 		outcome = result.outcome;
 		memoId = result.memoId;
+		// R16: the effect (list items, memo parse) finishes after the 200 has gone out.
+		if (result.effectPromise) runAfterResponse(result.effectPromise);
 	} catch (e) {
 		console.error('[voicenotes] ingest failed', { speaker: speaker.username, event: parsed.event, error: (e as Error)?.message });
 		if (capture) await VoiceMemoCapture.create({ speaker: speaker.username, event: parsed.event, outcome: 'error', body }).catch(() => {});
@@ -105,7 +84,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			console.error('[voicenotes] capture failed', e?.message)
 		);
 	}
-	if (outcome === 'dropped' || outcome === 'invalid' || outcome === 'conflict') {
+	if (outcome === 'invalid' || outcome === 'conflict') {
 		console.log('[voicenotes]', { receivedAt: new Date().toISOString(), speaker: speaker.username, event: parsed.event, outcome });
 	}
 

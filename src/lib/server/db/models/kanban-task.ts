@@ -7,6 +7,7 @@ import {
 	SIZE_CLASSES,
 	ORIGINS
 } from '../../../shared/kanban-status.js';
+import { LIST_STATUSES } from '../../../shared/list-status.js';
 
 const operatorRef = { _id: String, username: String };
 
@@ -139,6 +140,26 @@ const kanbanTaskSchema = new Schema({
 		decidedBy: String, editNotes: String, vetoReason: String, batchId: String,
 		createdAt: Date, decidedAt: Date
 	}],
+	// Hub daily list (hub PRD 00-contracts). All optional so old documents stay
+	// valid. src/lib/server/list/service.ts is the only writer; it dual-writes
+	// the legacy `status` above (LEGACY_STATUS_FOR) without the transition gates.
+	listStatus: { type: String, enum: LIST_STATUSES },
+	onListSince: Date, // when it landed on the current assignee's list (reset on reassignment)
+	workMode: { type: String, enum: ['agent', 'hands_on', 'either'], default: 'either' },
+	workArea: { type: String, enum: ['none', 'bims', 'firmware', 'analysis', 'docs'], default: 'none' },
+	routine: { kind: { type: String, enum: ['cleaning', 'pm', 'supply'] }, scheduleId: String, occurrenceDate: String }, // 'YYYY-MM-DD'
+	listPriority: Number, // 0–100 from the morning ranking pass; null = unranked
+	priorityReason: String, // one sentence, shown on the item
+	managerPinned: { type: Boolean, default: false }, // a manager put it at the top; ranking never moves it down
+	// Hub PRD 13 (morning ranking, pairing, review). All optional.
+	rankedAt: Date, // when listPriority was last written
+	rankedBy: String, // 'ai:<model>', 'rule' or a username
+	handOrderedOn: String, // lab day 'YYYY-MM-DD' the list was last re-ordered by hand
+	pinnedBy: String,
+	pinnedAt: Date,
+	reviewerId: String, // who should review agent work on this item
+	// Present only on review items (one per agent session). Never write review: null.
+	review: { type: new Schema({ ofTaskId: String, sessionId: String, reviewerId: String }, { _id: false }), default: undefined },
 	archived: { type: Boolean, default: false },
 	archivedAt: Date,
 	createdBy: String
@@ -160,5 +181,18 @@ kanbanTaskSchema.index({ spawnedFrom: 1 });
 kanbanTaskSchema.index({ updatedAt: -1 });
 // archive cron + status-scoped time reads
 kanbanTaskSchema.index({ status: 1, archived: 1, statusChangedAt: 1 });
+
+// Hub daily list: one person's list in order; one routine item per schedule occurrence.
+kanbanTaskSchema.index({ listStatus: 1, 'assignee._id': 1, personRank: 1 });
+kanbanTaskSchema.index(
+	{ 'routine.scheduleId': 1, 'routine.occurrenceDate': 1 },
+	{ unique: true, partialFilterExpression: { 'routine.scheduleId': { $exists: true } } }
+);
+// Hub PRD 13: one review item per agent session; review items of an original item.
+kanbanTaskSchema.index(
+	{ 'review.sessionId': 1 },
+	{ unique: true, partialFilterExpression: { 'review.sessionId': { $exists: true } } }
+);
+kanbanTaskSchema.index({ 'review.ofTaskId': 1 }, { sparse: true });
 
 export const KanbanTask = mongoose.models.KanbanTask || mongoose.model('KanbanTask', kanbanTaskSchema, 'kanban_tasks');

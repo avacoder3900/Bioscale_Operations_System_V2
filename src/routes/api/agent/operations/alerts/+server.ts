@@ -4,6 +4,7 @@ import {
 	connectDB, PartDefinition, Equipment, KanbanTask,
 	ApprovalRequest, AgentMessage, WorkflowViolation
 } from '$lib/server/db';
+import { deriveListStatus } from '$lib/shared/list-status';
 import type { RequestHandler } from './$types';
 
 interface Alert {
@@ -29,10 +30,8 @@ export const GET: RequestHandler = async ({ request }) => {
 			.select('_id name equipmentType status').lean(),
 		KanbanTask.find({
 			dueDate: { $lt: now },
-			// Active = anything not finished or deliberately parked/declined
-			status: { $nin: ['done', 'declined', 'icebox'] },
 			archived: { $ne: true }
-		}).select('_id title dueDate status').lean(),
+		}).select('_id title dueDate status listStatus assignee._id').lean(),
 		ApprovalRequest.find({
 			status: 'pending',
 			createdAt: { $lt: oneDayAgo }
@@ -68,6 +67,9 @@ export const GET: RequestHandler = async ({ request }) => {
 	}
 
 	for (const t of overdueTasks as any[]) {
+		// Hub PRD 05 R20: open = list status holding, on_list, doing or waiting.
+		const listStatus = deriveListStatus(t);
+		if (listStatus === 'done' || listStatus === 'dropped') continue;
 		alerts.push({
 			type: 'overdue_task',
 			severity: 'warning',

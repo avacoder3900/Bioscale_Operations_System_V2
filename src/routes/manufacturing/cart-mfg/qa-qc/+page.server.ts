@@ -1,4 +1,5 @@
 import { redirect, fail } from '@sveltejs/kit';
+import { requireHumanOrThrow } from '$lib/server/machine-actor';
 import bcrypt from 'bcryptjs';
 import { connectDB, ReagentBatchRecord, CartridgeRecord, User, AuditLog, generateId } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
@@ -129,6 +130,7 @@ export const actions: Actions = {
 		if (!locals.user) redirect(302, '/login');
 		// PERM-04 §B: the pass/fail release decision is an admin gate.
 		requirePermission(locals.user, 'manufacturing:release');
+		await requireHumanOrThrow({ request, locals }, 'manufacturing_release'); // PRD 01 R6: never a key caller
 		await connectDB();
 
 		const data = await request.formData();
@@ -215,6 +217,7 @@ export const actions: Actions = {
 		if (!locals.user) redirect(302, '/login');
 		// PERM-04 §B: scrap disposition is an admin gate.
 		requirePermission(locals.user, 'manufacturing:release');
+		await requireHumanOrThrow({ request, locals }, 'manufacturing_release'); // PRD 01 R6: never a key caller
 		await connectDB();
 
 		const data = await request.formData();
@@ -287,6 +290,7 @@ export const actions: Actions = {
 		if (!locals.user) redirect(302, '/login');
 		// PERM-04 §B: overturning a disposition is an admin gate.
 		requirePermission(locals.user, 'manufacturing:release');
+		await requireHumanOrThrow({ request, locals }, 'manufacturing_release'); // PRD 01 R6: never a key caller
 		await connectDB();
 
 		const data = await request.formData();

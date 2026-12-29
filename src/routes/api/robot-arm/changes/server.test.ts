@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
-	env: { ROBOT_ARM_API_KEY: 'shared-key-123', AGENT_API_KEY: 'agent-key-456' } as Record<string, string | undefined>,
+	env: { ROBOT_ARM_API_KEY: 'shared-key-123', AGENT_API_KEY: 'agent-key-456-0123456789-0123456789' } as Record<string, string | undefined>,
 	sets: [] as Record<string, any>[],
 	logged: [] as { setId: unknown }[]
 }));
@@ -64,7 +64,7 @@ describe('POST /api/robot-arm/changes', () => {
 	});
 
 	it('the agent key still works and names no Set (the default Set)', async () => {
-		expect((await call({ 'x-api-key': 'agent-key-456' })).status).toBe(200);
+		expect((await call({ 'x-api-key': 'agent-key-456-0123456789-0123456789' })).status).toBe(200);
 		expect(h.logged).toEqual([{ setId: null }]);
 	});
 

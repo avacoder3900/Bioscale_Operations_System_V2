@@ -39,6 +39,14 @@
     {
       "path": "/api/cron/robot-link-daily",
       "schedule": "10 0 * * *"
+    },
+    {
+      "path": "/api/cron/routine-generate",
+      "schedule": "0 10 * * *"
+    },
+    {
+      "path": "/api/cron/list-rank",
+      "schedule": "0 12 * * 1-5"
     }
   ]
 }

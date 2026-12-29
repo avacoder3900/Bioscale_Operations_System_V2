@@ -14,7 +14,7 @@
  * Phase 3 (floor-owned step runs), off unless FLOOR_OWNS_RUNS=1 on top of the above:
  *   FLOOR_OWNS_RUNS    '1': Start, Pause, Resume and Stop of B07 step runs are made on the floor
  *   FLOOR_ID           this floor's name in the cloud's leases (owner floor:<id>); default 'imac'
- *   FLOOR_SYNC_KEY     the key for /api/agent/floor/* on the cloud; unset = AGENT_API_KEY
+ *   FLOOR_SYNC_KEY     the key for /api/agent/floor/* on the cloud; unset = floor sync refused (PRD 01 R14)
  */
 import { env } from '$env/dynamic/private';
 import { isFloorServer } from '$lib/server/robot-arm-floor-routes';
@@ -38,7 +38,7 @@ export interface FloorConfig {
 	ownsRuns: boolean;
 	/** This floor's id in floor_leases (owner `floor:<floorId>`). */
 	floorId: string;
-	/** The key sent to /api/agent/floor/* (FLOOR_SYNC_KEY, else AGENT_API_KEY). */
+	/** The key sent to /api/agent/floor/* (FLOOR_SYNC_KEY; '' when unset, no fallback). */
 	syncKey: string;
 }
 

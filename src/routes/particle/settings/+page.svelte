@@ -9,6 +9,7 @@
 	let syncing = $state(false);
 	let disconnecting = $state(false);
 	let linking = $state(false);
+	let savingProduct = $state(false);
 
 	function formatDate(date: Date | string | null): string {
 		if (!date) return '—';
@@ -113,8 +114,103 @@
 		</form>
 	</TronCard>
 
+	<!-- Products: R&D devices may be commanded, Field devices may not -->
+	<TronCard>
+		<h3 class="tron-text-primary mb-4 text-lg font-medium">Products</h3>
+		{#if data.products.length === 0}
+			<p class="tron-text-muted mb-4 text-sm">No Products Configured</p>
+		{:else}
+			<table class="mb-4 w-full text-sm">
+				<thead>
+					<tr class="tron-text-muted text-left">
+						<th class="py-2 pr-3 font-medium">Product</th>
+						<th class="py-2 pr-3 font-medium">Role</th>
+						<th class="py-2 pr-3 font-medium">Commands</th>
+						<th class="py-2 font-medium"></th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each data.products as p (p.id)}
+						<tr class="border-t border-[var(--color-tron-border)]">
+							<td class="tron-text-primary py-2 pr-3 font-mono">{p.productSlug}</td>
+							<td class="py-2 pr-3">
+								{#if p.role === 'rnd'}
+									<TronBadge variant="success">R&amp;D</TronBadge>
+								{:else if p.role === 'field'}
+									<TronBadge variant="warning">Field</TronBadge>
+								{:else}
+									<TronBadge variant="neutral">Not Set</TronBadge>
+								{/if}
+							</td>
+							<td class="tron-text-primary py-2 pr-3">
+								{#if p.role === 'rnd'}
+									All
+								{:else if p.role === 'field'}
+									<span class="font-mono text-xs">{data.fieldFunctionAllowlist.join(', ')}</span>
+								{:else}
+									None
+								{/if}
+							</td>
+							<td class="py-2 text-right">
+								{#if data.canManageProducts}
+									<form
+										method="POST"
+										action="?/removeProduct"
+										use:enhance
+										onsubmit={(e) => {
+											if (!confirm(`Remove product ${p.productSlug}?`)) e.preventDefault();
+										}}
+									>
+										<input type="hidden" name="id" value={p.id} />
+										<TronButton type="submit" style="min-height: 44px;">Remove</TronButton>
+									</form>
+								{/if}
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		{/if}
+
+		{#if data.canManageProducts}
+			<form
+				method="POST"
+				action="?/saveProduct"
+				use:enhance={() => {
+					savingProduct = true;
+					return async ({ update }) => {
+						savingProduct = false;
+						await update();
+					};
+				}}
+				class="grid gap-4 sm:grid-cols-3"
+			>
+				<div>
+					<label for="productSlug" class="tron-label">Product Id Or Slug</label>
+					<input id="productSlug" name="productSlug" type="text" class="tron-input" required disabled={savingProduct} autocomplete="off" style="min-height: 44px;" />
+				</div>
+				<div>
+					<label for="productRole" class="tron-label">Role</label>
+					<select id="productRole" name="role" class="tron-input" required disabled={savingProduct} style="min-height: 44px;">
+						<option value="rnd">R&amp;D</option>
+						<option value="field">Field</option>
+					</select>
+				</div>
+				<div>
+					<label for="productToken" class="tron-label">Product Access Token</label>
+					<input id="productToken" name="accessToken" type="password" class="tron-input" disabled={savingProduct} autocomplete="off" style="min-height: 44px;" />
+				</div>
+				<div class="sm:col-span-3">
+					<TronButton type="submit" variant="primary" disabled={savingProduct} style="min-height: 44px;">
+						{savingProduct ? 'Saving...' : 'Save Product'}
+					</TronButton>
+				</div>
+			</form>
+		{/if}
+	</TronCard>
+
 	<!-- Actions -->
-	{#if data.hasToken}
+	{#if data.hasToken || data.products.length > 0}
 		<TronCard>
 			<h3 class="tron-text-primary mb-4 text-lg font-medium">Actions</h3>
 			<div class="flex flex-wrap gap-3">

@@ -51,7 +51,7 @@ const kanbanPolicySchema = new Schema(
 		// rate changes (intern onboarding), sorted by `from`, later entries win.
 		// blendMinN/measuredMinN/trailingWindowWeeks: thresholds for the
 		// policy → blend → measured hand-off as real completion data accrues.
-		// HUMAN-ONLY to change (PERM-05): edited on /kanban/policy, never via MCP;
+		// HUMAN-ONLY to change (PERM-05): formerly edited on /kanban/policy (page retired, PRD 05), never via MCP;
 		// the agent explores capacities via kanban_roadmap's non-persisted what-ifs.
 		capacity: {
 			teamEstDaysPerWeek: { type: Number, default: null },

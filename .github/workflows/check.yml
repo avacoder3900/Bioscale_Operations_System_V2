@@ -1,0 +1,95 @@
+name: check
+
+# The one automated check (PRD 10, R17–R19). The job name `check` is the status-check name the
+# `master` ruleset requires; do not rename it without changing the ruleset.
+#
+# What it runs, with no repository secrets and no database:
+#   1. npm ci
+#   2. type check (`npm run check`, i.e. svelte-check) compared with scripts/check-baseline.json:
+#      errors that were already on master when this check was added are listed there and do not fail
+#      the job; any NEW error does.
+#   3. unit tests (vitest, src/**/*.test.ts), compared with knownFailingTests in the same file
+#   4. tests of the repo's own scripts (commit message validator, the baseline script)
+#   5. the secret scan (scripts/scan-secrets.ts, PRD 01), once that file exists
+#
+# Not run here: the contract tests (`npm run test:contracts`). They sign in to a running app backed
+# by a database and an agent key (tests/setup.ts), and this job is given neither.
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # R18: if the type check alone outgrows this, split the job; do not skip it
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # R17: Node from .nvmrc, or 22 when the repo has none (it has none today).
+      - name: Choose Node version
+        id: node
+        run: |
+          if [ -f .nvmrc ]; then
+            echo "version=$(tr -d '[:space:]v' < .nvmrc)" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=22" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Type check (new errors only)
+        run: npm run check:ci
+
+      - name: Unit tests (new failures only)
+        if: ${{ !cancelled() }}
+        run: npm run test:unit:ci
+
+      - name: Script tests
+        if: ${{ !cancelled() }}
+        run: npm run test:scripts
+
+      - name: Secret scan
+        if: ${{ !cancelled() && hashFiles('scripts/scan-secrets.ts') != '' }}
+        run: npx tsx scripts/scan-secrets.ts
+
+  # R19: a direct push to master by an owner is not blocked by a red check (it already happened).
+  # Say so on the commit; GitHub's own "run failed" email goes to the pusher. Fix forward.
+  # Kept as its own job so the `check` job above stays read-only.
+  report-red-master:
+    name: comment on red master
+    needs: check
+    if: ${{ failure() && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: write # commit comments need it; this job checks out and runs no repository code
+    steps:
+      - name: Comment on the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PUSHER: ${{ github.actor }}
+        run: |
+          gh api --method POST "repos/$REPO/commits/$SHA/comments" \
+            -f body="The \`check\` job failed for this push to \`master\` (@$PUSHER). Production already has this commit: fix forward. Run: $RUN_URL"

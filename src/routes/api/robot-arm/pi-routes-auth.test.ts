@@ -12,7 +12,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
-	env: { ROBOT_ARM_API_KEY: 'shared-key-123', AGENT_API_KEY: 'agent-key-456' } as Record<string, string | undefined>,
+	env: { ROBOT_ARM_API_KEY: 'shared-key-123', AGENT_API_KEY: 'agent-key-456-0123456789-0123456789' } as Record<string, string | undefined>,
 	sets: [] as Record<string, any>[],
 	warnings: [] as string[]
 }));
@@ -65,7 +65,7 @@ const LEGACY: Record<Route, Record<string, string>> = {
 	changes: { 'x-api-key': 'shared-key-123', 'x-arm-device': 'robot-arm-pi' },
 	'chute-scans': { 'x-api-key': 'shared-key-123', 'x-arm-device': 'robot-arm-pi' },
 	'ot2-commands': { 'x-api-key': 'shared-key-123', 'x-arm-device': 'robot-arm-pi' },
-	webhook: { 'x-agent-api-key': 'agent-key-456' }
+	webhook: { 'x-agent-api-key': 'agent-key-456-0123456789-0123456789' }
 };
 
 function url(route: Route) {
@@ -138,7 +138,7 @@ describe.each(Object.keys(routes) as Route[])('POST /api/robot-arm/%s', (route) 
 		expect(await call(route, { ...LEGACY[route], 'x-arm-device': 'robot-arm-pi' })).toBe(401);
 		expect(h.warnings.join('\n')).toContain('[arm-pi-auth] signature refused (no signature)');
 		expect(h.warnings.join('\n')).not.toContain('shared-key-123');
-		expect(h.warnings.join('\n')).not.toContain('agent-key-456');
+		expect(h.warnings.join('\n')).not.toContain('agent-key-456-0123456789-0123456789');
 	});
 
 	it("never lets Set 2's key pass as Set 1", async () => {
@@ -166,20 +166,20 @@ describe.each(Object.keys(routes) as Route[])('POST /api/robot-arm/%s', (route) 
 describe('keys per route', () => {
 	it('the session webhook never takes the shared arm key; it takes the agent key, as before', async () => {
 		expect(await call('webhook', { 'x-api-key': 'shared-key-123' })).toBe(401);
-		expect(letIn(await call('webhook', { 'x-api-key': 'agent-key-456', 'x-arm-device': 'arm-pi-9' }))).toBe(true);
+		expect(letIn(await call('webhook', { 'x-api-key': 'agent-key-456-0123456789-0123456789', 'x-arm-device': 'arm-pi-9' }))).toBe(true);
 	});
 
 	it('changes and chute-scans still take the agent key in mode either, not in mode signed', async () => {
 		for (const route of ['changes', 'chute-scans'] as Route[]) {
 			setMode(undefined);
-			expect(letIn(await call(route, { 'x-agent-api-key': 'agent-key-456' }))).toBe(true);
+			expect(letIn(await call(route, { 'x-agent-api-key': 'agent-key-456-0123456789-0123456789' }))).toBe(true);
 			setMode('signed');
-			expect(await call(route, { 'x-agent-api-key': 'agent-key-456' })).toBe(401);
+			expect(await call(route, { 'x-agent-api-key': 'agent-key-456-0123456789-0123456789' })).toBe(401);
 		}
 	});
 
 	it('tunnel and ot2-commands never took the agent key', async () => {
-		expect(await call('tunnel', { 'x-api-key': 'agent-key-456' })).toBe(401);
-		expect(await call('ot2-commands', { 'x-api-key': 'agent-key-456' })).toBe(401);
+		expect(await call('tunnel', { 'x-api-key': 'agent-key-456-0123456789-0123456789' })).toBe(401);
+		expect(await call('ot2-commands', { 'x-api-key': 'agent-key-456-0123456789-0123456789' })).toBe(401);
 	});
 });

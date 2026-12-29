@@ -34,7 +34,7 @@ beforeEach(() => Object.assign(state, { memos: [], audits: [], n: 0 }));
 describe('ingestVoicenote', () => {
 	it('stores an EOD note once; a redelivery is a no-op', async () => {
 		const body = note('recording.created', { title: 'EOD Oct 19', transcript: 'EOD. Re-fit 358.' });
-		expect(await send(body)).toEqual({ outcome: 'created', memoId: 'id1' });
+		expect(await send(body)).toEqual({ outcome: 'created', memoId: 'id1', effectsQueued: true });
 		expect(await send(body)).toMatchObject({ outcome: 'unchanged' });
 		expect(state.memos).toHaveLength(1);
 		expect(state.memos[0]).toMatchObject({ kind: 'eod', matchedBy: 'title', speaker: jacob, transcript: 'EOD. Re-fit 358.' });
@@ -46,16 +46,86 @@ describe('ingestVoicenote', () => {
 		expect(state.memos[0]).toMatchObject({ kind: 'experiment', experimentRef: 'ABC123', matchedBy: 'tag' });
 	});
 
-	it('drops a personal note and persists nothing', async () => {
-		expect(await send(note('recording.created', { title: 'Groceries', transcript: 'eggs, milk' }))).toEqual({ outcome: 'dropped' });
-		expect(state.memos).toHaveLength(0);
-		expect(state.audits).toHaveLength(0);
+	it('never drops a note: one that matches nothing is stored as unsorted, with no effect', async () => {
+		expect(await send(note('recording.created', { title: 'Groceries', transcript: 'eggs, milk' }))).toEqual({
+			outcome: 'created',
+			memoId: 'id1',
+			effectsQueued: false
+		});
+		expect(state.memos[0]).toMatchObject({ kind: 'unsorted', matchedBy: 'none', wordCount: 2, durationSec: null, tasksCreated: 0 });
+		expect(state.memos[0].effects).toMatchObject({ status: 'skipped', kind: 'unsorted' });
 	});
 
-	it('a note tagged after recording is stored when the update arrives', async () => {
-		expect((await send(note('recording.created', { title: 'Monday', transcript: 'stuff' }))).outcome).toBe('dropped');
-		expect((await send(note('recording.updated', { title: 'Monday', transcript: 'stuff', tags: ['eod'] }))).outcome).toBe('created');
+	it('a note tagged after recording changes kind when the update arrives, and its effect is queued', async () => {
+		expect((await send(note('recording.created', { title: 'Monday', transcript: 'stuff' }))).outcome).toBe('created');
+		const r = await send(note('recording.updated', { title: 'Monday', transcript: 'stuff', tags: ['eod'] }));
+		expect(r).toMatchObject({ outcome: 'updated', effectsQueued: true });
 		expect(state.memos[0].kind).toBe('eod');
+		expect(state.memos[0]['effects.status']).toBe('pending');
+	});
+
+	describe('spikes, people and effects (hub PRD 06)', () => {
+		const people = [
+			{ _id: 'u1', username: 'jacobq', initials: 'JQ' },
+			{ _id: 'u4', username: 'alejandro', initials: 'AV' }
+		];
+		const resolve = (c: string[]) => {
+			const p = people.find((x) => c.map((s) => s.toUpperCase()).includes(x.initials));
+			return p ? { user: { _id: p._id, username: p.username }, initials: p.initials } : null;
+		};
+		const shared = { _id: 'svc', username: 'voicenotes' };
+		const viaShared = (body: any) =>
+			ingestVoicenote({ parsed: parseVoicenotesPayload(body), speaker: shared, resolve, raw: body, allowlist: DEFAULT_ALLOWLIST });
+
+		it('files a spike under the initials, with the owner hint, words and duration', async () => {
+			const r = await viaShared(
+				note('recording.created', { title: 'JQ spike for AV recalibrate deck 3', transcript: 'The deck is off by a millimetre.', duration: 90 })
+			);
+			expect(r).toMatchObject({ outcome: 'created', effectsQueued: true });
+			expect(state.memos[0]).toMatchObject({
+				kind: 'spike',
+				matchedBy: 'title',
+				speaker: { _id: 'u1', username: 'jacobq' },
+				initials: 'JQ',
+				speakerSource: 'initials',
+				deliveredBy: 'voicenotes',
+				ownerHint: { _id: 'u4', username: 'alejandro' },
+				ownerHintHolding: false,
+				restTitle: 'recalibrate deck 3',
+				needsPerson: false,
+				wordCount: 7,
+				durationSec: 90
+			});
+			expect(state.memos[0].effects).toMatchObject({ status: 'pending', kind: 'spike' });
+		});
+
+		it('no initials on the shared key → needs a person', async () => {
+			await viaShared(note('recording.created', { title: 'EOD on magnets', transcript: 'x' }));
+			expect(state.memos[0]).toMatchObject({ kind: 'eod', speaker: shared, needsPerson: true });
+		});
+
+		it('an edit after effects ran marks the memo stale and queues nothing', async () => {
+			await viaShared(note('recording.created', { title: 'JQ spike order tips', transcript: 'one two' }));
+			state.memos[0].effects.status = 'ok';
+			const r = await viaShared(note('recording.updated', { transcript: 'one two three' }));
+			expect(r).toMatchObject({ outcome: 'updated', effectsQueued: false });
+			expect(state.memos[0]).toMatchObject({ staleAfterEffects: true, wordCount: 3, kind: 'spike' });
+			expect(state.memos[0].effects.status).toBe('ok');
+		});
+
+		it('a redelivery that only adds a duration stays unchanged but records it', async () => {
+			const data = { title: 'JQ spike order tips', transcript: 'one two' };
+			await viaShared(note('recording.created', data));
+			expect((await viaShared(note('recording.created', { ...data, duration: 12 }))).outcome).toBe('unchanged');
+			expect(state.memos[0].durationSec).toBe(12);
+		});
+
+		it('a kind a person set by re-filing survives an edit', async () => {
+			await viaShared(note('recording.created', { title: 'Groceries', transcript: 'x' }));
+			Object.assign(state.memos[0], { kind: 'spike', matchedBy: 'refiled' });
+			await viaShared(note('recording.updated', { transcript: 'y' }));
+			expect(state.memos[0]).toMatchObject({ kind: 'spike', matchedBy: 'refiled' });
+		});
 	});
 
 	it('an edit keeps the old transcript in revisions and reopens a processed memo', async () => {
@@ -128,6 +198,22 @@ describe('ingestVoicenote', () => {
 			expect((await send(note('recording.updated', { transcript: 'y' }))).outcome).toBe('updated');
 			expect((await send(note('recording.updated', { transcript: 'z' }), gio)).outcome).toBe('conflict');
 		});
+	});
+
+	it('R3: initials that match two people are recorded on the note, and cleared once the title names one person', async () => {
+		const resolve: any = (c: string[]) => (c.includes('AV') ? { user: { _id: 'u2', username: 'alejandro' }, initials: 'AV' } : null);
+		resolve.ambiguous = (c: string[]) => (c.includes('JQ') ? 'JQ' : null);
+		const svc = { _id: 'svc', username: 'voicenotes' };
+		const go = (body: any) => ingestVoicenote({ parsed: parseVoicenotesPayload(body), speaker: svc, raw: body, allowlist: DEFAULT_ALLOWLIST, resolve });
+		await go(note('recording.created', { title: 'JQ spike order tips', transcript: 'tips' }));
+		expect(state.memos[0]).toMatchObject({ kind: 'unsorted', ambiguousInitials: 'JQ', needsPerson: true, speaker: svc });
+		await go(note('recording.updated', { title: 'AV spike order tips' }));
+		expect(state.memos[0]).toMatchObject({ kind: 'spike', ambiguousInitials: null, speaker: { username: 'alejandro' }, needsPerson: false });
+	});
+
+	it('a note with nothing ambiguous has no ambiguousInitials', async () => {
+		await send(note('recording.created', { title: 'Groceries', transcript: 'eggs' }));
+		expect(state.memos[0].ambiguousInitials).toBeNull();
 	});
 
 	it('ignores AI creations and payloads without a note id', async () => {

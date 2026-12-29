@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
 
-const KEY = 'test-agent-key-0123456789';
+const KEY = 'test-agent-key-0123456789-0123456789';
 const envBox = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
 const svc = vi.hoisted(() => ({
 	runnerAssignment: vi.fn(),

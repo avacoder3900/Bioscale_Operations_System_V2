@@ -73,6 +73,8 @@ export { EquipmentLocation } from './equipment-location.js';
 export { CleaningArea } from './cleaning-area.js';
 export { CleaningSchedule } from './cleaning-schedule.js';
 export { CleaningRecord } from './cleaning-record.js';
+export { RoutineRoster, RoutineRun } from './routine-roster.js';
+export { PmSchedule, PmRecord } from './pm-schedule.js';
 export { OpentronsRobot } from './opentrons-robot.js';
 export { OpentronsScannerPositionSet } from './opentrons-scanner-position-set.js';
 export { OpentronsScannerSweepRun } from './opentrons-scanner-sweep-run.js';
@@ -249,3 +251,11 @@ export { FloorParkedEntry } from './floor-parked-entry.js';
 export { FloorRequest } from './floor-request.js';
 // The floor server's heartbeat, read by robot control off the floor (2026-12-11).
 export { FloorLiveness } from './floor-liveness.js';
+// Hub agent sessions ("Spawn agent") and the off switch (hub prototype, 2026-12-29).
+export { AgentSession, AGENT_SESSION_STATUSES } from './agent-session.js';
+export { HubSetting } from './hub-setting.js';
+// Sign-in hardening (PRD 02): failed-attempt counters and pending passkey challenges.
+export { AuthAttempt } from './auth-attempt.js';
+export { WebauthnChallenge } from './webauthn-challenge.js';
+// Daily list ranking runs (hub PRD 13).
+export { ListRankRun } from './list-rank-run.js';

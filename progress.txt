@@ -31643,3 +31643,158 @@ Source: branch master @ commit f9c2869ae (pushed directly from feat/iso-conformi
 Retrieve this exact code: git checkout master at commit f9c2869ae
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: ISO quick wins on parts receiving and part classification, live for the floor
+
+================================================================================
+2026-12-29 — hub/prototype — PRD 01 key-caller lockdown (human-only at the route, one identity per key)
+================================================================================
+Decisions can no longer be made with a key. requireHuman / requireHumanOrThrow in
+src/lib/server/machine-actor.ts pass only for a session; a key caller gets 403 HUMAN_ONLY and a
+MACHINE_REFUSED audit row. Called from: PATCH /api/agent/approvals (approved, rejected, cancelled,
+escalated; approvedBy is the session username), PATCH kanban/proposals/[id] (decidedBy is the session
+username), the six gate routes (replenish, demote, reorder ready, policy, templates, standing), the
+research proxy (activate curve, assign curve set), document approve, assay lock, QA/QC release and
+scrap actions, hub settings and spawn. docs/agent/HUMAN-ONLY.md lists each one and a unit test reads it.
+Keys: src/lib/server/api-auth.ts rewritten on the bims-api/auth.ts pattern (SHA-256 + timingSafeEqual,
+minimum 32 characters, two equal key variables both unset, returns the key identity). MCP: MCP_API_KEY
+only (503 when unset), tools call the agent API with MCP_INTERNAL_KEY + x-bims-internal: mcp,
+/api/mcp/k/[key] deleted, ?key= logged and cut off 2027-01-28. FLOOR_SYNC_KEY no longer falls back to
+AGENT_API_KEY. Contract tests read the key from the environment only. New: scripts/scan-secrets.ts +
+scripts/scan-secrets.allow, scripts/report-key-decisions.ts (read-only), docs/agent/KEY-ROTATION.md.
+Unit-test placeholder agent keys lengthened to 32+ characters (floor, step-runner, robot-arm tests).
+npm run check: 11 errors (baseline 11). npm run test:unit: 3528 passed. Not deployed; rotation not run.
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 13: morning ranking, manager input, pairing, review items
+================================================================================
+Ranking pass: src/lib/server/list/rank-logic.ts (pure: rule score, model prompt and input, reply
+validation, 80-item pick, cost) and ranking.ts (rankPersonList, rankEveryone, rankBudget, rankRuns;
+one Anthropic call per person when ANTHROPIC_API_KEY is set, rule score otherwise, at the daily cap,
+and on any failed or unreadable reply). New model ListRankRun (list_rank_runs). Routes: POST
+/api/list/rank, GET /api/list/rank/runs, POST /api/list/give, GET /api/cron/list-rank (vercel.json
+"0 12 * * 1-5"). Display order R14 in logic.ts (compareListOrder takes 'ai' | 'hand'; reorderList
+stamps handOrderedOn). Manager input: permission list:manage (registry + dev seed), pin limited to
+managers with pinnedBy/pinnedAt, bulk give, manager note, "Rank All Now". pairing.ts: pairing hint
+and the holding-triage item (called from routine/generate.ts; closed lazily when holding is empty).
+review.ts: review item per ended agent session (one-line hook in hub/sessions.ts). New task fields
+and two indexes in kanban-task.ts. UI: RankLine.svelte, PairingHint.svelte, score/new/pinned-by/
+review chips, bulk-give bar on Holding, counters and cost on Team. LIST_RANK_ENABLED=0 switches
+ranked order and the model pass off. Tests: src/lib/server/list/rank-logic.test.ts (39, model
+stubbed). npm run check: 11 errors (baseline 11). npm run test:unit: 3528 passed. Not deployed.
+The model path has not been run against the real API; list rows were not checked in a browser.
+
+================================================================================
+2026-12-29 — hub/prototype — PRD 02 sign-in hardening and the passkey second step
+================================================================================
+Sign-in: attempt limits in `auth_attempts` (5 per username, 20 per address, 15-minute windows,
+fails closed), one bcrypt compare on every path (dummy hash for unknown usernames), batched failure
+emails, bcrypt cost 12 with re-hash at sign-in (src/lib/server/sign-in.ts, auth-attempts.ts,
+routes/login). Passwords: validateNewPassword (12+ characters, not the username, not in
+common-passwords.txt) on admin create/reset and Change Password; R7 banner and required step
+(password-policy.ts, hooks.server.ts, +layout.svelte). Sessions: createdAt/lastUsedAt/ip/userAgent/
+stepUp, 90-day hard maximum, ended on reset, change and deactivate (auth.ts, account.ts).
+Step-up: src/lib/server/step-up.ts; spawn route takes a passkey confirmation (12 h, per session) or
+the password on every call during the fallback (until 2027-01-28, STEP_UP_PASSWORD_FALLBACK_UNTIL).
+Passkeys: @simplewebauthn/server 14.2.1 + browser 14.2.0, src/lib/server/passkeys/**, User.passkeys,
+`webauthn_challenges`, routes under /api/auth/**, new page /account, SpawnButton second step, admin
+Users passkey count and Remove Passkeys. Not done here (files owned elsewhere): rules in invite
+accept and People-board create, the floor relay's limits (R3), step-up on hub settings / agent:run
+grants / start package (R16). New TTL indexes need scripts/ensure-indexes.ts --apply.
+Tests: sign-in-hardening.test.ts, passkeys/passkeys.test.ts (45). npm run check: 11 errors (baseline 11).
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 12: preventive maintenance and supply as routine kinds
+================================================================================
+The routine generator now has three sources (cleaning, pm, supply) behind one shared run. New
+models pm_schedules / pm_records (db/models/pm-schedule.ts): a PM schedule has a target (equipment,
+area, spu, other), a trigger (calendar with the cleaning frequency shape, usage counter, or
+calibration_due with lead days) and an optional checklist. routine/pm-logic.ts holds the pure rules,
+routine/pm.ts the Mongo side, routine/supply.ts the standing-target source (scheduleId
+standing:<id>, one open item per target, 7 quiet days after done). logic.ts: an occurrence may be
+dated before the run day (calibration lead) and may opt out of roll-over (standing signals).
+Sign-off (routine/sync.ts dispatches by kind): a done PM item writes pm_records plus a
+CalibrationRecord (calibration trigger), a `maintenance` usageLog entry (equipment target), a closed
+ServiceRecord (spu target) and moves lastCount (usage trigger); reopening takes those back out. Done
+on a PM item with an unfilled checklist is put straight back with "Fill in the checklist first."
+(the list service saves before its hook runs). generateRoutineItems and the cron run all kinds
+(sums + byKind); POST /api/routine/generate takes kind. Roster edits now need cleaning:admin (A13).
+/list/routine: a tab per kind with its own roster, drag reorder, skeleton rows, load-error state,
+PM schedule editor, checklist entry + Sign Off, supply target editor. /spu/cleaning: banner line.
+New routes under /api/routine/pm/** and /api/routine/supply/**. Seed: equipment, a calibration, four
+PM schedules, two supply targets, pm + supply rosters (scripts/seed-hub-dev.ts). New indexes on
+pm_schedules / pm_records: run scripts/ensure-indexes.ts --apply.
+Tests: routine/pm-logic.test.ts, routine/roster-permission.test.ts (44 in the folder);
+scripts/routine-acceptance.ts runs A1–A9, A11, A12 and the PM / supply flows against a throw-away
+local database (24/24). npm run check: 11 errors (baseline 11). Unit tests: 3532 pass.
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 06: voice notes finished (chunking, confirm flow, strip, reminder)
+================================================================================
+Closed the gaps left in PRD 06. Memo plan (kanban/memo.ts): statuses waiting / dropped / on_list
+(reopen), updates[].assignee and .title, newTasks[].assignee "holding"; applyMemo() now writes only
+through the list service (createListItem / setItemStatus / assignItem / updateItem) plus the
+deliverable helpers, and with confirmOthersFor holds updates to other people's items as
+results[n].state 'pending' on the KanbanMemo (status 'partly_applied', voiceMemoId, origin);
+decideMemoOperations() confirms / rejects them. Voice effects (voice-memos/effects.ts): pending
+operations moved off VoiceMemo.effects.pending onto the KanbanMemo; meetings over 20 000 characters
+are read in chunks of 18 000 (resumable), over 120 000 fail with the PRD message; every list write a
+note causes gets a second AuditLog entry "Voice <kind> <memo id>: …" and an activityLog entry
+(voice-memos/audit.ts) because the list service takes no audit reason. New: ambiguousInitials on the
+memo ("Initials JQ match two people"), /api/list-voice/waiting (+ /dismiss) and /eod-reminder,
+components/voice/WaitingStrip.svelte and EodReminder.svelte (not mounted yet — the List package owns
+/list), scripts/backfill-voice-word-counts.ts and scripts/ensure-voicenotes-user.ts (dry-run unless
+APPLY=1), `voicenotes` user in seed-hub-dev.ts. EOD check-in and Journal moved to
+/list/voice/checkin and /list/voice/journal; /kanban/eod and /kanban/journal answer 308.
+LLM paths (spike split, meeting proposals, EOD parse) are covered by mocked tests only: there is no
+ANTHROPIC_API_KEY in dev. Without a key a spike makes one item and meeting / EOD are stored.
+Tests: 3528 unit tests pass across the checkout; `npm run check` 11 errors, the baseline, none in these files.
+
+================================================================================
+2026-12-29 — hub/prototype — Sessions package: rest of hub PRDs 07, 08, 09
+================================================================================
+BIMS (src/lib/server/hub/**, src/routes/api/hub/**, spawn route, /list/sessions, components/hub):
+agent_sessions gains stopRequestedBy {_id, username}, stopRequestedAt, handoffAppliedAt and a partial
+unique index (one live session per task); hub_settings gains runnerLastSeenAt/Id, runnerAlertSentAt.
+New: settings.ts (runner last seen), alert.ts (one "runner silent" email per outage in lab working
+hours; log + banner only without RESEND_API_KEY), handoff.ts (one system comment + checkpoint notes on
+the task, guarded by handoffAppliedAt), GET /api/hub/sessions/[id]. start-package.ts rewritten to PRD 09
+(16 fixed rules, sanitizeText, previousHandoff, 64 KB cap). Lazy expiry now also cancels requests nobody
+claimed in 10 min and expires sessions 10 min past 24 h; every lazy change is audited. Off switch
+cancels waiting requests. Sessions page: Mini last seen, Stop All, filter, row detail with receipt and
+start package. Indexes are not created on boot: run scripts/ensure-indexes.ts --apply after deploy
+(already created on local bims_dev). Runner (/Users/agent001/hub/runner, outside this repo) rewritten
+to PRD 08. `npm run check`: 11 errors (baseline, none in hub files). Hub unit tests: 72 passing.
+
+================================================================================
+2026-12-29 — hub/prototype — Daily list finished (PRD 04) and item / plans / archive pages moved under /list (PRD 05)
+================================================================================
+List package: optimistic row changes with restore on failure (list-client.ts optimisticItem / optimisticRows,
+ListBoard), loading placeholders (list/+layout.svelte), error banner with Retry (list/+error.svelte), quick-add
+title message, R13 tag normalisation (normalizeListTags), activeSession through the Sessions hook
+attachActiveSessions (dynamic import), derived-status badge for ownerless legacy rows (R31), WorkAreaPicker and a
+Pinned checkbox in the edit sheet, deliverables on a row (Deliverables.svelte). New: server/list/detail.ts +
+detail-logic.ts (comments, deliverables, links, final output, archive), routes api/list/items/[id]/{comments,
+links,links/[linkId],deliverables} and GET on the item route, pages /list/item/[id], /list/plans,
+/list/plans/[planId], /list/archive. Deleted routes/kanban/{task,plans,archived}; the /kanban catch-all redirects
+them (308). Voice WaitingStrip and EodReminder mounted on /list. scripts/list-acceptance.mjs walks PRD 04 §11
+against a local dev server and bims_dev (62 checks pass). npm run check: 11 baseline errors, none in these files
+(one transient error in server/kanban/list-tools.ts, another agent's file). Unit tests: 3617 passing.
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 05 §6.3: kanban_* MCP tools moved onto the list service
+================================================================================
+The Claude connector no longer writes the old two-tier statuses. 15 kanban_* tools and their agent
+routes are deleted (process, replenish, replenishment_status, demote, set_estimates, roadmap,
+velocity_report, flow_metrics, get_policy, set_policy, set_template, propose_changes,
+decide_proposal, report_violation, list_violations). 9 are rewritten onto the list service through
+the new src/lib/server/kanban/list-tools.ts (board_snapshot, capture, capture_bulk, my_tasks,
+update_task, disposition, close_spike, create_subtasks, reorder_queue); 10 are kept. Legacy status
+names are mapped by the contract table and the result carries listStatus; retired arguments are
+accepted and listed under `ignored`. Also: /api/kanban/{move,wip-mtime,wip-timeline,people} deleted;
+kanban libraries capture/process/replenish/queue/agent-shapes/flow-history/flow-metrics/
+wip-timeline/schedule/chains deleted, transitionTask removed from transition.ts (links and parent
+helpers stay); standing supply spawns holding items through createListItem; archive cron, operations
+dashboard/context/alerts read list status; six HUMAN_ONLY_ACTIONS ids removed with their rows in
+docs/agent/HUMAN-ONLY.md; docs/MCP-SERVER.md has a "Daily list tools" section. The legacy `status`
+field and its dual-write are untouched (Step D is later). Tests: list-tools.test.ts (55),
+mcp/tools.test.ts (11). Checked over real MCP HTTP on a local server (port 5188, bims_dev): capture,
+update, reorder, subtasks, disposition, snapshot. `npm run check`: 11 errors (baseline).

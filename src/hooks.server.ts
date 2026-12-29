@@ -67,6 +67,13 @@ const handleAuth: Handle = async ({ event, resolve }) => {
 		throw redirect(302, '/login');
 	}
 
+	// PRD 02 R7/R10: after an admin reset (or once the 30-day notice is over) choosing a new
+	// password comes before any other page. /account and /logout stay reachable.
+	if (!isPublic && !isApi && event.locals.user && event.request.method === 'GET' && path !== '/account' && !path.startsWith('/logout')) {
+		const { passwordChangeState } = await import('$lib/server/password-policy');
+		if (passwordChangeState(event.locals.user) === 'required') throw redirect(302, '/account#password');
+	}
+
 	return resolve(event);
 };
 

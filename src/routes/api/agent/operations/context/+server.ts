@@ -4,6 +4,7 @@ import {
 	connectDB, KanbanTask, Equipment,
 	ApprovalRequest, AgentMessage
 } from '$lib/server/db';
+import { listStatusFilter } from '$lib/server/kanban/list-tools';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ request }) => {
@@ -11,8 +12,9 @@ export const GET: RequestHandler = async ({ request }) => {
 	await connectDB();
 
 	const [wipTasks, equipmentAlerts, pendingApprovals, pendingMessages] = await Promise.all([
-		KanbanTask.find({ status: 'wip', archived: { $ne: true } })
-			.select('_id title assignee tags dueDate sizeClass statusChangedAt').sort({ statusChangedAt: -1 }).limit(20).lean(),
+		// Hub PRD 05 R20: "in progress" is list status `doing`.
+		KanbanTask.find({ archived: { $ne: true }, ...listStatusFilter('doing') })
+			.select('_id trackingNumber title assignee tags dueDate statusChangedAt').sort({ statusChangedAt: -1 }).limit(20).lean(),
 		Equipment.find({ status: { $ne: 'active' } })
 			.select('_id name equipmentType status location currentTemperatureC lastTemperatureReadAt').lean(),
 		ApprovalRequest.find({ status: 'pending' })
@@ -26,7 +28,8 @@ export const GET: RequestHandler = async ({ request }) => {
 		data: {
 			workInProgress: (wipTasks as any[]).map(t => ({
 				id: t._id, title: t.title, assignee: t.assignee, tags: t.tags ?? [],
-				dueDate: t.dueDate, sizeClass: t.sizeClass ?? null, statusChangedAt: t.statusChangedAt
+				trackingNumber: t.trackingNumber ?? null, listStatus: 'doing',
+				dueDate: t.dueDate, statusChangedAt: t.statusChangedAt
 			})),
 			equipmentAlerts: (equipmentAlerts as any[]).map(e => ({
 				id: e._id, name: e.name, type: e.equipmentType, status: e.status,

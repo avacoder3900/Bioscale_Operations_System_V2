@@ -4,7 +4,8 @@ import {
 	connectDB, KanbanTask, Equipment, PartDefinition,
 	ProductionRun, AuditLog, ApprovalRequest
 } from '$lib/server/db';
-import { ALL_STATUSES } from '$lib/shared/kanban-status';
+import { countByListStatus } from '$lib/server/kanban/list-tools';
+import { deriveListStatus } from '$lib/shared/list-status';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ request }) => {
@@ -13,7 +14,7 @@ export const GET: RequestHandler = async ({ request }) => {
 
 	const [
 		taskTotal,
-		statusAgg,
+		byListStatus,
 		recentTasks,
 		eqTotal, eqActive, eqMaintenance, eqOffline,
 		lowStockParts, totalParts,
@@ -22,13 +23,10 @@ export const GET: RequestHandler = async ({ request }) => {
 		pendingApprovals
 	] = await Promise.all([
 		KanbanTask.countDocuments({ archived: { $ne: true } }),
-		KanbanTask.aggregate([
-			{ $match: { archived: { $ne: true } } },
-			{ $group: { _id: '$status', count: { $sum: 1 } } }
-		]),
+		countByListStatus(),
 		KanbanTask.find({ archived: { $ne: true } })
 			.sort({ updatedAt: -1 }).limit(5)
-			.select('_id title status assignee updatedAt').lean(),
+			.select('_id title status listStatus assignee updatedAt').lean(),
 		Equipment.countDocuments(),
 		Equipment.countDocuments({ status: 'active' }),
 		Equipment.countDocuments({ status: 'maintenance' }),
@@ -41,20 +39,15 @@ export const GET: RequestHandler = async ({ request }) => {
 		ApprovalRequest.countDocuments({ status: 'pending' })
 	]);
 
-	const byStatus: Record<string, number> = {};
-	for (const s of ALL_STATUSES) byStatus[s] = 0;
-	for (const row of statusAgg as any[]) {
-		if (row._id in byStatus) byStatus[row._id] = row.count;
-	}
-
 	return json({
 		success: true,
 		data: {
 			tasks: {
 				total: taskTotal,
-				byStatus,
+				// Hub PRD 05 R20: the six list statuses (holding, on_list, doing, waiting, done, dropped).
+				byListStatus,
 				recent: (recentTasks as any[]).map(t => ({
-					id: t._id, title: t.title, status: t.status,
+					id: t._id, title: t.title, listStatus: deriveListStatus(t),
 					assignee: t.assignee, updatedAt: t.updatedAt
 				}))
 			},

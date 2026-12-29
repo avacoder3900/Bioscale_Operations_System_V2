@@ -43,23 +43,24 @@ export const PAGE_TITLES: Record<string, TitleEntry> = {
 	'/capture': { parts: ['Capture'] },
 
 	// Kanban
-	'/kanban': { parts: ['Kanban'] },
-	'/kanban/archived': { parts: ['Archived', 'Kanban'] },
-	'/kanban/capture': { parts: ['Capture', 'Kanban'] },
-	'/kanban/eod': { parts: ['End Of Day', 'Kanban'] },
-	'/kanban/flow': { parts: ['Flow', 'Kanban'] },
-	'/kanban/inventory': { parts: ['Inventory', 'Kanban'] },
-	'/kanban/journal': { parts: ['Journal', 'Kanban'] },
-	'/kanban/plans': { parts: ['Plans', 'Kanban'] },
-	'/kanban/plans/[planId]': {
-		parts: ['Plan', 'Kanban'],
+	'/list': { parts: ['My List'] },
+	'/list/holding': { parts: ['Holding', 'List'] },
+	'/list/person/[userId]': { parts: ['Person', 'List'], id: (d) => d.person?.displayName ?? d.person?.username },
+	'/list/team': { parts: ['Team', 'List'] },
+	'/list/routine': { parts: ['Routine', 'List'] },
+	'/list/sessions': { parts: ['Sessions', 'List'] },
+	'/list/voice': { parts: ['Voice', 'List'] },
+	'/list/archive': { parts: ['Archive', 'List'] },
+	'/list/voice/checkin': { parts: ['End Of Day', 'Voice', 'List'] },
+	'/list/voice/journal': { parts: ['Journal', 'Voice', 'List'] },
+	'/list/plans': { parts: ['Plans', 'List'] },
+	'/list/plans/[planId]': {
+		parts: ['Plan', 'List'],
 		id: (d) => d.plan?.title
 	},
-	'/kanban/policy': { parts: ['Policy', 'Kanban'] },
-	'/kanban/roadmap': { parts: ['Roadmap', 'Kanban'] },
-	'/kanban/task/[taskId]': {
-		parts: ['Task', 'Kanban'],
-		id: (d) => d.task?.title
+	'/list/item/[id]': {
+		parts: ['Item', 'List'],
+		id: (d) => d.detail?.item?.title
 	},
 
 	// SPU
@@ -74,6 +75,7 @@ export const PAGE_TITLES: Record<string, TitleEntry> = {
 	'/spu/assembly-wi/build': { parts: ['Build', 'Assembly WI', 'SPU'] },
 	'/spu/assembly-wi/revisions': { parts: ['Revisions', 'Assembly WI', 'SPU'] },
 	'/spu/cleaning': { parts: ['Cleaning Calendar'] },
+	'/spu/heat-shield': { parts: ['Cut Heat Shields', 'SPU'] },
 	'/spu/mfg/barcodes': { parts: ['SPU Barcodes'] },
 	'/spu/mfg/servicing': { parts: ['SPU Servicing'] },
 	'/spu/monitor': { parts: ['Monitor', 'SPU'] },
@@ -587,6 +589,7 @@ export const PAGE_TITLES: Record<string, TitleEntry> = {
 	'/admin/notifications': { parts: ['Notifications', 'Admin'] },
 	'/admin/roles': { parts: ['Roles', 'Admin'] },
 	'/admin/users': { parts: ['Users', 'Admin'] },
+	'/account': { parts: ['Account'] },
 	'/app-accounts': { parts: ['App Accounts'] },
 	'/app-accounts/[accountId]': {
 		parts: ['App Account', 'App Accounts'],

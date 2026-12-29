@@ -32,7 +32,7 @@ import * as writesRoute from '../../../routes/api/agent/floor/writes/+server';
 
 const real = (cloudAuthModule as unknown as { real: typeof cloudAuthModule }).real;
 
-const AGENT = 'agent-key-0123456789';
+const AGENT = 'agent-key-0123456789-0123456789-0123456789';
 const SYNC = 'floor-sync-key-0123456789';
 const ON = { AGENT_API_KEY: AGENT, BIMS_ROLE: 'floor', FLOOR_MONGODB_URI: 'mongodb://127.0.0.1:27017/?replicaSet=floor', FLOOR_CLOUD_URL: 'https://cloud.test' };
 
@@ -413,9 +413,10 @@ describe('Floor Auth Routes Locked Down', () => {
 		expect(await ok.json()).toEqual({ token: 'T', expiresAt: '2027-01-01T00:00:00.000Z', user: { _id: 'u1' } });
 	});
 
-	it('without FLOOR_SYNC_KEY the agent key is the floor key (as the other floor routes)', async () => {
+	it('without FLOOR_SYNC_KEY floor sync is refused: the agent key is not a floor key (PRD 01 R14)', async () => {
 		setEnv({ AGENT_API_KEY: AGENT });
-		expect((await call(sessionRoute.POST, post('session', { sessionId: id }, { 'x-floor-sync-key': AGENT }))).status).toBe(200);
+		expect((await call(sessionRoute.POST, post('session', { sessionId: id }, { 'x-floor-sync-key': AGENT }))).status).toBe(401);
+		expect((await call(sessionRoute.POST, post('session', { sessionId: id }, { 'x-agent-api-key': AGENT }))).status).toBe(401);
 	});
 
 	it('the writes route is off away from the floor', async () => {

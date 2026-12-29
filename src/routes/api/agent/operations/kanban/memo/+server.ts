@@ -2,8 +2,9 @@
  * KBV2 — memo → kanban for machine callers (a voice memo spoken to Claude in
  * the phone app, through the MCP tools kanban_my_tasks and kanban_memo).
  *
- *   GET  ?person=<username>       the board a caller needs to write a plan:
- *                                 team, tags, projects, open tasks, step ids
+ *   GET  ?person=<username>       what a caller needs to write a plan: team,
+ *                                 tags, projects, open tasks, step ids, and
+ *                                 `list` — that person's daily list (ListItems)
  *   POST { memo, actor, changes, recordedAt?, preview? }
  *                                 `changes` is the plan the caller wrote from
  *                                 what the person said. No Anthropic API call
@@ -16,14 +17,15 @@
  * (src/lib/server/kanban/memo.ts). By default the plan is applied straight
  * away — there is no review screen on a phone call; `preview: true` returns
  * the plan without writing any task. `actor` is the human the memo belongs
- * to and every write is made as that user, so the kanban gates (replenish
- * permission, DoR, WIP limits) apply to them exactly as on the board.
+ * to and every write is made as that user through the list service. There are
+ * no gates (hub PRD 05).
  */
 import { json, error } from '@sveltejs/kit';
 import { connectDB, User } from '$lib/server/db';
 import { requireAgentApiKey } from '$lib/server/api-auth';
 import { parseMemo, recordPlan, previewPlan, memoBoard, applyMemo, MemoError } from '$lib/server/kanban/memo';
 import type { Actor } from '$lib/server/kanban/people-board';
+import { personList } from '$lib/server/kanban/list-tools';
 import type { RequestHandler } from './$types';
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -32,7 +34,11 @@ export const GET: RequestHandler = async ({ request, url }) => {
 	requireAgentApiKey(request);
 	await connectDB();
 	try {
-		return json({ success: true, data: await memoBoard(url.searchParams.get('person')) });
+		// Hub PRD 05 §6.3 (kanban_my_tasks): the person's daily list — ListItems in list
+		// order, with list statuses — beside the memo board (step ids for kanban_memo).
+		const person = url.searchParams.get('person');
+		const board = await memoBoard(person);
+		return json({ success: true, data: { ...board, ...(await personList(board.person)) } });
 	} catch (e) {
 		if (e instanceof MemoError) throw error(e.status, e.message);
 		throw e;

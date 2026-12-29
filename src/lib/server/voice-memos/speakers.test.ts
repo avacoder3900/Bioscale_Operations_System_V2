@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { initialsOf, parseInitialsMap, resolveInitials } from './speakers';
+import { ambiguousInitials, initialsOf, parseInitialsMap, resolveInitials } from './speakers';
 
 const users = [
 	{ _id: 'u1', username: 'jacob', firstName: 'Jacob', lastName: 'Quick' },
@@ -38,5 +38,21 @@ describe('resolveInitials', () => {
 		expect(resolveInitials(['TV'], users, map)?.user.username).toBe('viewer1');
 		expect(resolveInitials(['GIO'], users, map)?.user.username).toBe('Giovanni Victorio');
 		expect(resolveInitials(['XX'], users, map)).toBeNull();
+	});
+});
+
+describe('ambiguousInitials (hub PRD 06 R3)', () => {
+	const two = [...users, { _id: 'u7', username: 'jquinn', firstName: 'Jamie', lastName: 'Quinn' }];
+
+	it('names the initials two people share, until an override picks one', () => {
+		expect(resolveInitials(['JQ'], two)).toBeNull();
+		expect(ambiguousInitials(['XX', 'jq'], two)).toBe('JQ');
+		expect(ambiguousInitials(['JQ'], two, parseInitialsMap('JQ:jacob'))).toBeNull();
+		expect(resolveInitials(['JQ'], two, parseInitialsMap('JQ:jacob'))?.user.username).toBe('jacob');
+	});
+
+	it('is null when initials match one person or nobody', () => {
+		expect(ambiguousInitials(['JQ', 'ON'], users)).toBeNull();
+		expect(ambiguousInitials([], two)).toBeNull();
 	});
 });

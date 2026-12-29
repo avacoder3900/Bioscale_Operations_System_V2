@@ -93,6 +93,22 @@ const userSchema = new Schema({
 		isDefault: Boolean
 	}],
 
+	// Sign-in hardening (PRD 02 §5.3).
+	passwordChangedAt: Date,
+	mustChangePassword: { type: Boolean, default: undefined }, // set when an admin resets the password
+	passkeys: {
+		type: [{
+			_id: { type: String }, // credential id, base64url
+			publicKey: String, // COSE key, base64url
+			counter: { type: Number, default: 0 },
+			transports: [String],
+			name: String, // user-supplied, ≤ 40 chars
+			createdAt: Date,
+			lastUsedAt: Date
+		}],
+		default: undefined
+	},
+
 	deactivatedAt: Date,
 	deactivatedBy: {
 		_id: String,

@@ -100,7 +100,8 @@ export class CloudClient {
 	}
 
 	private floorKey(): Record<string, string> {
-		return { 'x-floor-sync-key': this.cfg.syncKey || this.cfg.agentKey };
+		// PRD 01 R14: the floor key only. No fallback to the agent key; unset → the cloud answers 401.
+		return { 'x-floor-sync-key': this.cfg.syncKey ?? '' };
 	}
 
 	/** POST /api/agent/floor/<route> with the floor sync key. */

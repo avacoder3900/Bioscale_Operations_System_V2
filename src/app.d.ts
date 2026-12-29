@@ -13,11 +13,18 @@ declare global {
 				isActive: boolean;
 				lastLoginAt?: Date | null;
 				roles: { roleId: string; roleName: string; permissions: string[] }[];
+				passwordChangedAt?: Date | null;
+				mustChangePassword?: boolean | null;
 			} | null;
 			session: {
 				_id: string;
 				userId: string;
 				expiresAt: Date;
+				createdAt?: Date | null;
+				lastUsedAt?: Date | null;
+				stepUp?: { method: 'password' | 'passkey'; at: Date } | null;
+				userAgent?: string | null;
+				ip?: string | null;
 			} | null;
 		}
 	}

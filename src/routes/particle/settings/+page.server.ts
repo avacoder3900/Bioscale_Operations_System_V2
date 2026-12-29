@@ -1,7 +1,16 @@
 import { fail } from '@sveltejs/kit';
 import { connectDB, Integration, AuditLog, generateId } from '$lib/server/db';
-import { requirePermission } from '$lib/server/permissions';
-import { testConnection, syncDevices, linkDevicesToSpus } from '$lib/server/particle';
+import { requirePermission, isAdmin } from '$lib/server/permissions';
+import {
+	testConnection,
+	syncDevices,
+	linkDevicesToSpus,
+	testProductConnection,
+	clearParticleProductCache,
+	isParticleProductRole,
+	PARTICLE_PRODUCT_TYPE,
+	FIELD_FUNCTION_ALLOWLIST
+} from '$lib/server/particle';
 import type { PageServerLoad, Actions } from './$types';
 
 export const load: PageServerLoad = async ({ locals }) => {
@@ -9,8 +18,23 @@ export const load: PageServerLoad = async ({ locals }) => {
 	await connectDB();
 
 	const integ = await Integration.findOne({ type: 'particle' }).lean() as any;
+	// Products of the R&D / field split (hub PRD 11 §5.5). Tokens are never selected.
+	const productDocs = (await Integration.find({ type: PARTICLE_PRODUCT_TYPE })
+		.select('productSlug role isActive updatedBy updatedAt')
+		.sort({ productSlug: 1 })
+		.lean()) as any[];
 
 	return {
+		products: productDocs.map((p) => ({
+			id: String(p._id),
+			productSlug: p.productSlug ?? '',
+			role: p.role ?? null,
+			isActive: p.isActive !== false,
+			updatedBy: p.updatedBy ?? null,
+			updatedAt: p.updatedAt ? new Date(p.updatedAt).toISOString() : null
+		})),
+		canManageProducts: isAdmin(locals.user),
+		fieldFunctionAllowlist: [...FIELD_FUNCTION_ALLOWLIST],
 		hasToken: Boolean(integ?.accessToken),
 		isActive: Boolean(integ?.isActive),
 		organizationSlug: integ?.organizationSlug ?? null,
@@ -138,6 +162,90 @@ export const actions: Actions = {
 		} catch (err) {
 			return fail(400, { error: `Link failed: ${err instanceof Error ? err.message : String(err)}` });
 		}
+	},
+
+	// Adds a product or replaces its role / token. Admin only: the role decides whether
+	// BIMS may send commands to that product's devices.
+	saveProduct: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		if (!isAdmin(locals.user)) return fail(403, { error: 'Only an admin can change Particle products' });
+		await connectDB();
+
+		const form = await request.formData();
+		const productSlug = form.get('productSlug')?.toString()?.trim() ?? '';
+		const role = form.get('role')?.toString();
+		const accessToken = form.get('accessToken')?.toString()?.trim();
+		if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(productSlug)) {
+			return fail(400, { error: 'Product must be a Particle product id or slug' });
+		}
+		if (!isParticleProductRole(role)) return fail(400, { error: 'Role must be R&D or Field' });
+
+		const existing = await Integration.findOne({ type: PARTICLE_PRODUCT_TYPE, productSlug }).lean() as any;
+		if (!existing && !accessToken) return fail(400, { error: 'Access token is required for a new product' });
+
+		if (accessToken) {
+			try {
+				await testProductConnection(productSlug, accessToken);
+			} catch (err) {
+				return fail(400, { error: `Token does not work for product ${productSlug}: ${err instanceof Error ? err.message : String(err)}` });
+			}
+		}
+
+		const updatedBy = locals.user!.username ?? locals.user!._id;
+		if (existing) {
+			await Integration.updateOne(
+				{ _id: existing._id },
+				{ $set: { role, isActive: true, updatedBy, ...(accessToken ? { accessToken } : {}) } }
+			);
+		} else {
+			await Integration.create({
+				_id: generateId(),
+				type: PARTICLE_PRODUCT_TYPE,
+				productSlug,
+				role,
+				accessToken,
+				isActive: true,
+				updatedBy
+			});
+		}
+		clearParticleProductCache();
+
+		await AuditLog.create({
+			_id: generateId(),
+			tableName: 'integrations',
+			recordId: existing?._id ?? 'new',
+			action: existing ? 'UPDATE' : 'INSERT',
+			oldData: existing ? { type: PARTICLE_PRODUCT_TYPE, productSlug, role: existing.role ?? null } : undefined,
+			newData: { type: PARTICLE_PRODUCT_TYPE, productSlug, role, tokenReplaced: Boolean(accessToken) },
+			changedBy: updatedBy
+		});
+
+		return { success: true, message: `Product ${productSlug} saved as ${role === 'rnd' ? 'R&D' : 'Field'}.` };
+	},
+
+	removeProduct: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		if (!isAdmin(locals.user)) return fail(403, { error: 'Only an admin can change Particle products' });
+		await connectDB();
+
+		const form = await request.formData();
+		const id = form.get('id')?.toString() ?? '';
+		const existing = await Integration.findOne({ _id: id, type: PARTICLE_PRODUCT_TYPE }).select('productSlug role').lean() as any;
+		if (!existing) return fail(404, { error: 'Product not found' });
+
+		await Integration.deleteOne({ _id: existing._id, type: PARTICLE_PRODUCT_TYPE });
+		clearParticleProductCache();
+
+		await AuditLog.create({
+			_id: generateId(),
+			tableName: 'integrations',
+			recordId: existing._id,
+			action: 'DELETE',
+			oldData: { type: PARTICLE_PRODUCT_TYPE, productSlug: existing.productSlug, role: existing.role ?? null },
+			changedBy: locals.user!.username ?? locals.user!._id
+		});
+
+		return { success: true, message: `Product ${existing.productSlug} removed.` };
 	},
 
 	disconnect: async ({ locals }) => {

@@ -44,7 +44,7 @@ src/
 **NEVER deploy to Vercel from local (`npx vercel deploy` / `vercel deploy --prod`).** This has already
 caused untraceable deployments in this project — a deployment with no git metadata means nobody can
 find the branch/commit it came from later. Always:
-1. Commit to the feature branch.
+1. Commit on your branch (see Branches And Commits below; only owners commit on `master`).
 2. `git push origin <branch>` to GitHub.
 3. Let Vercel's GitHub integration build/deploy from that push (preview for branches, production for
    `master`). If the GitHub integration isn't firing (check the Vercel dashboard's Deployments tab
@@ -53,6 +53,43 @@ find the branch/commit it came from later. Always:
 Every deployment must be traceable to a GitHub commit. If you ever must deploy from local as a one-off
 exception, log it immediately in `progress.txt` per the Deployment Log Entries format below so it stays
 traceable.
+
+<!-- hub:branches-and-commits:start (identical in AGENTS.md and CLAUDE.md; change both together, scripts/validate-commit-msg.test.mjs compares them) -->
+### Branches And Commits
+
+**Branches.** Production is `master`; Vercel deploys it on every push. There is no `dev` or `main`.
+- **Owners (Jacob, Alejandro)** may push to `master` directly.
+- **Everyone else, every intern and every agent session** works on a branch named
+  `feat/<short-name>` or `fix/<short-name>` (sessions: `hub/<username>/<TASK-123>`), pushes it, and
+  opens a pull request to `master`. Vercel builds a preview for the branch; test there.
+- A pull request merges when the automated check is green. No approving review is required. Use
+  "Squash and merge" unless the branch's history matters.
+- Never deploy from a local machine (`vercel deploy`). Every deployment must trace to a commit.
+- Firmware is different: every change needs Jacob's review before merge.
+
+**Commits.**
+- An agent session never pushes to `master`, whoever started it. It pushes its branch and opens a
+  pull request.
+- The automated check is the job `check` in `.github/workflows/check.yml`. Run the same thing locally
+  with `npm run check:ci` (type check; fails only on errors that are not in
+  `scripts/check-baseline.json`) and `npm run test:unit`. Never add an error to the baseline to get a
+  green check.
+- People write a clear message; no format is enforced on a person's own commits.
+- A commit made by a hub agent session (started with Spawn in BIMS) is authored by the hub bot and
+  names the person who asked in trailers. The `commit-msg` hook (`scripts/hooks/commit-msg`) refuses
+  a session commit that does not look like this:
+
+  ```
+  <type>(<area>): <subject, 72 characters or fewer>     type: feat | fix | docs | chore | refactor | test
+
+  <body: what changed and why, wrapped at 100>
+
+  Task: TASK-123
+  Requested-by: <BIMS username> <the person's GitHub noreply address>
+  Co-authored-by: <Full Name> <the same address>
+  Hub-Session: <agent session id>
+  ```
+<!-- hub:branches-and-commits:end -->
 
 ### Progress Log Heartbeat (MANDATORY)
 

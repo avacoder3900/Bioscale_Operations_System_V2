@@ -277,7 +277,8 @@ describe('Off switch', () => {
 		expect(floorRunsEnabled({ ...base, FLOOR_OWNS_RUNS: '1', VERCEL: '1' })).toBe(false);
 		expect(floorEnabled(base)).toBe(true);
 		expect(floorConfig(base)!.ownsRuns).toBe(false);
-		expect(floorConfig({ ...base, AGENT_API_KEY: 'a' })!.syncKey).toBe('a');
+		// PRD 01 R14: no fallback to the agent key.
+		expect(floorConfig({ ...base, AGENT_API_KEY: 'a' })!.syncKey).toBe('');
 		expect(floorConfig({ ...base, AGENT_API_KEY: 'a', FLOOR_SYNC_KEY: 's' })!.syncKey).toBe('s');
 	});
 

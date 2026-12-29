@@ -1,5 +1,7 @@
 import { json, error } from '@sveltejs/kit';
-import { requireAgentApiKey } from '$lib/server/api-auth';
+import { requireAgentApiKey, identifyAgentKey, INTERNAL_HEADER } from '$lib/server/api-auth';
+import { requireHuman, resolveActor, ActorError } from '$lib/server/machine-actor';
+import { isAdmin } from '$lib/server/permissions';
 import { connectDB, ApprovalRequest, AuditLog, generateId } from '$lib/server/db';
 import type { RequestHandler } from './$types';
 
@@ -88,12 +90,44 @@ export const POST: RequestHandler = async ({ request }) => {
 	return json({ success: true, data: { id: approval._id, status: 'pending' } }, { status: 201 });
 };
 
-export const PATCH: RequestHandler = async ({ request }) => {
-	requireAgentApiKey(request);
-	await connectDB();
+/** Decisions: only a signed-in person may make them (PRD 01 R2). */
+const DECISION_ACTIONS = ['approved', 'rejected', 'cancelled', 'escalated'] as const;
 
-	const body = await request.json();
-	const { approvalId, action, stakeholderId, comments, decisionRationale } = body;
+/**
+ * PATCH — two kinds of caller (PRD 01 R1–R3):
+ *
+ *   decisions (approved | rejected | cancelled | escalated): a signed-in admin only. A key
+ *     caller gets 403 HUMAN_ONLY and a MACHINE_REFUSED audit row; nothing is written.
+ *     `approvedBy` and the history entry carry the session username — `stakeholderId`
+ *     in the body is ignored.
+ *   requested | reviewed | commented: a key caller or a signed-in person. A key caller's
+ *     `reviewed` moves the request to in_review only when it names a valid `actor`.
+ */
+export const PATCH: RequestHandler = async (event) => {
+	const { request, locals } = event;
+	// A call that names itself internal is a machine call, whatever cookie rode along.
+	const sessionUser = request.headers.has(INTERNAL_HEADER) ? null : locals.user;
+	const keyIdentity = sessionUser ? null : identifyAgentKey(request);
+
+	const body = await request.json().catch(() => null);
+	if (!body || typeof body !== 'object') {
+		if (!sessionUser && !keyIdentity) throw error(401, 'Invalid or missing API key');
+		return json({ success: false, error: 'A JSON body is required' }, { status: 400 });
+	}
+	const { approvalId, action, stakeholderId, comments, decisionRationale, actor } = body;
+	const isDecision = (DECISION_ACTIONS as readonly string[]).includes(action);
+
+	let decider: { _id: string; username: string } | null = null;
+	if (isDecision) {
+		const gate = await requireHuman(event, 'decide_approval_request', { reportedActor: actor ?? stakeholderId ?? null });
+		if (!gate.ok) return gate.response;
+		if (!isAdmin(gate.user)) {
+			return json({ success: false, error: 'Deciding an approval request needs admin rights', code: 'FORBIDDEN' }, { status: 403 });
+		}
+		decider = { _id: String(gate.user._id), username: gate.user.username };
+	} else if (!sessionUser && !keyIdentity) {
+		throw error(401, 'Invalid or missing API key');
+	}
 
 	if (!approvalId || !action) {
 		return json({ success: false, error: 'approvalId and action required' }, { status: 400 });
@@ -104,6 +138,27 @@ export const PATCH: RequestHandler = async ({ request }) => {
 			success: false,
 			error: `Invalid action. Must be one of: ${VALID_ACTIONS.join(', ')}`
 		}, { status: 400 });
+	}
+
+	await connectDB();
+
+	// Who the history entry names. A person: always their own username. A key caller:
+	// what it reports (self-attested), never usable for a decision.
+	let who: string;
+	let reviewerResolved = false;
+	if (sessionUser) {
+		who = sessionUser.username;
+		reviewerResolved = true;
+	} else if (action === 'reviewed') {
+		try {
+			who = (await resolveActor(actor)).username;
+			reviewerResolved = true;
+		} catch (e) {
+			if (!(e instanceof ActorError)) throw e;
+			who = typeof stakeholderId === 'string' && stakeholderId ? stakeholderId : 'agent';
+		}
+	} else {
+		who = typeof stakeholderId === 'string' && stakeholderId ? stakeholderId : 'agent';
 	}
 
 	const existing = await ApprovalRequest.findById(approvalId).lean() as any;
@@ -119,7 +174,7 @@ export const PATCH: RequestHandler = async ({ request }) => {
 	const update: any = {
 		$push: {
 			history: {
-				stakeholderId: stakeholderId || 'agent',
+				stakeholderId: decider ? decider.username : who,
 				action,
 				comments: comments || undefined,
 				decisionRationale: decisionRationale || undefined,
@@ -129,10 +184,10 @@ export const PATCH: RequestHandler = async ({ request }) => {
 	};
 
 	if (action === 'approved') {
-		update.$set = { status: 'approved', approvedAt: new Date(), approvedBy: stakeholderId || 'agent' };
+		update.$set = { status: 'approved', approvedAt: new Date(), approvedBy: decider!.username };
 	} else if (action === 'rejected') {
 		update.$set = { status: 'rejected' };
-	} else if (action === 'reviewed') {
+	} else if (action === 'reviewed' && reviewerResolved) {
 		update.$set = { status: 'in_review' };
 	} else if (action === 'cancelled') {
 		update.$set = { status: 'cancelled' };
@@ -146,10 +201,24 @@ export const PATCH: RequestHandler = async ({ request }) => {
 		recordId: approvalId,
 		action: 'UPDATE',
 		oldData: { status: existing.status },
-		newData: { status: doc.status, action },
+		newData: {
+			status: doc.status,
+			action,
+			...(keyIdentity ? { keyIdentity, reportedActor: who, attribution: 'self-reported' } : {})
+		},
 		changedAt: new Date(),
-		changedBy: 'agent-api'
+		changedBy: decider?.username ?? sessionUser?.username ?? keyIdentity ?? 'agent-api'
 	});
 
-	return json({ success: true, data: { id: doc._id, status: doc.status } });
+	return json({
+		success: true,
+		data: {
+			id: doc._id,
+			status: doc.status,
+			...(action === 'approved' ? { approvedBy: doc.approvedBy } : {}),
+			...(action === 'reviewed' && !reviewerResolved
+				? { note: 'Recorded, but the status was not changed: name a valid BIMS username in `actor` to move a request to in_review.' }
+				: {})
+		}
+	});
 };

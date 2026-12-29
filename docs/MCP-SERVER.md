@@ -11,7 +11,7 @@ endpoint now lives **inside the SvelteKit app**, so:
 - it deploys automatically with every push (Vercel), at a public HTTPS URL — which is required,
   because Claude custom connectors dial in **from Anthropic's cloud**, never from your machine;
 - every tool is a thin wrapper that calls the existing `/api/agent/**` REST endpoints internally
-  with `AGENT_API_KEY`, so audit logging, collection allowlists, and validation remain enforced in
+  with `MCP_INTERNAL_KEY` and header `x-bims-internal: mcp` (PRD 01), so audit logging, collection allowlists, and validation remain enforced in
   one place (the REST handlers). No new database access paths.
 
 ## Files
@@ -20,18 +20,23 @@ endpoint now lives **inside the SvelteKit app**, so:
 |---|---|
 | `src/routes/api/mcp/+server.ts` | The Streamable-HTTP endpoint (stateless, per-request server) |
 | `src/lib/server/mcp/bims-mcp.ts` | Tool definitions (the MCP ⇄ agent-API mapping) |
-| `src/lib/server/mcp/auth.ts` | Connector key check (`MCP_API_KEY`, falls back to `AGENT_API_KEY`) |
+| `src/lib/server/mcp/auth.ts` | Connector key check (`MCP_API_KEY` only; no fallback, unset answers 503) |
 
 ## Environment variables
 
 | Var | Required | Purpose |
 |---|---|---|
-| `AGENT_API_KEY` | yes (already set) | Used internally by tools to call `/api/agent/**` |
-| `MCP_API_KEY` | recommended | The key connectors present. Set it distinct from `AGENT_API_KEY` so the connector credential can rotate independently of the robot/IoT fleet key. If unset, `AGENT_API_KEY` is accepted. |
+| `MCP_INTERNAL_KEY` | yes | Used internally by tools to call `/api/agent/**`, with header `x-bims-internal: mcp`. 32+ characters, different from every other key. |
+| `MCP_API_KEY` | yes | The key connectors present, accepted on `/api/mcp` only. 32+ characters, different from every other key. `AGENT_API_KEY` is never accepted here; unset answers 503. |
 
 Set `MCP_API_KEY` in the Vercel project env (Production) and redeploy.
 
 ## Connecting Claude clients
+
+> **PRD 01 (2026-12-29).** The key-in-address route `/api/mcp/k/<key>` is removed (404). The
+> `?key=` form below is deprecated: each use writes a `query-key deprecated` audit row, and it stops
+> being read on **2027-01-28**. Re-add the connector with the key in a header
+> (`Authorization: Bearer <MCP_API_KEY>`) before then.
 
 The endpoint accepts the key three ways: `Authorization: Bearer <key>`, `x-api-key: <key>`, or
 `?key=<key>` in the URL. The query-param form exists because the claude.ai / Claude Desktop
@@ -85,29 +90,86 @@ key. Local URLs work for Claude Code and mcp-remote, but **not** for claude.ai c
 Read-only: `list_collections`, `system_dependencies`, `list_saved_queries`, `run_saved_query`,
 `operations_summary`, `operations_dashboard`, `operations_alerts`, `operations_context`,
 `inventory_overview`, `equipment_overview`, `documents_overview`, `quality_trends`,
-`get_spu_status`, `list_spus`, `kanban_board_snapshot`, `kanban_projects_overview`,
-`kanban_task_transitions`, `kanban_list_violations`, `list_approvals`, `list_messages`,
-`get_cartridge_photos`.
+`get_spu_status`, `list_spus`, `list_approvals`, `list_messages`, `get_cartridge_photos`, and the
+read tools of the daily list (next section).
 
-Mutating (all audit-logged server-side by the wrapped endpoints): `kanban_create_task`,
-`kanban_update_task`, `kanban_create_subtasks`, `kanban_merge_tasks`, `kanban_propose_changes`,
-`kanban_decide_proposal`, `kanban_report_violation`, `create_approval_request`,
-`decide_approval_request`, `send_message`.
-
-**Two-tier kanban (KB2)** — the full lifecycle runs through Claude: `kanban_capture` (all
-creation; embeds the discovered-work stop-now test; replaces `kanban_create_task`),
-`kanban_process` (sizing/classing at triage), `kanban_disposition` (icebox/decline/thaw),
-`kanban_replenishment_status` + privileged `kanban_replenish` / `kanban_demote` /
-`kanban_reorder_queue` (actor validated server-side against `kanban:replenish` — only humans
-commit), `kanban_close_spike`, `kanban_flow_metrics` (no per-person stats by design),
-`kanban_get_policy` / `kanban_set_policy` (`kanban:admin`), `kanban_standing_status` /
-`kanban_set_standing_target` (supply targets, e.g. the cartridge build queue). Mutating tools
-require `actor` = the username of the human driving the session; Claude is instructed to ask,
-never guess. See `docs/prds/KB2-00-OVERVIEW.md` and `KB2-09-mcp-toolset.md`.
+Mutating (all audit-logged server-side by the wrapped endpoints): `create_approval_request`,
+`send_message`, and the write tools of the daily list. `decide_approval_request` is human-only
+(`docs/agent/HUMAN-ONLY.md`). Mutating tools require `actor` = the BIMS username of the human
+driving the session; Claude is instructed to ask, never guess.
 
 This replicates the full `/api/agent/**` machine surface except: `ask`/`transcribe` (session-cookie
 routes serving the in-app widget, not machine agents) and the OT-2/scanner long-poll daemon queues
 (not request/response shaped; the robot bridge keeps using them directly).
+
+## Daily list tools
+
+Since 2026-12-29 (hub PRD 05) there is no board. Each person has a daily list; items that are
+nobody's yet sit in one shared holding list. An item has one of six list statuses: `holding`,
+`on_list`, `doing`, `waiting`, `done`, `dropped`. There are no gates: no sizing, no Definition of
+Ready, no limit on `doing`, no commitment step. Anyone may take, give or re-order any item; every
+change is logged with who did it.
+
+The tools keep their `kanban_*` names so existing prompts and skills still work. Each one calls a
+route under `/api/agent/operations/kanban/`, and every status, owner and order change goes through
+the list service (`src/lib/server/list/service.ts`) by way of
+`src/lib/server/kanban/list-tools.ts`. Nothing in the tools writes the old `status` field; the list
+service dual-writes it until it is removed.
+
+**Rewritten onto the list service (9)**
+
+| Tool | What it does now |
+| --- | --- |
+| `kanban_board_snapshot` | The team view: `people[]` (per person: counts and open items by list status, in list order) and `holding`. `summary.byListStatus` counts all six statuses. `columns[]` (the old board shape) is still returned for one release. |
+| `kanban_capture` | Creates one list item. `assignee` (username) or `assignedTo` (id) → that person's list; neither → holding. Only `title` is required. |
+| `kanban_capture_bulk` | 1–50 items, each created on its own; per-item results. |
+| `kanban_my_tasks` | `list`: the person's daily list as list items (open items in their order, then done today), plus what `kanban_memo` needs (team, tags, projects, step ids). |
+| `kanban_update_task` | Owner (`assignee`, `null` → holding), then `status`, then fields. `status` is a list status; a legacy name is mapped (table below). |
+| `kanban_disposition` | `decline` → `dropped`; `icebox` → `holding`; `thaw` → `holding`. |
+| `kanban_close_spike` | Stores `spike.outcome`, sets `done`, files what was learned as holding items. |
+| `kanban_create_subtasks` | Each subtask is a list item with `parentTaskId`; it inherits the parent's owner. |
+| `kanban_reorder_queue` | Re-orders one person's list: `{ username, orderedTaskIds }`. The old `scope` argument returns "The ready queue no longer exists. Pass a username to re-order that person's list." |
+
+**Kept (10)**
+
+| Tool | Note |
+| --- | --- |
+| `kanban_memo` | Applies what a person said to their items; status writes go through the list service. |
+| `kanban_rename_tag` | Unchanged. |
+| `kanban_merge_tasks` | The merged-away item is set `dropped` with the reason "merged into TASK-n", then archived. |
+| `kanban_task_transitions` | Status history (entries use the old status names; `currentListStatus` is the list status now). |
+| `kanban_file_plan`, `kanban_list_plans`, `kanban_get_plan` | Plans are kept. Items a plan creates go to holding unless an owner is named. |
+| `kanban_list_templates` | Read-only. |
+| `kanban_standing_status` | Supply check. With `spawn: true` it creates supply items in holding, tagged `supply`. |
+| `kanban_set_standing_target` | Human-only: refused for every key caller (`docs/agent/HUMAN-ONLY.md`). |
+
+**Removed (15)** — no longer in the tool list, and their routes are deleted:
+`kanban_process`, `kanban_replenish`, `kanban_replenishment_status`, `kanban_demote`,
+`kanban_set_estimates`, `kanban_roadmap`, `kanban_velocity_report`, `kanban_flow_metrics`,
+`kanban_get_policy`, `kanban_set_policy`, `kanban_set_template`, `kanban_propose_changes`,
+`kanban_decide_proposal`, `kanban_report_violation`, `kanban_list_violations`. A prompt or skill
+that still calls one of these gets "unknown tool" from the client. There is nothing to replace
+them with: write list items directly; people can undo.
+
+**Legacy status names** (accepted wherever a status is taken; the result always carries `listStatus`)
+
+| Sent | Becomes |
+| --- | --- |
+| `wip`, `in_progress` | `doing` |
+| `waiting`, `blocked`, `review` | `waiting` |
+| `done` | `done` |
+| `declined` | `dropped` |
+| `ready`, `captured`, `processed`, `icebox` | `on_list` if the item has an owner, else `holding` |
+
+**Retired arguments** — `landing`, `position`, `sizeClass`, `classOfService`, `rank`, `commitNote`,
+`estimateDays`, `effortDays`, `waitingUntil` are accepted and not used. The result lists the ones
+that were sent under `ignored`.
+
+**Other readers** — `operations_dashboard` reports `tasks.byListStatus` (the six statuses),
+`operations_context` lists items that are `doing`, and `operations_alerts` treats an item as overdue
+while it is not `done` or `dropped`.
+
+Tests: `src/lib/server/kanban/list-tools.test.ts`, `src/lib/server/mcp/tools.test.ts`.
 
 ## Research analysis tools (v3.12.0)
 

@@ -17,7 +17,7 @@ import { generateId } from '../utils.js';
  *   voice_memo_digests   What people read. Claude (over MCP) reads the memos,
  *                        pulls BIMS context, and files a readable summary for a
  *                        day. Rewrites supersede — the old version is kept.
- *                        Rendered at /kanban/journal.
+ *                        Rendered at /list/voice/journal.
  *
  *   voice_memo_captures  Step-0 debug capture: the raw webhook body, written
  *                        ONLY while VOICENOTES_CAPTURE_RAW=true, TTL 14 days.
@@ -63,10 +63,53 @@ const voiceMemoSchema = new Schema(
 		deliveredBy: { type: String, default: null },
 
 		tags: { type: [String], default: [] },
-		kind: { type: String, enum: ['eod', 'experiment'], required: true },
+		/** spike = adds list items; meeting; eod; experiment (unchanged); unsorted = matched nothing, kept for a person to re-file. */
+		kind: { type: String, enum: ['eod', 'experiment', 'spike', 'meeting', 'unsorted'], required: true },
 		experimentRef: { type: String, default: null },
 		/** How the allowlist matched: a Voicenotes tag, or a spoken lead-in ("EOD …"). */
-		matchedBy: { type: String, enum: ['tag', 'title', 'spoken'], required: true },
+		matchedBy: { type: String, enum: ['tag', 'title', 'spoken', 'none', 'refiled'], required: true },
+
+		/** Hub PRD 06. Words in the transcript; rewritten on every transcript revision. */
+		wordCount: { type: Number, default: null },
+		/** Seconds of audio when Voicenotes sends one, else null (minutes are then estimated from words). */
+		durationSec: { type: Number, default: null },
+		/** List items this note created (spike / meeting / eod new items). */
+		createdTaskIds: { type: [String], default: [] },
+		tasksCreated: { type: Number, default: 0 },
+		/** Title with the grammar words (kind, initials, "for XX", holding) removed — what a spike item is called. */
+		restTitle: { type: String, default: null },
+		/** Person named by "for <initials>"; null = none. */
+		ownerHint: { type: new Schema({ _id: String, username: String }, { _id: false }), default: null },
+		/** The words "holding" or "general" were in the title. */
+		ownerHintHolding: { type: Boolean, default: false },
+		/** Initials in the title that match more than one active user (R3); null = none. */
+		ambiguousInitials: { type: String, default: null },
+		/** Filed under the shared service user: no initials named a person. */
+		needsPerson: { type: Boolean, default: false },
+		effects: {
+			status: { type: String, enum: ['pending', 'running', 'ok', 'failed', 'skipped'] },
+			kind: String,
+			ranAt: Date,
+			startedAt: Date,
+			attempts: { type: Number, default: 0 },
+			llmUsed: { type: Boolean, default: false },
+			error: String,
+			/** One short line for the inbox ("Created 2 items"). */
+			message: String,
+			/** eod: the KanbanMemo that holds the plan and, per operation, what happened (pending ones wait there). */
+			kanbanMemoId: String,
+			/** Meeting read in chunks (R27): how many there are and how many are done, so a retry carries on. */
+			chunksTotal: Number,
+			chunksDone: Number,
+			/** How every list write this note caused is labelled in the audit log: "Voice <kind> <memo id>". */
+			reason: String,
+			/** Things the parser could not place (R36); shown until a person dismisses them. */
+			unresolved: { type: [String], default: undefined },
+			unresolvedDismissedAt: { type: Date, default: null },
+			unresolvedDismissedBy: { type: String, default: null }
+		},
+		/** Transcript or title changed after effects ran ok; a person presses Re-run. */
+		staleAfterEffects: { type: Boolean, default: false },
 
 		title: { type: String, default: null },
 		transcript: { type: String, default: '' },
@@ -98,6 +141,8 @@ voiceMemoSchema.index({ sourceNoteId: 1 }, { unique: true });
 voiceMemoSchema.index({ processed: 1, recordedAt: -1 });
 voiceMemoSchema.index({ 'speaker.username': 1, recordedAt: -1 });
 voiceMemoSchema.index({ tags: 1 });
+voiceMemoSchema.index({ 'effects.status': 1, receivedAt: 1 });
+voiceMemoSchema.index({ kind: 1, recordedAt: -1 });
 
 export const VoiceMemo =
 	mongoose.models.VoiceMemo || mongoose.model('VoiceMemo', voiceMemoSchema, 'voice_memos');

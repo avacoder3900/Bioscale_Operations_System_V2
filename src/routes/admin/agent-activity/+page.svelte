@@ -88,10 +88,27 @@
 		return null;
 	}
 
+	// PRD 01: which key was presented (agent-shared, mcp-connector, ...)
+	function getKeyIdentity(newData: unknown): string | null {
+		if (typeof newData === 'object' && newData && 'keyIdentity' in newData) {
+			return String(newData.keyIdentity);
+		}
+		return null;
+	}
+
+	// PRD 01: refused human-only actions
+	function showRefused() {
+		actionFilter = 'MACHINE_REFUSED';
+		applyFilters();
+	}
+
 	// Extract endpoint from newData if available
 	function getEndpoint(newData: unknown): string | null {
 		if (typeof newData === 'object' && newData && 'endpoint' in newData) {
 			return newData.endpoint as string;
+		}
+		if (typeof newData === 'object' && newData && 'path' in newData) {
+			return String(newData.path);
 		}
 		return null;
 	}
@@ -181,6 +198,12 @@
 				>
 					Clear
 				</button>
+				<button
+					onclick={showRefused}
+					class="px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500"
+				>
+					Refused
+				</button>
 			</div>
 		</div>
 	</div>
@@ -199,6 +222,7 @@
 						<th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Timestamp</th>
 						<th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Action</th>
 						<th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Entity</th>
+						<th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Key Identity</th>
 						<th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Endpoint</th>
 						<th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
 						<th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Duration</th>
@@ -218,6 +242,9 @@
 							<td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
 								<div class="font-medium">{entry.tableName}</div>
 								<div class="text-gray-500 text-xs">{entry.recordId}</div>
+							</td>
+							<td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900 font-mono">
+								{getKeyIdentity(entry.newData) || '-'}
 							</td>
 							<td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900 font-mono">
 								{getEndpoint(entry.newData) || '-'}

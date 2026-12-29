@@ -26,7 +26,7 @@ export const GET: RequestHandler = async ({ request }) => {
 			$group: {
 				_id: '$sourceRef',
 				total: { $sum: 1 },
-				done: { $sum: { $cond: [{ $eq: ['$status', 'done'] }, 1, 0] } }
+				done: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$listStatus', '$status'] }, 'done'] }, 1, 0] } }
 			}
 		}
 	])) as any[];

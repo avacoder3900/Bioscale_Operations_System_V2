@@ -46,6 +46,16 @@ export function parseInitialsMap(raw: string | undefined): Map<string, string> {
  * initials must match one active user's name — two matches is ambiguous and is
  * skipped rather than guessed.
  */
+/** First candidate that matches two or more people and has no override naming one (R3). */
+export function ambiguousInitials(candidates: string[], users: SpeakerUser[], overrides: Map<string, string> = new Map()): string | null {
+	for (const raw of candidates) {
+		const initials = raw.toUpperCase();
+		if (overrides.has(initials)) continue;
+		if (users.filter((u) => initialsOf(u) === initials).length > 1) return initials;
+	}
+	return null;
+}
+
 export function resolveInitials(
 	candidates: string[],
 	users: SpeakerUser[],

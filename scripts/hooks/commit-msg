@@ -1,0 +1,35 @@
+#!/bin/sh
+# commit-msg hook (PRD 10, R13): a hub agent session cannot make a commit without attribution.
+#
+# Checked: commits made inside a hub session. A commit counts as a session commit when ANY of these holds:
+#   - the environment has HUB_SESSION_ID (the runner sets it for every session), or
+#   - the current branch is hub/<username>/<task>  (two levels below hub/; "hub/prototype" is not one), or
+#   - `git config hub.session` is true in this worktree.
+# Not checked: everything else. A person committing by hand on master, feat/* or fix/* is exempt;
+# the rules for people are the branch rules in AGENTS.md, not this hook.
+#
+# Not installed automatically. See docs/hub/code-flow-setup.md ("Commit messages") for the two ways
+# to install it. HUB_COMMIT_VALIDATOR may point at a validator outside the worktree (the runner uses
+# this so that a session cannot edit the check it is held to).
+
+msg_file="$1"
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+branch="$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+
+is_session=0
+[ -n "${HUB_SESSION_ID:-}" ] && is_session=1
+case "$branch" in hub/*/*) is_session=1 ;; esac
+[ "$(git config --bool hub.session 2>/dev/null)" = "true" ] && is_session=1
+
+[ "$is_session" = 1 ] || exit 0
+
+validator="${HUB_COMMIT_VALIDATOR:-$top/scripts/validate-commit-msg.mjs}"
+if [ ! -f "$validator" ]; then
+	echo "Commit refused: session commit, but the message validator is missing ($validator)." >&2
+	exit 1
+fi
+if ! command -v node >/dev/null 2>&1; then
+	echo "Commit refused: session commit, but node is not on PATH to check the message." >&2
+	exit 1
+fi
+exec node "$validator" "$msg_file"
