@@ -31888,3 +31888,33 @@ Verified on local bims_dev: seed dry-run, apply (12 created), second apply (0 cr
 generate for today made 6 station items, one per roster member, second run 0; pages and form actions
 answered as intended for jacob and intern1. Tests: routine, people, list, hub, voice-memos (430 pass).
 `npm run check`: 11 errors (baseline).
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 14 package B: follow-up tasks ("Done, next…")
+================================================================================
+Finishing an item can roll it into a follow-up (decision D5). `finishWithFollowUp(taskId, { title,
+description? }, actor)` in list/service.ts sets the old item to Done through setItemStatus, then makes
+the new one through createListItem with the same owner, sourceRef, project and tags at the bottom of
+that person's list (holding when the old item had no owner or its owner is no longer active) and a
+`follows` link to the old one. `follows` is new in the links enum of kanban_tasks (additive); the old
+item shows the reverse as "Followed By", derived on read like every other link. The old item is closed
+first, so a failure in between leaves nothing to undo and asking again is safe: an item already Done
+only gets the follow-up, and the same next step is not made twice.
+UI: "Done, Next…" in the row's More menu and on the item page opens one text box; Enter saves. The item
+page shows the chain as links ("Follows TASK-301 ← TASK-288", "Followed By …"; list/detail.ts
+readFollowChain, ten items each way). API: PATCH /api/list/items/[id] { followUp: { title,
+description? } } → { item, next }.
+Voice: list/follow-up.ts holds the one rule text and the check on model output (a reference to a task
+that was not listed is dropped and reported). End of day (kanban/memo.ts): the plan gains `followUps:
+[{ taskRef, title, description }]`; each one runs as an operation on the finished item, so one on
+somebody else's item waits for confirmation like any other end-of-day change. Spike
+(voice-memos/llm.ts extractSpike, effects.ts runSpike): the call is given the speaker's open items and
+may return followUps; one the service refuses is kept as a plain item. The no-LLM spike path does not
+attempt follow-ups. The follow-up is checked by the task standard like any item.
+Not done: the People board's Memo panel does not preview follow-ups (they are applied when the plan is
+applied); the MCP tool descriptions do not mention `followUps` yet.
+A dev server that was already running keeps the old Mongoose model and refuses the `follows` link
+(500, old item left Done, retry is safe): restart it once after pulling this.
+Tests: list, components/list, voice-memos, kanban: 402 pass; 4 fail in effects.test.ts "meeting", from
+package C's uncommitted meeting change in the same tree, not from this package. `npm run check`: 11
+errors (baseline). Verified on local bims_dev over HTTP and in a headless browser at phone width.

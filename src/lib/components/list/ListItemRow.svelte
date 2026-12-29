@@ -50,10 +50,13 @@
 		onerror?: (message: string) => void;
 	} = $props();
 
-	type Panel = null | 'more' | 'wait' | 'drop' | 'give' | 'edit' | 'reviewdone' | 'deliverables';
+	type Panel = null | 'more' | 'wait' | 'drop' | 'give' | 'edit' | 'reviewdone' | 'deliverables' | 'next';
 	let panel = $state<Panel>(null);
 	let waitingOn = $state('');
 	let reason = $state('');
+	// "Done, next…" (PRD 14 B): one text box; Enter saves.
+	let nextTitle = $state('');
+	const focusOnOpen = (el: HTMLElement) => el.focus();
 	let giveTo = $state('');
 	let givePin = $state(false);
 	let giveNote = $state('');
@@ -102,6 +105,7 @@
 	function openPanel(p: Panel) {
 		if (p === 'wait') waitingOn = item.waitingOn ?? '';
 		if (p === 'drop') reason = '';
+		if (p === 'next') nextTitle = '';
 		if (p === 'give') {
 			giveTo = '';
 			givePin = false;
@@ -144,6 +148,12 @@
 	function done() {
 		if (asksAboutOriginal) openPanel('reviewdone');
 		else send({ status: 'done' });
+	}
+	function doneNext(e: SubmitEvent) {
+		e.preventDefault();
+		const title = nextTitle.trim();
+		if (titleProblem(title)) return;
+		send({ followUp: { title } });
 	}
 	function give(e: SubmitEvent) {
 		e.preventDefault();
@@ -296,6 +306,9 @@
 					<button type="button" class={btn} onclick={() => openPanel('give')}>Give To…</button>
 					<button type="button" class={btn} onclick={() => send({ assigneeId: null })}>To Holding</button>
 				{/if}
+				{#if status !== 'dropped' && status !== 'done' && !item.review}
+					<button type="button" class={btn} onclick={() => openPanel('next')} data-action="done-next">Done, Next…</button>
+				{/if}
 				{#if status !== 'dropped' && status !== 'done'}
 					<button type="button" class={btn} onclick={() => openPanel('drop')}>Drop…</button>
 				{/if}
@@ -322,6 +335,12 @@
 			<form class="mt-2 flex flex-wrap gap-2 border-t border-[var(--color-tron-border)] pt-2" onsubmit={(e) => { e.preventDefault(); send({ status: 'waiting', waitingOn }); }}>
 				<input class="{field} min-w-0 flex-1 basis-48" type="text" maxlength="120" placeholder="Waiting On" aria-label="Waiting On" bind:value={waitingOn} />
 				<button type="submit" class={btnPrimary}>Wait</button>
+				<button type="button" class={btn} onclick={() => (panel = null)}>Cancel</button>
+			</form>
+		{:else if panel === 'next'}
+			<form class="mt-2 flex flex-wrap gap-2 border-t border-[var(--color-tron-border)] pt-2" onsubmit={doneNext} data-panel="done-next">
+				<input class="{field} min-w-0 flex-1 basis-48" type="text" maxlength="200" placeholder="Next Task" aria-label="Next Task" autocomplete="off" bind:value={nextTitle} use:focusOnOpen />
+				<button type="submit" class={btnPrimary} disabled={!nextTitle.trim()}>Save</button>
 				<button type="button" class={btn} onclick={() => (panel = null)}>Cancel</button>
 			</form>
 		{:else if panel === 'drop'}

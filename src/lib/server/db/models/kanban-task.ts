@@ -112,10 +112,12 @@ const kanbanTaskSchema = new Schema({
 	//   blocks     — this task must finish before `taskId` can start
 	//   blocked_by — `taskId` must finish before this one can start
 	//   relates_to — soft association, no scheduling meaning
+	//   follows    — this task is the follow-up of `taskId` (hub PRD 14 B); the
+	//                reverse reads "Followed By" on the finished task
 	links: [{
 		_id: { type: String, default: () => generateId() },
 		taskId: { type: String, required: true },
-		type: { type: String, enum: ['blocks', 'blocked_by', 'relates_to'], default: 'relates_to' },
+		type: { type: String, enum: ['blocks', 'blocked_by', 'relates_to', 'follows'], default: 'relates_to' },
 		note: String,
 		createdAt: { type: Date, default: Date.now },
 		createdBy: String // username

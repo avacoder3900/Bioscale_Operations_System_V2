@@ -16,11 +16,12 @@
  * stale; a person presses Re-run).
  */
 import { connectDB, VoiceMemo, KanbanTask, KanbanMemo, User, AuditLog, generateId } from '$lib/server/db';
-import { createListItem, type Actor } from '$lib/server/list/service';
+import { createListItem, finishWithFollowUp, type Actor } from '$lib/server/list/service';
 import { parseMemo, applyMemo, decideMemoOperations, type MemoOpResult } from '$lib/server/kanban/memo';
 import { addProgressNote } from '$lib/server/kanban/people-board';
 import { cutTitle, firstSentence, spikeItemTitle, REFILE_KINDS, type NoteKind } from './grammar';
-import { extractItems, hasLlmKey, splitTranscript, MAX_LLM_TRANSCRIPT_CHARS, MAX_PROCESSABLE_CHARS, type DraftItem } from './llm';
+import { extractItems, extractSpike, hasLlmKey, splitTranscript, MAX_LLM_TRANSCRIPT_CHARS, MAX_PROCESSABLE_CHARS, type DraftItem } from './llm';
+import type { FollowUp } from '$lib/server/list/follow-up';
 import { recordVoiceWrite, voiceReason } from './audit';
 import { labDay } from './checkin';
 import { SERVICE_USERNAME } from './ingest';
@@ -133,6 +134,40 @@ async function llmDrafts(
 	});
 }
 
+/** PRD 14 B: the open items a spike's speaker could be finishing. Nobody known → none, so no follow-up is attempted. */
+async function spikeOpenTasks(memo: any) {
+	const actor = actorFor(memo);
+	if (actor._id === 'system') return [];
+	const rows: any[] = await KanbanTask.find({ 'assignee._id': actor._id, archived: { $ne: true }, status: { $nin: ['done', 'declined'] } })
+		.select('_id trackingNumber title')
+		.lean();
+	return rows.slice(0, 100).map((t) => ({ taskId: String(t._id), number: (t.trackingNumber ?? null) as string | null, title: String(t.title ?? '') }));
+}
+
+/**
+ * PRD 14 B: "finished X, next is Y" in a spike. Each follow-up goes through the
+ * same service function as the "Done, next…" box. One that fails is not lost:
+ * its next step comes back as a plain draft for the note's default owner.
+ */
+async function applySpikeFollowUps(memo: any, followUps: FollowUp[], fallbackOwner: string | null) {
+	const actor = actorFor(memo);
+	const ids: string[] = [];
+	const failed: Parameters<typeof createItems>[2] = [];
+	for (const f of followUps) {
+		try {
+			const out = await finishWithFollowUp(f.taskId, { title: cutTitle(f.title), description: [f.description, footer(memo)].filter(Boolean).join('\n\n') }, actor);
+			ids.push(out.next.id);
+			await VoiceMemo.updateOne({ _id: memo._id }, { $addToSet: { createdTaskIds: out.next.id, linkedKanbanIds: { $each: [out.next.id, f.taskId] } }, $inc: { tasksCreated: 1 } });
+			await recordVoiceWrite(f.taskId, memo, actor, `done; next is '${out.next.title}'`);
+			await recordVoiceWrite(out.next.id, memo, actor, `created '${out.next.title}' as a follow-up`);
+		} catch (e) {
+			console.error('[voice] spike follow-up failed, keeping it as a plain item', (e as Error)?.message);
+			failed.push({ title: f.title, description: [f.description, footer(memo)].filter(Boolean).join('\n\n'), assigneeId: fallbackOwner });
+		}
+	}
+	return { ids, failed };
+}
+
 async function runSpike(memo: any): Promise<EffectOutcome> {
 	// R24: whatever the status says, a spike that already made items makes no more.
 	if (memo.createdTaskIds?.length) return { status: 'ok', message: `Created ${plural(memo.createdTaskIds.length, 'item')}` };
@@ -140,6 +175,7 @@ async function runSpike(memo: any): Promise<EffectOutcome> {
 	const fallback = defaultOwnerId(memo);
 	const transcript: string = (memo.transcript ?? '').trim();
 	let drafts: Parameters<typeof createItems>[2] = [];
+	let followUps: FollowUp[] = [];
 	let llmUsed = false;
 
 	if (transcript.length > MAX_PROCESSABLE_CHARS) throw new Error(tooLong(transcript));
@@ -147,8 +183,17 @@ async function runSpike(memo: any): Promise<EffectOutcome> {
 		try {
 			const people = await team();
 			const byName = new Map(people.map((p) => [p.username, p._id]));
-			const items = await llmDrafts(memo, 'spike', SPIKE_MAX_ITEMS, people);
-			drafts = items.map((it) => ({
+			const out = await extractSpike({
+				title: memo.title ?? null,
+				transcript,
+				speaker: memo.needsPerson ? null : (memo.speaker?.username ?? null),
+				recordedAt: new Date(memo.recordedAt),
+				team: people.map((p) => ({ username: p.username, name: p.name })),
+				max: SPIKE_MAX_ITEMS,
+				openTasks: await spikeOpenTasks(memo)
+			});
+			followUps = out.followUps;
+			drafts = out.items.map((it) => ({
 				title: it.title,
 				description: [it.description, footer(memo)].filter(Boolean).join('\n\n'),
 				doneWhen: it.doneWhen,
@@ -156,13 +201,18 @@ async function runSpike(memo: any): Promise<EffectOutcome> {
 				tags: it.tags,
 				dueDate: it.dueDate
 			}));
-			llmUsed = drafts.length > 0;
+			llmUsed = drafts.length > 0 || followUps.length > 0;
 		} catch (e) {
 			// R22: any LLM failure falls back to the one-item path.
 			console.error('[voice] spike LLM pass failed, falling back to one item', (e as Error)?.message);
 			drafts = [];
+			followUps = [];
 		}
 	}
+	// PRD 14 B: follow-ups first. The no-LLM path never has any.
+	const followed = await applySpikeFollowUps(memo, followUps, fallback);
+	drafts.push(...followed.failed);
+	if (!drafts.length && followed.ids.length) return { status: 'ok', message: `Created ${plural(followed.ids.length, 'item')}`, llmUsed };
 	if (!drafts.length) {
 		drafts = [
 			{
@@ -180,7 +230,8 @@ async function runSpike(memo: any): Promise<EffectOutcome> {
 		];
 	}
 	const ids = await createItems(memo, 'voice:spike', drafts);
-	return { status: 'ok', message: `Created ${plural(ids.length, 'item')}`, llmUsed };
+	if (followed.ids.length) await VoiceMemo.updateOne({ _id: memo._id }, { $set: { tasksCreated: ids.length + followed.ids.length } });
+	return { status: 'ok', message: `Created ${plural(ids.length + followed.ids.length, 'item')}`, llmUsed };
 }
 
 async function runMeeting(memo: any): Promise<EffectOutcome> {
@@ -275,7 +326,8 @@ async function runEod(memo: any): Promise<EffectOutcome> {
 	// R31: own items and holding items at once; other people's items wait on the KanbanMemo.
 	const applied = await applyMemo(kanbanMemoId, { ...speaker, via: 'system' }, undefined, { confirmOthersFor: speaker });
 
-	const created = applied.results.filter((r) => r.kind === 'create' && r.taskId).map((r) => r.taskId as string);
+	// A follow-up (PRD 14 B) is an update that also made an item: `newTaskId`.
+	const created = applied.results.flatMap((r) => (r.kind === 'create' ? [r.taskId] : [r.newTaskId])).filter((id): id is string => !!id);
 	if (created.length) {
 		await VoiceMemo.updateOne(
 			{ _id: memo._id },

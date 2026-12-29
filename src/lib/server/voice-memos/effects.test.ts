@@ -8,12 +8,13 @@ const state = vi.hoisted(() => ({
 	audits: [] as any[],
 	notes: [] as any[],
 	created: [] as any[],
-	llm: null as null | ((input?: any) => Promise<any[]>),
+	llm: null as null | ((input?: any) => Promise<any>),
 	plan: null as any,
 	applied: [] as any[],
 	kmemos: [] as any[],
 	activity: [] as any[],
 	decided: [] as any[],
+	followed: [] as any[],
 	n: 0
 }));
 
@@ -59,7 +60,11 @@ vi.mock('$lib/server/db', () => ({
 		find: (q: any) =>
 			lean(
 				state.tasks.filter((t) =>
-					q.sourceRef ? t.sourceRef === q.sourceRef && t.source === q.source : (q._id?.$in ?? []).includes(t._id)
+					q['assignee._id']
+						? t.assignee?._id === q['assignee._id'] && !q.status.$nin.includes(t.status)
+						: q.sourceRef
+							? t.sourceRef === q.sourceRef && t.source === q.source
+							: (q._id?.$in ?? []).includes(t._id)
 				)
 			)
 	},
@@ -74,6 +79,14 @@ vi.mock('$lib/server/list/service', () => ({
 		state.tasks.push(t);
 		state.created.push({ input, actor });
 		return { id: t._id, title: input.title };
+	}),
+	// PRD 14 B: stands in for the real function (tested in list/service.test.ts).
+	finishWithFollowUp: vi.fn(async (taskId: string, next: any, actor: any) => {
+		if (taskId === 'refuses') throw new Error('That item is archived. Reopen it first.');
+		const t = { _id: `f${state.tasks.length + 1}`, title: next.title, followsTaskId: taskId };
+		state.tasks.push(t);
+		state.followed.push({ taskId, next, actor });
+		return { done: { id: taskId, listStatus: 'done' }, next: { id: t._id, title: next.title, trackingNumber: 'TASK-9', assignee: null } };
 	})
 }));
 vi.mock('$lib/server/kanban/people-board', () => ({
@@ -121,7 +134,12 @@ vi.mock('./llm', () => ({
 	MAX_LLM_TRANSCRIPT_CHARS: 20000,
 	MAX_PROCESSABLE_CHARS: 120000,
 	splitTranscript: (t: string) => t.match(/[\s\S]{1,18000}/g) ?? [],
-	extractItems: vi.fn(async (input: any) => state.llm!(input))
+	extractItems: vi.fn(async (input: any) => state.llm!(input)),
+	// The spike call: a stand-in that returns a bare list means "items only, no follow-ups".
+	extractSpike: vi.fn(async (input: any) => {
+		const out = await state.llm!(input);
+		return Array.isArray(out) ? { items: out, followUps: [] } : out;
+	})
 }));
 
 import { runEffects, refileMemo, rerunMemo, decideProposals, eodMessage, defaultOwnerId, actorFor } from './effects';
@@ -173,6 +191,7 @@ beforeEach(() =>
 		kmemos: [],
 		activity: [],
 		decided: [],
+		followed: [],
 		n: 0
 	})
 );
@@ -500,5 +519,100 @@ describe('re-run (R24)', () => {
 	it('refuses while the effect is running', async () => {
 		const m = memo({ effects: { status: 'running', kind: 'spike', attempts: 1, startedAt: new Date() } });
 		await expect(rerunMemo(m._id, jacob)).rejects.toMatchObject({ message: 'Already running', status: 409 });
+	});
+});
+
+describe('follow-ups from speech (hub PRD 14 B)', () => {
+	const draft = (title: string) => ({ title, description: null, doneWhen: null, owner: null, dueDate: null, tags: [] });
+
+	it('spike: "finished X, next is Y" goes through the follow-up service as the speaker, and is the only item made', async () => {
+		state.tasks.push(
+			{ _id: 'shim', trackingNumber: 'TASK-301', title: 'Cut aluminum shim on the Cricut', status: 'wip', assignee: jacob },
+			{ _id: 'closed', trackingNumber: 'TASK-200', title: 'Old thing', status: 'done', assignee: jacob },
+			{ _id: 'theirs', trackingNumber: 'TASK-302', title: 'Deck calibration', status: 'ready', assignee: ale }
+		);
+		let seen: any = null;
+		state.llm = async (input) => {
+			seen = input;
+			return { items: [], followUps: [{ taskId: 'shim', title: 'Try one shim layer on three devices', description: 'One layer first.' }] };
+		};
+		const m = memo({ transcript: 'Finished cutting the shim, next is trying one layer on three devices.' });
+		expect(await runEffects(m._id)).toEqual({ status: 'ok', message: 'Created 1 item' });
+
+		// The model is shown the speaker's open items only.
+		expect(seen.openTasks).toEqual([{ taskId: 'shim', number: 'TASK-301', title: 'Cut aluminum shim on the Cricut' }]);
+		expect(state.followed).toHaveLength(1);
+		expect(state.followed[0]).toMatchObject({ taskId: 'shim', actor: jacob, next: { title: 'Try one shim layer on three devices' } });
+		expect(state.followed[0].next.description).toMatch(/^One layer first\.\n\nVoice note m1, recorded /);
+		// No whole-transcript fallback item beside it.
+		expect(state.created).toHaveLength(0);
+		const newId = state.tasks.find((t) => t.followsTaskId === 'shim')._id;
+		expect(m).toMatchObject({ createdTaskIds: [newId], tasksCreated: 1 });
+		expect(m.linkedKanbanIds).toEqual(expect.arrayContaining([newId, 'shim']));
+		expect(m.effects).toMatchObject({ status: 'ok', llmUsed: true });
+		// Both items carry the note in their record.
+		expect(state.audits.filter((a) => a.tableName === 'kanban_tasks').map((a) => a.recordId)).toEqual(['shim', newId]);
+
+		// R24 still holds: a second run makes nothing more.
+		m.effects.status = 'pending';
+		await runEffects(m._id);
+		expect(state.followed).toHaveLength(1);
+	});
+
+	it('spike: follow-ups and plain items in one note are all made and counted', async () => {
+		state.tasks.push({ _id: 'shim', title: 'Cut aluminum shim on the Cricut', status: 'ready', assignee: jacob });
+		state.llm = async () => ({ items: [draft('Order 200 uL tips')], followUps: [{ taskId: 'shim', title: 'Try one shim layer on three devices', description: null }] });
+		const m = memo();
+		expect(await runEffects(m._id)).toEqual({ status: 'ok', message: 'Created 2 items' });
+		expect(state.created.map((c) => c.input.title)).toEqual(['Order 200 uL tips']);
+		expect(state.followed.map((f) => f.next.title)).toEqual(['Try one shim layer on three devices']);
+		expect(m.tasksCreated).toBe(2);
+		expect(m.createdTaskIds).toHaveLength(2);
+	});
+
+	it('spike: a follow-up the service refuses is kept as a plain item for the speaker', async () => {
+		state.llm = async () => ({ items: [], followUps: [{ taskId: 'refuses', title: 'Try one shim layer on three devices', description: null }] });
+		const m = memo();
+		expect(await runEffects(m._id)).toEqual({ status: 'ok', message: 'Created 1 item' });
+		expect(state.followed).toHaveLength(0);
+		expect(state.created).toHaveLength(1);
+		expect(state.created[0].input).toMatchObject({ title: 'Try one shim layer on three devices', assigneeId: 'u1', source: 'voice:spike' });
+	});
+
+	it('spike, no key: the one-item path runs and no follow-up is attempted', async () => {
+		state.tasks.push({ _id: 'shim', title: 'Cut aluminum shim on the Cricut', status: 'ready', assignee: jacob });
+		const m = memo({ transcript: 'Finished cutting the shim, next is trying one layer on three devices.' });
+		expect(await runEffects(m._id)).toEqual({ status: 'ok', message: 'Created 1 item' });
+		expect(state.followed).toHaveLength(0);
+		expect(state.created).toHaveLength(1);
+	});
+
+	it('spike nobody is named on: no open tasks are offered, so nothing can be followed', async () => {
+		let seen: any = null;
+		state.llm = async (input) => ((seen = input), [draft('Order 200 uL tips')]);
+		const m = memo({ speaker: svc, needsPerson: true });
+		await runEffects(m._id);
+		expect(seen.openTasks).toEqual([]);
+	});
+
+	it('end of day: the item a follow-up made is recorded on the note next to created tasks', async () => {
+		const { applyMemo } = await import('$lib/server/kanban/memo');
+		(applyMemo as any).mockImplementationOnce(async (memoId: string) => ({
+			memoId,
+			status: 'applied',
+			unresolved: [],
+			results: [
+				{ kind: 'create', taskId: 'new1', title: 'New thing', ok: true, done: ['Created'], problems: [], state: 'applied' },
+				{ kind: 'update', taskId: 'mine', title: 'Tip order', ok: true, done: ['Status done', "Next: TASK-9 'Check the tip delivery'"], problems: [], state: 'applied', newTaskId: 'next1' },
+				{ kind: 'update', taskId: 'other', title: 'Plain update', ok: true, done: ['Note added'], problems: [], state: 'applied' }
+			]
+		}));
+		state.llm = async () => [];
+		state.plan = { speaker: 'jacob', memoDate: null, summary: 's', newTasks: [], updates: [], unresolved: [] };
+		const m = memo({ kind: 'eod', title: 'JQ EOD' });
+		expect(await runEffects(m._id)).toEqual({ status: 'ok', message: '3 changes applied' });
+		expect(m.createdTaskIds).toEqual(['new1', 'next1']);
+		expect(m.tasksCreated).toBe(2);
+		expect(m.linkedKanbanIds).toEqual(expect.arrayContaining(['new1', 'next1', 'mine', 'other']));
 	});
 });

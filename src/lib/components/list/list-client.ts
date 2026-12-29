@@ -71,6 +71,8 @@ export type ItemChange = {
 	note?: string;
 	/** With status 'done' on a review item: also close the item it reviews. */
 	closeOriginal?: boolean;
+	/** "Done, next…" (PRD 14 B): mark the item done and add this as its follow-up. Sent on its own. */
+	followUp?: { title: string; description?: string };
 };
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: string };
 
@@ -90,7 +92,7 @@ export async function listApi<T = unknown>(path: string, method: 'POST' | 'PATCH
 
 export const createItem = (body: Record<string, unknown>) => listApi<{ item: ListItem }>('/api/list/items', 'POST', body);
 export const changeItem = (id: string, body: ItemChange) =>
-	listApi<{ item: ListItem }>(`/api/list/items/${encodeURIComponent(id)}`, 'PATCH', body);
+	listApi<{ item: ListItem; next?: ListItem }>(`/api/list/items/${encodeURIComponent(id)}`, 'PATCH', body);
 export const reorder = (userId: string, orderedTaskIds: string[]) =>
 	listApi<{ ok: true }>('/api/list/reorder', 'POST', { userId, orderedTaskIds });
 
@@ -136,6 +138,8 @@ const EDITABLE = ['title', 'description', 'project', 'tags', 'dueDate', 'workMod
  * replaces this guess when the request returns.
  */
 export function optimisticItem(item: ListItem, change: ItemChange, ctx: { meId: string; people?: Person[] }): ListItem {
+	// "Done, next…": the item itself only goes to Done; the follow-up arrives with the server's answer.
+	if (change.followUp) return item.listStatus === 'dropped' ? { ...item } : { ...item, listStatus: 'done', waitingOn: null, waitingReason: null, managerNote: null };
 	const next: ListItem = { ...item };
 	const open = (s: ListStatus) => s === 'on_list' || s === 'doing' || s === 'waiting';
 	const toHolding = () => {

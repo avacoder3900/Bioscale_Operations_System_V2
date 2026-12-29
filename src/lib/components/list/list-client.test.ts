@@ -87,3 +87,16 @@ describe('titleProblem (R7)', () => {
 		expect(titleProblem(' ' + 'x'.repeat(200) + ' ')).toBeNull();
 	});
 });
+
+describe('Done, next… (hub PRD 14 B)', () => {
+	it('shows the item as done at once; the follow-up comes with the server answer', () => {
+		const next = optimisticItem(item({ listStatus: 'waiting', waitingOn: 'vendor', managerNote: 'From jacob: first' }), { followUp: { title: 'Try one shim layer' } }, ctx);
+		expect(next).toMatchObject({ listStatus: 'done', waitingOn: null, managerNote: null, assignee: { _id: 'me' } });
+	});
+	it('a holding item leaves holding, and a person’s list keeps the done row for today', () => {
+		const held = item({ listStatus: 'holding', assignee: null });
+		expect(optimisticRows([held], held.id, { followUp: { title: 'Next' } }, { ...ctx, view: { kind: 'holding' } })).toEqual([]);
+		const mine = item();
+		expect(optimisticRows([mine], mine.id, { followUp: { title: 'Next' } }, { ...ctx, view: { kind: 'person', ownerId: 'me' } })[0].listStatus).toBe('done');
+	});
+});

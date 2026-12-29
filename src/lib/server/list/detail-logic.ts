@@ -9,10 +9,31 @@ export const FINAL_OUTPUT_MAX = 2000;
 export const DELIVERABLE_STATUSES = ['pending', 'in_progress', 'done'] as const;
 export type DeliverableStatus = (typeof DELIVERABLE_STATUSES)[number];
 
-export const LINK_TYPES = ['blocks', 'blocked_by', 'relates_to'] as const;
-export type LinkType = (typeof LINK_TYPES)[number];
-export const LINK_INVERSE: Record<LinkType, LinkType> = { blocks: 'blocked_by', blocked_by: 'blocks', relates_to: 'relates_to' };
-export const LINK_LABEL: Record<LinkType, string> = { blocks: 'Blocks', blocked_by: 'Blocked By', relates_to: 'Relates To' };
+/** Link types an item can store. `follows` (PRD 14 B) is written by "Done, next…": the new item follows the finished one. */
+export const LINK_TYPES = ['blocks', 'blocked_by', 'relates_to', 'follows'] as const;
+/** A stored type, or `followed_by`: never stored, only the reverse of `follows` as the finished item shows it. */
+export type LinkType = (typeof LINK_TYPES)[number] | 'followed_by';
+export const LINK_INVERSE: Record<LinkType, LinkType> = {
+	blocks: 'blocked_by',
+	blocked_by: 'blocks',
+	relates_to: 'relates_to',
+	follows: 'followed_by',
+	followed_by: 'follows'
+};
+export const LINK_LABEL: Record<LinkType, string> = {
+	blocks: 'Blocks',
+	blocked_by: 'Blocked By',
+	relates_to: 'Relates To',
+	follows: 'Follows',
+	followed_by: 'Followed By'
+};
+
+/** One item of a follow-up chain, as the item page links it. */
+export type ChainRef = { id: string; trackingNumber: string | null; title: string };
+/** "TASK-301 ← TASK-288": nearest first, each one following the next. Items with no number show their title. */
+export function chainText(refs: readonly ChainRef[], arrow: '←' | '→'): string {
+	return refs.map((r) => r.trackingNumber ?? r.title).join(` ${arrow} `);
+}
 
 /** A comment of 1–4000 characters after trimming, or a ListError. */
 export function cleanComment(raw: unknown): string {
@@ -74,6 +95,7 @@ export function describeActivity(action: string, details: unknown): { label: str
 				return { label: 'Deliverable', text: `${d.deliverable}${parts ? ` · ${parts}` : ''}` };
 			}
 			if ('finalOutput' in d) return { label: 'Done When', text: d.finalOutput ? String(d.finalOutput) : 'Cleared' };
+			if (d.followedBy) return { label: 'Followed By', text: [d.followedBy.trackingNumber, d.followedBy.title].filter(Boolean).join(' ') };
 			if (d.linkAdded) return { label: 'Link Added', text: String(d.linkAdded.title ?? d.linkAdded.taskId ?? '') };
 			if (d.linkRemoved) return { label: 'Link Removed', text: '' };
 			if (d.archived) return { label: 'Archived', text: '' };

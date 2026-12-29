@@ -22,6 +22,7 @@ import {
 	cleanComment,
 	cleanDeliverableTitles,
 	describeActivity,
+	type ChainRef,
 	type DeliverableStatus,
 	type LinkType
 } from './detail-logic.js';
@@ -55,6 +56,8 @@ export type ItemDetail = {
 	parent: { id: string; trackingNumber: string | null; title: string } | null;
 	comments: { id: string; content: string; createdAt: string | null; author: string | null }[];
 	links: ItemLink[];
+	/** PRD 14 B: the follow-up chain. `before` = what this item follows, nearest first; `after` = what followed it, nearest first. */
+	chain: { before: ChainRef[]; after: ChainRef[] };
 	activity: { id: string; action: string; label: string; text: string; createdAt: string | null; createdBy: string | null }[];
 	sessions: Record<string, unknown>[];
 };
@@ -141,6 +144,49 @@ export async function readItemLinks(taskId: string): Promise<ItemLink[]> {
 	});
 }
 
+/** How far a follow-up chain is walked in each direction. */
+export const CHAIN_MAX = 10;
+
+/**
+ * The follow-up chain around an item (PRD 14 B): the items it follows, back
+ * through each one's own `follows` link, and the items that followed it. Where
+ * an item has several follow-ups the first one made carries the chain; all of
+ * them are in its Links.
+ */
+export async function readFollowChain(taskId: string): Promise<{ before: ChainRef[]; after: ChainRef[] }> {
+	await connectDB();
+	const start = String(taskId);
+	const seen = new Set([start]);
+	const walk = async (step: (id: string) => Promise<string | null>) => {
+		const ids: string[] = [];
+		for (let cur = start; ids.length < CHAIN_MAX; ) {
+			const next = await step(cur);
+			if (!next || seen.has(next)) break;
+			seen.add(next);
+			ids.push(next);
+			cur = next;
+		}
+		return ids;
+	};
+	const before = await walk(async (id) => {
+		const t: any = await KanbanTask.findById(id).select('links').lean();
+		const l = (t?.links ?? []).find((x: any) => x.type === 'follows');
+		return l ? String(l.taskId) : null;
+	});
+	const after = await walk(async (id) => {
+		const t: any = await KanbanTask.findOne({ links: { $elemMatch: { taskId: id, type: 'follows' } } })
+			.sort({ createdAt: 1 })
+			.select('_id')
+			.lean();
+		return t ? String(t._id) : null;
+	});
+	if (!before.length && !after.length) return { before: [], after: [] };
+	const rows = (await KanbanTask.find({ _id: { $in: [...before, ...after] } }).select('_id trackingNumber title').lean()) as any[];
+	const byId = new Map(rows.map((t) => [String(t._id), t]));
+	const ref = (id: string): ChainRef => ({ id, trackingNumber: byId.get(id)?.trackingNumber ?? null, title: String(byId.get(id)?.title ?? '(deleted item)') });
+	return { before: before.map(ref), after: after.map(ref) };
+}
+
 /** Agent sessions for the item, newest first. The Sessions package is optional: none when it is missing or fails. */
 async function sessionsFor(taskId: string): Promise<Record<string, unknown>[]> {
 	try {
@@ -161,9 +207,10 @@ export async function loadItemDetail(taskId: string): Promise<ItemDetail> {
 		'archivedAt createdAt createdBy dor.deliverable declineReason spike parentTaskId comments activityLog transitions status listStatus assignee',
 		true
 	);
-	const [item, links, sessions, parent] = await Promise.all([
+	const [item, links, chain, sessions, parent] = await Promise.all([
 		getListItem(id),
 		readItemLinks(id),
+		readFollowChain(id),
 		sessionsFor(id),
 		task.parentTaskId ? (KanbanTask.findById(String(task.parentTaskId)).select('_id trackingNumber title').lean() as Promise<any>) : null
 	]);
@@ -191,6 +238,7 @@ export async function loadItemDetail(taskId: string): Promise<ItemDetail> {
 			author: c.createdBy?.username ?? (typeof c.createdBy === 'string' ? c.createdBy : null)
 		})),
 		links,
+		chain,
 		activity,
 		sessions
 	};

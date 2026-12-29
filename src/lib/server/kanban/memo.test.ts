@@ -72,7 +72,14 @@ vi.mock('$lib/server/list/service', () => ({
 		const owner = state.users.find((u) => u._id === userId);
 		return { assignee: owner ? { _id: owner._id, username: owner.username } : null };
 	}),
-	updateItem: vi.fn(async (taskId: string, patch: any, actor: any) => (state.calls.push({ fn: 'updateItem', args: [taskId, patch, actor] }), {}))
+	updateItem: vi.fn(async (taskId: string, patch: any, actor: any) => (state.calls.push({ fn: 'updateItem', args: [taskId, patch, actor] }), {})),
+	// PRD 14 B: stands in for the real function (tested in list/service.test.ts).
+	finishWithFollowUp: vi.fn(async (taskId: string, next: any, actor: any) => {
+		if (taskId === 'refuses') throw new Error('That item was dropped. Reopen it first.');
+		state.calls.push({ fn: 'finishWithFollowUp', args: [taskId, next, actor] });
+		const old = state.tasks.find((t) => t._id === taskId);
+		return { done: { id: taskId, listStatus: 'done' }, next: { id: `next-${taskId}`, trackingNumber: 'TASK-10', title: next.title, assignee: old?.assignee ?? null } };
+	})
 }));
 vi.mock('@anthropic-ai/sdk', () => {
 	class APIError extends Error {
@@ -93,7 +100,8 @@ vi.mock('@anthropic-ai/sdk', () => {
 });
 
 import { TASK_STANDARD_TEXT } from '$lib/server/list/task-standard';
-import { applyMemo, decideMemoOperations, parseMemo, recordPlan, sanitizePlan, needsConfirm, LIST_STATUS_MAP, MemoError } from './memo';
+import { applyMemo, decideMemoOperations, followUpOp, parseMemo, recordPlan, sanitizePlan, needsConfirm, LIST_STATUS_MAP, MemoError } from './memo';
+import { FOLLOW_UP_RULE } from '$lib/server/list/follow-up';
 
 const jacob = { _id: 'u1', username: 'jacob', firstName: 'Jacob', lastName: 'Quick' };
 const ale = { _id: 'u2', username: 'alejandro', firstName: 'Alejandro', lastName: 'Valdez' };
@@ -405,5 +413,92 @@ describe('parseMemo — task standard (hub PRD 14 A3)', () => {
 		const schema = req.output_config.format.schema.properties;
 		expect(schema.newTasks.items.required).toEqual(expect.arrayContaining(['title', 'description', 'doneWhen']));
 		expect(schema.updates.items.required).toEqual(expect.arrayContaining(['description', 'doneWhen']));
+	});
+});
+
+describe('follow-ups: "finished X, next is Y" (hub PRD 14 B)', () => {
+	const next = (taskRef: string, title = 'Check the tip delivery against the order', description: string | null = 'Two boxes were ordered.') => ({ taskRef, title, description });
+
+	it('sanitizing keeps a follow-up on an open task (by id or number), and reports one that points nowhere', async () => {
+		state.tasks.push({ _id: 'gone', title: 'Dropped thing', status: 'declined', assignee: ref(jacob), trackingNumber: 'TASK-4' });
+		const p = await sanitizePlan(plan({ followUps: [next('mine'), next('task-2', 'Re-check deck 3 after calibration', null), next('TASK-99', 'Made up'), next('TASK-4', 'After a dropped one')] }));
+		expect(p.followUps).toEqual([
+			{ taskId: 'mine', title: 'Check the tip delivery against the order', description: 'Two boxes were ordered.' },
+			{ taskId: 'theirs', title: 'Re-check deck 3 after calibration', description: null }
+		]);
+		expect(p.unresolved).toHaveLength(2);
+		expect(p.unresolved.join(' ')).toContain('TASK-99');
+		// A plan written before follow-ups existed has none.
+		expect((await sanitizePlan(plan())).followUps).toEqual([]);
+	});
+
+	it('the next step is made once: a new task with the same short line is dropped', async () => {
+		const p = await sanitizePlan(
+			plan({ newTasks: [{ title: 'check the tip delivery against the order' }, { title: 'Order pipette filters' }], followUps: [next('mine')] })
+		);
+		expect(p.newTasks.map((n) => n.title)).toEqual(['Order pipette filters']);
+		expect(p.followUps).toHaveLength(1);
+	});
+
+	it('a follow-up is an operation on the finished item', () => {
+		expect(followUpOp({ taskId: 'mine', title: 'Check the delivery', description: null })).toMatchObject({
+			taskId: 'mine',
+			status: 'done',
+			note: 'Next: Check the delivery',
+			followUp: { title: 'Check the delivery', description: null }
+		});
+	});
+
+	it('applying it calls the follow-up service once, as the actor, and nothing else on that item', async () => {
+		const m = stored(plan({ updates: [update('mine', { note: 'Order went in.' })], followUps: [next('mine')] }));
+		const out = await applyMemo(m._id, { ...ref(jacob), via: 'ui' });
+		expect(calls('finishWithFollowUp')).toEqual([['mine', { title: 'Check the tip delivery against the order', description: 'Two boxes were ordered.' }, ref(jacob)]]);
+		// The plain update ran first; the follow-up did not also move the status by itself.
+		expect(calls('addProgressNote')).toHaveLength(1);
+		expect(calls('setItemStatus')).toHaveLength(0);
+		expect(calls('createListItem')).toHaveLength(0);
+		const r = out.results.at(-1)!;
+		expect(r).toMatchObject({ kind: 'update', taskId: 'mine', state: 'applied', ok: true, newTaskId: 'next-mine' });
+		expect(r.done).toEqual(['Status done', "Next: TASK-10 'Check the tip delivery against the order'"]);
+		// Both the finished item and the new one are marked as touched by this memo.
+		expect(calls('stampMemo').map((a) => a[0])).toEqual(expect.arrayContaining(['mine', 'next-mine']));
+		expect(state.audits.at(-1).newData.created).toEqual(['next-mine']);
+		expect(out.status).toBe('applied');
+	});
+
+	it('a follow-up in holding says so, and a refused one is reported without stopping the rest', async () => {
+		state.tasks.push({ _id: 'refuses', title: 'Dropped meanwhile', status: 'ready', assignee: ref(jacob) });
+		const m = stored(plan({ followUps: [next('refuses', 'Never made', null), next('hold', 'Fit the new freezer gasket', null)] }));
+		const out = await applyMemo(m._id, { ...ref(jacob), via: 'ui' });
+		expect(out.results[0]).toMatchObject({ state: 'failed', ok: false, problems: ['That item was dropped. Reopen it first.'] });
+		expect(out.results[1].done[1]).toBe("Next: TASK-10 'Fit the new freezer gasket' in holding");
+	});
+
+	it('end of day: a follow-up on someone else’s item waits, and runs when the owner confirms', async () => {
+		const m = stored(plan({ followUps: [next('theirs', 'Re-check deck 3 after calibration', null)] }), { voiceMemoId: 'vm1', origin: 'eod' });
+		const out = await applyMemo(m._id, { ...ref(jacob), via: 'system' }, undefined, { confirmOthersFor: ref(jacob) });
+		expect(out.status).toBe('partly_applied');
+		expect(out.results[0]).toMatchObject({ kind: 'update', taskId: 'theirs', state: 'pending', ownerUsername: 'alejandro' });
+		expect(out.results[0].op).toMatchObject({ status: 'done', note: 'Next: Re-check deck 3 after calibration', followUp: { title: 'Re-check deck 3 after calibration' } });
+		expect(calls('finishWithFollowUp')).toHaveLength(0);
+
+		const decided = await decideMemoOperations(m._id, [{ index: 0, decision: 'confirm' }], { ...ref(ale), isAdmin: false });
+		expect(decided.results[0]).toMatchObject({ state: 'confirmed', taskId: 'theirs' });
+		expect(calls('finishWithFollowUp')).toEqual([['theirs', { title: 'Re-check deck 3 after calibration', description: null }, ref(ale)]]);
+		expect(state.memos[0].results[0].newTaskId).toBe('next-theirs');
+		expect(decided.status).toBe('applied');
+	});
+
+	it('the prompt carries the rule and the schema asks for followUps', async () => {
+		process.env.ANTHROPIC_API_KEY = 'test-key';
+		state.llm = () => reply(plan({ followUps: [next('TASK-1')] }));
+		const out = await parseMemo({ transcript: 'Tip order is done, now we need to check the delivery against the order.', source: 'text', submitter: ref(jacob) });
+		expect(out.plan.followUps).toEqual([{ taskId: 'mine', title: 'Check the tip delivery against the order', description: 'Two boxes were ordered.' }]);
+		const req = state.requests.at(-1);
+		expect(req.system[0].text).toContain(FOLLOW_UP_RULE.split('\n')[0]);
+		expect(req.system[0].text).toContain('X is done, now we need Y');
+		const schema = req.output_config.format.schema;
+		expect(schema.required).toContain('followUps');
+		expect(schema.properties.followUps.items.required).toEqual(['taskRef', 'title', 'description']);
 	});
 });

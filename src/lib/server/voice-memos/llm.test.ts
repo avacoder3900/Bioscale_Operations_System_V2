@@ -18,7 +18,8 @@ vi.mock('@anthropic-ai/sdk', () => ({
 }));
 
 import { TASK_STANDARD_TEXT } from '$lib/server/list/task-standard';
-import { extractItems, hasLlmKey, sanitizeDrafts, splitTranscript, CHUNK_CHARS, MAX_LLM_TRANSCRIPT_CHARS, MAX_PROCESSABLE_CHARS } from './llm';
+import { extractItems, extractSpike, hasLlmKey, sanitizeDrafts, sanitizeSpike, splitTranscript, CHUNK_CHARS, MAX_LLM_TRANSCRIPT_CHARS, MAX_PROCESSABLE_CHARS } from './llm';
+import { FOLLOW_UP_RULE } from '$lib/server/list/follow-up';
 
 const input = (over: any = {}) => ({
 	kind: 'spike' as const,
@@ -151,5 +152,77 @@ describe('extractItems', () => {
 		await expect(extractItems(input())).rejects.toThrow();
 		state.reply = new Error('529 overloaded');
 		await expect(extractItems(input())).rejects.toThrow('529 overloaded');
+	});
+});
+
+describe('spike follow-ups (hub PRD 14 B)', () => {
+	const openTasks = [
+		{ taskId: 'a1', number: 'TASK-301', title: 'Cut aluminum shim on the Cricut' },
+		{ taskId: 'b2', number: null, title: 'Order shim stock' }
+	];
+	const draft = (title: string) => ({ title, description: null, doneWhen: null, owner: null, dueDate: null, tags: [] });
+
+	it('keeps a follow-up on a listed task, by number or id, and drops one on a task that was not listed', () => {
+		const out = sanitizeSpike(
+			{
+				items: [draft('Label finished-goods area for boxed SPUs')],
+				followUps: [
+					{ taskRef: 'task-301', title: 'Try one shim layer on three devices', description: 'One layer first.' },
+					{ taskRef: 'b2', title: 'Check shim stock on arrival', description: null },
+					{ taskRef: 'TASK-999', title: 'Made up', description: null }
+				]
+			},
+			['jacob'],
+			8,
+			openTasks
+		);
+		expect(out.followUps).toEqual([
+			{ taskId: 'a1', title: 'Try one shim layer on three devices', description: 'One layer first.' },
+			{ taskId: 'b2', title: 'Check shim stock on arrival', description: null }
+		]);
+		expect(out.items.map((i) => i.title)).toEqual(['Label finished-goods area for boxed SPUs']);
+	});
+
+	it('a next step returned both ways is made once, as the follow-up', () => {
+		const out = sanitizeSpike(
+			{ items: [draft('Try one shim layer on three devices')], followUps: [{ taskRef: 'a1', title: 'try one shim layer on three devices', description: null }] },
+			['jacob'],
+			8,
+			openTasks
+		);
+		expect(out.items).toEqual([]);
+		expect(out.followUps).toHaveLength(1);
+	});
+
+	it('no followUps in the output, or no open tasks, means none', () => {
+		expect(sanitizeSpike({ items: [draft('Order 200 uL tips today')] }, ['jacob'], 8, openTasks).followUps).toEqual([]);
+		expect(sanitizeSpike({ items: [], followUps: [{ taskRef: 'a1', title: 'Next', description: null }] }, ['jacob'], 8, []).followUps).toEqual([]);
+	});
+
+	it('the call gives the model the rule and the open tasks, and asks for followUps', async () => {
+		process.env.ANTHROPIC_API_KEY = 'test-key';
+		state.reply = {
+			stop_reason: 'end_turn',
+			content: [{ type: 'text', text: JSON.stringify({ items: [], followUps: [{ taskRef: 'TASK-301', title: 'Try one shim layer on three devices', description: null }] }) }]
+		};
+		const out = await extractSpike({
+			title: 'JQ spike shim',
+			transcript: 'Finished cutting the shim, next is trying one layer on three devices.',
+			speaker: 'jacob',
+			recordedAt: new Date('2026-12-29T18:00:00Z'),
+			team: [{ username: 'jacob' }],
+			max: 8,
+			openTasks
+		});
+		expect(out).toEqual({ items: [], followUps: [{ taskId: 'a1', title: 'Try one shim layer on three devices', description: null }] });
+		const req = state.requests.at(-1);
+		const system = req.system.map((b: any) => b.text).join('\n');
+		expect(system).toContain(FOLLOW_UP_RULE);
+		expect(system).toContain('<open_tasks>');
+		expect(system).toContain('TASK-301');
+		expect(req.output_config.format.schema.required).toEqual(['items', 'followUps']);
+		expect(req.output_config.format.schema.properties.followUps.items.required).toEqual(['taskRef', 'title', 'description']);
+		expect(req.messages[0].content).toContain('<note>');
+		delete process.env.ANTHROPIC_API_KEY;
 	});
 });

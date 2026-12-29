@@ -213,7 +213,7 @@ export async function createListItem(
 		/** PRD 13 (additive): who reviews agent work on it; review-item marker; typed links to other items. */
 		reviewerId?: string | null;
 		review?: { ofTaskId: string; sessionId: string; reviewerId: string };
-		links?: { taskId: string; type: 'blocks' | 'blocked_by' | 'relates_to'; note?: string }[];
+		links?: { taskId: string; type: 'blocks' | 'blocked_by' | 'relates_to' | 'follows'; note?: string }[];
 		/** PRD 14 A1 (additive): one sentence a second person could check; stored in dor.deliverable. */
 		doneWhen?: string | null;
 	},
@@ -384,6 +384,66 @@ async function runStatusHooks(item: ListItem, from: ListStatus, to: ListStatus, 
 			console.error(`[list] status hook '${name}' failed`, err);
 		}
 	}
+}
+
+/**
+ * "Done, next…" (hub PRD 14 B, decision D5): finish an item and roll it into a
+ * follow-up. The old item goes to Done; the new one gets the same owner, source
+ * reference, project and tags, lands at the bottom of that person's list (or in
+ * holding when the old item had no owner, or its owner is no longer active) and
+ * carries a `follows` link to the old one. The old item shows the reverse as
+ * "Followed By".
+ *
+ * The old item is closed first, so a failure in between leaves nothing to undo
+ * and asking again is safe: an item that is already Done only gets the
+ * follow-up, and a follow-up with the same title is not made twice.
+ */
+export async function finishWithFollowUp(
+	taskId: string,
+	next: { title: string; description?: string | null },
+	actor: Actor
+): Promise<{ done: ListItem; next: ListItem }> {
+	requireActor(actor);
+	await connectDB();
+	const title = cleanTitle(next?.title);
+	const task = await getTask(taskId);
+	const id = String(task._id);
+	const from = effectiveListStatus(task);
+	if (from === 'dropped') throw new ListError('INVALID_INPUT', 'That item was dropped. Reopen it first.');
+
+	const done = from === 'done' ? await readItem(id) : await setItemStatus(id, 'done', actor, { reason: `Next: ${title}` });
+
+	const again: any = await KanbanTask.findOne({ title, links: { $elemMatch: { taskId: id, type: 'follows' } } })
+		.select('_id')
+		.lean();
+	if (again) return { done, next: await readItem(String(again._id)) };
+
+	let assigneeId: string | null = null;
+	if (task.assignee?._id) {
+		assigneeId = await resolveUser(String(task.assignee._id)).then(
+			(u) => u._id,
+			() => null
+		);
+	}
+	// A system item is exempt from the task standard; its follow-up is ordinary work and is checked like any item.
+	const source = typeof task.source === 'string' && task.source && !task.source.startsWith('system:') ? task.source : 'list';
+	const created = await createListItem(
+		{
+			title,
+			description: typeof next.description === 'string' ? next.description : undefined,
+			assigneeId,
+			project: task.project ?? undefined,
+			tags: Array.isArray(task.tags) ? task.tags : undefined,
+			source,
+			sourceRef: task.sourceRef ?? undefined,
+			links: [{ taskId: id, type: 'follows' }]
+		},
+		actor
+	);
+	const followedBy = { taskId: created.id, trackingNumber: created.trackingNumber, title: created.title };
+	await KanbanTask.updateOne({ _id: id }, { $push: { activityLog: activity('list.update', { followedBy }, actor, new Date()) } });
+	await audit(id, actor, { event: 'list.follow_up', followedBy });
+	return { done, next: created };
 }
 
 /**

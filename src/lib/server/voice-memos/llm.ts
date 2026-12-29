@@ -8,6 +8,7 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { TASK_STANDARD_TEXT } from '$lib/server/list/task-standard';
+import { FOLLOW_UP_RULE, FOLLOW_UPS_SCHEMA, refResolver, sanitizeFollowUps, type FollowUp } from '$lib/server/list/follow-up';
 
 export const hasLlmKey = () => !!process.env.ANTHROPIC_API_KEY;
 const model = () => process.env.VOICE_SPIKE_MODEL || process.env.KANBAN_MEMO_MODEL || 'claude-opus-5-5';
@@ -181,5 +182,83 @@ export async function extractItems(input: {
 		JSON.parse(text),
 		input.team.map((t) => t.username),
 		input.max
+	);
+}
+
+// ---------------------------------------------------------------------------
+// Spike with follow-ups (hub PRD 14 B)
+// ---------------------------------------------------------------------------
+
+/** A task the speaker could be finishing: what a spike may hang a follow-up on. */
+export type SpikeOpenTask = { taskId: string; number: string | null; title: string };
+
+const SPIKE_SCHEMA = {
+	type: 'object',
+	additionalProperties: false,
+	required: ['items', 'followUps'],
+	properties: { items: ITEMS_SCHEMA.properties.items, followUps: FOLLOW_UPS_SCHEMA }
+} as const;
+
+/** What a spike call returns, checked: drafts as in extractItems, and follow-ups only on the tasks that were listed. */
+export function sanitizeSpike(raw: unknown, usernames: string[], max: number, openTasks: SpikeOpenTask[]): { items: DraftItem[]; followUps: FollowUp[] } {
+	const { followUps } = sanitizeFollowUps((raw as any)?.followUps, refResolver(openTasks.map((t) => ({ _id: t.taskId, trackingNumber: t.number }))), max);
+	// The next step is made once: an item with the same short line is the follow-up said twice.
+	const next = new Set(followUps.map((f) => f.title.toLowerCase()));
+	return { items: sanitizeDrafts(raw, usernames, max).filter((d) => !next.has(d.title.toLowerCase())), followUps };
+}
+
+/**
+ * The spike call: items as extractItems returns them, plus `followUps` when the
+ * speaker says one of their open tasks is finished and names what comes next.
+ * With no open tasks listed the model has nothing to refer to and none come back.
+ */
+export async function extractSpike(input: {
+	title: string | null;
+	transcript: string;
+	speaker: string | null;
+	recordedAt: Date;
+	team: { username: string; name?: string }[];
+	max: number;
+	/** The speaker's open tasks. */
+	openTasks: SpikeOpenTask[];
+}): Promise<{ items: DraftItem[]; followUps: FollowUp[] }> {
+	const apiKey = process.env.ANTHROPIC_API_KEY;
+	if (!apiKey) throw new Error('ANTHROPIC_API_KEY not set');
+	_client ??= new Anthropic({ apiKey });
+	const day = input.recordedAt.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+	const weekday = input.recordedAt.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'America/Chicago' });
+
+	const response = await _client.messages.create({
+		model: model(),
+		max_tokens: 8000,
+		system: [
+			{ type: 'text', text: systemPrompt('spike', input.max) },
+			{
+				type: 'text',
+				text: `${FOLLOW_UP_RULE}\nThe speaker's open tasks are in <open_tasks>. When the list is empty, followUps is empty. A follow-up is not also an item.`
+			},
+			{ type: 'text', text: `<team>\n${JSON.stringify(input.team)}\n</team>` },
+			{ type: 'text', text: `<open_tasks>\n${JSON.stringify(input.openTasks)}\n</open_tasks>` }
+		],
+		output_config: { format: { type: 'json_schema', schema: SPIKE_SCHEMA as any } },
+		messages: [
+			{
+				role: 'user',
+				content:
+					`Speaker: ${input.speaker ?? 'unknown'}\n` +
+					`Recorded: ${weekday} ${day}\n` +
+					`Note title: ${JSON.stringify(input.title ?? '')}\n\n` +
+					`<note>\n${input.transcript}\n</note>`
+			}
+		]
+	});
+	if ((response.stop_reason as string) === 'refusal') throw new Error('The model declined this note.');
+	if (response.stop_reason === 'max_tokens') throw new Error('The note produced too much to return at once.');
+	const text = response.content.find((b): b is Anthropic.TextBlock => b.type === 'text')?.text ?? '';
+	return sanitizeSpike(
+		JSON.parse(text),
+		input.team.map((t) => t.username),
+		input.max,
+		input.openTasks
 	);
 }

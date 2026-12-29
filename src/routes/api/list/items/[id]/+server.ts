@@ -3,10 +3,12 @@
  * PATCH /api/list/items/[id] — body { status?, reason?, waitingOn?, assigneeId?, patch? } → { item }
  * Applied in order: assigneeId ('me', a user id, or null = holding), status, patch (field edits).
  * Also: `finalOutput` (string, '' clears) and `archive: true` (Done or Dropped items only) → { item }.
+ * `followUp: { title, description? }` ("Done, next…", PRD 14 B) marks the item done and adds a linked follow-up at the
+ * bottom of the same person's list → { item, next }. It is sent on its own.
  * patch.managerPinned needs list:manage (PRD 13 R23). `closeOriginal: true` with status 'done' on a review item also closes the reviewed item (R42).
  */
 import { json } from '@sveltejs/kit';
-import { addManagerNote, assignItem, setItemStatus, updateItem, type ListItem } from '$lib/server/list/service';
+import { addManagerNote, assignItem, finishWithFollowUp, setItemStatus, updateItem, type ListItem } from '$lib/server/list/service';
 import { isListManager, listActor, listBody, listResponse } from '$lib/server/list/http';
 import { archiveItem, loadItemDetail, setFinalOutput } from '$lib/server/list/detail';
 import { getListItem } from '$lib/server/list/service';
@@ -32,6 +34,19 @@ export const PATCH: RequestHandler = async ({ params, request, locals }) => {
 	}
 	if (body.assigneeId !== undefined && body.assigneeId !== null && typeof body.assigneeId !== 'string') {
 		return json({ error: 'assigneeId must be a user id, "me" or null.' }, { status: 400 });
+	}
+	if (body.followUp !== undefined) {
+		const f = body.followUp;
+		if (!f || typeof f !== 'object' || typeof f.title !== 'string') {
+			return json({ error: 'Say what comes next.', code: 'INVALID_INPUT' }, { status: 400 });
+		}
+		if (body.status !== undefined || body.assigneeId !== undefined || body.patch !== undefined) {
+			return json({ error: 'Send the follow-up on its own.', code: 'INVALID_INPUT' }, { status: 400 });
+		}
+		return listResponse(async () => {
+			const out = await finishWithFollowUp(params.id, { title: f.title, description: typeof f.description === 'string' ? f.description : undefined }, actor);
+			return json({ item: out.done, next: out.next });
+		});
 	}
 	const hasPatch = !!body.patch && typeof body.patch === 'object';
 	// PRD 13 R26: a manager's one-line note with a give.

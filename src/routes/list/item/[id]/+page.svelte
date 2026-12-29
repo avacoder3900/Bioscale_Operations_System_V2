@@ -39,6 +39,7 @@
 		title: string;
 		listStatus: ListStatus | null;
 	};
+	type ChainRef = { id: string; trackingNumber: string | null; title: string };
 	type Comment = { id: string; content: string; createdAt: string | null; author: string | null };
 	type Activity = { id: string; label: string; text: string; createdAt: string | null; createdBy: string | null };
 	type Session = {
@@ -78,16 +79,20 @@
 		finalOutput = detail?.finalOutput ?? '';
 		description = detail?.item?.description ?? '';
 	});
+	const chain = $derived((detail?.chain as { before: ChainRef[]; after: ChainRef[] } | undefined) ?? { before: [], after: [] });
 	const activity = $derived((detail?.activity as Activity[] | undefined) ?? []);
 	const sessions = $derived((detail?.sessions as Session[] | undefined) ?? []);
 	const archived = $derived(detail?.archived === true);
 
 	let error = $state<string | null>(null);
 	let busy = $state(false);
-	type Panel = null | 'wait' | 'drop' | 'give' | 'edit';
+	type Panel = null | 'wait' | 'drop' | 'give' | 'edit' | 'next';
 	let panel = $state<Panel>(null);
 	let waitingOn = $state('');
 	let reason = $state('');
+	// "Done, next…" (PRD 14 B): one text box; Enter saves.
+	let nextTitle = $state('');
+	const focusOnOpen = (el: HTMLElement) => el.focus();
 	let giveTo = $state('');
 	let edit = $state({ title: '', description: '', project: '', tags: '', dueDate: '', workMode: 'either', workArea: 'none', pinned: false });
 	let comment = $state('');
@@ -131,6 +136,7 @@
 		if (!item) return;
 		if (p === 'wait') waitingOn = item.waitingOn ?? '';
 		if (p === 'drop') reason = '';
+		if (p === 'next') nextTitle = '';
 		if (p === 'give') giveTo = '';
 		if (p === 'edit') {
 			edit = {
@@ -161,6 +167,11 @@
 				...(data.isManager && edit.pinned !== item.managerPinned ? { managerPinned: edit.pinned } : {})
 			}
 		});
+	}
+	function doneNext(e: SubmitEvent) {
+		e.preventDefault();
+		const title = nextTitle.trim();
+		if (!titleProblem(title)) send({ followUp: { title } });
 	}
 	async function run<T>(call: Promise<{ ok: true; data: T } | { ok: false; error: string }>): Promise<T | null> {
 		busy = true;
@@ -265,6 +276,18 @@
 			</p>
 		{/if}
 
+		{#snippet chainLine(label: string, refs: ChainRef[], arrow: string)}
+			<p class="tron-text-secondary flex flex-wrap items-center gap-x-1.5 gap-y-1 break-words text-sm" data-chain={label === 'Follows' ? 'before' : 'after'}>
+				<span class="font-semibold">{label}</span>
+				{#each refs as r, i (r.id)}
+					{#if i > 0}<span class="tron-text-muted" aria-hidden="true">{arrow}</span>{/if}
+					<a class="underline hover:text-[var(--color-tron-cyan)]" href="/list/item/{r.id}" title={r.title}>{r.trackingNumber ?? r.title}</a>
+				{/each}
+			</p>
+		{/snippet}
+		{#if chain.before.length}{@render chainLine('Follows', chain.before, '←')}{/if}
+		{#if chain.after.length}{@render chainLine('Followed By', chain.after, '→')}{/if}
+
 		<p class="tron-text-secondary text-sm" data-owner>
 			{#if item.assignee}
 				<a class="underline hover:text-[var(--color-tron-cyan)]" href={mine ? '/list' : `/list/person/${item.assignee._id}`}>{owner ? personName(owner) : item.assignee.username}</a>
@@ -282,6 +305,7 @@
 					{#if status !== 'doing'}<button type="button" class={btnPrimary} disabled={busy} onclick={() => send({ status: 'doing' })}>Start</button>{/if}
 					<button type="button" class={status === 'doing' ? btnPrimary : btn} disabled={busy} onclick={() => send({ status: 'done' })}>Done</button>
 					{#if open && status !== 'on_list'}<button type="button" class={btn} disabled={busy} onclick={() => send({ status: 'on_list' })}>Back To On List</button>{/if}
+					{#if !item.review}<button type="button" class={btn} disabled={busy} onclick={() => openPanel('next')} data-action="done-next">Done, Next…</button>{/if}
 					<button type="button" class={btn} disabled={busy} onclick={() => openPanel('wait')}>{status === 'waiting' ? 'Waiting On…' : 'Wait'}</button>
 					<button type="button" class={btn} disabled={busy} onclick={() => openPanel('drop')}>Drop…</button>
 				{/if}
@@ -293,6 +317,12 @@
 				<form class="flex flex-wrap gap-2 border-t border-[var(--color-tron-border)] pt-2" onsubmit={(e) => { e.preventDefault(); send({ status: 'waiting', waitingOn }); }}>
 					<input class="{field} min-w-0 flex-1 basis-48" type="text" maxlength="120" placeholder="Waiting On" aria-label="Waiting On" bind:value={waitingOn} />
 					<button type="submit" class={btnPrimary}>Wait</button>
+					<button type="button" class={btn} onclick={() => (panel = null)}>Cancel</button>
+				</form>
+			{:else if panel === 'next'}
+				<form class="flex flex-wrap gap-2 border-t border-[var(--color-tron-border)] pt-2" onsubmit={doneNext} data-panel="done-next">
+					<input class="{field} min-w-0 flex-1 basis-48" type="text" maxlength="200" placeholder="Next Task" aria-label="Next Task" autocomplete="off" bind:value={nextTitle} use:focusOnOpen />
+					<button type="submit" class={btnPrimary} disabled={!nextTitle.trim()}>Save</button>
 					<button type="button" class={btn} onclick={() => (panel = null)}>Cancel</button>
 				</form>
 			{:else if panel === 'drop'}
