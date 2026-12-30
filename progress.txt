@@ -32571,3 +32571,22 @@ Retrieve this exact code: git checkout master at commit 13c72ed9
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: phone app Scan tab (/app/scan) and Phone Scanner on the ROG session page and Build SPUs.
 Checked: PR check green, production build success, /app/scan answers (login redirect), /api/phone-scan refuses without a login (401). Not run on a phone.
+
+================================================================================
+2026-12-30 — hub/prototype → master — Goals, Now/Next/Later, nightly synthesis, team brief, push, phone receive
+================================================================================
+Pushed hub/prototype to master at 59a43bc3 on Jacob's word (hub PRDs 16-20 and 22-25, with the 30 Dec
+amendments; master's phone Scan tab and ROG order-number reader merged in, three additive-list conflicts,
+both sides kept). Gate before the push: npm run check:ci no new errors (11 vs baseline 12), npm run
+test:unit 4292/4292, scripts/scan-secrets.ts clean, runner tests 25/25.
+Production afterwards: scripts/ensure-indexes.ts --apply created the missing indexes on goals,
+kanban_tasks (goalId, goalOrder), hub_session_notes, daily_syntheses, push_subscriptions, newsletters,
+planning_documents (sourceMemoId) and the phone scan collections; second report 230 of 230 ok.
+VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT added to Vercel Production before the push (new
+pair, generated on the Mini, never printed). Runner on the Mini restarted on runner commit 288301f; its
+two live sessions resumed.
+Deployment: production — https://bioscale-operations-system-mongodb-mb8nsfpu5-brevitest.vercel.app
+Source: branch master @ commit 59a43bc3
+Retrieve this exact code: git checkout master at commit 59a43bc3
+What this deployment is for: goals and the goal-aware list, nightly synthesis and morning review, team
+brief and session notes, phone notifications, phone photo receiving (behind ROG_LIVE_ENABLED).
