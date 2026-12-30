@@ -8,7 +8,7 @@
 import { connectDB, Goal, KanbanTask, User } from '$lib/server/db';
 import { effectiveListStatus, isOpenStatus } from '$lib/server/list/logic';
 import { checkTask, missingPhrase, type CheckableTask } from '$lib/server/list/task-standard';
-import type { GoalCounts, GoalPerson, NowPlan, NowPull } from '$lib/shared/goals';
+import type { GoalCounts, GoalPerson, NowPlan, NowPull, NowRoom, NowUnassigned } from '$lib/shared/goals';
 import type { GoalCaps } from '$lib/server/hub/settings';
 import { countByStatus, goalNeedsCheck, nowLoad, planDays } from './logic.js';
 
@@ -20,6 +20,8 @@ export type PlanGoal = {
 	title: string;
 	rank: number;
 	owner: GoalPerson | null;
+	/** PRD 23 R21: the owner also does the tasks, so an unplanned task goes to the owner. */
+	ownerDoesWork?: boolean;
 	counts: GoalCounts;
 	checks: { at?: unknown }[];
 	lastTaskClosedAt: Date | string | null;
@@ -53,8 +55,8 @@ export type NowPlanInputs = {
 export type NowSkip = { taskId: string; trackingNumber: string | null; title: string; goalId: string | null; reason: string };
 /** PRD 23 R19: the size of what the plan gives a person, in working days. A task with no estimate counts as one day. */
 export type NowDays = { userId: string; username: string; tasks: number; days: number; unestimated: number };
-/** A NowPlan plus the tasks it left out and why (R6) and the days each person is given (R19). */
-export type NowPlanDetail = NowPlan & { skipped: NowSkip[]; days: NowDays[] };
+/** A NowPlan plus the tasks it left out and why (R6) and the days each person is given (R19). `unassigned` and `room` (R21, R23) are always there. */
+export type NowPlanDetail = NowPlan & { skipped: NowSkip[]; days: NowDays[]; unassigned: NowUnassigned[]; room: NowRoom[] };
 
 export const TOO_BIG = 'Too big for one day; needs steps.';
 export const BALANCE_AGENT = 'Gives you agent work to run beside the hands-on tasks.';
@@ -99,11 +101,17 @@ export function buildNowPlan(inputs: NowPlanInputs, caps: Pick<GoalCaps, 'now'>,
 
 	// Queued tasks that can be pulled, per person, per goal, in goal order.
 	const eligible = new Map<string, Map<string, PlanTask[]>>();
+	const unassigned: NowUnassigned[] = [];
 	const queued = [...(inputs.queued ?? [])].sort((a, b) => a.goalOrder - b.goalOrder || (a.id < b.id ? -1 : 1));
 	for (const t of queued) {
 		if (pendingIds.has(t.id)) continue;
 		const goal = t.goalId ? goalById.get(t.goalId) : undefined;
 		if (!goal) continue; // not under a Now goal: not this plan's business
+		// R21: owning a goal is not doing its tasks. With no planned person the task waits, unless the goal says its owner does the work.
+		if (!t.plannedFor && !goal.ownerDoesWork) {
+			unassigned.push({ taskId: t.id, goalId: goal.id, trackingNumber: t.trackingNumber, title: t.title });
+			continue;
+		}
 		const target = t.plannedFor ?? goal.owner;
 		const reason = skipReason(t, target, active);
 		if (reason) {
@@ -118,6 +126,7 @@ export function buildNowPlan(inputs: NowPlanInputs, caps: Pick<GoalCaps, 'now'>,
 	const pulls: NowPull[] = [];
 	const days: NowDays[] = [];
 	const overCap: NowPlan['overCap'] = [];
+	const room: NowRoom[] = [];
 	for (const p of people) {
 		const load = nowLoad(p.items);
 		if (load > caps.now) overCap.push({ username: p.username, open: load, cap: caps.now });
@@ -138,8 +147,7 @@ export function buildNowPlan(inputs: NowPlanInputs, caps: Pick<GoalCaps, 'now'>,
 		}
 
 		const mine = eligible.get(p._id);
-		if (!mine || free <= 0) continue;
-		const lanes = goals.filter((g) => mine.has(g.id)).map((g) => ({ goal: g, tasks: [...mine.get(g.id)!] }));
+		const lanes = goals.filter((g) => mine?.has(g.id)).map((g) => ({ goal: g, tasks: [...mine!.get(g.id)!] }));
 		const label = (g: PlanGoal) => `Next under ${g.number ? `${g.number} ` : ''}${g.title}.`;
 
 		// R6a: one of each kind of work, when the list has none of it.
@@ -165,10 +173,15 @@ export function buildNowPlan(inputs: NowPlanInputs, caps: Pick<GoalCaps, 'now'>,
 				if (t) pull(t, label(lane.goal));
 			}
 		}
+		// R23: who can still take work once these pulls are on their list.
+		if (free > 0) room.push({ userId: p._id, username: p.username, open: caps.now - free, cap: caps.now });
 	}
+	// R21: in goal rank order, each goal's queue in order.
+	const rankAt = new Map(goals.map((g, i) => [g.id, i]));
+	unassigned.sort((a, b) => rankAt.get(a.goalId)! - rankAt.get(b.goalId)!);
 
 	const needsCheck = goals.filter((g) => goalNeedsCheck({ status: 'open', horizon: 'now', checks: g.checks }, g.counts, g.lastTaskClosedAt)).map((g) => g.id);
-	return { day, pulls, overCap, needsCheck, skipped, days };
+	return { day, pulls, overCap, needsCheck, unassigned, room, skipped, days };
 }
 
 // ---------------------------------------------------------------------------
@@ -285,6 +298,7 @@ export async function loadNowPlanInputs(): Promise<NowPlanInputs> {
 			title: String(g.title ?? ''),
 			rank: typeof g.rank === 'number' ? g.rank : 0,
 			owner: person(g.owner),
+			ownerDoesWork: g.ownerDoesWork === true,
 			counts: countByStatus(statuses.get(String(g._id)) ?? []),
 			checks: Array.isArray(g.checks) ? g.checks : [],
 			lastTaskClosedAt: lastClosed.get(String(g._id)) ? new Date(lastClosed.get(String(g._id))!) : null

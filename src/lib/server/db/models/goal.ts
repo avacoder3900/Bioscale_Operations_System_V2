@@ -33,6 +33,8 @@ const goalSchema = new Schema(
 		outputHistory: [{ _id: false, output: String, previous: String, changedAt: Date, changedBy: String, reason: String }],
 		/** "Keep": a person looked at this Later goal and it stays (PRD 23 R14). */
 		laterReviewedAt: Date,
+		/** PRD 23 R21: the owner also does the tasks: a queued task with no planned person is pulled for the owner. Default false. */
+		ownerDoesWork: Boolean,
 		createdBy: { type: new Schema(person, { _id: false }), default: undefined },
 		closedAt: Date,
 		closedBy: String,

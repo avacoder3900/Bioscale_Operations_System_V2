@@ -3,6 +3,8 @@ import {
 	GOAL_ACTIONS,
 	GoalError,
 	activeGoalIds,
+	needsPerson,
+	ownedGoalIds,
 	canAttachOwnTask,
 	canGoal,
 	cleanGoalTitle,
@@ -205,14 +207,34 @@ describe('the Now load and active goals (PRD 23 R2, R3)', () => {
 			])
 		).toBe(2);
 	});
-	it('active goals: Now goals the person owns or has a task from on their list', () => {
+	it('active goals (PRD 23 R22): Now goals the person has a task from on their list; a goal they only own does not count', () => {
 		const goals = [
 			{ id: 'g1', ownerId: 'u1' },
 			{ id: 'g2', ownerId: 'u2' },
 			{ id: 'g3', ownerId: 'u2' }
 		];
-		expect(activeGoalIds('u1', goals, ['g2', null, 'g9'])).toEqual(['g1', 'g2']);
-		expect(activeGoalIds('u3', goals, [])).toEqual([]);
+		expect(activeGoalIds('u1', goals, ['g2', null, 'g9'])).toEqual(['g2']);
+		expect(activeGoalIds('u1', goals, ['g1', 'g1', 'g2'])).toEqual(['g1', 'g2']);
+		// Owns two, works on none.
+		expect(activeGoalIds('u2', goals, [])).toEqual([]);
+		expect(ownedGoalIds('u2', goals)).toEqual(['g2', 'g3']);
+		expect(ownedGoalIds('u3', goals)).toEqual([]);
+		expect(ownedGoalIds('', [{ id: 'g4', ownerId: null }])).toEqual([]);
+	});
+	it('needs a person (PRD 23 R21, R24): queued, nobody planned, and the goal’s owner does not do the work', () => {
+		expect(needsPerson({ listStatus: 'holding', plannedFor: null }, { ownerDoesWork: false })).toBe(true);
+		expect(needsPerson({ listStatus: 'holding' }, null)).toBe(true);
+		expect(needsPerson({ listStatus: 'holding', plannedFor: { _id: 'u1' } }, {})).toBe(false);
+		expect(needsPerson({ listStatus: 'holding', plannedFor: null }, { ownerDoesWork: true })).toBe(false);
+		expect(needsPerson({ listStatus: 'on_list', plannedFor: null }, {})).toBe(false);
+	});
+	it('a goal view carries ownerDoesWork and the count of queued tasks needing a person', () => {
+		const g = { _id: 'g1', title: 'Build wax filling system', status: 'open', horizon: 'now' };
+		const counts = countByStatus(['holding', 'holding', 'holding']);
+		expect(toGoalView(g, counts, { unassigned: 2 })).toMatchObject({ ownerDoesWork: false, unassigned: 2 });
+		expect(toGoalView({ ...g, ownerDoesWork: true }, counts, { unassigned: 2 })).toMatchObject({ ownerDoesWork: true, unassigned: 0 });
+		expect(toGoalView({ ...g, status: 'closed' }, counts, { unassigned: 2 })).toMatchObject({ unassigned: 0 });
+		expect(toGoalView(g, counts)).toMatchObject({ unassigned: 0 });
 	});
 });
 

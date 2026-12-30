@@ -20,6 +20,7 @@ import { isHorizon, type GoalCounts, type GoalTask, type GoalView, type Horizon,
 import {
 	GoalError,
 	activeGoalIds,
+	ownedGoalIds,
 	canGoal,
 	cleanGoalTitle,
 	cleanNote,
@@ -132,7 +133,7 @@ async function lastRank(horizon: Horizon, exceptId?: string): Promise<number> {
 // Reads
 // ---------------------------------------------------------------------------
 
-type Tally = { counts: GoalCounts; lastClosedAt: Date | null };
+type Tally = { counts: GoalCounts; lastClosedAt: Date | null; /** Queued with no planned person (PRD 23 R24). */ unplanned: number };
 const closedAt = (t: any): number => new Date(t.statusChangedAt ?? t.completedDate ?? 0).getTime() || 0;
 /** A task counts under its goal unless it was archived while still open. */
 const counted = (t: any, s: string) => !(t.archived && s !== 'done' && s !== 'dropped');
@@ -140,17 +141,19 @@ const counted = (t: any, s: string) => !(t.archived && s !== 'done' && s !== 'dr
 async function tallies(goalIds: string[]): Promise<Map<string, Tally>> {
 	const out = new Map<string, Tally>();
 	if (!goalIds.length) return out;
-	const tasks = (await KanbanTask.find({ goalId: { $in: goalIds } }).select('goalId status listStatus assignee archived statusChangedAt completedDate').lean()) as any[];
+	const tasks = (await KanbanTask.find({ goalId: { $in: goalIds } }).select('goalId status listStatus assignee archived statusChangedAt completedDate plannedFor._id').lean()) as any[];
 	const statuses = new Map<string, string[]>();
+	const unplanned = new Map<string, number>();
 	const last = new Map<string, number>();
 	for (const t of tasks) {
 		const s = effectiveListStatus(t);
 		if (!counted(t, s)) continue;
 		const gid = String(t.goalId);
 		statuses.set(gid, [...(statuses.get(gid) ?? []), s]);
+		if (s === 'holding' && !t.plannedFor?._id) unplanned.set(gid, (unplanned.get(gid) ?? 0) + 1);
 		if (s === 'done' || s === 'dropped') last.set(gid, Math.max(last.get(gid) ?? 0, closedAt(t)));
 	}
-	for (const id of goalIds) out.set(id, { counts: countByStatus(statuses.get(id) ?? []), lastClosedAt: last.get(id) ? new Date(last.get(id)!) : null });
+	for (const id of goalIds) out.set(id, { counts: countByStatus(statuses.get(id) ?? []), lastClosedAt: last.get(id) ? new Date(last.get(id)!) : null, unplanned: unplanned.get(id) ?? 0 });
 	return out;
 }
 
@@ -170,6 +173,7 @@ async function views(docs: any[]): Promise<GoalView[]> {
 		return toGoalView(g, t?.counts ?? countByStatus([]), {
 			plan: g.planId ? (planById.get(String(g.planId)) ?? { id: String(g.planId), title: 'Plan', version: null }) : null,
 			lastTaskClosedAt: t?.lastClosedAt ?? null,
+			unassigned: t?.unplanned ?? 0,
 			now,
 			laterFlagDays: caps.laterFlagDays
 		});
@@ -293,8 +297,8 @@ export async function looseCounts(): Promise<{ next: number; later: number; flag
 	return out;
 }
 
-export type PersonLoad = { _id: string; username: string; displayName?: string; nowLoad: number; activeGoals: number };
-/** PRD 23 R2, R3: each active person's Now load and active goals, for the header strip and the load line. */
+export type PersonLoad = { _id: string; username: string; displayName?: string; nowLoad: number; activeGoals: number; /** Open goals they own, at any distance (PRD 23 R22). */ ownedGoals: number };
+/** PRD 23 R2, R22: each active person's Now load, the Now goals they are working on and the open goals they own, for the header strip and the load line. */
 export async function peopleLoad(): Promise<PersonLoad[]> {
 	await connectDB();
 	const people = await listPeople();
@@ -302,15 +306,16 @@ export async function peopleLoad(): Promise<PersonLoad[]> {
 		KanbanTask.find({ archived: { $ne: true }, status: { $in: OPEN_LEGACY }, 'assignee._id': { $in: people.map((p) => p._id) } })
 			.select('status listStatus assignee routine review goalId')
 			.lean(),
-		Goal.find({ status: 'open', horizon: 'now' }).select('owner').lean()
+		Goal.find({ status: 'open' }).select('owner horizon').lean()
 	])) as any[][];
-	const nowGoals = goals.map((g) => ({ id: String(g._id), ownerId: g.owner?._id ? String(g.owner._id) : null }));
+	const openGoals = goals.map((g) => ({ id: String(g._id), ownerId: g.owner?._id ? String(g.owner._id) : null }));
+	const nowGoals = goals.filter((g) => g.horizon === 'now').map((g) => ({ id: String(g._id), ownerId: g.owner?._id ? String(g.owner._id) : null }));
 	return people.map((p) => {
 		const mine = tasks
 			.filter((t) => String(t.assignee?._id) === p._id)
 			.map((t) => ({ listStatus: effectiveListStatus(t), routine: t.routine?.scheduleId ? t.routine : null, review: t.review?.sessionId ? t.review : null, goalId: t.goalId ?? null }))
 			.filter((t) => isOpenStatus(t.listStatus));
-		return { ...p, nowLoad: nowLoad(mine), activeGoals: activeGoalIds(p._id, nowGoals, mine.map((t) => t.goalId)).length };
+		return { ...p, nowLoad: nowLoad(mine), activeGoals: activeGoalIds(p._id, nowGoals, mine.map((t) => t.goalId)).length, ownedGoals: ownedGoalIds(p._id, openGoals).length };
 	});
 }
 
@@ -325,7 +330,7 @@ async function planExists(planId: string): Promise<void> {
 
 /** PRD 22 R8. New goals default to Next, last in rank. */
 export async function createGoal(
-	input: { title: string; output?: string | null; ownerId: string; horizon?: Horizon | null; planId?: string | null },
+	input: { title: string; output?: string | null; ownerId: string; horizon?: Horizon | null; planId?: string | null; ownerDoesWork?: boolean | null },
 	actor: Actor
 ): Promise<GoalView> {
 	await connectDB();
@@ -358,6 +363,7 @@ export async function createGoal(
 		rank: (await lastRank(horizon)) + 1,
 		status: 'open',
 		...(horizon === 'now' ? { everNow: true } : {}),
+		...(input?.ownerDoesWork === true ? { ownerDoesWork: true } : {}),
 		...(planId ? { planId, planSince: now } : {}),
 		cycle: 1,
 		createdBy: { _id: actor._id, username: actor.username }
@@ -374,7 +380,7 @@ export async function createGoal(
  */
 export async function updateGoal(
 	id: string,
-	patch: Partial<{ title: string; output: string | null; outputReason: string | null; ownerId: string; horizon: Horizon; planId: string | null; laterReviewed: boolean }>,
+	patch: Partial<{ title: string; output: string | null; outputReason: string | null; ownerId: string; horizon: Horizon; planId: string | null; laterReviewed: boolean; ownerDoesWork: boolean }>,
 	actor: Actor
 ): Promise<GoalView> {
 	await connectDB();
@@ -458,6 +464,14 @@ export async function updateGoal(
 		}
 	}
 	if (patch?.laterReviewed === true) changed.laterReviewed = $set.laterReviewedAt = now;
+	// PRD 23 R21: whether an unplanned task falls to the owner. No task moves; the next plan reads it.
+	if (patch?.ownerDoesWork !== undefined && patch.ownerDoesWork !== null) {
+		if (typeof patch.ownerDoesWork !== 'boolean') throw new GoalError('INVALID_INPUT', 'ownerDoesWork must be true or false.');
+		if (patch.ownerDoesWork !== (goal.ownerDoesWork === true)) {
+			old.ownerDoesWork = goal.ownerDoesWork === true;
+			changed.ownerDoesWork = $set.ownerDoesWork = patch.ownerDoesWork;
+		}
+	}
 
 	if (!Object.keys(changed).length) return viewOf(String(goal._id));
 	const update: Record<string, unknown> = {};
@@ -652,8 +666,9 @@ export async function reorderGoalTasks(goalId: string, orderedTaskIds: string[],
 }
 
 /**
- * PRD 22 R11: who a task goes to when it is pulled onto a list (`null` = the
- * goal's owner). For a task under a goal: management or the goal's owner. For
+ * PRD 22 R11: who a task goes to when it is pulled onto a list. `null` = nobody
+ * yet: it waits as "Needs A Person" (PRD 23 R21), or goes to the owner when the
+ * goal has `ownerDoesWork`. For a task under a goal: management or the goal's owner. For
  * a task with no goal: management.
  */
 export async function setPlannedFor(taskId: string, userId: string | null, actor: Actor): Promise<ListItem> {
@@ -674,6 +689,27 @@ export async function setPlannedFor(taskId: string, userId: string | null, actor
 		await audit('kanban_tasks', String(task._id), actor, { event: 'goal.planned_for', ...details });
 	}
 	return getListItem(String(task._id));
+}
+
+export const PLANNED_FOR_MAX = 100;
+/**
+ * PRD 23 R24: "Planned For" on several queued tasks of one goal at once.
+ * Management or the goal's owner. Every id must be a task under this goal;
+ * nothing is written unless all of them are.
+ */
+export async function setPlannedForMany(goalId: string, taskIds: unknown, userId: string | null, actor: Actor): Promise<{ goal: GoalView; tasks: GoalTask[] }> {
+	await connectDB();
+	const goal = await goalDoc(goalId);
+	await allow('planned_for', actor, goal);
+	requireOpen(goal);
+	const ids = Array.isArray(taskIds) ? [...new Set(taskIds.filter((t): t is string => typeof t === 'string' && !!t))] : [];
+	if (!ids.length || ids.length > PLANNED_FOR_MAX) throw new GoalError('INVALID_INPUT', `Name 1 to ${PLANNED_FOR_MAX} tasks.`);
+	if (userId !== null && typeof userId !== 'string') throw new GoalError('INVALID_INPUT', 'userId must be a person or null.');
+	if (userId) await resolveOwner(userId);
+	const under = (await KanbanTask.find({ _id: { $in: ids }, goalId: String(goal._id) }).select('_id').lean()) as any[];
+	if (under.length !== ids.length) throw new GoalError('INVALID_INPUT', 'Every task must be under this goal.');
+	for (const id of ids) await setPlannedFor(id, userId || null, actor);
+	return getGoal(String(goal._id));
 }
 
 /** A task's goal from the item page or a tool: a goal id attaches (or moves) it, null detaches it. */

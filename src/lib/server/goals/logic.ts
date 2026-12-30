@@ -155,16 +155,28 @@ export function nowLoad(items: readonly { listStatus: string; routine?: unknown;
 }
 
 /**
- * PRD 23 R3: a person's active goals = open goals in Now that they own or have
- * a task from on their list.
+ * PRD 23 R22 (replaces R3): a person's active goals = open goals in Now that
+ * they have a task from on their list (on_list, doing or waiting). Owning a goal
+ * is not working on it: a goal they own with none of their own tasks does not
+ * count toward `activeGoalCap`. `userId` and `ownerId` are no longer read.
  */
 export function activeGoalIds(
-	userId: string,
-	nowGoals: readonly { id: string; ownerId: string | null }[],
+	_userId: string,
+	nowGoals: readonly { id: string; ownerId?: string | null }[],
 	listGoalIds: readonly (string | null | undefined)[]
 ): string[] {
 	const onList = new Set(listGoalIds.filter(Boolean) as string[]);
-	return nowGoals.filter((g) => g.ownerId === userId || onList.has(g.id)).map((g) => g.id);
+	return nowGoals.filter((g) => onList.has(g.id)).map((g) => g.id);
+}
+
+/** PRD 23 R22: the goals a person owns ("Owns 10"), shown apart from the ones they are working on. */
+export function ownedGoalIds(userId: string, goals: readonly { id: string; ownerId: string | null }[]): string[] {
+	return goals.filter((g) => !!userId && g.ownerId === userId).map((g) => g.id);
+}
+
+/** PRD 23 R21, R24: is this queued task waiting for a manager to name a person? */
+export function needsPerson(task: { listStatus: string; plannedFor?: { _id?: unknown } | null }, goal: { ownerDoesWork?: unknown } | null | undefined): boolean {
+	return task.listStatus === 'holding' && !task.plannedFor?._id && goal?.ownerDoesWork !== true;
 }
 
 // ---------------------------------------------------------------------------
@@ -313,7 +325,7 @@ export function goalRef(g: any): GoalRef {
 export function toGoalView(
 	g: any,
 	counts: GoalCounts,
-	extra: { plan?: GoalView['plan']; lastTaskClosedAt?: Date | string | null; now?: Date; laterFlagDays?: number } = {}
+	extra: { plan?: GoalView['plan']; lastTaskClosedAt?: Date | string | null; now?: Date; laterFlagDays?: number; unassigned?: number } = {}
 ): GoalView {
 	const status = statusOf(g.status);
 	const horizon = horizonOf(g.horizon);
@@ -341,7 +353,9 @@ export function toGoalView(
 		createdAt: iso(g.createdAt) ?? new Date(0).toISOString(),
 		updatedAt: iso(g.updatedAt) ?? iso(g.createdAt) ?? new Date(0).toISOString(),
 		closedAt: iso(g.closedAt),
-		closeNote: g.closeNote ?? null
+		closeNote: g.closeNote ?? null,
+		ownerDoesWork: g.ownerDoesWork === true,
+		unassigned: g.ownerDoesWork === true || status !== 'open' ? 0 : Math.max(0, extra.unassigned ?? 0)
 	};
 }
 

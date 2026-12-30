@@ -23,13 +23,14 @@ const goal = (id: string, rank: number, owner: typeof jacob | null = jacob, over
 	...over
 });
 let n = 0;
+/** Planned for jacob unless said otherwise: a task with no planned person is pulled for nobody (PRD 23 R21). */
 const task = (id: string, goalId: string | null, goalOrder: number, over: Partial<PlanTask> = {}): PlanTask => ({
 	id,
 	trackingNumber: `TASK-${++n}`,
 	title: 'Cut aluminum shim on the Cricut',
 	goalId,
 	goalOrder,
-	plannedFor: null,
+	plannedFor: jacob,
 	workMode: 'either',
 	check: { title: 'Cut aluminum shim on the Cricut', description: 'The shim sets the rail height.', dor: { deliverable: 'Three shims cut and measured.' } },
 	blockedBy: [],
@@ -62,7 +63,7 @@ describe('buildNowPlan: filling slots (PRD 23 R5)', () => {
 		const p = plan({ people: [person(jacob, items)], goals: [goal('g1', 1)], queued: [task('a1', 'g1', 1), task('a2', 'g1', 2), task('a3', 'g1', 3)] });
 		expect(ids(p)).toEqual(['a1', 'a2']);
 	});
-	it('a queued task goes to its planned person, or to the goal owner when none is set', () => {
+	it('a queued task goes to its planned person, whoever owns the goal', () => {
 		const p = plan({
 			people: [person(jacob, balanced()), person(ale, balanced())],
 			goals: [goal('g1', 1, jacob)],
@@ -70,6 +71,7 @@ describe('buildNowPlan: filling slots (PRD 23 R5)', () => {
 		});
 		expect(ids(p, 'u1')).toEqual(['mine']);
 		expect(ids(p, 'u2')).toEqual(['theirs']);
+		expect(p.unassigned).toEqual([]);
 	});
 	it('ignores queued tasks whose goal is not in Now', () => {
 		expect(ids(plan({ people: [person(jacob, balanced())], goals: [goal('g1', 1)], queued: [task('x', 'g-next', 1)] }))).toEqual([]);
@@ -78,7 +80,7 @@ describe('buildNowPlan: filling slots (PRD 23 R5)', () => {
 		const inputs = { people: [person(jacob, balanced(8))], goals: [goal('g1', 1)], queued: [task('a1', 'g1', 1)], pending: [] };
 		const before = JSON.stringify(inputs);
 		const p = buildNowPlan(inputs, caps, DAY);
-		expect(Object.keys(p).sort()).toEqual(['day', 'days', 'needsCheck', 'overCap', 'pulls', 'skipped']);
+		expect(Object.keys(p).sort()).toEqual(['day', 'days', 'needsCheck', 'overCap', 'pulls', 'room', 'skipped', 'unassigned']);
 		expect(JSON.stringify(inputs)).toBe(before);
 	});
 });
@@ -100,13 +102,13 @@ describe('buildNowPlan: skips, each with its reason (R6, R16)', () => {
 		expect(ids(p)).toEqual(['ok']);
 		expect(p.skipped[0]).toMatchObject({ taskId: 'lost', reason: 'former is not active.' });
 	});
-	it('an inactive goal owner with no planned person', () => {
-		const p = plan({ people: [person(jacob, balanced())], goals: [goal('g1', 1, gone)], queued: [task('a1', 'g1', 1)] });
+	it('an inactive goal owner who does the work, with no planned person', () => {
+		const p = plan({ people: [person(jacob, balanced())], goals: [goal('g1', 1, gone, { ownerDoesWork: true })], queued: [task('a1', 'g1', 1, { plannedFor: null })] });
 		expect(ids(p)).toEqual([]);
 		expect(p.skipped[0].reason).toBe('former is not active.');
 	});
 	it('nobody to give it to', () => {
-		const p = plan({ people: [person(jacob, balanced())], goals: [goal('g1', 1, null)], queued: [task('a1', 'g1', 1)] });
+		const p = plan({ people: [person(jacob, balanced())], goals: [goal('g1', 1, null, { ownerDoesWork: true })], queued: [task('a1', 'g1', 1, { plannedFor: null })] });
 		expect(p.skipped[0].reason).toMatch(/^Nobody to give it to/);
 	});
 	it('over a day with no steps: too big', () => {
@@ -179,7 +181,7 @@ describe('buildNowPlan: pending placements come first (R6c)', () => {
 		const p = plan({
 			people: [person(ale, balanced(4))],
 			goals: [goal('g1', 1, ale)],
-			queued: [task('a1', 'g1', 1)],
+			queued: [task('a1', 'g1', 1, { plannedFor: ale })],
 			pending: [pend('p2', '2026-12-30T15:00:00Z'), pend('p1', '2026-12-30T09:00:00Z')]
 		});
 		expect(ids(p)).toEqual(['p1', 'p2']);
@@ -202,7 +204,7 @@ describe('buildNowPlan: pending placements come first (R6c)', () => {
 		expect(p.pulls.map((x) => [x.taskId, x.userId])).toEqual([['x', 'u2']]);
 	});
 	it('zero free slots: nothing is pulled, pending or not', () => {
-		const p = plan({ people: [person(ale, balanced(6))], goals: [goal('g1', 1, ale)], queued: [task('a1', 'g1', 1)], pending: [pend('p1', '1')] });
+		const p = plan({ people: [person(ale, balanced(6))], goals: [goal('g1', 1, ale)], queued: [task('a1', 'g1', 1, { plannedFor: ale })], pending: [pend('p1', '1')] });
 		expect(p.pulls).toEqual([]);
 	});
 });
@@ -248,5 +250,74 @@ describe('buildNowPlan: over the cap and goals to check (R6b)', () => {
 			]
 		});
 		expect(p.needsCheck).toEqual(['empty']);
+	});
+});
+
+describe('buildNowPlan: amendment 2, owning a goal is not doing its tasks (R21, R23)', () => {
+	const rachel = { _id: 'u4', username: 'rachel' };
+	const bare = (id: string, goalId: string, order: number, over: Partial<PlanTask> = {}) => task(id, goalId, order, { plannedFor: null, ...over });
+
+	it('R21: a queued task with no planned person is not pulled for the goal’s owner; it is listed as unassigned and not as skipped', () => {
+		const p = plan({ people: [person(jacob, balanced())], goals: [goal('g1', 1, jacob)], queued: [bare('a1', 'g1', 1), bare('a2', 'g1', 2), bare('a3', 'g1', 3)] });
+		expect(p.pulls).toEqual([]);
+		expect(p.unassigned.map((u) => [u.taskId, u.goalId])).toEqual([
+			['a1', 'g1'],
+			['a2', 'g1'],
+			['a3', 'g1']
+		]);
+		expect(p.unassigned[0]).toMatchObject({ title: 'Cut aluminum shim on the Cricut' });
+		expect(p.skipped).toEqual([]);
+	});
+	it('R21: naming a person on one pulls that one for them and leaves the rest unassigned', () => {
+		const p = plan({
+			people: [person(jacob, balanced()), person(rachel)],
+			goals: [goal('g1', 1, jacob)],
+			queued: [bare('a1', 'g1', 1), bare('a2', 'g1', 2, { plannedFor: rachel }), bare('a3', 'g1', 3)]
+		});
+		expect(p.pulls.map((x) => [x.taskId, x.username])).toEqual([['a2', 'rachel']]);
+		expect(p.unassigned.map((u) => u.taskId)).toEqual(['a1', 'a3']);
+	});
+	it('R21: unassigned tasks come in goal rank order, each goal’s queue in order; a blocked or thin one is still unassigned first', () => {
+		const p = plan({
+			people: [person(jacob, balanced())],
+			goals: [goal('g2', 2), goal('g1', 1)],
+			queued: [bare('b1', 'g2', 1), bare('a2', 'g1', 2, { blockedBy: ['TASK-9'] }), bare('a1', 'g1', 1, { check: { title: 'Tips' } }), bare('x', 'g-next', 1)]
+		});
+		expect(p.unassigned.map((u) => u.taskId)).toEqual(['a1', 'a2', 'b1']);
+		expect(p.skipped).toEqual([]);
+	});
+	it('R21 exception: a goal whose owner does the work keeps the fallback to the owner', () => {
+		const p = plan({
+			people: [person(jacob, balanced()), person(ale, balanced())],
+			goals: [goal('g1', 1, ale, { ownerDoesWork: true }), goal('g2', 2, ale)],
+			queued: [bare('a1', 'g1', 1), bare('a2', 'g1', 2, { plannedFor: jacob }), bare('b1', 'g2', 1)]
+		});
+		expect(ids(p, 'u2')).toEqual(['a1']);
+		expect(ids(p, 'u1')).toEqual(['a2']);
+		expect(p.unassigned.map((u) => u.taskId)).toEqual(['b1']);
+	});
+	it('R21: a pending placement is for its planned person and is never unassigned', () => {
+		const asked = task('p1', 'g1', 1, { plannedFor: ale, pending: { by: 'jacob', at: '2026-12-30T09:00:00Z' } });
+		const p = plan({ people: [person(ale, balanced())], goals: [goal('g1', 1, jacob)], queued: [asked], pending: [asked] });
+		expect(ids(p)).toEqual(['p1']);
+		expect(p.unassigned).toEqual([]);
+	});
+	it('R23: room lists every active person below the cap, with their load once the pulls are placed; people with nothing planned are included', () => {
+		const p = plan({
+			people: [person(jacob, balanced(4)), person(ale, balanced(6)), person(rachel), person(gone, balanced(8))],
+			goals: [goal('g1', 1, jacob)],
+			queued: [task('a1', 'g1', 1), bare('a2', 'g1', 2)]
+		});
+		expect(p.room).toEqual([
+			{ userId: 'u1', username: 'jacob', open: 5, cap: 6 },
+			{ userId: 'u4', username: 'rachel', open: 0, cap: 6 }
+		]);
+		expect(p.overCap).toEqual([{ username: 'former', open: 8, cap: 6 }]);
+	});
+	it('R23: a person the plan fills to the cap has no room; waiting, routine and review items leave room', () => {
+		const queued = [task('a1', 'g1', 1), task('a2', 'g1', 2), task('a3', 'g1', 3)];
+		expect(plan({ people: [person(jacob, balanced(4))], goals: [goal('g1', 1)], queued }).room).toEqual([]);
+		const idle = [item({ listStatus: 'waiting' }), item({ routine: true }), item({ review: true })];
+		expect(plan({ people: [person(jacob, idle)] }, { now: 3 }).room).toEqual([{ userId: 'u1', username: 'jacob', open: 0, cap: 3 }]);
 	});
 });

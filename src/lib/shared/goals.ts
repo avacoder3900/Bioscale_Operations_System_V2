@@ -73,6 +73,10 @@ export type GoalView = {
 	updatedAt: string;
 	closedAt: string | null;
 	closeNote: string | null;
+	/** PRD 23 R21: the owner also does the goal's tasks, so a queued task with no planned person goes to the owner. Default false. */
+	ownerDoesWork?: boolean;
+	/** PRD 23 R24: queued tasks with no planned person ("Needs A Person"). Always 0 when `ownerDoesWork`. */
+	unassigned?: number;
 };
 
 /** A task as shown under its goal. */
@@ -82,7 +86,7 @@ export type GoalTask = {
 	title: string;
 	listStatus: string;
 	assignee: GoalPerson | null;
-	/** Who it goes to when it is pulled onto a list; null = the goal's owner. */
+	/** Who it goes to when it is pulled onto a list. null = nobody yet ("Needs A Person", PRD 23 R21); the goal's owner only when the goal has `ownerDoesWork`. */
 	plannedFor: GoalPerson | null;
 	/** Order inside the goal, lowest first. */
 	goalOrder: number;
@@ -103,4 +107,17 @@ export type NowPlan = {
 	overCap: { username: string; open: number; cap: number }[];
 	/** Now goals with nothing left to pull and nothing on a list. */
 	needsCheck: string[];
+	/**
+	 * PRD 23 R21: queued tasks under Now goals with no planned person, in goal rank then queue order.
+	 * They are not pulled for the goal's owner; they wait for a manager to name someone.
+	 * Always present on a plan from `buildNowPlan` and the API; optional here so a hand-written plan (a fixture) stays valid.
+	 */
+	unassigned?: NowUnassigned[];
+	/**
+	 * PRD 23 R23: every active person below the cap, people with nothing planned for them included.
+	 * `open` is their Now load once this plan's pulls are on their list, so `cap - open` is the room left.
+	 */
+	room?: NowRoom[];
 };
+export type NowUnassigned = { taskId: string; goalId: string; trackingNumber?: string | null; title?: string };
+export type NowRoom = { username: string; open: number; cap: number; userId?: string };

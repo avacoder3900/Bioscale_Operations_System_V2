@@ -2,8 +2,9 @@
  * GET  /api/list/goals?horizon=&status=&owner=&person= → { goals, loose: { next, later, flagged }, caps: { now, activeGoals, laterFlagDays, goalCountAdvice }, people, openCounts: { now, next, later } }
  *      openCounts: every open goal by distance, whatever the filters (PRD 22 R22; warn above caps.goalCountAdvice for now + next).
  *      status: open (default), closed, dropped or all. person=<id|me>: goals that person owns or has tasks under.
- *      people: each active person's Now load and active goals (additive, for the header strip).
- * POST /api/list/goals { title, output?, ownerId, horizon?, planId? } → 201 { goal }   management; human-only (goal_manage)
+ *      people: each active person's Now load, active goals (Now goals they have a task from on their list) and ownedGoals (PRD 23 R22).
+ *      Each goal carries ownerDoesWork and unassigned (queued tasks with no planned person, PRD 23 R24).
+ * POST /api/list/goals { title, output?, ownerId, horizon?, planId?, ownerDoesWork? } → 201 { goal }   management; human-only (goal_manage)
  * Hub PRD 22 §4.
  */
 import { json } from '@sveltejs/kit';
@@ -50,7 +51,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 				output: body.output ?? null,
 				ownerId: body.ownerId === 'me' ? actor._id : body.ownerId,
 				horizon: body.horizon ?? undefined,
-				planId: typeof body.planId === 'string' ? body.planId : null
+				planId: typeof body.planId === 'string' ? body.planId : null,
+				ownerDoesWork: body.ownerDoesWork === true
 			},
 			actor
 		);

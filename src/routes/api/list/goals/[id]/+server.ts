@@ -1,6 +1,6 @@
 /**
  * GET   /api/list/goals/[id] → { goal, tasks, planHistory, outputHistory }
- * PATCH /api/list/goals/[id] { title?, output?, outputReason?, ownerId?, horizon?, planId?, laterReviewed? } → { goal }   management; human-only (goal_manage)
+ * PATCH /api/list/goals/[id] { title?, output?, outputReason?, ownerId?, horizon?, planId?, laterReviewed?, ownerDoesWork? } → { goal }   management; human-only (goal_manage)
  * Once a goal has been in Now, changing `output` needs `outputReason` (400 OUTPUT_REASON_REQUIRED) and is kept in outputHistory (PRD 22 R20).
  * A goal cannot move to Now without an output (OUTPUT_REQUIRED) and an owner (OWNER_REQUIRED). Hub PRD 22 §4, PRD 23 R14.
  */
@@ -33,7 +33,9 @@ export const PATCH: RequestHandler = async ({ params, request, locals }) => {
 				ownerId: body.ownerId === 'me' ? actor._id : body.ownerId,
 				horizon: body.horizon,
 				planId: body.planId,
-				laterReviewed: body.laterReviewed === true ? true : undefined
+				laterReviewed: body.laterReviewed === true ? true : undefined,
+				// PRD 23 R21: an unplanned queued task goes to the owner only when this is true.
+				ownerDoesWork: body.ownerDoesWork
 			},
 			actor
 		);

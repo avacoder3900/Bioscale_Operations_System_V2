@@ -36,6 +36,7 @@ import {
 	reorderGoals,
 	setGoalCaps,
 	setPlannedFor,
+	setPlannedForMany,
 	setTaskHorizon,
 	updateGoal
 } from './service';
@@ -430,7 +431,7 @@ describe('loose work, caps and loads (PRD 23 R1–R3, R13, R14)', () => {
 		await expect(setGoalCaps({ now: 0 }, ref(jacob))).rejects.toMatchObject({ code: 'INVALID_INPUT' });
 		expect(await goalCaps()).toEqual({ now: 5, activeGoals: 3, laterFlagDays: 30, goalCountAdvice: 10 });
 	});
-	it('each person’s Now load and active goals', async () => {
+	it('each person’s Now load, the goals they work on and the goals they own (PRD 23 R22)', async () => {
 		const mine = await newGoal({ horizon: 'now' }); // owner: alejandro
 		const other = await newGoal({ title: 'Ship the reader', horizon: 'now', ownerId: 'u1' });
 		await newGoal({ title: 'Not yet', ownerId: 'u2' });
@@ -438,9 +439,14 @@ describe('loose work, caps and loads (PRD 23 R1–R3, R13, R14)', () => {
 		onList(ale, { status: 'waiting', listStatus: 'waiting' });
 		onList(ale, { routine: { kind: 'cleaning', scheduleId: 's', occurrenceDate: '2026-12-30' } });
 		const load = await peopleLoad();
-		expect(load.find((p) => p._id === 'u2')).toMatchObject({ nowLoad: 1, activeGoals: 2 });
-		expect(load.find((p) => p._id === 'u1')).toMatchObject({ nowLoad: 0, activeGoals: 1 });
-		expect(load.find((p) => p._id === 'u3')).toMatchObject({ nowLoad: 0, activeGoals: 0 });
+		// Alejandro owns two open goals (one in Now, one in Next) and works on one: the goal he owns with none of his tasks does not count.
+		expect(load.find((p) => p._id === 'u2')).toMatchObject({ nowLoad: 1, activeGoals: 1, ownedGoals: 2 });
+		// Jacob owns a Now goal and has no task from it: owning is not working on it.
+		expect(load.find((p) => p._id === 'u1')).toMatchObject({ nowLoad: 0, activeGoals: 0, ownedGoals: 1 });
+		expect(load.find((p) => p._id === 'u3')).toMatchObject({ nowLoad: 0, activeGoals: 0, ownedGoals: 0 });
+		// A waiting task from a goal counts as working on it.
+		onList(andres, { goalId: mine.id, status: 'waiting', listStatus: 'waiting' });
+		expect((await peopleLoad()).find((p) => p._id === 'u3')).toMatchObject({ nowLoad: 0, activeGoals: 1, ownedGoals: 0 });
 		expect(mine.horizon).toBe('now');
 	});
 });
@@ -454,7 +460,11 @@ describe('the Now plan end to end (PRD 23 R4, R6c, R6d)', () => {
 		const blocker = onList(jacob);
 		const blocked = task({ title: 'Label finished-goods area for boxed SPUs', links: [{ taskId: blocker._id, type: 'blocked_by' }] });
 		await attachTasks(g.id, [q1._id, q2._id, thin._id, blocked._id], ref(jacob));
+		// PRD 23 R21: every task is planned for a named person; one with nobody named waits.
+		for (const t of [q1, thin, blocked]) await setPlannedFor(t._id, 'u2', ref(jacob));
 		await setPlannedFor(q2._id, 'u3', ref(jacob));
+		const nobody = task({ title: 'Print the tray labels on the Zebra' });
+		await attachTasks(g.id, [nobody._id], ref(jacob));
 		const asked = await createListItem({ title: 'Order 200 uL tips', assigneeId: 'u3' }, ref(ale));
 
 		const plan = await nowPlan('2026-12-31');
@@ -465,6 +475,7 @@ describe('the Now plan end to end (PRD 23 R4, R6c, R6d)', () => {
 			[blocked._id, `Blocked by ${blocker.trackingNumber}.`]
 		]);
 		expect(plan.needsCheck).toEqual([]);
+		expect(plan.unassigned).toEqual([{ taskId: nobody._id, goalId: g.id, trackingNumber: nobody.trackingNumber, title: nobody.title }]);
 		// Reading the plan changes nothing.
 		expect(stored(q1._id).assignee).toBeUndefined();
 
@@ -478,7 +489,7 @@ describe('the Now plan end to end (PRD 23 R4, R6c, R6d)', () => {
 		expect(told.find((t) => t.userId === 'u3')!.items.sort()).toEqual([asked.id, q2._id].sort());
 		// Nothing left to pull: a second run places nothing.
 		expect((await applyNowPlan(ref(jacob))).applied).toEqual([]);
-		expect((await getGoal(g.id)).goal.counts).toMatchObject({ queued: 2, onLists: 2 });
+		expect((await getGoal(g.id)).goal.counts).toMatchObject({ queued: 3, onLists: 2 });
 	});
 });
 
@@ -526,8 +537,8 @@ describe('amendment 1: front of the queue (PRD 22 R21, PRD 23 R18)', () => {
 	it('a new task created at the front is the next one the plan pulls for that goal', async () => {
 		const g = await newGoal({ horizon: 'now' }); // owner: alejandro
 		for (let i = 0; i < 5; i++) onList(ale, { workMode: i ? 'hands_on' : 'agent' });
-		const old = await createListItem({ title: 'Cut aluminum shim on the Cricut', ...{ description: GOOD.description, doneWhen: GOOD.dor.deliverable }, goalId: g.id }, ref(jacob));
-		const urgent = await createListItem({ title: 'Order the controller board today', description: 'Agreed in the meeting.', doneWhen: 'The order is placed.', goalId: g.id, position: 'front' }, ref(jacob));
+		const old = await createListItem({ title: 'Cut aluminum shim on the Cricut', ...{ description: GOOD.description, doneWhen: GOOD.dor.deliverable }, goalId: g.id, plannedForId: 'u2' }, ref(jacob));
+		const urgent = await createListItem({ title: 'Order the controller board today', description: 'Agreed in the meeting.', doneWhen: 'The order is placed.', goalId: g.id, position: 'front', plannedForId: 'u2' }, ref(jacob));
 		expect((await getGoal(g.id)).tasks.map((t) => t.id)).toEqual([urgent.id, old.id]);
 		// Under the goal at once; on the list with the night's plan.
 		expect(urgent).toMatchObject({ listStatus: 'holding', goal: { id: g.id } });
@@ -565,5 +576,77 @@ describe('amendment 1: actual size (PRD 23 R20)', () => {
 		expect(await sizeAccuracy('u2')).toEqual({ ratio: 3.5, count: 1 });
 		expect(await sizeAccuracy('u3')).toEqual({ ratio: null, count: 0 });
 		expect(await sizeAccuracy()).toEqual({ ratio: 3.5, count: 1 });
+	});
+});
+
+describe('amendment 2: owning a goal is not doing its tasks (PRD 23 R21–R24, R26)', () => {
+	const three = async (g: { id: string }) => {
+		const ts = [task(), task({ title: 'Measure 3 structure bottoms at the rail seat' }), task({ title: 'Label finished-goods area for boxed SPUs' })];
+		await attachTasks(g.id, ts.map((t) => t._id), ref(jacob));
+		return ts;
+	};
+	it('R26: a goal owned by one person with three unassigned queued tasks pulls nothing and lists three unassigned; naming a person on one pulls it for them', async () => {
+		const g = await newGoal({ horizon: 'now' }); // owner: alejandro
+		const [a, b, c] = await three(g);
+		const before = await nowPlan('2026-12-31');
+		expect(before.pulls).toEqual([]);
+		expect(before.unassigned.map((u) => [u.taskId, u.goalId])).toEqual([a, b, c].map((t) => [t._id, g.id]));
+		expect(before.skipped).toEqual([]);
+		expect(before.room.map((r) => [r.username, r.open, r.cap])).toEqual([
+			['alejandro', 0, 6],
+			['andres', 0, 6],
+			['jacob', 0, 6]
+		]);
+		expect((await getGoal(g.id)).goal).toMatchObject({ ownerDoesWork: false, unassigned: 3 });
+
+		await setPlannedFor(b._id, 'u3', ref(jacob));
+		const after = await nowPlan('2026-12-31');
+		expect(after.pulls.map((p) => [p.taskId, p.username])).toEqual([[b._id, 'andres']]);
+		expect(after.unassigned.map((u) => u.taskId)).toEqual([a._id, c._id]);
+		expect(after.room.find((r) => r.username === 'andres')).toMatchObject({ open: 1, cap: 6 });
+		expect((await getGoal(g.id)).goal.unassigned).toBe(2);
+
+		// Applying places the named one and leaves the other two queued, on nobody's list.
+		const out = await applyNowPlan(ref(jacob));
+		expect(out.applied.map((p) => p.taskId)).toEqual([b._id]);
+		expect(stored(b._id)).toMatchObject({ assignee: ref(andres), listStatus: 'on_list' });
+		expect(stored(a._id).assignee).toBeUndefined();
+		expect(stored(a._id).listStatus).toBe('holding');
+	});
+	it('R21 exception: ownerDoesWork is off by default, set by a manager only, and brings the fallback to the owner back', async () => {
+		const g = await newGoal({ horizon: 'now' });
+		const [a, b, c] = await three(g);
+		await expect(updateGoal(g.id, { ownerDoesWork: true }, ref(ale))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+		await expect(updateGoal(g.id, { ownerDoesWork: 'yes' as any }, ref(jacob))).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+		expect(await updateGoal(g.id, { ownerDoesWork: true }, ref(jacob))).toMatchObject({ ownerDoesWork: true, unassigned: 0 });
+		expect(mem.audits.at(-1)).toMatchObject({ newData: { event: 'goal.update', ownerDoesWork: true }, oldData: { ownerDoesWork: false } });
+		const plan = await nowPlan();
+		expect(plan.pulls.map((p) => [p.taskId, p.username])).toEqual([a, b, c].map((t) => [t._id, 'alejandro']));
+		expect(plan.unassigned).toEqual([]);
+		expect(await updateGoal(g.id, { ownerDoesWork: false }, ref(jacob))).toMatchObject({ ownerDoesWork: false, unassigned: 3 });
+		expect((await nowPlan()).pulls).toEqual([]);
+		expect(await createGoal({ title: 'Run the wax line', ownerId: 'u2', ownerDoesWork: true }, ref(jacob))).toMatchObject({ ownerDoesWork: true });
+	});
+	it('R24: Planned For on several tasks at once, by a manager or the goal owner; all under this goal or nothing is written', async () => {
+		const g = await newGoal({ horizon: 'now' }); // owner: alejandro
+		const [a, b, c] = await three(g);
+		const elsewhere = task();
+		await expect(setPlannedForMany(g.id, [a._id, b._id], 'u3', ref(andres))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+		await expect(setPlannedForMany(g.id, [a._id, elsewhere._id], 'u3', ref(jacob))).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+		await expect(setPlannedForMany(g.id, [], 'u3', ref(jacob))).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+		await expect(setPlannedForMany(g.id, [a._id], 'u9', ref(jacob))).rejects.toMatchObject({ code: 'OWNER_INVALID' });
+		await expect(setPlannedForMany(g.id, [a._id], 'u3', SYSTEM)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+		expect(stored(a._id).plannedFor).toBeUndefined();
+
+		const out = await setPlannedForMany(g.id, [a._id, b._id, a._id], 'u3', ref(ale));
+		expect(out.goal.unassigned).toBe(1);
+		expect(out.tasks.filter((t) => t.plannedFor?._id === 'u3').map((t) => t.id)).toEqual([a._id, b._id]);
+		expect(stored(c._id).plannedFor).toBeUndefined();
+		expect((await nowPlan()).pulls.map((p) => [p.taskId, p.username])).toEqual([
+			[a._id, 'andres'],
+			[b._id, 'andres']
+		]);
+		// null clears it again.
+		expect((await setPlannedForMany(g.id, [a._id], null, ref(jacob))).goal.unassigned).toBe(2);
 	});
 });
