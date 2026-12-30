@@ -261,6 +261,8 @@ export { AgentSession, AGENT_SESSION_STATUSES } from './agent-session.js';
 export { HubSetting } from './hub-setting.js';
 // Phone notification devices (hub PRD 19).
 export { PushSubscription } from './push-subscription.js';
+// Hub session progress notes and questions between sessions (hub PRD 17).
+export { HubSessionNote, HUB_NOTE_KINDS } from './hub-session-note.js';
 // Sign-in hardening (PRD 02): failed-attempt counters and pending passkey challenges.
 export { AuthAttempt } from './auth-attempt.js';
 export { WebauthnChallenge } from './webauthn-challenge.js';

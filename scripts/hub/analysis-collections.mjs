@@ -108,7 +108,9 @@ export const NOT_GRANTED = [
 	'tool_confirmations', 'voice_memo_captures', 'voice_memo_digests', 'work_instruction_images',
 	'work_instructions', 'workflow_violations',
 	// added 2026-12-29 by the hub list / maintenance packages; not reviewed for analysis use
-	'list_rank_runs', 'pm_records', 'pm_schedules', 'newsletters'
+	'list_rank_runs', 'pm_records', 'pm_schedules', 'newsletters',
+	// added 2026-12-30 by hub PRD 17 (session notes and questions); not reviewed for analysis use
+	'hub_session_notes'
 ];
 
 export const ALLOWED = Object.values(ALLOWED_GROUPS).flat();

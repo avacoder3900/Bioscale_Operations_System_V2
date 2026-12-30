@@ -56,12 +56,15 @@
 		branch: string | null;
 		receipt: { summary: string | null; endedReason: string | null; commits: string[]; filesChanged: number | null } | null;
 	};
+	type TrailEntry = { at: string | null; kind: 'handoff' | 'progress' | 'question' | 'answer'; sessionName: string | null; requestedBy: string | null; toSessionName?: string; text: string };
+	const TRAIL_LABEL: Record<TrailEntry['kind'], string> = { handoff: 'Handoff', progress: 'Progress', question: 'Question', answer: 'Answer' };
 	type Git = { sessions: number; commits: number; filesChanged: number; branches: string[]; text: string | null };
 
 	let { data } = $props();
 	const detail = $derived(data.detail);
 	const people = $derived(data.people as Person[]);
 	const canWrite = $derived(data.canWrite as boolean);
+	const trail = $derived((data.trail as TrailEntry[] | undefined) ?? []);
 
 	// Local copies so a change shows at once; re-synced whenever the load re-runs.
 	// svelte-ignore state_referenced_locally
@@ -509,6 +512,26 @@
 			</form>
 		{/if}
 	</section>
+
+	{#if trail.length}
+		<section class={card} data-section="trail">
+			<h3 class={heading}>Session Trail</h3>
+			<ul class="space-y-2">
+				{#each trail as t, i (i)}
+					<li class="text-sm" data-trail-kind={t.kind}>
+						<p class="tron-text-muted flex flex-wrap items-center gap-1.5 text-xs">
+							<span class={chip} style="background: var(--color-tron-bg-tertiary); color: var(--color-tron-text-secondary);">{TRAIL_LABEL[t.kind]}</span>
+							<span class="break-all font-mono">{t.sessionName ?? 'Unknown'}</span>
+							{#if t.toSessionName}<span class="break-all">To <span class="font-mono">{t.toSessionName}</span></span>{/if}
+							{#if t.requestedBy}<span>{t.requestedBy}</span>{/if}
+							<span>{when(t.at)}</span>
+						</p>
+						<p class="tron-text-primary whitespace-pre-wrap break-words">{t.text}</p>
+					</li>
+				{/each}
+			</ul>
+		</section>
+	{/if}
 
 	<section class={card} data-section="sessions">
 		<div class="flex items-center justify-between gap-2">

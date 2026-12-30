@@ -14,6 +14,7 @@
 				? allSessions.filter((s) => s.requestedBy?._id === data.userId || s.forUser?._id === data.userId)
 				: allSessions
 	);
+	const progress = $derived((data.progress ?? {}) as Record<string, { at: string | null; text: string }>);
 	const runner = $derived(data.runner as { lastSeenAt: string | null; id: string | null; silent: boolean });
 
 	// Row detail: the frozen start package is fetched when a row is opened.
@@ -221,7 +222,7 @@
 							<td class={td}>{fmtTime(s.startedAt)}</td>
 							<td class={td}>{s.endedAt ? fmtTime(s.endedAt) : fmtTime(s.expiresAt)}</td>
 							<td class={td}>{runtime(s)}</td>
-							<td class={`${td} max-w-[16rem]`}><span class="line-clamp-3 text-xs">{s.lastNote ?? ''}</span></td>
+							<td class={`${td} max-w-[16rem]`}>{#if progress[s.id]}<span class="line-clamp-4 block text-xs" data-progress-note>{progress[s.id].text}</span>{/if}<span class="line-clamp-3 block text-xs text-[var(--color-tron-text-secondary)]">{s.lastNote ?? ''}</span></td>
 							<td class={`${td} max-w-[20rem]`}>
 								{#if s.receipt}
 									<div class="line-clamp-4 whitespace-pre-line text-xs">{s.receipt.summary ?? ''}</div>
