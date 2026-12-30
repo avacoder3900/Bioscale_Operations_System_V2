@@ -2,13 +2,13 @@
 	// Tab bar shared by every /list page. Voice, Routine and Sessions belong to other packages; this only links to them.
 	import { page } from '$app/stores';
 
-	type Tab = { href: string; label: string; manager?: boolean };
+	type Tab = { href: string; label: string; manager?: boolean; reviewer?: boolean };
 	const ALL: Tab[] = [
 		{ href: '/list', label: 'My List' },
 		{ href: '/list/goals', label: 'Goals' },
 		{ href: '/list/holding', label: 'Loose Work' },
 		{ href: '/list/team', label: 'Team' },
-		{ href: '/list/morning', label: 'Morning', manager: true },
+		{ href: '/list/morning', label: 'Morning', reviewer: true },
 		{ href: '/list/voice', label: 'Voice' },
 		{ href: '/list/routine', label: 'Routine' },
 		{ href: '/list/growth', label: 'Growth' },
@@ -19,8 +19,8 @@
 		{ href: '/list/voice/checkin', label: 'EOD check-in' },
 		{ href: '/list/archive', label: 'Archive' }
 	];
-	// "Morning" is the managers' review of the night's draft (hub PRD 24 R26); the page refuses anyone else.
-	const tabs = $derived(ALL.filter((t) => !t.manager || $page.data.listManager === true));
+	// "Morning" is the review of the night's draft. Only the named reviewers see it (hub PRD 30 R14); the page is a 404 for anyone else.
+	const tabs = $derived(ALL.filter((t) => (!t.manager || $page.data.listManager === true) && (!t.reviewer || $page.data.reviewer === true)));
 	const path = $derived($page.url.pathname);
 	// A person's growth page lives under /list/person/…/growth and still belongs to the Growth tab.
 	const active = (href: string) =>

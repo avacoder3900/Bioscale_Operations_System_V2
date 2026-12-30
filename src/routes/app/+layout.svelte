@@ -6,7 +6,8 @@
 
 	let { children, data }: { children: Snippet; data: any } = $props();
 
-	const TABS = [
+	type Tab = { href: string; label: string; icon: string; dot?: boolean };
+	const BASE_TABS: Tab[] = [
 		{ href: '/app/stock', label: 'Stock', icon: 'M3 7l9-4 9 4-9 4-9-4zm0 0v10l9 4 9-4V7M12 11v10' },
 		{ href: '/app/spu', label: 'SPU', icon: 'M5 4h14v16H5zM9 8h6M9 12h6M9 16h2' },
 		{ href: '/app/wi', label: 'WI', icon: 'M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7' },
@@ -14,6 +15,11 @@
 		{ href: '/app/tasks', label: 'Tasks', icon: 'M4 6l2 2 3-3M4 12l2 2 3-3M4 18l2 2 3-3M12 7h8M12 13h8M12 19h8' },
 		{ href: '/app/agents', label: 'Agents', icon: 'M12 3v3M7 6h10v8H7zM4 10h3M17 10h3M9 18h6M10 14v4M14 14v4M10 10h.01M14 10h.01' }
 	];
+
+	// Hub PRD 30 R15: only a reviewer has the Review tab; the dot says a morning draft is waiting.
+	const TABS = $derived<Tab[]>(
+		data?.reviewer ? [...BASE_TABS, { href: '/app/review', label: 'Review', icon: 'M5 4h14v16H5zM9 9l2 2 4-4M9 15h6', dot: data?.reviewWaiting === true }] : BASE_TABS
+	);
 
 	const current = $derived(TABS.find((t) => $page.url.pathname === t.href || $page.url.pathname.startsWith(t.href + '/')));
 </script>
@@ -41,13 +47,14 @@
 		{@render children()}
 	</div>
 
-	<nav class="app-tabs" aria-label="Sections">
+	<nav class="app-tabs" aria-label="Sections" style="grid-template-columns: repeat({TABS.length}, 1fr)">
 		{#each TABS as tab (tab.href)}
 			<a href={tab.href} class="app-tab" class:active={current?.href === tab.href} aria-current={current?.href === tab.href ? 'page' : undefined}>
 				<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 					<path d={tab.icon} />
 				</svg>
 				<span>{tab.label}</span>
+				{#if tab.dot}<span class="app-tab-dot" aria-label="Waiting"></span>{/if}
 			</a>
 		{/each}
 	</nav>
@@ -109,6 +116,7 @@
 		border-top: 1px solid var(--color-tron-border);
 	}
 	.app-tab {
+		position: relative;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
@@ -118,6 +126,15 @@
 		font-size: 0.7rem;
 		color: var(--color-tron-text-secondary);
 		text-decoration: none;
+	}
+	.app-tab-dot {
+		position: absolute;
+		top: 0.45rem;
+		left: calc(50% + 0.5rem);
+		width: 0.5rem;
+		height: 0.5rem;
+		border-radius: 9999px;
+		background: var(--color-tron-red);
 	}
 	.app-tab.active {
 		color: var(--color-tron-cyan);
