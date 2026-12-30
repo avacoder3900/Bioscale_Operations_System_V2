@@ -661,7 +661,7 @@ async function writePoFromExtraction(ctx: RogCtx, sessionId: string, extracted: 
 	const poNumber = extracted.poNumber?.trim();
 	const supplierName = extracted.supplierName?.trim();
 	if (!poNumber || !supplierName) {
-		throw new RogError(`Could not read the ${!poNumber ? 'order number (purchase order, sales order or similar)' : 'supplier'} from this document. Add the PO by hand, then attach the photo.`);
+		throw new RogError(`Could not read the ${!poNumber ? 'order number (purchase order, sales order or similar)' : 'supplier'} from this document. Try a clearer photo that shows the top of the page.`);
 	}
 	const { _id: poId, existing } = await addPurchaseOrder(ctx, sessionId, { poNumber, supplierName, extractedRaw: extracted }, user);
 	for (const doc of docs) await addDocument(ctx, sessionId, poId, doc, user);
