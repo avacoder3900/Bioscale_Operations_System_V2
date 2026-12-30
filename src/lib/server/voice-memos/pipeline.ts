@@ -11,6 +11,7 @@ import { ambiguousInitials, parseInitialsMap, resolveInitials } from './speakers
 import { ingestVoicenote, SERVICE_USERNAME, type IngestOutcome } from './ingest';
 import { runEffects } from './effects';
 import type { InitialsResolver } from './grammar';
+import { reviewerPeople } from '$lib/server/synthesis/reviewers';
 
 /** Initials → person, over the active users (never the shared service user). */
 export async function loadInitialsResolver(): Promise<InitialsResolver> {
@@ -46,11 +47,14 @@ export async function processVoicenote(opts: {
 }> {
 	const parsed = parseVoicenotesPayload(opts.body);
 	const resolve = await loadInitialsResolver();
+	// PRD 30 D5, R14: a review note counts only from a reviewer (hub_settings.reviewers).
+	const reviewerIds = new Set((await reviewerPeople()).map((m) => m._id));
 	const result = await ingestVoicenote({
 		parsed,
 		speaker: opts.keyOwner,
 		deliveredBy: opts.keyOwner.username,
 		resolve,
+		isReviewer: (userId) => reviewerIds.has(userId),
 		raw: opts.body,
 		allowlist: allowlistFromEnv(env.VOICENOTES_TAGS, env.VOICENOTES_SPOKEN_TRIGGERS)
 	});

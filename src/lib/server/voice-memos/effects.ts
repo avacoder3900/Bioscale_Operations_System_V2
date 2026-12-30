@@ -8,6 +8,10 @@
  *              it. Changes to the speaker's own items apply at once; changes
  *              to other people's items wait on the KanbanMemo (results[n].state
  *              'pending') for the speaker, the owner or an admin.
+ *   review   → hub PRD 30 R4: creates nothing. The note is attached to the
+ *              open morning draft (daily_syntheses.reviewNoteIds), or kept
+ *              until there is one. A reviewer reads it back on /list/morning
+ *              and presses Apply there; nothing here changes a list.
  *   unsorted / experiment → nothing.
  *
  * Effects run once per note. runEffects() claims the memo (pending → running)
@@ -49,7 +53,7 @@ const STUCK_MS = 5 * 60_000;
 const MAX_ATTEMPTS = 3;
 const SPIKE_MAX_ITEMS = 8;
 const MEETING_MAX_ITEMS = 15;
-const hasEffects = (kind: string) => kind === 'spike' || kind === 'meeting' || kind === 'eod';
+const hasEffects = (kind: string) => kind === 'spike' || kind === 'meeting' || kind === 'eod' || kind === 'review';
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** R19: the speaker acts; a note nobody is named on acts as the service user. */
@@ -316,6 +320,13 @@ async function runEod(memo: any): Promise<EffectOutcome> {
 	return { status: 'ok', message: eodMessage(applied.results), llmUsed: true, extra: { 'effects.unresolved': applied.unresolved ?? [] } };
 }
 
+/** Hub PRD 30 R4, R5: attach waiting review notes to the open morning draft. Changes no list. */
+async function runReview(): Promise<EffectOutcome> {
+	const { attachReviewNotes } = await import('$lib/server/synthesis/review-notes');
+	const hit = await attachReviewNotes();
+	return { status: 'ok', message: hit ? `Attached to the morning review for ${hit.day}` : 'Kept for the next morning review' };
+}
+
 /**
  * Run the effect of one memo, if it is waiting (R16). Returns null when there
  * was nothing to claim (already running, already done, or not found).
@@ -337,7 +348,9 @@ export async function runEffects(memoId: string): Promise<{ status: EffectStatus
 					? await runMeeting(memo)
 					: memo.kind === 'eod'
 						? await runEod(memo)
-						: { status: 'skipped', message: 'Stored' };
+						: memo.kind === 'review'
+							? await runReview()
+							: { status: 'skipped', message: 'Stored' };
 		await VoiceMemo.updateOne(
 			{ _id: memoId },
 			{

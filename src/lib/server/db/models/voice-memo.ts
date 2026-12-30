@@ -63,8 +63,8 @@ const voiceMemoSchema = new Schema(
 		deliveredBy: { type: String, default: null },
 
 		tags: { type: [String], default: [] },
-		/** spike = adds list items; meeting; eod; experiment (unchanged); unsorted = matched nothing, kept for a person to re-file. */
-		kind: { type: String, enum: ['eod', 'experiment', 'spike', 'meeting', 'unsorted'], required: true },
+		/** spike = adds list items; meeting; eod; experiment (unchanged); review = a reviewer's spoken morning review (hub PRD 30); unsorted = matched nothing, kept for a person to re-file. */
+		kind: { type: String, enum: ['eod', 'experiment', 'spike', 'meeting', 'review', 'unsorted'], required: true },
 		experimentRef: { type: String, default: null },
 		/** How the allowlist matched: a Voicenotes tag, or a spoken lead-in ("EOD …"). */
 		matchedBy: { type: String, enum: ['tag', 'title', 'spoken', 'none', 'refiled'], required: true },

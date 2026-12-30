@@ -3,8 +3,10 @@
  *
  *   <initials> <kind> [rest]   or   <kind> <initials> [rest]
  *
- * Kinds: spike, meeting (mtg), eod (end of day). `experiment` keeps its old
- * rules. A note that matches nothing is `unsorted` — stored, never dropped.
+ * Kinds: spike, meeting (mtg), eod (end of day), review (hub PRD 30: a
+ * reviewer's spoken morning review; from anyone else it is `unsorted`).
+ * `experiment` keeps its old rules. A note that matches nothing is `unsorted`
+ * — stored, never dropped.
  *
  * Pure functions — no DB, no env. People are looked up through the `resolve`
  * callback (speakers.ts resolveInitials bound to the active users), so initials
@@ -21,7 +23,7 @@ import {
 	type ParsedVoicenote
 } from './parse';
 
-export type NoteKind = 'eod' | 'experiment' | 'spike' | 'meeting' | 'unsorted';
+export type NoteKind = 'eod' | 'experiment' | 'spike' | 'meeting' | 'review' | 'unsorted';
 export const REFILE_KINDS = ['spike', 'meeting', 'eod', 'unsorted'] as const;
 
 export interface Person {
@@ -67,7 +69,7 @@ export interface NoteClassification {
 	restTitle: string | null;
 }
 
-const KIND_WORDS: Record<string, 'spike' | 'meeting'> = { spike: 'spike', meeting: 'meeting', mtg: 'meeting' };
+const KIND_WORDS: Record<string, 'spike' | 'meeting' | 'review'> = { spike: 'spike', meeting: 'meeting', mtg: 'meeting', review: 'review' };
 const TOKEN = /[^\s\-–—:;,.\/|]+/g;
 const EDGE_SEPS = /^[\s\-–—:;,.\/|]+|[\s\-–—:;,\/|]+$/g;
 
@@ -123,7 +125,7 @@ export function firstSentence(text: string | null | undefined): string {
 }
 
 interface GrammarHit {
-	kind: 'spike' | 'meeting';
+	kind: 'spike' | 'meeting' | 'review';
 	speaker: Person | null;
 	initials: string | null;
 	ownerHint: Person | null;
@@ -187,11 +189,14 @@ export function classifyNote(
 		restTitle: g.rest || null
 	});
 
+	// PRD 30 R4: `<initials> review [rest]`. It names nobody else and goes nowhere: no "for XX", no holding.
+	const review = (g: GrammarHit, matchedBy: 'title' | 'spoken'): NoteClassification => ({ ...none, kind: 'review', experimentRef: null, matchedBy, speaker: g.speaker, initials: g.initials });
+
 	// 1. Tags.
 	const tagKind = note.tags.includes('spike') ? 'spike' : note.tags.includes('meeting') || note.tags.includes('mtg') ? 'meeting' : null;
 	if (tagKind) {
 		if (title && title.kind === tagKind) return fromGrammar(withTranscriptHint(title), 'tag');
-		const h = withTranscriptHint({ kind: tagKind, speaker: null, initials: null, ...hints(note.title ?? '', resolve) });
+		const h = withTranscriptHint({ kind: tagKind as 'spike' | 'meeting', speaker: null, initials: null, ...hints(note.title ?? '', resolve) });
 		return fromGrammar(h, 'tag');
 	}
 	const matched = note.tags.filter((t) => cfg.tags.some((p) => tagMatches(t, p)));
@@ -201,8 +206,10 @@ export function classifyNote(
 		return eod('tag');
 	}
 
-	// 2. Title grammar: needs a person (speaker or "for XX").
-	if (title) {
+	// 2. Title grammar: needs a person (speaker or "for XX"). A review is always its speaker's own (PRD 30 R4).
+	if (title?.kind === 'review') {
+		if (title.speaker) return review(title, 'title');
+	} else if (title) {
 		const g = withTranscriptHint(title);
 		if (g.speaker || g.ownerHint) return fromGrammar(g, 'title');
 	}
@@ -220,6 +227,7 @@ export function classifyNote(
 	// 5. Transcript grammar (R7): always needs the speaker's initials.
 	const head = (note.transcript ?? '').slice(0, 120);
 	const spoken = kindGrammar(head, resolve);
+	if (spoken?.speaker && spoken.kind === 'review') return review(spoken, 'spoken');
 	if (spoken?.speaker) {
 		// The item is named from the first sentence, without the lead-in.
 		const sentence = kindGrammar(firstSentence(note.transcript), resolve);
@@ -228,6 +236,14 @@ export function classifyNote(
 	}
 
 	return { ...none, kind: 'unsorted', experimentRef: null, matchedBy: 'none' };
+}
+
+/**
+ * PRD 30 D5, R14: only a reviewer reviews. A review note from anyone else is
+ * stored as unsorted (its speaker is kept, so the inbox still shows whose it is).
+ */
+export function reviewersOnly(cls: NoteClassification, isReviewer: boolean): NoteClassification {
+	return cls.kind === 'review' && !isReviewer ? { ...cls, kind: 'unsorted', matchedBy: 'none' } : cls;
 }
 
 /** Cut to `max` characters at a word boundary, with an ellipsis. */

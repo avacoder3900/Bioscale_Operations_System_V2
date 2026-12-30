@@ -221,3 +221,32 @@ describe('ingestVoicenote', () => {
 		expect((await send({ event: 'recording.created', data: { title: 'EOD' } })).outcome).toBe('invalid');
 	});
 });
+
+describe('review notes (hub PRD 30 R4, D5, R14)', () => {
+	const svc = { _id: 'svc', username: 'voicenotes' };
+	const resolve: any = (c: string[]) => (c.includes('JQ') ? { user: { _id: 'u1', username: 'jacob' }, initials: 'JQ' } : c.includes('AV') ? { user: { _id: 'u2', username: 'alejandro' }, initials: 'AV' } : null);
+	const go = (body: any, isReviewer?: (id: string) => boolean) => ingestVoicenote({ parsed: parseVoicenotesPayload(body), speaker: svc, raw: body, allowlist: DEFAULT_ALLOWLIST, resolve, isReviewer });
+	const onlyJacob = (id: string) => id === 'u1';
+
+	it('a reviewer\u2019s "JQ Review" is stored as a review and its effect is queued', async () => {
+		expect(await go(note('recording.created', { title: 'JQ Review', transcript: 'Give one twenty three to Rachel.' }), onlyJacob)).toMatchObject({ outcome: 'created', effectsQueued: true });
+		expect(state.memos[0]).toMatchObject({ kind: 'review', speaker: { username: 'jacob' }, effects: { status: 'pending', kind: 'review' }, createdTaskIds: [], tasksCreated: 0 });
+	});
+
+	it('the same title from someone who is not a reviewer is unsorted and does nothing, admin or not', async () => {
+		expect(await go(note('recording.created', { title: 'AV Review', transcript: 'Accept everything.' }), onlyJacob)).toMatchObject({ outcome: 'created', effectsQueued: false });
+		expect(state.memos[0]).toMatchObject({ kind: 'unsorted', matchedBy: 'none', speaker: { username: 'alejandro' }, effects: { status: 'skipped' } });
+	});
+
+	it('with no way to tell who reviews, nobody does', async () => {
+		await go(note('recording.created', { title: 'JQ Review', transcript: 'x' }));
+		expect(state.memos[0].kind).toBe('unsorted');
+	});
+
+	it('retitling a note to a review makes it one, for a reviewer only', async () => {
+		await go(note('recording.created', { title: 'Thoughts', transcript: 'x' }), onlyJacob);
+		expect(state.memos[0].kind).toBe('unsorted');
+		expect(await go(note('recording.updated', { title: 'JQ review' }), onlyJacob)).toMatchObject({ outcome: 'updated', effectsQueued: true });
+		expect(state.memos[0]).toMatchObject({ kind: 'review', 'effects.status': 'pending' });
+	});
+});

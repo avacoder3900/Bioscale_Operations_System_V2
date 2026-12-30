@@ -18,15 +18,17 @@
  *   initials moves it to that person; removing the initials leaves it where it is.
  * - Hub PRD 06: nothing is dropped. A note that matches no kind is stored as
  *   `unsorted`. Every stored note gets an `effects` record; spike / meeting /
- *   eod start `pending` and effects.ts runs them once.
+ *   eod / review start `pending` and effects.ts runs them once.
+ * - Hub PRD 30 D5, R14: a `review` note counts only from a reviewer (`isReviewer`);
+ *   from anyone else, or with no way to tell, it is stored as `unsorted`.
  */
 import { VoiceMemo, AuditLog, generateId } from '$lib/server/db';
 import { countWords, type AllowlistConfig, type ParsedVoicenote } from './parse';
-import { classifyNote, initialsCandidates, type InitialsResolver, type NoteKind } from './grammar';
+import { classifyNote, initialsCandidates, reviewersOnly, type InitialsResolver, type NoteKind } from './grammar';
 
 /** The shared Voicenotes account's webhook key belongs to this service user. */
 export const SERVICE_USERNAME = 'voicenotes';
-const hasEffects = (kind: NoteKind | string) => kind === 'spike' || kind === 'meeting' || kind === 'eod';
+const hasEffects = (kind: NoteKind | string) => kind === 'spike' || kind === 'meeting' || kind === 'eod' || kind === 'review';
 
 export type IngestOutcome =
 	| 'created'
@@ -55,6 +57,8 @@ export async function ingestVoicenote(opts: {
 	initials?: string | null;
 	/** Maps title initials to a person. Without it only the key's owner (or `initials`) can be the speaker. */
 	resolve?: InitialsResolver;
+	/** PRD 30 D5, R14: whether a person is a morning reviewer. Without it nobody is, so no note is a review. */
+	isReviewer?: (userId: string) => boolean;
 	now?: Date;
 }): Promise<{ outcome: IngestOutcome; memoId?: string; effectsQueued?: boolean }> {
 	const { parsed, raw, allowlist } = opts;
@@ -65,6 +69,7 @@ export async function ingestVoicenote(opts: {
 	const now = opts.now ?? new Date();
 	const deliveredBy = opts.deliveredBy ?? speaker.username;
 	const changedBy = `voicenotes-webhook:${deliveredBy}`;
+	const reviewGate = (c: ReturnType<typeof classifyNote>) => reviewersOnly(c, !!c.speaker && !!opts.isReviewer?.(c.speaker._id));
 
 	if (parsed.action === 'other') return { outcome: 'ignored' };
 	if (!parsed.noteId) return { outcome: 'invalid' };
@@ -106,7 +111,7 @@ export async function ingestVoicenote(opts: {
 		};
 		const transcriptChanged = next.transcript !== (existing.transcript ?? '');
 		// Re-derive kind and people from the new content (R14).
-		const cls = classifyNote(next, allowlist, resolve);
+		const cls = reviewGate(classifyNote(next, allowlist, resolve));
 		if (!initials && cls.speaker) {
 			speaker = cls.speaker;
 			initials = cls.initials;
@@ -203,7 +208,7 @@ export async function ingestVoicenote(opts: {
 	}
 
 	// ---- created / updated, new memo -------------------------------------------
-	const cls = classifyNote(parsed, allowlist, resolve);
+	const cls = reviewGate(classifyNote(parsed, allowlist, resolve));
 	if (!initials && cls.speaker) {
 		speaker = cls.speaker;
 		initials = cls.initials;

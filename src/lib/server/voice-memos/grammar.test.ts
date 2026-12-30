@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyNote, cutTitle, firstSentence, initialsCandidates, spikeItemTitle, kindGrammar } from './grammar';
+import { classifyNote, cutTitle, firstSentence, initialsCandidates, reviewersOnly, spikeItemTitle, kindGrammar } from './grammar';
 import { DEFAULT_ALLOWLIST, countWords, durationOf, parseVoicenotesPayload } from './parse';
 import { resolveInitials, parseInitialsMap } from './speakers';
 
@@ -189,5 +189,49 @@ describe('initialsCandidates (R3: where initials may stand)', () => {
 		expect(c).toMatchObject({ kind: 'unsorted', speaker: null });
 		const named = classifyNote({ title: 'JQ spike order tips', transcript: 'x', tags: [] }, DEFAULT_ALLOWLIST, resolver(two, parseInitialsMap('JQ:jacob')));
 		expect(named).toMatchObject({ kind: 'spike', speaker: { username: 'jacob' } });
+	});
+});
+
+describe('review (hub PRD 30 R4, D5)', () => {
+	it.each([
+		['JQ review', 'jacob'],
+		['JQ Review Wednesday morning', 'jacob'],
+		['Review JQ', 'jacob'],
+		['review - av - thoughts on the draft', 'alejandro'],
+		['J.Q. review', 'jacob']
+	])('%s → a review by %s', (title, speaker) => {
+		const c = cls(title);
+		expect(c).toMatchObject({ kind: 'review', matchedBy: 'title', ownerHint: null, ownerHintHolding: false, restTitle: null, experimentRef: null });
+		expect(c.speaker?.username).toBe(speaker);
+	});
+
+	it('needs the speaker\u2019s own initials next to the word; "for XX" and tags do not make one', () => {
+		expect(cls('Review of the wax data').kind).toBe('unsorted');
+		expect(cls('Review for AV').kind).toBe('unsorted');
+		expect(cls('ZZ review').kind).toBe('unsorted');
+		expect(cls('Design review notes').kind).toBe('unsorted');
+		expect(cls('Untitled', 'x', ['review']).kind).toBe('unsorted');
+		// A review names nobody else and sends nothing to holding.
+		expect(cls('JQ review for AV holding')).toMatchObject({ kind: 'review', ownerHint: null, ownerHintHolding: false });
+	});
+
+	it('the other kinds still win where they did', () => {
+		expect(cls('JQ spike review the wax data')).toMatchObject({ kind: 'spike', restTitle: 'review the wax data' });
+		expect(cls('JQ EOD review')).toMatchObject({ kind: 'eod' });
+		expect(cls('Untitled', 'x', ['spike'])).toMatchObject({ kind: 'spike' });
+	});
+
+	it('is read from the first words of the transcript when the title says nothing', () => {
+		const c = cls('New recording', 'JQ review. Give one twenty three to Rachel.');
+		expect(c).toMatchObject({ kind: 'review', matchedBy: 'spoken' });
+		expect(c.speaker?.username).toBe('jacob');
+	});
+
+	it('only a reviewer reviews: from anyone else it is unsorted, with the speaker kept', () => {
+		const c = cls('AV review');
+		expect(reviewersOnly(c, true)).toBe(c);
+		expect(reviewersOnly(c, false)).toMatchObject({ kind: 'unsorted', matchedBy: 'none', speaker: { username: 'alejandro' } });
+		const spike = cls('AV spike fix printer');
+		expect(reviewersOnly(spike, false)).toBe(spike);
 	});
 });
