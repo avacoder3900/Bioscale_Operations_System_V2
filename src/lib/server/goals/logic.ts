@@ -115,7 +115,8 @@ const ms = (v: unknown): number => {
  * PRD 22 R15: open, in Now, nothing queued and nothing on a list, and no check
  * recorded since the last task under it closed. `lastTaskClosedAt` is when that
  * was (the service knows; a goal read from the API carries `needsCheck` already).
- * Without it, any recorded check counts as the answer.
+ * A goal that never had a task closed is new, not finished: it needs no check.
+ * Without that time, any recorded check counts as the answer.
  */
 export function goalNeedsCheck(
 	goal: { status?: unknown; horizon?: unknown; checks?: readonly { at?: unknown }[] | null; lastTaskClosedAt?: unknown },
@@ -125,7 +126,8 @@ export function goalNeedsCheck(
 	if (!goal || goal.status !== 'open' || goal.horizon !== 'now') return false;
 	if (counts.queued + counts.onLists !== 0) return false;
 	const lastCheck = Math.max(0, ...(goal.checks ?? []).map((c) => ms(c?.at)));
-	if (!lastCheck) return true;
+	// A goal that has never had a task closed is new, not finished: nothing to check yet.
+	if (!lastCheck) return ms(lastTaskClosedAt) > 0;
 	return ms(lastTaskClosedAt) > lastCheck;
 }
 

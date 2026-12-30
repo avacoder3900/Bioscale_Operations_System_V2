@@ -236,12 +236,13 @@ describe('buildNowPlan: over the cap and goals to check (R6b)', () => {
 		const p = plan({ people: [person(jacob, balanced(4))], goals: [goal('g1', 1)], queued: [task('a1', 'g1', 1)] }, { now: 3 });
 		expect(p.overCap).toEqual([{ username: 'jacob', open: 4, cap: 3 }]);
 	});
-	it('names Now goals with nothing queued and nothing on a list', () => {
+	it('names Now goals whose tasks ran out; a new goal with no task ever closed is not named', () => {
 		const none = { queued: 0, onLists: 0, doing: 0, waiting: 0, done: 2, dropped: 0 };
 		const p = plan({
 			people: [person(jacob)],
 			goals: [
-				goal('empty', 1, jacob, { counts: none }),
+				goal('empty', 1, jacob, { counts: none, lastTaskClosedAt: '2026-12-29T10:00:00Z' }),
+				goal('brand-new', 4, jacob, { counts: { ...none, done: 0 } }),
 				goal('busy', 2),
 				goal('answered', 3, jacob, { counts: none, checks: [{ at: '2026-12-30T10:00:00Z' }], lastTaskClosedAt: '2026-12-29T10:00:00Z' })
 			]

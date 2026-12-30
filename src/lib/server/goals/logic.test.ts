@@ -52,17 +52,24 @@ describe('counts', () => {
 describe('goalNeedsCheck (PRD 22 R15)', () => {
 	const empty = { queued: 0, onLists: 0 };
 	const now = { status: 'open', horizon: 'now', checks: [] as any[] };
-	it('an open Now goal with nothing queued and nothing on a list needs a check', () => {
-		expect(goalNeedsCheck(now, empty)).toBe(true);
+	it('an open Now goal whose tasks ran out (nothing queued, nothing on a list, a task has closed) needs a check', () => {
+		expect(goalNeedsCheck(now, empty, '2026-12-30T09:00:00Z')).toBe(true);
+		expect(goalNeedsCheck({ ...now, lastTaskClosedAt: new Date('2026-12-30T09:00:00Z') }, empty)).toBe(true);
+	});
+	it('a new goal that never had a task closed is new, not finished: nothing to check yet', () => {
+		expect(goalNeedsCheck(now, empty)).toBe(false);
+		expect(goalNeedsCheck(now, empty, null)).toBe(false);
+		expect(goalNeedsCheck({ ...now, checks: null }, empty, undefined)).toBe(false);
 	});
 	it('not while work is queued or on a list', () => {
-		expect(goalNeedsCheck(now, { queued: 1, onLists: 0 })).toBe(false);
-		expect(goalNeedsCheck(now, { queued: 0, onLists: 2 })).toBe(false);
+		expect(goalNeedsCheck(now, { queued: 1, onLists: 0 }, '2026-12-30T09:00:00Z')).toBe(false);
+		expect(goalNeedsCheck(now, { queued: 0, onLists: 2 }, '2026-12-30T09:00:00Z')).toBe(false);
 	});
 	it('not for Next, Later or closed goals', () => {
-		expect(goalNeedsCheck({ ...now, horizon: 'next' }, empty)).toBe(false);
-		expect(goalNeedsCheck({ ...now, horizon: 'later' }, empty)).toBe(false);
-		expect(goalNeedsCheck({ ...now, status: 'closed' }, empty)).toBe(false);
+		const closedAt = '2026-12-30T09:00:00Z';
+		expect(goalNeedsCheck({ ...now, horizon: 'next' }, empty, closedAt)).toBe(false);
+		expect(goalNeedsCheck({ ...now, horizon: 'later' }, empty, closedAt)).toBe(false);
+		expect(goalNeedsCheck({ ...now, status: 'closed' }, empty, closedAt)).toBe(false);
 	});
 	it('a check recorded after the last task closed answers it; a task closing later asks again', () => {
 		const checked = { ...now, checks: [{ at: '2026-12-30T10:00:00Z' }] };
@@ -256,7 +263,9 @@ describe('input and views', () => {
 			{ _id: 'g1', number: 'GOAL-001', title: 'Build wax filling system', owner: { _id: 'u1', username: 'jacob' }, horizon: 'now', rank: 2, status: 'open', cycle: 2, checks: [], createdAt: new Date(0), updatedAt: new Date(0) },
 			countByStatus([])
 		);
-		expect(v).toMatchObject({ id: 'g1', number: 'GOAL-001', output: null, owner: { _id: 'u1', username: 'jacob' }, horizon: 'now', rank: 2, status: 'open', plan: null, cycle: 2, needsCheck: true, flagged: false, closedAt: null, closeNote: null });
+		// A new Now goal with no task ever closed does not ask for a check.
+		expect(v).toMatchObject({ id: 'g1', number: 'GOAL-001', output: null, owner: { _id: 'u1', username: 'jacob' }, horizon: 'now', rank: 2, status: 'open', plan: null, cycle: 2, needsCheck: false, flagged: false, closedAt: null, closeNote: null });
+		expect(toGoalView({ _id: 'g1', title: 'x', horizon: 'now', status: 'open' }, countByStatus(['done']), { lastTaskClosedAt: new Date() }).needsCheck).toBe(true);
 	});
 });
 
