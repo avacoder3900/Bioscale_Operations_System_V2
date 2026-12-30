@@ -29,7 +29,7 @@ vi.mock('$lib/server/db', () => {
 	};
 });
 
-import { attachReviewNotes, REVIEW_NOTES_MAX, reviewNotesOf, unreadReviewNotes } from './review-notes';
+import { attachReviewNotes, REVIEW_NOTES_MAX, reviewNotesOf } from './review-notes';
 
 const NOW = new Date('2026-12-30T14:00:00Z');
 const memo = (id: string, hoursAgo: number, x: any = {}) => ({ _id: id, kind: 'review', sourceDeletedAt: null, recordedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000), transcript: `words of ${id}`, speaker: { username: 'jacob' }, wordCount: 3, ...x });
@@ -67,11 +67,9 @@ describe('attachReviewNotes', () => {
 });
 
 describe('reading them', () => {
-	it('reviewNotesOf gives the words, oldest first; unread counts attached-and-unread plus waiting', async () => {
+	it('reviewNotesOf gives the words, oldest first', async () => {
 		state.memos = [memo('n2', 1), memo('n1', 3), memo('n3', 0.5)];
 		expect((await reviewNotesOf(['n2', 'n1'])).map((n) => [n.id, n.by, n.text])).toEqual([['n1', 'jacob', 'words of n1'], ['n2', 'jacob', 'words of n2']]);
 		expect(await reviewNotesOf([])).toEqual([]);
-		state.drafts = [draft('s1', '2026-12-29', { reviewNoteIds: ['n1', 'n2'] })];
-		expect(await unreadReviewNotes({ reviewNoteIds: ['n1', 'n2'], review: { readNoteIds: ['n1'] } }, NOW)).toBe(2); // n2 attached, n3 waiting
 	});
 });

@@ -1,6 +1,6 @@
 /**
- * Morning review by voice (hub PRD 30 R8 to R11): the checks on what the model
- * understood, the plain words each instruction is shown back in, the order
+ * Morning review by voice (hub PRD 30 R8 to R11): the checks on what the review
+ * session understood, the plain words each instruction is shown back in, the order
  * instructions are applied in, and the list each person would have after
  * Apply. Pure: no database, no model.
  *
@@ -9,9 +9,12 @@
  * its limit, and `stillValid` asks the same questions again right before Apply.
  */
 import { isHorizon, type Horizon } from '$lib/shared/goals';
-import { INSTRUCTION_TYPES, type InstructionType } from './review-prompt.js';
 
-export const REVIEW_LIMITS = { instructions: 60, said: 300, title: 120, description: 1000, doneWhen: 300, dictation: 8000, maxRank: 200 };
+/** R6: the instruction types, in the order they are described to the review session. */
+export const INSTRUCTION_TYPES = ['accept', 'reject', 'accept_all_for', 'accept_all_pulls', 'give', 'plan_for', 'new_task', 'hold', 'goal_move', 'goal_owner', 'drop_task', 'mark_done', 'unclear'] as const;
+export type InstructionType = (typeof INSTRUCTION_TYPES)[number];
+
+export const REVIEW_LIMITS = { instructions: 60, said: 300, title: 120, description: 1000, doneWhen: 300, maxRank: 200 };
 
 export type ReviewProposal = { id: string; type: string; taskId: string | null; username: string | null; goalId?: string | null; decision: 'pending' | 'accepted' | 'rejected'; applied: boolean; title?: string | null };
 
@@ -405,15 +408,4 @@ export function instructionWords(i: Pick<Instruction, 'type' | 'said' | 'proposa
 		case 'unclear':
 			return i.said;
 	}
-}
-
-/** What was said, made safe to sit inside a <dictation> block: no angle brackets, one run of text, cut to the limit. */
-export function cleanDictation(v: unknown): string {
-	return (typeof v === 'string' ? v : '')
-		.replace(/[<>]/g, ' ')
-		.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ' ')
-		.replace(/[ \t]+/g, ' ')
-		.replace(/\n{3,}/g, '\n\n')
-		.trim()
-		.slice(0, REVIEW_LIMITS.dictation);
 }

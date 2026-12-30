@@ -6,6 +6,7 @@
  */
 import { error, redirect } from '@sveltejs/kit';
 import { isReviewer } from './reviewers';
+import { talkState } from './review-session';
 import { reviewView } from './review-voice';
 import { getMorning, listDays, reviewContext } from './service';
 
@@ -13,6 +14,6 @@ export async function loadMorning(locals: App.Locals, day: string | null) {
 	if (!locals.user) redirect(302, '/login');
 	if (!(await isReviewer(locals.user))) error(404, 'Not Found');
 	const synthesis = await getMorning(day);
-	const [context, review, days] = await Promise.all([synthesis ? reviewContext(synthesis) : null, synthesis ? reviewView(synthesis) : null, listDays()]);
-	return JSON.parse(JSON.stringify({ synthesis, context, review, days, canRead: !!process.env.ANTHROPIC_API_KEY }));
+	const [context, review, days, talk] = await Promise.all([synthesis ? reviewContext(synthesis) : null, synthesis ? reviewView(synthesis) : null, listDays(), synthesis ? talkState(synthesis.id, locals.user) : null]);
+	return JSON.parse(JSON.stringify({ synthesis, context, review, days, talk }));
 }

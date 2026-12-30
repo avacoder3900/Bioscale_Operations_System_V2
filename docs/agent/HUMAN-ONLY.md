@@ -37,6 +37,7 @@ not call the check with that id, or (for a page) also accepts a key. It also fai
 | `hub_settings_write` | `src/routes/api/hub/settings/+server.ts` | `POST` (admin) |
 | `hub_settings_write` | `src/routes/api/hub/settings/reviewers/+server.ts` | `POST` (admin; PRD 30 R17) |
 | `hub_spawn` | `src/routes/api/list/items/[id]/spawn/+server.ts` | `POST` (`agent:run`, off switch, password again) |
+| `hub_spawn` | `src/routes/api/list/morning/[id]/session/+server.ts` | `POST` "Talk It Through" (a reviewer, `agent:run`, off switch, second sign-in step; PRD 30 R19) |
 | `hub_stop` | `src/routes/api/hub/sessions/[id]/stop/+server.ts` | `POST` (requester, assignee or admin; PRD 07) |
 | `newsletter_generate` | `src/routes/api/hub/newsletter/generate/+server.ts` | `POST` (admin; PRD 14 §7) |
 | `newsletter_edit` | `src/routes/api/hub/newsletter/[id]/+server.ts` | `PATCH` (admin; drafts only) |
@@ -45,7 +46,6 @@ not call the check with that id, or (for a page) also accepts a key. It also fai
 | `plan_discard` | `src/routes/api/list/plans/[id]/discard/+server.ts` | `POST` (kanban:write; drafts only) |
 | `synthesis_apply` | `src/routes/api/list/morning/[id]/apply/+server.ts` | `POST` (a reviewer in `hub_settings.reviewers`; PRD 18 R20, PRD 30 R11, R14) |
 | `synthesis_apply` | `src/routes/api/list/morning/[id]/skip/+server.ts` | `POST` (a reviewer; PRD 18 R21) |
-| `synthesis_review` | `src/routes/api/list/morning/[id]/understand/+server.ts` | `POST` (a reviewer in `hub_settings.reviewers`; PRD 30 R6) |
 | `synthesis_review` | `src/routes/api/list/morning/[id]/instructions/[iid]/+server.ts` | `DELETE` (a reviewer; PRD 30 R9) |
 | `goal_manage` | `src/routes/api/list/goals/+server.ts` | `POST` (list:manage or admin; PRD 22 R8) |
 | `goal_manage` | `src/routes/api/list/goals/[id]/+server.ts` | `PATCH` (list:manage or admin; PRD 22 R9) |
@@ -81,6 +81,7 @@ row here and its entry in `HUMAN_ONLY_ACTIONS` in the same change, or the unit t
 | `MCP_API_KEY` | The Claude connector | `/api/mcp` only | `mcp-connector` |
 | `MCP_INTERNAL_KEY` | The MCP server calling the agent API on the same deployment | Agent API, only with `x-bims-internal: mcp` | `mcp-connector` |
 | `HUB_RUNNER_KEY` | The Mini's runner | `/api/hub/runner/**` only | `hub-runner:<X-Hub-Runner-Id>` |
+| a session key: HMAC-SHA256 of the session id under `HUB_RUNNER_KEY` (`src/lib/server/hub/session-key.ts`); never stored | The Mini's runner, for one review session it holds | `GET /api/list/morning/[id]` and `POST /api/list/morning/[id]/instructions/propose`, only for the draft that records that session as its review session (PRD 30 R21). It can replace the draft's proposed instruction list and nothing else | `session:<session name>` |
 | `FLOOR_SYNC_KEY` | The floor server | Floor sync routes; no fallback to `AGENT_API_KEY` | unchanged |
 | `CRON_SECRET` | Vercel Cron | `/api/cron/**` | unchanged |
 

@@ -104,6 +104,12 @@ const dailySynthesisSchema = new Schema(
 		 * Written only by src/lib/server/synthesis/review-voice.ts.
 		 */
 		review: { type: Schema.Types.Mixed, default: null },
+		/**
+		 * Hub PRD 30 R19, R21: the session the review is talked through in: { id, name, requestedBy, at }.
+		 * Only this session may write the proposed instruction list. Written only by
+		 * src/lib/server/synthesis/review-session.ts.
+		 */
+		reviewSession: { type: Schema.Types.Mixed, default: null },
 		applyingAt: { type: Date, default: null }, // short lock while accepted proposals are applied
 		reviewedBy: { type: String, default: null },
 		reviewedAt: { type: Date, default: null },

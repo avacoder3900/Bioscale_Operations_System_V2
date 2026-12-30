@@ -1,18 +1,19 @@
 /**
- * Morning review by voice (hub PRD 30 §4, §5): understanding what the reviewer
- * said about the night's draft, showing it back, and applying it.
+ * Morning review by voice (hub PRD 30 §4, §5, Amendment 2): the instruction
+ * list the review session proposes, showing it back, and applying it.
  *
- * One model call per dictation. The dictation is untrusted: it travels inside
- * a <dictation> block of the user message, and every instruction the model
- * returns is checked against the ids that were in its input (checkReview)
- * before it is stored, and again (stillValid) right before Apply.
+ * The reviewer talks the draft through in a spawned session; that session
+ * writes one proposed instruction list to the draft (proposeInstructions).
+ * What it sends is untrusted: every instruction is checked against the ids
+ * the board holds (checkReview) before it is stored, and again (stillValid)
+ * right before Apply.
  *
- * Understanding and removing write only to the day's draft
+ * Proposing and removing write only to the day's draft
  * (`daily_syntheses.review`). Nothing here changes a list until a reviewer
  * presses Apply: applyReview runs the instructions in the fixed order of R11,
  * through the same list and goals service functions the buttons use, with the
  * reviewer as the actor, inside applyAccepted's lock. One failure does not stop
- * the others. With no model key the dictation is kept and marked unread (R8).
+ * the others.
  */
 import { connectDB, AuditLog, DailySynthesis, generateId, KanbanTask, User } from '$lib/server/db';
 import { assignItem, createListItem, loadHolding, loadPersonList, setItemStatus, type Actor } from '$lib/server/list/service';
@@ -20,15 +21,13 @@ import { deriveListStatus } from '$lib/shared/list-status';
 import { effectivePayload, SYNTHESIS_SOURCE } from './apply';
 import { nowLoadOf } from './gather';
 import * as goalsDoor from './goals-adapter';
-import { callModelFor, type ModelCall, type Tokens } from './llm';
+import type { Tokens } from './llm';
 import {
 	applyOrder,
 	checkReview,
-	cleanDictation,
 	decide,
 	instructionWords,
 	isLive,
-	MalformedReview,
 	projectLists,
 	stillValid,
 	type Instruction,
@@ -37,16 +36,11 @@ import {
 	type ReviewLabels,
 	type ReviewProposal
 } from './review-check';
-import { attachReviewNotes, reviewNotesOf, unreadReviewNotes } from './review-notes';
-import { REVIEW_PROMPT_VERSION, REVIEW_SCHEMA, reviewSystemPrompt } from './review-prompt';
 import { applyAccepted, dayAfter, serialize, SynthesisError, type ApplyResult, type ApplyTools, type Synthesis } from './service';
 
-/** R8: shown with a dictation that no model read. */
-export const COULD_NOT_READ = 'Could Not Read This; Use The Buttons';
 const SERVICE_USERNAME = 'voicenotes';
 const HOLDING_READ = 300;
 const QUEUED_PER_GOAL = 30;
-const LIST_LINES = 40;
 
 export type Dictation = {
 	id: string;
@@ -64,12 +58,17 @@ export type Dictation = {
 	/** Instructions the check dropped because they named something unknown. */
 	dropped: number;
 };
-/** R13: `daily_syntheses.review`. */
-export type StoredReview = { dictations: Dictation[]; instructions: Instruction[]; readNoteIds: string[]; appliedAt?: string | null; appliedBy?: string | null };
+/** Amendment 2, R21: which session wrote the list that is on the draft now. */
+export type Proposed = { sessionId: string; sessionName: string | null; at: string; count: number; dropped: number };
+/**
+ * R13: `daily_syntheses.review`. `dictations` and `readNoteIds` are the record of reviews typed
+ * into the page before Amendment 2; nothing writes them now. `seq` is the highest instruction
+ * number handed out, so a replaced list never reuses an id.
+ */
+export type StoredReview = { dictations: Dictation[]; instructions: Instruction[]; readNoteIds: string[]; seq?: number; proposed?: Proposed | null; appliedAt?: string | null; appliedBy?: string | null };
 
 const emptyReview = (): StoredReview => ({ dictations: [], instructions: [], readNoteIds: [] });
 const reviewOf = (doc: any): StoredReview => ({ ...emptyReview(), ...(doc?.review ?? {}) });
-const callReviewModel: ModelCall = callModelFor(REVIEW_SCHEMA, 8000);
 
 type TaskLine = { id: string; number: string | null; title: string };
 type BoardPerson = { _id: string; username: string; firstName: string; name: string; load: number; cap: number; items: (TaskLine & { status: string })[] };
@@ -174,50 +173,6 @@ export async function loadBoard(doc: any): Promise<Board> {
 	return { day: doc.day, people, goals, unassigned: [...groups].map(([goalId, list]) => ({ goalId, goal: goalWords(goalId), tasks: list })), proposals, heldBack, known, labels };
 }
 
-/** A row of an input block. `<` is written as an escape, so no title can close a block. */
-const row = (r: unknown) => JSON.stringify(r).replace(/</g, '\\u003c');
-const block = (name: string, rows: unknown[]) => `<${name}>\n${rows.map(row).join('\n')}\n</${name}>`;
-
-/** R6: the user message. The dictation comes last, in its own block, cleaned of angle brackets. */
-export function renderReviewInput(board: Board, dictation: string): string {
-	const t = (id: string | null) => (id ? (board.labels.task[id] ?? null) : null);
-	return [
-		`Morning review of the draft for lab day ${board.day}`,
-		block(
-			'proposals',
-			board.proposals.filter((p) => !p.applied).map((p) => ({ id: p.id, type: p.type, task: t(p.taskId), person: p.username, goal: p.goalId ? (board.labels.goal[p.goalId] ?? null) : null, ...(p.title ? { title: p.title } : {}), decision: p.decision }))
-		),
-		block('goals', board.goals.map((g) => ({ goalId: g.id, number: g.number, title: g.title, owner: g.owner, queued: g.queued.map((q) => ({ taskId: q.id, number: q.number, title: q.title, plannedFor: q.plannedFor })) }))),
-		block('unassigned', board.unassigned.flatMap((u) => u.tasks.map((x) => ({ taskId: x.id, number: x.number, title: x.title, goal: u.goal })))),
-		block('lists', board.people.map((p) => ({ username: p.username, items: p.items.slice(0, LIST_LINES).map((i) => ({ taskId: i.id, number: i.number, title: i.title, status: i.status })) }))),
-		block('people', board.people.map((p) => ({ username: p.username, firstName: p.firstName, name: p.name, load: p.load, cap: p.cap, room: Math.max(0, p.cap - p.load) }))),
-		`<dictation>\n${cleanDictation(dictation)}\n</dictation>`
-	].join('\n\n');
-}
-
-/**
- * Ask the model once and check the answer. An answer that is not the JSON
- * asked for is asked for once more; a second one throws.
- */
-export async function readDictation(board: Board, dictation: string, startAt: number, call: ModelCall = callReviewModel): Promise<{ instructions: Instruction[]; dropped: number; model: string; tokens: Tokens }> {
-	const system = reviewSystemPrompt();
-	const user = renderReviewInput(board, dictation);
-	const tokens: Tokens = { input: 0, output: 0 };
-	let last: unknown;
-	for (let attempt = 0; attempt < 2; attempt++) {
-		const answer = await call(system, user);
-		tokens.input += answer.tokens.input;
-		tokens.output += answer.tokens.output;
-		try {
-			return { ...checkReview(JSON.parse(answer.text), board.known, startAt), model: answer.model, tokens };
-		} catch (e) {
-			if (!(e instanceof SyntaxError) && !(e instanceof MalformedReview)) throw e;
-			last = e;
-		}
-	}
-	throw new Error(`The model's answer could not be read (${(last as Error)?.message ?? 'malformed'}).`);
-}
-
 async function audit(recordId: string, actor: Actor, newData: Record<string, unknown>) {
 	await AuditLog.create({ _id: generateId(), tableName: 'daily_syntheses', recordId, action: 'UPDATE', newData: { ...newData, actorId: actor._id }, changedBy: actor.username, changedAt: new Date() });
 }
@@ -230,54 +185,35 @@ async function openDraft(id: string): Promise<any> {
 	return doc;
 }
 
-async function saveReview(id: string, review: StoredReview): Promise<any> {
-	const next: any = await DailySynthesis.findOneAndUpdate({ _id: id, status: 'draft', applyingAt: null }, { $set: { review } }, { new: true }).lean();
+/** `sessionId`: the write also requires that this is still the draft's review session. */
+async function saveReview(id: string, review: StoredReview, sessionId?: string): Promise<any> {
+	const next: any = await DailySynthesis.findOneAndUpdate({ _id: id, status: 'draft', applyingAt: null, ...(sessionId ? { 'reviewSession.id': sessionId } : {}) }, { $set: { review } }, { new: true }).lean();
 	if (!next) throw new SynthesisError('BUSY', 'This draft is being applied. Try again in a moment.');
 	return next;
 }
 
-/**
- * R3, R6: read what the reviewer typed (`text`), or the review voice notes of
- * the draft that were not read yet (`useNotes`), and add what was understood
- * to the draft. Changes no list. The caller has checked that a signed-in
- * reviewer is asking.
- */
-export async function understandReview(id: string, input: { text?: unknown; useNotes?: unknown }, actor: Actor, call?: ModelCall): Promise<Synthesis> {
-	await connectDB();
-	let doc = await openDraft(id);
-	let review = reviewOf(doc);
-	let noteIds: string[] = [];
-	let text = '';
-	if (input.useNotes === true) {
-		await attachReviewNotes(id);
-		doc = await openDraft(id);
-		review = reviewOf(doc);
-		const notes = await reviewNotesOf(((doc.reviewNoteIds ?? []) as string[]).filter((n) => !review.readNoteIds.includes(n)));
-		noteIds = notes.map((n) => n.id);
-		text = cleanDictation(notes.map((n) => n.text).join('\n\n'));
-		if (!text) throw new SynthesisError('INVALID_INPUT', 'There is no new review note.');
-	} else {
-		text = cleanDictation(input.text);
-		if (!text) throw new SynthesisError('INVALID_INPUT', 'Say or type something first.');
-	}
+const seqOf = (review: StoredReview) => Math.max(review.seq ?? 0, ...review.instructions.map((i) => Number(/^i(\d+)$/.exec(i.id)?.[1]) || 0));
 
-	const dictation: Dictation = { id: `d${review.dictations.length + 1}`, text, source: noteIds.length ? 'notes' : 'typed', noteIds, by: actor.username, at: new Date().toISOString(), read: false, error: null, promptVersion: null, model: null, tokens: null, dropped: 0 };
-	let added: Instruction[] = [];
-	if (!call && !process.env.ANTHROPIC_API_KEY) {
-		dictation.error = COULD_NOT_READ;
-	} else {
-		try {
-			const out = await readDictation(await loadBoard(doc), text, review.instructions.length, call);
-			added = out.instructions;
-			Object.assign(dictation, { read: true, promptVersion: REVIEW_PROMPT_VERSION, model: out.model, tokens: out.tokens, dropped: out.dropped });
-		} catch (e) {
-			console.error(`[SYNTHESIS] review ${doc.day} model call failed: ${(e as Error)?.message}`);
-			dictation.error = COULD_NOT_READ;
-		}
-	}
-	const next = await saveReview(id, { ...review, dictations: [...review.dictations, dictation], instructions: [...review.instructions, ...added], readNoteIds: [...new Set([...review.readNoteIds, ...noteIds])] });
-	await audit(id, actor, { event: 'review.understand', dictation: dictation.id, source: dictation.source, noteIds, read: dictation.read, instructions: added.length, dropped: dictation.dropped });
-	return serialize(next);
+/**
+ * Amendment 2, R21: the review session's proposed instruction list replaces the one on the draft.
+ * Every instruction is checked against the board (checkReview); one that names something unknown
+ * is dropped and counted. Lines the reviewer removed stay for the record (R13); ids are never
+ * reused. Changes no list and decides no proposal. The caller has checked that `session` is the
+ * session recorded on this draft as its review session. Throws MalformedReview when the body is
+ * not `{ instructions: [...] }`.
+ */
+export async function proposeInstructions(id: string, session: { id: string; name: string | null }, raw: unknown): Promise<{ synthesis: Synthesis; taken: (Instruction & { words: string })[]; dropped: number }> {
+	await connectDB();
+	const doc = await openDraft(id);
+	const review = reviewOf(doc);
+	const board = await loadBoard(doc);
+	const seq = seqOf(review);
+	const out = checkReview(raw, board.known, seq);
+	const kept = review.instructions.filter((i) => !!i.removedAt || !!i.appliedAt);
+	const proposed: Proposed = { sessionId: session.id, sessionName: session.name, at: new Date().toISOString(), count: out.instructions.length, dropped: out.dropped };
+	const next = await saveReview(id, { ...review, instructions: [...kept, ...out.instructions], seq: seq + out.instructions.length, proposed }, session.id);
+	await audit(id, { _id: `session:${session.id}`, username: `session:${session.name ?? session.id}` }, { event: 'review.propose', sessionId: session.id, instructions: out.instructions.length, dropped: out.dropped });
+	return { synthesis: serialize(next), taken: out.instructions.map((i) => ({ ...i, words: instructionWords(i, board.labels) })), dropped: out.dropped };
 }
 
 /** R9 "Remove" and "Say It Again": take one instruction (or one unclear sentence) out. It stays on the draft, marked removed (R13). */
@@ -421,8 +357,8 @@ export type ReviewView = {
 	unclear: Instruction[];
 	removed: (Instruction & { words: string })[];
 	dictations: Dictation[];
-	/** R3: review voice notes this draft has not read yet. */
-	unreadNotes: number;
+	/** Amendment 2: which session wrote the list shown, and when. */
+	proposed: Proposed | null;
 	firstNames: Record<string, string>;
 };
 
@@ -447,7 +383,7 @@ export async function reviewView(s: Synthesis): Promise<ReviewView> {
 		unclear: review.instructions.filter((i) => i.type === 'unclear' && !i.removedAt),
 		removed: review.instructions.filter((i) => i.type !== 'unclear' && !!i.removedAt).map(worded),
 		dictations: review.dictations,
-		unreadNotes: s.status === 'draft' ? await unreadReviewNotes(doc) : 0,
+		proposed: review.proposed ?? null,
 		firstNames: board.labels.person
 	};
 }

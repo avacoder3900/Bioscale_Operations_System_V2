@@ -197,6 +197,8 @@ export function serialize(d: any) {
 		/** Hub PRD 30: the review voice notes attached to the draft, and the spoken review as review-voice.ts stores it. */
 		reviewNoteIds: ((d.reviewNoteIds ?? []) as unknown[]).map(String),
 		review: (d.review ?? null) as import('./review-voice').StoredReview | null,
+		/** Hub PRD 30 R19: the session the review is being talked through in (the latest one asked for). */
+		reviewSession: d.reviewSession?.id ? { id: String(d.reviewSession.id), name: d.reviewSession.name ?? null, requestedBy: d.reviewSession.requestedBy ?? null, at: iso(d.reviewSession.at) } : null,
 		createdAt: iso(d.createdAt),
 		reviewedBy: d.reviewedBy ?? null,
 		reviewedAt: iso(d.reviewedAt),

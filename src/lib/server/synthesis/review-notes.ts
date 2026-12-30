@@ -63,11 +63,3 @@ export async function reviewNotesOf(noteIds: string[]): Promise<ReviewNote[]> {
 		text: String(n.transcript ?? '')
 	}));
 }
-
-/** How many review notes a draft could still read: attached and not yet read, plus the ones waiting for a draft. */
-export async function unreadReviewNotes(draft: { reviewNoteIds?: string[]; review?: { readNoteIds?: string[] } | null }, now: Date = new Date()): Promise<number> {
-	await connectDB();
-	const read = new Set(draft.review?.readNoteIds ?? []);
-	const attached = (await reviewNotesOf((draft.reviewNoteIds ?? []).filter((id) => !read.has(id)))).length;
-	return attached + (await waitingNotes(now)).length;
-}

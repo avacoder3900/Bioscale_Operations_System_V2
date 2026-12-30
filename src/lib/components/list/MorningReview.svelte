@@ -1,9 +1,10 @@
 <script lang="ts">
-	// Morning review (hub PRD 18 §6, PRD 25 §5, PRD 30): the night's draft, laid out to be read aloud from. The reviewer says or
-	// types what they think; what was understood is shown back; Apply is the only thing here that changes a list.
+	// Morning review (hub PRD 18 §6, PRD 25 §5, PRD 30): the night's draft, laid out to be read aloud from. The reviewer talks it
+	// through in a spawned session (Talk It Through); the list that session wrote is shown back; Apply is the only thing here that changes a list.
 	// One component for the desktop page (/list/morning) and the phone app's screen (/app/review, `app`): the same review.
 	import { goto, invalidateAll } from '$app/navigation';
 	import { listApi, btn, btnPrimary, chip, field } from '$lib/components/list/list-client';
+	import TalkItThrough from '$lib/components/list/TalkItThrough.svelte';
 
 	type Payload = {
 		title?: string; description?: string; doneWhen?: string; waitingOn?: string; order?: string[]; missing?: string; username?: string | null;
@@ -129,9 +130,9 @@
 	type Dictation = { id: string; text: string; source: string; read: boolean; error: string | null; dropped: number };
 	type Review = {
 		people: PersonAfter[]; unassigned: { goalId: string; goal: string; tasks: { id: string; number: string | null; title: string }[] }[];
-		understood: (Instruction & { words: string })[]; unclear: Instruction[]; removed: (Instruction & { words: string })[]; dictations: Dictation[]; unreadNotes: number; firstNames: Record<string, string>;
+		understood: (Instruction & { words: string })[]; unclear: Instruction[]; removed: (Instruction & { words: string })[]; dictations: Dictation[]; firstNames: Record<string, string>;
 	};
-	const review = $derived((data.review ?? { people: [], unassigned: [], understood: [], unclear: [], removed: [], dictations: [], unreadNotes: 0, firstNames: {} }) as Review);
+	const review = $derived((data.review ?? { people: [], unassigned: [], understood: [], unclear: [], removed: [], dictations: [], firstNames: {} }) as Review);
 	const nameOf = (username: string | null | undefined) => (username ? (review.firstNames[username] ?? username) : '');
 
 	// R1: where each proposal is read. Goal questions first, then each person's block, then the rest.
@@ -145,23 +146,7 @@
 	const people = $derived(review.people.filter((p) => p.room > 0 || p.adds.length || p.held || forPerson(p.username).length));
 	const unread = $derived(review.dictations.filter((d) => !d.read));
 
-	let said = $state('');
-	let box = $state<HTMLTextAreaElement | null>(null);
-
-	async function understand(body: { text?: string; useNotes?: boolean }) {
-		if (!s || busy) return;
-		busy = 'understand';
-		error = '';
-		const res = await listApi(`/api/list/morning/${s.id}/understand`, 'POST', body);
-		busy = '';
-		if (!res.ok) {
-			error = res.error;
-			return;
-		}
-		if (body.text !== undefined) said = '';
-		await invalidateAll();
-	}
-	async function remove(i: Instruction, again = false) {
+	async function remove(i: Instruction) {
 		if (!s || busy) return;
 		busy = i.id;
 		error = '';
@@ -172,7 +157,6 @@
 			return;
 		}
 		await invalidateAll();
-		if (again) box?.focus();
 	}
 
 	async function finish(kind: 'apply' | 'skip') {
@@ -329,19 +313,6 @@
 	</article>
 {/snippet}
 
-{#snippet sayBox()}
-	<section class="space-y-2 rounded-lg border border-[var(--color-tron-cyan)] bg-[var(--color-tron-bg-secondary)] p-3 {app ? 'say-pinned' : ''}" data-say>
-		<h3 class="tron-text-primary text-base font-bold"><label for="say-box">Say What You Think</label></h3>
-		<textarea id="say-box" bind:this={box} bind:value={said} class="{field} text-base" rows={app ? 2 : 4} maxlength="8000" placeholder="Say What You Think" autocapitalize="sentences" enterkeyhint="enter"></textarea>
-		<div class="flex flex-wrap gap-2">
-			<button type="button" class="{btnPrimary} min-h-11" onclick={() => understand({ text: said })} disabled={!!busy || !said.trim()} data-read>{busy === 'understand' ? 'Reading…' : 'Read It Back'}</button>
-			{#if review.unreadNotes}
-				<button type="button" class="{btn} min-h-11" onclick={() => understand({ useNotes: true })} disabled={!!busy} data-use-note>Use My Latest Review Note</button>
-			{/if}
-		</div>
-	</section>
-{/snippet}
-
 <div class="review-root space-y-3 {app ? 'pb-2' : 'pb-6'}">
 <header class="flex flex-wrap items-center justify-between gap-2">
 	{#if !app}<h2 class="tron-text-primary text-2xl font-bold">Morning Review</h2>{/if}
@@ -362,6 +333,7 @@
 {#if !s}
 	<p class="tron-text-muted py-8 text-center text-sm">No morning draft yet.</p>
 {:else}
+	{#if data.talk}<TalkItThrough draftId={s.id} talk={data.talk} />{/if}
 	<section class="space-y-2 rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)] p-3" data-morning-summary>
 		<div class="flex flex-wrap items-center gap-1.5">
 			<span class="tron-text-secondary text-sm">{fmtDay(s.day)}</span>
@@ -432,8 +404,6 @@
 	{/if}
 	{#if !s.proposals.length}<p class="tron-text-muted py-2 text-sm">No Proposals.</p>{/if}
 
-	{#if isDraft && !app}{@render sayBox()}{/if}
-
 	{#if review.understood.length || review.unclear.length || unread.length}
 		<h3 class="tron-text-primary pt-2 text-xl font-bold">What I Understood</h3>
 		<section class="space-y-2" data-understood>
@@ -460,7 +430,7 @@
 							<span class={chip} style="background: rgba(245,158,11,0.15); color: #f59e0b;">Unclear</span>
 							<blockquote class="tron-text-primary mt-1 break-words border-l-2 border-[var(--color-tron-border)] pl-2 text-sm">{i.said}</blockquote>
 						</div>
-						{#if isDraft}<button type="button" class="{btn} min-h-11" onclick={() => remove(i, true)} disabled={!!busy}>Say It Again</button>{/if}
+						{#if isDraft}<button type="button" class="{btn} min-h-11" onclick={() => remove(i)} disabled={!!busy}>Remove</button>{/if}
 					</div>
 				</article>
 			{/each}
@@ -549,14 +519,5 @@
 		</section>
 	{/if}
 
-
-	{#if isDraft && app}{@render sayBox()}{/if}
 {/if}
 </div>
-
-<style>
-	/* The box sits at the end of the page and scrolls with it (Jacob, 2026-12-30: pinned, it floated over the text). */
-	.review-root :global(.say-pinned) {
-		position: static;
-	}
-</style>

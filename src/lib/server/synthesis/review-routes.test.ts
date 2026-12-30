@@ -3,7 +3,7 @@
  * routes. The handlers and the human-only gate are real; the review service and
  * the reviewer setting are stand-ins. A reviewer on a cookie session gets in. An
  * admin who is not a reviewer gets 403 on the API and 404 on both pages. A key
- * caller gets 403 HUMAN_ONLY on Apply, on reading a dictation and on Remove.
+ * caller gets 403 HUMAN_ONLY on Apply, Skip and Remove.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -31,8 +31,8 @@ const { rec, DRAFT } = vi.hoisted(() => ({
 	rec: (fn: string, out: any) => async (...a: any[]) => (h.calls.push([fn, ...a]), out),
 	DRAFT: { id: 's1', day: '2026-12-29', status: 'draft', proposals: [], review: null }
 }));
+vi.mock('./review-session', () => ({ talkState: async () => ({ banner: 'talk', sessionId: null, sessionName: null, remoteUrl: null, proposedAt: null, spawnEnabled: true, canSpawn: true }) }));
 vi.mock('./review-voice', () => ({
-	understandReview: rec('understandReview', DRAFT),
 	removeInstruction: rec('removeInstruction', DRAFT),
 	applyReview: rec('applyReview', { synthesis: DRAFT, applied: 0, failed: 0 }),
 	reviewView: async () => ({ people: [] })
@@ -51,7 +51,6 @@ vi.mock('./service', () => {
 });
 
 import * as morning from '../../../routes/api/list/morning/+server';
-import * as understand from '../../../routes/api/list/morning/[id]/understand/+server';
 import * as apply from '../../../routes/api/list/morning/[id]/apply/+server';
 import * as instruction from '../../../routes/api/list/morning/[id]/instructions/[iid]/+server';
 import * as skip from '../../../routes/api/list/morning/[id]/skip/+server';
@@ -95,7 +94,6 @@ const page = async (load: any, user: any) => {
 
 const ROUTES: [string, any, string, unknown][] = [
 	['GET /morning', morning.GET, 'GET', undefined],
-	['POST understand', understand.POST, 'POST', { text: 'Give 123 to Rachel.' }],
 	['POST apply', apply.POST, 'POST', {}],
 	['DELETE instruction', instruction.DELETE, 'DELETE', {}],
 	['POST skip', skip.POST, 'POST', {}],
@@ -134,7 +132,6 @@ describe('the morning review API: reviewers only (R14)', () => {
 describe('a key caller cannot review (hard rule 3)', () => {
 	it.each([
 		['apply', apply.POST, 'POST', 'synthesis_apply'],
-		['understand', understand.POST, 'POST', 'synthesis_review'],
 		['remove an instruction', instruction.DELETE, 'DELETE', 'synthesis_review'],
 		['skip', skip.POST, 'POST', 'synthesis_apply']
 	] as [string, any, string, string][])('%s with a valid key and no cookie → 403 HUMAN_ONLY, nothing changes, the refusal is logged', async (_n, handler, method, actionId) => {
