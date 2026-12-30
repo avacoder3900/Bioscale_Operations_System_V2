@@ -20,6 +20,7 @@ Hub PRDs are in `~/hub/prds` on the Mini (not in a repo yet).
 
 - List: `src/lib/server/list/`, pages `src/routes/list/`, API `src/routes/api/list/`
 - Plans: `src/lib/server/plans/`, pages `src/routes/list/plans/`
+- Goals (Now, Next, Later; tasks sit under them; only management creates one): `src/lib/server/goals/`, pages `src/routes/list/goals/`, API `src/routes/api/list/goals/`
 - Voice notes: `src/lib/server/voice-memos/`, page `src/routes/list/voice/`
 - Hub sessions: `src/lib/server/hub/`, runner API `src/routes/api/hub/runner/`, page `src/routes/list/sessions/`
 - Phone app: `src/routes/app/`

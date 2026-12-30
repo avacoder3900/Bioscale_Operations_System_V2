@@ -71,7 +71,7 @@ export async function loadWeekMaterial(day?: string): Promise<Material> {
 			.select('_id trackingNumber title description assignee tags status listStatus dueDate listPriority routine review')
 			.lean(),
 		// Hub PRD 18 R24: the nightly summaries a model wrote for the days of this week (not skipped days, not plain counts).
-		DailySynthesis.find({ day: { $gte: week, $lte: weekEnd }, status: { $ne: 'skipped' }, mode: 'ai' }).select('day summary.headline summary.decisions').lean()
+		DailySynthesis.find({ day: { $gte: week, $lte: weekEnd }, status: { $ne: 'skipped' }, mode: 'ai' }).select('day summary.headline summary.decisions summary.byGoal').lean()
 	]);
 	return buildMaterial(week, { memos, plans, doneTasks, openTasks, dailySummaries });
 }

@@ -31,7 +31,7 @@ export interface Material {
 	experimentTasks: { ref: string; title: string; description: string | null; owner: string | null }[];
 	comingUp: { ref: string; title: string; owner: string | null; dueDate: string }[];
 	/** Hub PRD 18 R24: the week's nightly summaries (headline and decisions), oldest first. A source block for the writer only: no source reference, not in the plain listing. */
-	dailySummaries: { day: string; headline: string; decisions: string[] }[];
+	dailySummaries: { day: string; headline: string; decisions: string[]; byGoal?: { goal: string; moved: string[]; next: string[]; blocked: string[] }[] }[];
 	sources: Source[];
 }
 
@@ -42,7 +42,7 @@ export interface RawInput {
 	doneTasks: any[];
 	/** Open tasks: used for "Coming Up" (due soon) and the experiment in progress. */
 	openTasks: any[];
-	/** daily_syntheses rows of the week (hub PRD 18 R24): { day, summary: { headline, decisions[{ text }] } }. Optional. */
+	/** daily_syntheses rows of the week (hub PRD 18 R24; PRD 25 R13 adds byGoal): { day, summary: { headline, decisions[{ text }], byGoal[{ number, title, moved, next, blocked }] } }. Optional. */
 	dailySummaries?: any[];
 }
 
@@ -95,7 +95,13 @@ export function buildMaterial(day: string, raw: RawInput): Material {
 	for (const d of [...(raw.dailySummaries ?? [])].filter((x) => x && inWeek(x.day)).sort((a, b) => String(a.day).localeCompare(String(b.day))).slice(0, 7)) {
 		const headline = clip(oneLine(d.summary?.headline), 400);
 		const decisions = (Array.isArray(d.summary?.decisions) ? d.summary.decisions : []).map((x: any) => clip(oneLine(x?.text), 400)).filter(Boolean).slice(0, 20);
-		if (headline || decisions.length) m.dailySummaries.push({ day: d.day, headline, decisions });
+		// Hub PRD 25 R13: what moved under each goal that day. Left out when the day has none, so a week with no goals reads as before.
+		const lines = (v: unknown) => (Array.isArray(v) ? v : []).map((x) => clip(oneLine(x), 240)).filter(Boolean).slice(0, 8);
+		const byGoal = (Array.isArray(d.summary?.byGoal) ? d.summary.byGoal : [])
+			.map((g: any) => ({ goal: clip(`${oneLine(g?.number)} ${oneLine(g?.title)}`.trim(), 140), moved: lines(g?.moved), next: lines(g?.next), blocked: lines(g?.blocked) }))
+			.filter((g: any) => g.goal && (g.moved.length || g.next.length || g.blocked.length))
+			.slice(0, 20);
+		if (headline || decisions.length || byGoal.length) m.dailySummaries.push({ day: d.day, headline, decisions, ...(byGoal.length ? { byGoal } : {}) });
 	}
 
 	const memos = (raw.memos ?? [])

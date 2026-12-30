@@ -255,4 +255,27 @@ describe('daily summaries (hub PRD 18 R24)', () => {
 	it('is empty when none are given', () => {
 		expect(buildMaterial('2026-12-23', raw).dailySummaries).toEqual([]);
 	});
+	it('carries byGoal when the day has it (hub PRD 25 R13), and leaves the key out when it does not', () => {
+		const m = buildMaterial('2026-12-23', {
+			...raw,
+			dailySummaries: [
+				{
+					day: '2026-12-23',
+					summary: {
+						headline: 'Heater is mounted.',
+						decisions: [],
+						byGoal: [
+							{ goalId: 'g1', number: 'GOAL-001', title: 'Build wax filling system', moved: ['Heater  mounted'], next: ['Wire the pump'], blocked: [] },
+							{ goalId: 'g2', number: 'GOAL-002', title: 'Ship validation lot', moved: [], next: [], blocked: [] }
+						]
+					}
+				},
+				{ day: '2026-12-22', summary: { headline: 'Quiet day.', decisions: [], byGoal: [] } }
+			]
+		});
+		expect(m.dailySummaries).toEqual([
+			{ day: '2026-12-22', headline: 'Quiet day.', decisions: [] },
+			{ day: '2026-12-23', headline: 'Heater is mounted.', decisions: [], byGoal: [{ goal: 'GOAL-001 Build wax filling system', moved: ['Heater mounted'], next: ['Wire the pump'], blocked: [] }] }
+		]);
+	});
 });
