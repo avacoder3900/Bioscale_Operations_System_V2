@@ -31,6 +31,8 @@ export interface Material {
 	experimentTasks: { ref: string; title: string; description: string | null; owner: string | null }[];
 	comingUp: { ref: string; title: string; owner: string | null; dueDate: string }[];
 	/** Hub PRD 18 R24: the week's nightly summaries (headline and decisions), oldest first. A source block for the writer only: no source reference, not in the plain listing. */
+	/** Hub PRD 25 R23: the median of actual over estimate for the tasks finished this week that had both. Absent when none had. */
+	sizeAccuracy?: { ratio: number; count: number };
 	dailySummaries: { day: string; headline: string; decisions: string[]; byGoal?: { goal: string; moved: string[]; next: string[]; blocked: string[] }[] }[];
 	sources: Source[];
 }
@@ -166,6 +168,13 @@ export function buildMaterial(day: string, raw: RawInput): Material {
 	const done = (raw.doneTasks ?? [])
 		.filter((t) => isPlainItem(t) && deriveListStatus(t) === 'done' && inWeek(dayOf(t.completedDate ?? t.statusChangedAt)))
 		.sort((a, b) => +new Date(a.completedDate ?? a.statusChangedAt) - +new Date(b.completedDate ?? b.statusChangedAt));
+	// Hub PRD 25 R23: team size accuracy this week, over every finished task that had an estimate and an actual.
+	const pos = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
+	const ratios = done.filter((t: any) => pos(t.estimateDays) && pos(t.actualDays)).map((t: any) => t.actualDays / t.estimateDays).sort((a: number, b: number) => a - b);
+	if (ratios.length) {
+		const mid = Math.floor(ratios.length / 2);
+		m.sizeAccuracy = { ratio: Math.round((ratios.length % 2 ? ratios[mid] : (ratios[mid - 1] + ratios[mid]) / 2) * 100) / 100, count: ratios.length };
+	}
 	for (const t of done.slice(0, LIMITS.doneTasks)) {
 		const ref = add('task', t._id, label(t));
 		m.doneTasks.push({

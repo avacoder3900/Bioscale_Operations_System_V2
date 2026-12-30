@@ -60,7 +60,7 @@ export async function loadWeekMaterial(day?: string): Promise<Material> {
 			.select('_id title version context goal deliverable steps status authoredBy finalizedAt finalizedBy createdAt')
 			.lean(),
 		KanbanTask.find({ $and: [{ $or: [{ listStatus: 'done' }, { status: 'done' }] }, { $or: [{ completedDate: between }, { statusChangedAt: between }] }] })
-			.select('_id trackingNumber title description dor.deliverable assignee project status listStatus completedDate statusChangedAt routine review')
+			.select('_id trackingNumber title description dor.deliverable assignee project status listStatus completedDate statusChangedAt routine review estimateDays actualDays')
 			.lean(),
 		KanbanTask.find({
 			archived: { $ne: true },

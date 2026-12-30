@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { buildMaterial, counts, fallbackMarkdown, hrefFor, isEmpty, issueTitle, sourceLinks, weekRange, HEADINGS, LIMITS } from './gather';
 import { renderDigestMarkdown } from '../voice-memos/markdown';
+import { materialForPrompt } from './llm';
 
 // Week under test: Monday 2026-12-21 to Sunday 2026-12-27 (lab time, US Central).
 const at = (day: string, hourUtc = 20) => new Date(`${day}T${String(hourUtc).padStart(2, '0')}:00:00Z`);
@@ -277,5 +278,17 @@ describe('daily summaries (hub PRD 18 R24)', () => {
 			{ day: '2026-12-22', headline: 'Quiet day.', decisions: [] },
 			{ day: '2026-12-23', headline: 'Heater is mounted.', decisions: [], byGoal: [{ goal: 'GOAL-001 Build wax filling system', moved: ['Heater mounted'], next: ['Wire the pump'], blocked: [] }] }
 		]);
+	});
+});
+
+describe('team size accuracy this week (hub PRD 25 R23)', () => {
+	it('is the median of actual over estimate for the week’s finished tasks that had both, and absent when none had', () => {
+		const sized = (id: string, estimateDays: unknown, actualDays: unknown, day = '2026-12-23') => task({ _id: id, estimateDays, actualDays, completedDate: at(day) });
+		const m = buildMaterial('2026-12-21', { ...empty, doneTasks: [sized('a', 1, 2), sized('b', 0.5, 2), sized('c', 2, 2), sized('d', 1, null), sized('e', 0, 3), sized('f', 1, 9, '2026-12-29')] });
+		expect(m.sizeAccuracy).toEqual({ ratio: 2, count: 3 });
+		expect(JSON.parse(materialForPrompt(m)).sizeAccuracy).toBe('Team size accuracy this week: tasks took 2x their estimate (median of 3).');
+		const none = buildMaterial('2026-12-21', { ...empty, doneTasks: [task({})] });
+		expect('sizeAccuracy' in none).toBe(false);
+		expect('sizeAccuracy' in JSON.parse(materialForPrompt(none))).toBe(false);
 	});
 });

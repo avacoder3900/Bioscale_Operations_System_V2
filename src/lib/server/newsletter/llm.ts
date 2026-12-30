@@ -104,7 +104,9 @@ export function materialForPrompt(m: Material, max = MAX_MATERIAL_CHARS): string
 			experimentTasksInProgress: m.experimentTasks,
 			tasksDueSoon: m.comingUp,
 			// Hub PRD 18 R24: present only when the week has nightly summaries.
-			...(m.dailySummaries?.length ? { dailySummaries: m.dailySummaries } : {})
+			...(m.dailySummaries?.length ? { dailySummaries: m.dailySummaries } : {}),
+			// Hub PRD 25 R23: one line, present only when a finished task had both numbers.
+			...(m.sizeAccuracy ? { sizeAccuracy: `Team size accuracy this week: tasks took ${m.sizeAccuracy.ratio}x their estimate (median of ${m.sizeAccuracy.count}).` } : {})
 		});
 	let chars = 2500;
 	let text = build(chars);
