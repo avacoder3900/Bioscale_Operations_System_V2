@@ -111,7 +111,8 @@ export type ItemChange = {
 	/** "Done, next…" (PRD 14 B): mark the item done and add this as its follow-up. Sent on its own. */
 	followUp?: { title: string; description?: string };
 };
-export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: string };
+/** `code` is the server's error code, when it sent one (e.g. OUTPUT_REASON_REQUIRED). */
+export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: string; code?: string };
 
 export async function listApi<T = unknown>(path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: unknown): Promise<ApiResult<T>> {
 	try {
@@ -120,7 +121,7 @@ export async function listApi<T = unknown>(path: string, method: 'POST' | 'PATCH
 			body === undefined ? { method } : { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
 		);
 		const data = await res.json().catch(() => ({}));
-		if (!res.ok) return { ok: false, error: data?.error ?? data?.message ?? `Request failed (${res.status}).` };
+		if (!res.ok) return { ok: false, error: data?.error ?? data?.message ?? `Request failed (${res.status}).`, ...(typeof data?.code === 'string' ? { code: data.code } : {}) };
 		return { ok: true, data: data as T };
 	} catch {
 		return { ok: false, error: 'Could not reach the server.' };

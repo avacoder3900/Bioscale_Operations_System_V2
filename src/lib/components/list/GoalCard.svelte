@@ -3,7 +3,7 @@
 	import { HORIZONS, HORIZON_LABEL, type GoalView, type Horizon } from '$lib/shared/goals';
 	import GoalForm from './GoalForm.svelte';
 	import { btn, chip, personName, type Person } from './list-client';
-	import { movedIds, nameOf, patchGoal, reorderGoals, type GoalFormValues } from './goals-client';
+	import { movedIds, nameOf, patchGoal, reorderGoals, type GoalFormProblem, type GoalFormValues } from './goals-client';
 
 	let {
 		goal,
@@ -56,9 +56,13 @@
 		el.value = '';
 		if (to && to !== goal.horizon) run(() => patchGoal(goal.id, { horizon: to }));
 	}
-	async function saveEdit(v: GoalFormValues): Promise<string | null> {
-		const res = await patchGoal(goal.id, { title: v.title, output: v.output, ...(v.ownerId && v.ownerId !== goal.owner?._id ? { ownerId: v.ownerId } : {}) });
-		if (!res.ok) return res.error;
+	async function saveEdit(v: GoalFormValues): Promise<GoalFormProblem> {
+		const res = await patchGoal(goal.id, {
+			title: v.title,
+			...(v.output !== (goal.output ?? '') ? { output: v.output, ...(v.reason ? { outputReason: v.reason } : {}) } : {}),
+			...(v.ownerId && v.ownerId !== goal.owner?._id ? { ownerId: v.ownerId } : {})
+		});
+		if (!res.ok) return { error: res.error, code: res.code };
 		editing = false;
 		await onchanged?.();
 		return null;
@@ -111,7 +115,7 @@
 	{#if manage}
 		{#if editing}
 			<div class="border-t border-[var(--color-tron-border)] pt-2">
-				<GoalForm {people} initial={{ title: goal.title, output: goal.output ?? '', ownerId: goal.owner?._id ?? '' }} showHorizon={false} onsubmit={saveEdit} oncancel={() => (editing = false)} />
+				<GoalForm {people} initial={{ title: goal.title, output: goal.output ?? '', ownerId: goal.owner?._id ?? '' }} showHorizon={false} reasonForOutput={goal.horizon === 'now'} onsubmit={saveEdit} oncancel={() => (editing = false)} />
 			</div>
 		{:else}
 			<div class="flex flex-wrap items-center gap-2">

@@ -17,7 +17,9 @@
 		patchGoal,
 		reorderGoalTasks,
 		setItemGoalFields,
+		type GoalFormProblem,
 		type GoalFormValues,
+		type QueuePosition,
 		type TaskLabel
 	} from '$lib/components/list/goals-client';
 
@@ -37,6 +39,9 @@
 	const earlier = $derived((data.earlierPlans as EarlierPlan[]) ?? []);
 	const plans = $derived(((data.plans as PlanRef[]) ?? []).filter((p) => p.id !== goal.plan?.id));
 	const loose = $derived((data.loose as Loose[]) ?? []);
+	/** PRD 22 R20: earlier outputs of a goal that has been in Now, with who changed them and why. */
+	type OutputChange = { output: string; previous: string; changedAt: string | null; changedBy: string; reason: string };
+	const outputChanges = $derived((data.outputHistory as OutputChange[]) ?? []);
 
 	const isOpen = (s: string) => s === 'on_list' || s === 'doing' || s === 'waiting';
 	const onLists = $derived(tasks.filter((t) => isOpen(t.listStatus)));
@@ -50,6 +55,10 @@
 	let panel = $state<Panel>(null);
 	let add = $state({ title: '', description: '', doneWhen: '', plannedFor: '' });
 	let search = $state('');
+	/** "Put First" (PRD 22 R21): the task goes to the front of the goal's queue. */
+	let addFirst = $state(false);
+	let attachFirst = $state(false);
+	const pos = (first: boolean): QueuePosition => (first ? 'front' : 'end');
 	let checkChoice = $state<GoalCheckOutcome | null>(null);
 	let checkNote = $state('');
 	/** After "New Plan": where to draft it and how to attach it. */
@@ -78,6 +87,7 @@
 	type HistoryRow = { key: string; at: string | null; title: string; text: string | null; by: string | null; href: string | null };
 	const history = $derived.by(() => {
 		const rows: HistoryRow[] = goal.checks.map((c, i) => ({ key: `check:${i}`, at: c.at, title: CHECK_LABEL[c.outcome] ?? c.outcome, text: c.note, by: c.by, href: null }));
+		for (const [i, o] of outputChanges.entries()) rows.push({ key: `output:${i}`, at: o.changedAt, title: 'Output Changed', text: [o.reason, o.previous ? `Was: ${o.previous}` : null].filter(Boolean).join('\n'), by: o.changedBy || null, href: null });
 		for (const p of earlier) rows.push({ key: `plan:${p.id}:${p.to}`, at: p.to, title: 'Plan Replaced', text: `${p.title}${p.version ? ` ${p.version}` : ''}`, by: null, href: `/list/plans/${encodeURIComponent(p.id)}` });
 		if (goal.closedAt) rows.push({ key: 'closed', at: goal.closedAt, title: goal.status === 'dropped' ? 'Dropped' : 'Closed', text: goal.closeNote, by: null, href: null });
 		rows.push({ key: 'created', at: goal.createdAt, title: 'Created', text: null, by: null, href: null });
@@ -107,14 +117,14 @@
 		await invalidateAll();
 		return res.ok ? res.data : null;
 	}
-	async function saveEdit(v: GoalFormValues): Promise<string | null> {
+	async function saveEdit(v: GoalFormValues): Promise<GoalFormProblem> {
 		const res = await patchGoal(goal.id, {
 			title: v.title,
-			output: v.output,
+			...(v.output !== (goal.output ?? '') ? { output: v.output, ...(v.reason ? { outputReason: v.reason } : {}) } : {}),
 			...(v.ownerId && v.ownerId !== goal.owner?._id ? { ownerId: v.ownerId } : {}),
 			...(v.horizon !== goal.horizon ? { horizon: v.horizon } : {})
 		});
-		if (!res.ok) return res.error;
+		if (!res.ok) return { error: res.error, code: res.code };
 		panel = null;
 		await invalidateAll();
 		return null;
@@ -135,6 +145,7 @@
 			title,
 			assigneeId: null,
 			goalId: goal.id,
+			...(addFirst ? { position: 'front' } : {}),
 			...(add.description.trim() ? { description: add.description.trim() } : {}),
 			...(add.plannedFor ? { plannedFor: add.plannedFor } : {})
 		});
@@ -222,7 +233,7 @@
 	{#if !open && goal.closeNote}<p class="tron-text-secondary whitespace-pre-wrap break-words text-sm">{goal.closeNote}</p>{/if}
 	{#if manage && panel === 'edit'}
 		<div class="border-t border-[var(--color-tron-border)] pt-2">
-			<GoalForm {people} initial={{ title: goal.title, output: goal.output ?? '', ownerId: goal.owner?._id ?? '', horizon: goal.horizon }} onsubmit={saveEdit} oncancel={() => (panel = null)} />
+			<GoalForm {people} initial={{ title: goal.title, output: goal.output ?? '', ownerId: goal.owner?._id ?? '', horizon: goal.horizon }} reasonForOutput={goal.horizon === 'now' || outputChanges.length > 0} onsubmit={saveEdit} oncancel={() => (panel = null)} />
 		</div>
 	{/if}
 </section>
@@ -331,14 +342,24 @@
 					{/each}
 				</select>
 			</label>
-			<div class="flex flex-wrap gap-2">
+			<div class="flex flex-wrap items-center gap-2">
 				<button type="submit" class={btnPrimary} disabled={busy || !add.title.trim()}>Add Task</button>
+				<label class="tron-text-secondary flex min-h-11 items-center gap-2 text-sm">
+					<input type="checkbox" class="h-5 w-5" bind:checked={addFirst} data-put-first="add" />
+					Put First
+				</label>
 				<button type="button" class={btn} onclick={() => (panel = null)}>Close</button>
 			</div>
 		</form>
 	{:else if canEdit && panel === 'attach'}
 		<div class="space-y-2 border-t border-[var(--color-tron-border)] pt-2" data-panel="attach-existing">
-			<input class={field} type="search" placeholder="Number Or Text" aria-label="Number Or Text" autocomplete="off" bind:value={search} />
+			<div class="flex flex-wrap items-center gap-2">
+				<input class="{field} min-w-0 flex-1 basis-48" type="search" placeholder="Number Or Text" aria-label="Number Or Text" autocomplete="off" bind:value={search} />
+				<label class="tron-text-secondary flex min-h-11 items-center gap-2 text-sm">
+					<input type="checkbox" class="h-5 w-5" bind:checked={attachFirst} data-put-first="attach" />
+					Put First
+				</label>
+			</div>
 			{#if search.trim() && !found.length}<p class="tron-text-muted text-sm">No loose task matches.</p>{/if}
 			<ul class="divide-y divide-[var(--color-tron-border)]">
 				{#each found as t (t.id)}
@@ -346,7 +367,7 @@
 						<span class="tron-text-secondary min-w-0 flex-1 break-words text-sm">
 							{#if t.trackingNumber}<span class="tron-text-muted mr-1 font-mono text-xs">{t.trackingNumber}</span>{/if}{t.title}
 						</span>
-						<button type="button" class="{btn} shrink-0" disabled={busy} onclick={() => run(() => attachTasks(goal.id, [t.id]))}>Attach</button>
+						<button type="button" class="{btn} shrink-0" disabled={busy} onclick={() => run(() => attachTasks(goal.id, [t.id], pos(attachFirst)))}>Attach</button>
 					</li>
 				{/each}
 			</ul>

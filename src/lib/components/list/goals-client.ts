@@ -2,7 +2,10 @@
 import type { GoalCheckOutcome, GoalRef, GoalTask, GoalView, Horizon, NowPlan, NowPull } from '$lib/shared/goals';
 import { listApi, type ApiResult, type ListItem, type Person } from './list-client';
 
-export type GoalCaps = { now: number; activeGoals: number; laterFlagDays: number };
+export type GoalCaps = { now: number; activeGoals: number; laterFlagDays: number; /** Advice on how many open goals Now plus Next should hold (PRD 22 R22). */ goalCountAdvice?: number };
+export const DEFAULT_GOAL_COUNT_ADVICE = 10;
+/** Where a task lands in a goal's queue (PRD 22 R21). */
+export type QueuePosition = 'front' | 'end';
 /** One person's load against the soft caps (PRD 23 R2, R3). */
 export type PersonLoad = { user: Person; now: number; goals: number };
 export type LooseCounts = { next: number; later: number; flagged: number };
@@ -27,12 +30,16 @@ export async function listGet<T = unknown>(path: string): Promise<ApiResult<T>> 
 }
 
 /** What the goal form hands back (New Goal and Edit). */
-export type GoalFormValues = { title: string; output: string; ownerId: string; horizon: Horizon };
-export type GoalInput = { title?: string; output?: string; ownerId?: string; horizon?: Horizon; planId?: string | null; laterReviewed?: true };
+export type GoalFormValues = { title: string; output: string; ownerId: string; horizon: Horizon; /** Why the output changed (PRD 22 R20); empty when not asked for. */ reason: string };
+/** What a save handler tells the form: null when saved, else the message and the server's code. */
+export type GoalFormProblem = { error: string; code?: string } | null;
+export const OUTPUT_REASON_REQUIRED = 'OUTPUT_REASON_REQUIRED';
+export type GoalInput = { title?: string; output?: string; ownerId?: string; horizon?: Horizon; planId?: string | null; laterReviewed?: true; /** With a changed output on a goal that has been in Now (PRD 22 R20). */ outputReason?: string };
 export const createGoal = (body: GoalInput) => listApi<{ goal: GoalView }>('/api/list/goals', 'POST', body);
 export const patchGoal = (id: string, body: GoalInput) => listApi<{ goal: GoalView }>(goalPath(id), 'PATCH', body);
 export const reorderGoals = (horizon: Horizon, orderedIds: string[]) => listApi<{ goals: GoalView[] }>('/api/list/goals/reorder', 'POST', { horizon, orderedIds });
-export const attachTasks = (id: string, taskIds: string[]) => listApi<{ goal: GoalView; tasks: GoalTask[] }>(goalPath(id, '/tasks'), 'POST', { taskIds });
+export const attachTasks = (id: string, taskIds: string[], position: QueuePosition = 'end') =>
+	listApi<{ goal: GoalView; tasks: GoalTask[] }>(goalPath(id, '/tasks'), 'POST', { taskIds, ...(position === 'front' ? { position } : {}) });
 export const detachTask = (id: string, taskId: string) => listApi<{ goal: GoalView; tasks: GoalTask[] }>(goalPath(id, `/tasks/${encodeURIComponent(taskId)}`), 'DELETE');
 export const reorderGoalTasks = (id: string, orderedTaskIds: string[]) => listApi<{ tasks: GoalTask[] }>(goalPath(id, '/tasks/reorder'), 'POST', { orderedTaskIds });
 export const closeGoal = (id: string, body: { outcome: 'met' | 'dropped'; note: string; force?: boolean }) => listApi<{ goal: GoalView }>(goalPath(id, '/close'), 'POST', body);

@@ -9,7 +9,7 @@
 	import LoadLine from '$lib/components/list/LoadLine.svelte';
 	import NowPlanPanel from '$lib/components/list/NowPlanPanel.svelte';
 	import { btn, btnPrimary, field, personName, type Person } from '$lib/components/list/list-client';
-	import { createGoal, saveGoalCaps, type GoalCaps, type GoalFormValues, type LooseCounts, type PersonLoad } from '$lib/components/list/goals-client';
+	import { createGoal, saveGoalCaps, DEFAULT_GOAL_COUNT_ADVICE, WARN_STYLE, type GoalCaps, type GoalFormProblem, type GoalFormValues, type LooseCounts, type PersonLoad } from '$lib/components/list/goals-client';
 
 	let { data } = $props();
 	const goals = $derived(data.goals as GoalView[]);
@@ -23,10 +23,14 @@
 	let error = $state<string | null>(null);
 	type Panel = null | 'new' | 'caps' | 'fill';
 	let panel = $state<Panel>(null);
-	let capsEdit = $state({ now: 6, activeGoals: 3, laterFlagDays: 60 });
+	let capsEdit = $state({ now: 6, activeGoals: 3, laterFlagDays: 60, goalCountAdvice: DEFAULT_GOAL_COUNT_ADVICE });
 	let capsBusy = $state(false);
 
 	const at = (h: string) => goals.filter((g) => g.horizon === h);
+	// PRD 22 R22: advice only. Open goals in Now plus Next above the advised count show in the warning colour.
+	const advice = $derived(caps.goalCountAdvice ?? DEFAULT_GOAL_COUNT_ADVICE);
+	const nearCount = $derived(goals.filter((g) => g.horizon === 'now' || g.horizon === 'next').length);
+	const tooMany = $derived(nearCount > advice);
 	const heading = 'tron-text-secondary flex items-baseline gap-2 text-sm font-bold uppercase tracking-wide';
 	const looseLinks = $derived([
 		{ label: 'Next', n: loose.next, href: '/list/holding?tab=next' },
@@ -35,12 +39,12 @@
 	]);
 
 	function open(p: Panel) {
-		if (p === 'caps') capsEdit = { ...caps };
+		if (p === 'caps') capsEdit = { ...caps, goalCountAdvice: advice };
 		panel = panel === p ? null : p;
 	}
-	async function addGoal(v: GoalFormValues): Promise<string | null> {
+	async function addGoal(v: GoalFormValues): Promise<GoalFormProblem> {
 		const res = await createGoal({ title: v.title, horizon: v.horizon, ...(v.output ? { output: v.output } : {}), ...(v.ownerId ? { ownerId: v.ownerId } : {}) });
-		if (!res.ok) return res.error;
+		if (!res.ok) return { error: res.error, code: res.code };
 		panel = null;
 		await invalidateAll();
 		return null;
@@ -49,7 +53,7 @@
 		e.preventDefault();
 		if (capsBusy) return;
 		capsBusy = true;
-		const res = await saveGoalCaps( { now: Number(capsEdit.now), activeGoals: Number(capsEdit.activeGoals), laterFlagDays: Number(capsEdit.laterFlagDays) });
+		const res = await saveGoalCaps( { now: Number(capsEdit.now), activeGoals: Number(capsEdit.activeGoals), laterFlagDays: Number(capsEdit.laterFlagDays), goalCountAdvice: Number(capsEdit.goalCountAdvice) });
 		capsBusy = false;
 		if (!res.ok) {
 			error = res.error;
@@ -92,15 +96,18 @@
 {:else if isManager && panel === 'caps'}
 	<form class="space-y-2 rounded-lg border border-[var(--color-tron-cyan)] bg-[var(--color-tron-bg-secondary)] p-3" onsubmit={saveCaps} data-panel="caps">
 		<h3 class="tron-text-primary text-base font-bold">Caps</h3>
-		<div class="grid grid-cols-3 gap-2">
+		<div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
 			<label class="tron-text-muted block text-xs">Now Tasks
-				<input class={field} type="number" min="1" max="50" step="1" inputmode="numeric" bind:value={capsEdit.now} data-cap="now" />
+				<input class={field} type="number" min="1" max="30" step="1" inputmode="numeric" bind:value={capsEdit.now} data-cap="now" />
 			</label>
 			<label class="tron-text-muted block text-xs">Active Goals
 				<input class={field} type="number" min="1" max="20" step="1" inputmode="numeric" bind:value={capsEdit.activeGoals} data-cap="activeGoals" />
 			</label>
 			<label class="tron-text-muted block text-xs">Flag Later (days)
 				<input class={field} type="number" min="1" max="3650" step="1" inputmode="numeric" bind:value={capsEdit.laterFlagDays} data-cap="laterFlagDays" />
+			</label>
+			<label class="tron-text-muted block text-xs">Goals In Now And Next
+				<input class={field} type="number" min="1" max="200" step="1" inputmode="numeric" bind:value={capsEdit.goalCountAdvice} data-cap="goalCountAdvice" />
 			</label>
 		</div>
 		<div class="flex flex-wrap gap-2">
@@ -117,7 +124,8 @@
 	<section class="space-y-2" data-horizon={h}>
 		<h3 class={heading}>
 			{HORIZON_LABEL[h]}
-			<span class="tron-text-muted text-xs font-medium">{list.length}</span>
+			<span class="text-xs font-medium {tooMany && h !== 'later' ? '' : 'tron-text-muted'}" style={tooMany && h !== 'later' ? WARN_STYLE : ''} data-goal-count={h}>{list.length}</span>
+			{#if h === 'now' && tooMany}<span class="text-xs font-medium normal-case tracking-normal" style={WARN_STYLE} data-goal-advice>{nearCount} In Now And Next · Advised {advice}</span>{/if}
 		</h3>
 		{#if list.length}
 			{#each list as goal (goal.id)}
