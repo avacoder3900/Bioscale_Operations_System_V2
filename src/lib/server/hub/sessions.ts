@@ -26,6 +26,7 @@ import {
 import { buildSessionName } from './session-name.js';
 import { buildStartPackage } from './start-package.js';
 import { applyHandoff } from './handoff.js';
+import { buildTeamBrief, type TeamBrief } from './team-brief.js';
 
 export class HubError extends Error {
 	constructor(
@@ -54,6 +55,19 @@ async function audit(recordId: string, changedBy: string, action: string, newDat
 	} catch (e) {
 		console.warn('[hub] audit write failed:', e instanceof Error ? e.message : e);
 	}
+}
+
+/** Short, with nothing secret-looking: connection strings and long tokens are hidden. */
+export function briefErrorText(e: unknown): string {
+	const raw = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+	return (
+		raw
+			.replace(/mongodb(?:\+srv)?:\/\/\S+/gi, '[hidden]')
+			.replace(/[A-Za-z0-9+/_=-]{24,}/g, '[hidden]')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.slice(0, 200) || 'unknown error'
+	);
 }
 
 const personOf = (v: any): { _id: string | null; username: string } | null =>
@@ -88,6 +102,7 @@ export function mapSession(s: any, opts: { withStartPackage?: boolean } = {}) {
 		stopRequestedAt: iso(s.stopRequestedAt),
 		handoffAppliedAt: iso(s.handoffAppliedAt),
 		error: s.error ?? null,
+		briefError: s.briefError ?? null,
 		receipt: s.receipt
 			? {
 					summary: s.receipt.summary ?? null,
@@ -256,7 +271,17 @@ export async function requestSession(taskId: string, actor: HubActor, opts: { wo
 		: null;
 
 	const workArea = opts.workArea || task.workArea || 'none';
-	const startPackage = buildStartPackage({ ...task, links, workArea }, { username: actor.username }, previous, { id: _id, name: sessionName });
+	// PRD 16 R15: the team brief is read now and frozen with the package. If it cannot be built the
+	// session still starts, with `brief: null` and the reason on the row.
+	let brief: TeamBrief | null = null;
+	let briefError: string | null = null;
+	try {
+		brief = await buildTeamBrief(String(task._id), now, { workArea });
+	} catch (e) {
+		briefError = briefErrorText(e);
+		console.warn('[hub] team brief failed:', briefError);
+	}
+	const startPackage = buildStartPackage({ ...task, links, workArea }, { username: actor.username }, previous, { id: _id, name: sessionName }, brief);
 
 	try {
 		await AgentSession.create({
@@ -270,6 +295,7 @@ export async function requestSession(taskId: string, actor: HubActor, opts: { wo
 			status: 'requested',
 			sessionName,
 			startPackage,
+			briefError,
 			requestedAt: now
 		});
 	} catch (e: any) {

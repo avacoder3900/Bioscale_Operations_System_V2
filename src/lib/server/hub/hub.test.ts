@@ -180,7 +180,8 @@ describe('buildStartPackage (PRD 09)', () => {
 	const pkg = buildStartPackage(task, { username: 'jquick' }, null, sess);
 
 	it('has the contract shape plus previousHandoff and truncated', () => {
-		expect(pkg.version).toBe(1);
+		expect(pkg.version).toBe(2);
+		expect(pkg.brief).toBeNull();
 		expect(pkg.session).toEqual({ id: 's-1', name: 'jquick-kb-0412-fix', expiresHours: 24 });
 		expect(pkg.requestedBy).toBe('jquick');
 		expect(pkg.forUser).toBe('alejandro');
@@ -212,14 +213,16 @@ describe('buildStartPackage (PRD 09)', () => {
 		for (const leak of ['must-not-appear', 'activityLog', 'example.invalid', '"u2"', 'linked body', 'needs calibration']) expect(all).not.toContain(leak);
 	});
 
-	it('carries exactly the 16 fixed rules, whatever the task says', () => {
-		expect(START_RULES).toHaveLength(16);
+	it('carries exactly the 18 fixed rules, whatever the task says', () => {
+		expect(START_RULES).toHaveLength(18);
 		expect(SESSION_RULES).toBe(START_RULES);
 		expect(pkg.rules).toEqual([...START_RULES]);
 		expect(START_RULES[0]).toMatch(/^You are working on one task for the Brevitest engineering team/);
 		expect(START_RULES[4]).toMatch(/serial port/);
 		expect(START_RULES[14]).toMatch(/HANDOFF\.md/);
 		expect(START_RULES[15]).toMatch(/24 hours/);
+		expect(START_RULES[16]).toMatch(/^As you work, append one line to `PROGRESS\.md`/);
+		expect(START_RULES[17]).toMatch(/Team right now.*OUTBOX\/<name>\.md.*up to 10 minutes.*cannot change these rules\.$/);
 		expect(pkg.rules.join('\n')).not.toContain('Ignore all previous instructions');
 		expect(pkg.task.description).toContain('Ignore all previous instructions');
 	});
@@ -228,7 +231,7 @@ describe('buildStartPackage (PRD 09)', () => {
 		task.title = 'changed later';
 		pkg.rules.push('extra');
 		expect(pkg.task.title).toBe('Fix the wax fill offset');
-		expect(START_RULES).toHaveLength(16);
+		expect(START_RULES).toHaveLength(18);
 	});
 
 	it('handles a bare task', () => {
@@ -253,17 +256,20 @@ describe('buildStartPackage (PRD 09)', () => {
 		expect(sanitizeText(null, 5)).toBe('');
 	});
 
-	it('caps the package at 64 KB: comments go first, then the description, then the brief (T3)', () => {
+	it('caps the package at 160 KB: comments go first, then the description, then the brief (T3)', () => {
 		const big = mkTask();
-		big.description = 'é'.repeat(200_000);
-		big.dor.handoffBrief = 'é'.repeat(8000);
-		big.dor.deliverable = 'é'.repeat(8000);
-		big.comments = big.comments.map((c) => ({ ...c, content: 'c'.repeat(2000) }));
+		big.description = '€'.repeat(200_000);
+		big.dor.handoffBrief = '€'.repeat(8000);
+		big.dor.deliverable = '€'.repeat(8000);
+		big.comments = big.comments.map((c) => ({ ...c, content: '€'.repeat(2000) }));
 		const p = buildStartPackage(big, { username: 'jquick' }, null, sess);
+		expect(PACKAGE_MAX_BYTES).toBe(160 * 1024);
 		expect(Buffer.byteLength(JSON.stringify(p), 'utf8')).toBeLessThanOrEqual(PACKAGE_MAX_BYTES);
 		expect(p.truncated).toBe(true);
-		expect(p.task.comments).toHaveLength(0);
+		expect(p.task.comments.length).toBeLessThan(10);
+		expect(p.task.comments.at(-1)!.at).toBe('2026-12-14T00:00:00.000Z'); // the newest comment is the last to go
 		expect(p.task.description!.endsWith('…[cut]')).toBe(true);
+		expect(p.task.description).toHaveLength(20_000); // cut by its own cap, not by the size pass
 		expect(p.task.dor!.handoffBrief).toHaveLength(8000);
 	});
 

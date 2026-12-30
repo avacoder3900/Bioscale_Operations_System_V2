@@ -41,6 +41,7 @@ const agentSessionSchema = new Schema(
 		stopRequestedBy: { type: Schema.Types.Mixed, default: null }, // { _id, username }
 		stopRequestedAt: { type: Date, default: null },
 		handoffAppliedAt: { type: Date, default: null }, // PRD 09 R16: the handoff is written to the task once
+		briefError: { type: String, default: null }, // PRD 16 R15: why the team brief is missing from the start package
 		error: { type: String, default: null },
 		receipt: {
 			type: new Schema(
