@@ -32254,3 +32254,32 @@ Not run: real R2 (this machine has no R2 keys, so the upload and the fetch-back 
 Cloudflare), a real model read, a real phone camera, live mode. A photo removed before saving stays in R2
 (services/r2.ts has no delete outside the Worker).
 `npm run check:ci`: 11 errors, baseline 12, no new ones. `npm run test:unit`: 291 files, 4058 tests pass.
+
+================================================================================
+2026-12-30 — hub/prototype — Phone notifications (hub PRD 19)
+================================================================================
+Web push for the phone app at /app. Local only: nothing pushed or deployed, no production writes.
+New: src/lib/server/push (logic.ts rules and limits, config.ts the three VAPID values, notify.ts notify /
+notifyMany / notifyAssigned / notifySessionEvent / notifyReviewReady, subscriptions.ts a person's own devices,
+http.ts, sw-source.ts), model PushSubscription (push_subscriptions, listed as not granted in
+scripts/hub/analysis-collections.mjs), /api/app/push/config, /subscribe (POST, PATCH, DELETE), /test,
+/app/sw.js (push and notificationclick only; no cache, no fetch handler), /app/notifications,
+scripts/make-vapid-keys.ts (prints a pair, writes nothing). Dependency added: web-push (+ @types/web-push).
+Shared files, additive: hub_settings.pushEnabled (missing = on), models barrel, page-titles.ts, .env.example
+(names only), docs/agent/KEY-ROTATION.md, one Notifications link in the app top bar.
+list/service.ts: assignItem tells the new owner unless they took the item themselves; giveItems collects its
+items and sends one notification for the whole give (assignItem gained an optional 4th argument for that).
+createListItem with another person as owner does not notify (PRD R16 names assignItem and giveItems only).
+Not wired, by design (R16): notifySessionEvent and notifyReviewReady are exported and unit-tested but have no
+call site in hub/sessions.ts or the synthesis code yet.
+Without VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT the page says Not Set Up and notify() does
+nothing. Endpoints accept a signed-in cookie session only; a subscription is accepted only for Apple,
+Google, Mozilla and Windows push hosts. Send Test is limited to 5 a minute per person, counted in the server
+process (per warm instance on Vercel).
+Checked on a local server (port 5178, bims_dev on localhost, a local key pair in the git-ignored .env) with
+Chrome headless and a temporary profile: the worker registered at scope /app/, Turn On subscribed (FCM),
+Send Test answered sent 1, the worker received the push and showed "Test Notification", a kind switch and
+Turn Off saved. Not checked: a visible system banner (headless), a tap on the notification, any iPhone or
+Android device, the Add To Home Screen state on a real iPhone.
+Tests: src/lib/server/push 57 pass; `npm run test:unit` 291 files, 4058 tests pass; `npm run check:ci`
+11 errors (baseline 12), no new ones.
