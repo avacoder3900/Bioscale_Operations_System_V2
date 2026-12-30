@@ -6,6 +6,7 @@
 	import RogAddLineForm from '$lib/components/receiving/RogAddLineForm.svelte';
 	import CameraCapture from '$lib/components/receiving/CameraCapture.svelte';
 	import PoPreview from '$lib/components/receiving/PoPreview.svelte';
+	import PhoneScanReceiver from '$lib/components/PhoneScanReceiver.svelte';
 	import CriticalSignoff from '$lib/components/receiving/CriticalSignoff.svelte';
 	import { TronCard, TronButton } from '$lib/components/ui';
 
@@ -252,6 +253,8 @@
 		onClose={() => { signing = null; errorText = ''; }}
 	/>
 {/if}
+
+<PhoneScanReceiver />
 
 <datalist id="rog-parts">
 	{#each data.parts as p (p.partNumber)}
