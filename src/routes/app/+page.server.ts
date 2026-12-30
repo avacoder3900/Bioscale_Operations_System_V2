@@ -1,7 +1,7 @@
 import { redirect } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
 
-// Hub PRD 15 R1: the phone app opens on Stock.
+// The phone app opens on Tasks (first tab).
 export const load: PageServerLoad = async () => {
-	redirect(307, '/app/stock');
+	redirect(307, '/app/tasks');
 };

@@ -32703,8 +32703,7 @@ Retrieve this exact code: git checkout master at commit 29ccafa4
 What this deployment is for: ROG Test session page without by-hand PO and line entry, with the Quantity Confirmed marker.
 Checked: PR check green, production build success, /parts/accession/sessions/test answers (login redirect). Not looked at in a browser.
 
-================================================================================
-2026-12-30 — feat/rog-phone-photo-listen — ROG session page: Photo From Phone button
+=========================================================================2026-12-30 — feat/rog-phone-photo-listen — ROG session page: Photo From Phone button
 ================================================================================
 Alejandro's ask: a button on the ROG page that listens for a photo from the phone app.
 Read PO From Paperwork now has Photo From Phone between Take Photo and Upload. Pressed, it turns cyan with a
@@ -32719,3 +32718,19 @@ models/phone-scan.ts, services/phone-scan.ts.
 This branch starts from docs/rog-trim-deploy-log, so it carries the deployment log entry of PR #177 (PR #178).
 Checks here: vitest src/lib/rog + page-titles 35 pass; check:ci no errors in these files (7 from modules not
 installed in this worktree). Not run with a phone.
+=======
+
+================================================================================
+2026-12-30 — feat/phone-app-refine — Phone app: Tasks first, Inventory tab, SPU Service by scan
+================================================================================
+Alejandro's asks: rename Stock to Inventory; open the app on Tasks; SPU screen is only "scan the sticker, send to servicing".
+Tasks is the first tab and /app lands on /app/tasks. Stock tab is Inventory at /app/inventory (no redirect from /app/stock).
+SPU tab is SPU Service: the list of all SPUs and the unit page /app/spu/[spuId] are gone. One Send To Servicing button
+opens the rear camera (BarcodeDetector, else jsqr loaded on demand; QR only), looks the unit up by barcode, UDI or id
+(also the last digits of a UDI when one unit matches), then a short form calls the shared openServiceRecord. Units with an
+open service record or retired are refused at lookup. Type UDI box as the fallback. Tab bar columns sized to their labels.
+Files: routes/app/+layout.svelte, +page.server.ts, inventory/*, spu/+page.server.ts, spu/+page.svelte, spu/ScanSheet.svelte,
+page-titles.ts; comments in services/inventory-withdraw.ts and spu-service.ts.
+Checks here: page-titles test 6 pass; check:ci no new errors; lookup, refusals and send run on a dev server in a
+390px headless browser. Camera not run on a phone. Most production SPUs have no barcode bound yet.
+Owed from 2026-12-29: the first phone app (/app, PR #170) deployed to production from master @ bb3b2d4f.
