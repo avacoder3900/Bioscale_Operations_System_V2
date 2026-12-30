@@ -32628,3 +32628,57 @@ intern1 on one from the goal page pulls it for intern1; two more set at once; Ow
 the fallback back; a task not under the goal is refused (400); no cookie 401. The check goals were dropped
 and their tasks archived afterwards.
 npm run check:ci: 11 errors vs baseline 12, no new errors. npm run test:unit: 4311/4311 (302 files).
+
+================================================================================
+2026-12-30 — hub/prototype — Morning review by voice, on the phone, for named reviewers (hub PRD 30 + Amendment 1)
+================================================================================
+The reviewer reads the morning draft, says or types what they think, sees it read back as plain
+instructions, and presses Apply once. Nothing a voice note or dictation says changes a list until then.
+
+Who reviews (R14, R17): hub_settings.reviewers (default ['jacob']) and one test, isReviewer(user)
+(src/lib/server/synthesis/reviewers.ts). It replaces "manager" for the Morning tab and page, every
+/api/list/morning route, who gets the morning review list item and its notification, and the review
+voice-note kind. Admin or list manager does not grant it: a non-reviewer gets 404 on the pages and 403
+NOT_REVIEWER on the API. GET/POST /api/hub/settings/reviewers changes the list (admin, human-only
+hub_settings_write, names must be active users, audited). There is no settings screen for it yet.
+
+Voice note kind (R4, R5): "JQ Review" (kind word plus the speaker's own initials, title or first spoken
+words) is stored as kind 'review' for a reviewer and as unsorted for anyone else. Its effect attaches it
+to the open draft (daily_syntheses.reviewNoteIds); with no draft it waits up to 7 days for the next one.
+
+Reading (R6-R8): POST /api/list/morning/[id]/understand { text | useNotes } makes one model call with the
+new pinned prompt review-v1 (review-prompt.ts) and a JSON schema. The dictation goes in a <dictation>
+block of the user message with angle brackets removed; every other block has "<" escaped. checkReview
+(review-check.ts) keeps only instructions whose proposal, task, goal and person ids were in the input,
+and stillValid checks each one again before Apply. With no key, a failed call or a malformed answer the
+dictation is kept and shown as "Could Not Read This; Use The Buttons". DELETE
+/api/list/morning/[id]/instructions/[iid] removes one line. Both are human-only (new id synthesis_review).
+
+Apply (R11, R12): /apply now runs applyReview: inside applyAccepted's existing lock the spoken
+instructions run first in the fixed order (goal changes, new tasks, plan_for, accepts and gives, holds,
+the rest), then the proposals accepted with buttons. One failure does not stop the others. Each person
+whose list grew gets one notification (notifyNewTasks) and the counts are stored in notified. The
+reviewer is the actor and is not held by "waits for night".
+
+Screens (R9, R10, R15, R16): one component, src/lib/components/list/MorningReview.svelte, serves
+/app/review (phone, in the /app layout, Review tab for reviewers only with a dot while a draft waits)
+and /list/morning (desktop). The review list item and its notification link to /app/review?day=.
+
+nightly-v2 gained rule 19 (PRD 23 Amendment 2, R25) and an <unassigned> input block, so its pinned text
+and sha256 changed (prompt-v2.test.ts updated). nightly-v1 and its pin are untouched. The unassigned
+tasks and room come from the goals service's buildNowPlan; nothing is computed in goals-adapter.ts.
+
+Other files: voice-memos grammar/ingest/pipeline/effects, the voice-memo, daily-synthesis and hub-setting
+models (new fields; no new index), synthesis service/llm/gather/http/page, push/notify, machine-actor
+(one id), docs/agent/HUMAN-ONLY.md, ListTabs, /app layout, page-titles.
+
+Checked on bims_dev through a dev server on 5184 with a local stand-in for the model (no real model
+call), headless browser at 390 px and 1280 px: a draft with two pulls and three unassigned tasks; typed
+"The pull for Nick is fine. Give TASK-229 to Nick too. Andres is out today. And sort out the other thing
+as well." on /app/review; three instructions and one unclear were shown; Apply changed exactly TASK-227
+and TASK-229 (both to Nick); the admin alejandro got 404 on both pages, 403 on seven API calls and no
+Review tab; a key caller got 403 HUMAN_ONLY; no sideways scroll at 390 px. The check goal, tasks, draft,
+audit rows and sessions were removed afterwards. Not run on the dev database (unit tests only): a real
+review voice note through ingest, the review list item's link, push delivery.
+npm run check:ci: 11 errors vs baseline 12, no new errors. npm run test:unit: 4450/4450 (308 files).
+Before this reaches production a person must: confirm hub_settings.reviewers (unset means jacob).
