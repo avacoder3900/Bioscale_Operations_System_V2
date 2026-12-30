@@ -4,8 +4,9 @@
  * means a new version and a new constant; prompt.test.ts pins each one.
  *
  * `nightly-v1` (PRD 18) stays for the record. `nightly-v2` (hub PRD 25 §3) is
- * the one the job sends: v1 with the goal-aware proposal types, rules 10 to 13
- * and `byGoal` in part 1.
+ * the one the job sends: v1 with the goal-aware proposal types, rules 10 to 19
+ * and `byGoal` in part 1. Rule 19 is hub PRD 23 R25 (Amendment 2); v2 had not
+ * run in production under a fixed text, so it keeps its name.
  */
 import { TASK_STANDARD_TEXT } from '../list/task-standard.js';
 
@@ -102,6 +103,7 @@ Rules.
 16. Prefer small tasks. When the notes show that one task holds several separate pieces of work, propose split, not a bigger size. A good task is a day or less.
 17. When a meeting or note names the next step for a goal in <goals>, propose add_task with that goal and "front": true so it is the next task pulled for that goal.
 18. Never propose a goal's horizon or rank. A new goal is only ever a suggest_goal.
+19. A task with no planned person is not the owner's by default. Propose \`assign\` only when the notes say who will do it; otherwise leave it in <unassigned> for the morning review.
 
 Task standard for any short line you write:
 {{TASK_STANDARD_TEXT}}

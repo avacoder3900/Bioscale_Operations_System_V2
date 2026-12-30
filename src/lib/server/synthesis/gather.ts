@@ -145,6 +145,8 @@ export interface DayInput {
 	lists: { username: string; items: ListLine[] }[];
 	goals: GoalLine[];
 	nowPlan: PlanInput;
+	/** PRD 23 R21 (rule 19): queued tasks under Now goals that no person is named for. They wait for the morning review. */
+	unassigned?: { taskId: string; task: string | null; goalId: string }[];
 	loose: LooseLine[];
 	caps: CapsInput;
 	/** PRD 25 R19. */
@@ -467,6 +469,10 @@ export function buildInput(raw: RawDay): { input: DayInput; known: Known; source
 		input.nowPlan.skipped = (plan.skipped ?? []).slice(0, LIMITS.planLines).map((x) => ({ taskId: String(x?.taskId ?? ''), task: label(taskById.get(String(x?.taskId ?? ''))), reason: clip(oneLine(x?.reason), 240) })).filter((x) => x.taskId);
 		input.nowPlan.overCap = (plan.overCap ?? []).filter((x) => x && isPerson.has(String(x.username).toLowerCase())).map((x) => ({ username: String(x.username), open: Number(x.open) || 0, cap: Number(x.cap) || caps.now }));
 		input.nowPlan.needsCheck = (plan.needsCheck ?? []).map(String).filter((g) => goalById.has(g));
+		input.unassigned = (plan.unassigned ?? [])
+			.slice(0, LIMITS.planLines)
+			.map((x) => ({ taskId: String(x?.taskId ?? ''), task: label(taskById.get(String(x?.taskId ?? ''))), goalId: String(x?.goalId ?? '') }))
+			.filter((x) => x.taskId && goalById.has(x.goalId));
 	}
 
 	// PRD 25 R4: each person's load against the cap, and how many Now goals they are in (PRD 23 R3).
@@ -532,6 +538,7 @@ export function renderInput(i: DayInput): string {
 		block('lists', i.lists),
 		block('goals', i.goals),
 		block('now_plan', [i.nowPlan]),
+		block('unassigned', i.unassigned ?? []),
 		block('loose', i.loose),
 		block('caps', [i.caps]),
 		block('size_history', [{ team: i.sizeHistory.team, people: i.sizeHistory.people }, ...i.sizeHistory.recent]),

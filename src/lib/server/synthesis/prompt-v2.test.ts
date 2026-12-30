@@ -23,15 +23,15 @@ describe('nightly prompt v2', () => {
 	});
 
 	it('is the PRD text, word for word (change the text → new version, new constant, new hash)', () => {
-		expect(createHash('sha256').update(NIGHTLY_PROMPT_V2).digest('hex')).toBe('ce4d22bbe2be05d752b7ee0b4492f7355c65e54bd9755fe30eaa6d850433f063');
+		expect(createHash('sha256').update(NIGHTLY_PROMPT_V2).digest('hex')).toBe('a22d32973e57174a425599af1b425c3bfdfa199f92fc73a9993e90409b836a00');
 	});
 
-	it('is v1 with the new type list, rules 10 to 18 and byGoal, and nothing else changed', () => {
+	it('is v1 with the new type list, rules 10 to 19 and byGoal, and nothing else changed', () => {
 		const lines1 = NIGHTLY_PROMPT_V1.split('\n');
 		const lines2 = NIGHTLY_PROMPT_V2.split('\n');
 		const isType = (l: string) => /^- [a-z_]+: /.test(l) && [...PROPOSAL_TYPES_V2].some((t) => l.startsWith(`- ${t}:`));
 		const added = lines2.filter((l) => !lines1.includes(l) && !isType(l));
-		expect(added.map((l) => l.slice(0, 12))).toEqual(['- byGoal: fo', '10. Goals ar', '11. Work a p', '12. Respect ', '13. Balance ', '14. Size is ', '15. People h', '16. Prefer s', '17. When a m', '18. Never pr'].map((l) => l.slice(0, 12)));
+		expect(added.map((l) => l.slice(0, 12))).toEqual(['- byGoal: fo', '10. Goals ar', '11. Work a p', '12. Respect ', '13. Balance ', '14. Size is ', '15. People h', '16. Prefer s', '17. When a m', '18. Never pr', '19. A task w'].map((l) => l.slice(0, 12)));
 		expect(lines1.filter((l) => !lines2.includes(l) && !PROPOSAL_TYPES.some((t) => l.startsWith(`- ${t}:`)))).toEqual([]);
 		expect(NIGHTLY_PROMPT_V2).toContain('- byGoal: for each goal in Now: what moved today, what is next, and whether anything blocks it.');
 		expect(NIGHTLY_PROMPT_V2).toContain('10. Goals are set by management. Do not rename, rank, move, close or create a goal. Use goal_check and suggest_goal to raise them.');
@@ -45,6 +45,15 @@ describe('nightly prompt v2', () => {
 		expect(SYNTHESIS_SCHEMA_V2.properties.proposals.items.properties.type.enum).toEqual([...PROPOSAL_TYPES_V2]);
 		expect(SYNTHESIS_SCHEMA_V2.required).toContain('byGoal');
 		for (const k of ['goalId', 'days', 'parts', 'otherTaskId', 'outcome', 'output', 'taskIds']) expect(SYNTHESIS_SCHEMA_V2.properties.proposals.items.required).toContain(k);
+	});
+});
+
+describe('PRD 23 Amendment 2 (R25)', () => {
+	it('nightly-v2 carries rule 19, last, before the task standard', () => {
+		const rule = "19. A task with no planned person is not the owner's by default. Propose `assign` only when the notes say who will do it; otherwise leave it in <unassigned> for the morning review.";
+		const at = NIGHTLY_PROMPT_V2.indexOf(`\n${rule}\n\nTask standard for any short line you write:`);
+		expect(at).toBeGreaterThan(NIGHTLY_PROMPT_V2.indexOf('\n18. '));
+		expect(NIGHTLY_PROMPT_V1).not.toContain('<unassigned>');
 	});
 });
 
