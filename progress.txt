@@ -32194,3 +32194,9 @@ Checks on this workstation: vitest src/lib/rog + page-titles 35 pass. npm run ch
 baseline, all in src/lib/passkeys (module @simplewebauthn not installed in this worktree's node_modules, which
 predates the merge); none in ROG files. The PR check on GitHub is the gate.
 Not exercised: the photo reading has still not been run against a real PO; that is what ROG Test on production is for.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/AhmCr4YQdDZyQjzZChnrdMd5W5Di
+Source: branch master @ commit 3d7aabbd (PR #171, squash of feat/rog-receiving-sessions)
+Retrieve this exact code: git checkout master at commit 3d7aabbd
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: ROG Test on production (/parts/accession/sessions/test), to try the PO paperwork reader with the production ANTHROPIC_API_KEY; live receiving sessions stay off.
+Checked: PR check green, Vercel production build success, /parts/accession/sessions/test answers (login redirect). Not logged in or clicked through.
