@@ -656,8 +656,21 @@
 				{/each}
 			</div>
 
-			{#if isOpen}
-				<RogAddLineForm partsList="rog-parts" parts={data.parts} suggestions={po.readNotOnPo} onAdd={(line) => post('addLine', { poId: po.id, ...line })} />
+			{#if isOpen && po.fromDocument}
+				<!-- A PO read from paperwork gets its lines from the read. A read line that is off the PO goes back on with one press. -->
+				{#if po.readNotOnPo.length}
+					<div class="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--color-tron-border)] pt-4">
+						<span class="text-xs font-semibold text-[var(--color-tron-text-secondary)]">Add Line Read From PO</span>
+						{#each po.readNotOnPo as s (s.supplierPartNumber + '|' + s.buyerPartNumber)}
+							<TronButton size="sm" class="min-h-[44px] !border !border-[var(--color-tron-cyan)]/70 font-mono" disabled={busy === 'addLine'} onclick={() => post('addLine', {
+								poId: po.id, supplierPartNumber: s.supplierPartNumber || s.buyerPartNumber, description: s.description,
+								partNumber: '', qtyOrdered: s.qtyOrdered, uom: s.uom, unitsPerPack: s.unitsPerPack
+							})}>{s.supplierPartNumber || s.buyerPartNumber}</TronButton>
+						{/each}
+					</div>
+				{/if}
+			{:else if isOpen}
+				<RogAddLineForm partsList="rog-parts" parts={data.parts} onAdd={(line) => post('addLine', { poId: po.id, ...line })} />
 			{/if}
 		</TronCard>
 	{:else}

@@ -32257,3 +32257,10 @@ Source: branch feat/rog-po-remove-autofill @ commit 0aaf8cd60
 Retrieve this exact code: git checkout feat/rog-po-remove-autofill at commit 0aaf8cd60
   (or: git log feat/rog-po-remove-autofill --oneline to find it if the branch has since moved on)
 What this deployment is for: testing Remove PO and the Add Line autofill in ROG Test at /parts/accession/sessions/test
+
+Follow-up the same day, asked for by Alejandro after trying the preview: the Add Line form (Supplier P/N,
+BIMS Part, Description, Quantity Ordered, Unit, Units Per Pack) is gone from a PO read from paperwork,
+because the read already has those values. In its place, only when a read line is off the PO, a row
+"Add Line Read From PO" with one button per such line puts it back on the PO in one press (addLine,
+part matched on the server). A PO added by hand keeps the form: it has no read to take lines from.
+File: the session +page.svelte. check:ci: no error in touched files.
