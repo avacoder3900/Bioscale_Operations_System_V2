@@ -80,6 +80,8 @@ export function mapSession(s: any, opts: { withStartPackage?: boolean } = {}) {
 	const out: Record<string, unknown> = {
 		id: String(s._id),
 		taskId: s.taskId,
+		kind: s.kind === 'review' ? 'review' : 'task',
+		draftId: s.draftId ?? null,
 		taskTitle: s.taskTitle ?? null,
 		trackingNumber: s.trackingNumber ?? null,
 		requestedBy: s.requestedBy ? { _id: s.requestedBy._id, username: s.requestedBy.username } : null,
@@ -327,6 +329,72 @@ export async function requestSession(taskId: string, actor: HubActor, opts: { wo
 	return mapSession(await AgentSession.findById(_id).lean());
 }
 
+/** The `taskId` a review session is stored under: no task, one live session per draft (the same unique index). */
+export const reviewTaskKey = (draftId: string) => `review:${draftId}`;
+
+/**
+ * Hub PRD 30 R19: a session request for a morning draft, not tied to a task. One live session
+ * per draft: a second request returns the live one (`existing: true`). The start package comes
+ * from the caller (synthesis/review-session.ts) and is frozen here like any other. The caller
+ * has checked that a signed-in reviewer with the second sign-in step is asking.
+ */
+export async function requestReviewSession(
+	draft: { id: string; day: string },
+	actor: HubActor,
+	buildPackage: (session: { id: string; name: string }) => Promise<Record<string, unknown>>
+): Promise<{ session: SessionView; existing: boolean }> {
+	await connectDB();
+	if (!(await getSpawnEnabled())) throw new HubError(409, 'Agent sessions are switched off.', { code: 'spawn_off' });
+	await sweepLazy();
+	const taskId = reviewTaskKey(draft.id);
+	const live = await liveSessionOf(taskId);
+	if (live) return { session: mapSession(live), existing: true };
+
+	const _id = generateId();
+	const now = new Date();
+	const sessionName = buildSessionName({ username: actor.username, trackingNumber: 'review', taskId, title: draft.day });
+	const startPackage = await buildPackage({ id: _id, name: sessionName });
+	try {
+		await AgentSession.create({
+			_id,
+			taskId,
+			kind: 'review',
+			draftId: draft.id,
+			taskTitle: `Morning Review ${draft.day}`,
+			trackingNumber: null,
+			requestedBy: { _id: actor._id, username: actor.username },
+			forUser: null,
+			workArea: 'review',
+			status: 'requested',
+			sessionName,
+			startPackage,
+			requestedAt: now
+		});
+	} catch (e: any) {
+		// The partial unique index settles a double press.
+		if (e?.code === 11000) {
+			const winner = await liveSessionOf(taskId);
+			if (winner) return { session: mapSession(winner), existing: true };
+		}
+		throw e;
+	}
+	// Without the index the older request keeps the draft.
+	const first = await liveSessionOf(taskId);
+	if (first && String(first._id) !== _id) {
+		await AgentSession.deleteOne({ _id, status: 'requested' });
+		return { session: mapSession(first), existing: true };
+	}
+	await audit(_id, actor.username, 'SPAWN_REQUEST', { kind: 'review', draftId: draft.id, sessionName });
+	return { session: mapSession(await AgentSession.findById(_id).select('-startPackage').lean()), existing: false };
+}
+
+/** A session row without its start package, after the lazy checks; null when there is none. */
+export async function sessionRow(sessionId: string): Promise<any | null> {
+	await connectDB();
+	await sweepLazy();
+	return (await AgentSession.findById(sessionId).select('-startPackage').lean()) as any;
+}
+
 /** R19. */
 export async function stopSession(sessionId: string, user: HubActor, admin: boolean): Promise<SessionView> {
 	await connectDB();
@@ -558,7 +626,8 @@ export async function reportSession(runnerId: string, body: RunnerReport, now: D
 			).catch(() => {});
 			await applyHandoff(String(s._id));
 			// PRD 13 R37: a finished session puts a review item on the reviewer's list (once per session).
-			await import('$lib/server/list/review').then((m) => m.createReviewItem(updated)).catch((e: unknown) => console.warn('[hub] review item failed:', e instanceof Error ? e.message : e));
+			// A morning-review session (hub PRD 30) leaves no work to check: its list waits on the Review screen.
+			if (updated.kind !== 'review') await import('$lib/server/list/review').then((m) => m.createReviewItem(updated)).catch((e: unknown) => console.warn('[hub] review item failed:', e instanceof Error ? e.message : e));
 		} else {
 			await audit(String(s._id), by, 'SESSION_STATUS', { from: s.status, to: status });
 		}

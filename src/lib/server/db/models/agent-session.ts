@@ -16,7 +16,10 @@ const personRef = new Schema({ _id: String, username: String }, { _id: false });
 const agentSessionSchema = new Schema(
 	{
 		_id: { type: String, default: () => generateId() },
-		taskId: { type: String, required: true },
+		taskId: { type: String, required: true }, // a review session: 'review:<draft id>' (no task)
+		// Hub PRD 30 R19: 'review' is the morning review talked through; it belongs to a draft, not a task.
+		kind: { type: String, enum: ['task', 'review'], default: 'task' },
+		draftId: { type: String, default: null },
 		taskTitle: String,
 		trackingNumber: { type: String, default: null },
 		requestedBy: { type: personRef, required: true },
