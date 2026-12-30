@@ -32803,3 +32803,17 @@ relayed from PROPOSAL.json, lines shown without a reload, wrong callers refused,
 reviewer moved exactly the two tasks, banner gone, session ended; desktop width checked too. Test
 rows removed afterwards. Not tried: a real Claude session, so the `--tools` flag and the
 permission prompt for writing PROPOSAL.json are unverified. No index added, nothing deployed.
+
+================================================================================
+2026-12-30 — hub/prototype — Deployment: morning review talked through in a spawned session
+================================================================================
+Pushed hub/prototype to master (2c5173f2..3684d5e1) on Jacob's word: hub PRD 30 Amendment 2 (the
+dictation box and the understand route removed; "Talk It Through" banner spawns a review session;
+the session's proposed list arrives through a per-session key and only the reviewer's Apply changes
+lists). Before the push: npm run check:ci no new errors, npm run test:unit 4485/4485, scan-secrets
+clean, runner node --test 32/32. Runner restarted on the Mini at commit 42c14ce; both live sessions
+resumed. Not yet run with a real Claude session.
+Deployment: production — https://bioscale-operations-system-mongodb-kgddvjm5j-brevitest.vercel.app
+Source: branch master @ commit 3684d5e1
+Retrieve this exact code: git checkout master at commit 3684d5e1
+What this deployment is for: starting the morning review as a hub session from the Review screen
