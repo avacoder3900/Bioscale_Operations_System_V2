@@ -32218,6 +32218,7 @@ order entered under its PO number. Edit PO corrects the number.
 Files: services/rog-extract.ts, services/rog.ts, sessions/session/[sessionId]/+page.server.ts.
 Checks here: vitest src/lib/rog 29 pass; check:ci no errors in ROG files (6 passkeys errors from this worktree's
 missing @simplewebauthn module, as before). Not run against a real document.
+<<<<<<< HEAD
 
 ================================================================================
 2026-12-30 — feat/rog-po-remove-autofill — ROG Test: Remove PO, and the add-line form fills itself from the PO
@@ -32264,3 +32265,43 @@ because the read already has those values. In its place, only when a read line i
 "Add Line Read From PO" with one button per such line puts it back on the PO in one press (addLine,
 part matched on the server). A PO added by hand keeps the form: it has no read to take lines from.
 File: the session +page.svelte. check:ci: no error in touched files.
+=======
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/6vYG7FCA7jNozpM3FraBs4VmsgEN
+Source: branch master @ commit 453d4594 (PR #173, squash of feat/rog-order-number-wording)
+Retrieve this exact code: git checkout master at commit 453d4594
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: ROG Test reader accepting sales order and similar order numbers.
+
+================================================================================
+2026-12-30 — feat/app-phone-scanner — phone app Scan tab: the phone as the barcode scanner for the computer
+================================================================================
+Alejandro's ask: a section in the /app phone version to scan POs and work instruction barcodes, so the phone is the
+scanner and the scan lands in the right place. He chose: scans go into the computer's screen; work instruction scans
+are the SPU build part scans.
+How it works: the phone and the computer are tied by the login, no pairing. On the computer, the ROG session page
+and Build SPUs (/spu/assembly-wi/build) have a Phone Scanner On/Off button (bottom right, remembered per browser).
+While on, the page asks /api/phone-scan about once a second, says where it is (page title, the scan box with the
+cursor) and takes waiting scans. A scan is typed into the box that has the cursor, then Enter, exactly like a scanner
+gun, so the page's own scan handling, checks and audit apply unchanged. Build SPUs already moves the cursor to where
+the next scan goes, so phone scans follow the build step by step. Each scan goes to one tab only; a scan nobody takes
+within 20 s is dropped; no scan box selected shows a warning with the code.
+On the phone: new Scan tab (/app/scan). Live camera, reads with the browser's BarcodeDetector where there is one,
+otherwise jsQR (QR codes only: iPhone Safari). Shows Sending To (page and scan box) or No Computer Listening. A label
+held in view sends once per 4 s. Type A Barcode sends by hand. When the computer is on a ROG session, Take PO Photo
+sends the paperwork to that session's reader and the computer page reloads itself with the new PO.
+Data: phone_scan_events (expires after 10 min) and phone_scan_listeners (one row per person); both build their own
+indexes on first use; both marked NOT_GRANTED for the analysis login. Relay rows are messages in transit and get no
+audit entry: the receiving page writes the record and its audit entry.
+Files: models/phone-scan.ts, services/phone-scan.ts, routes/api/phone-scan/+server.ts, components/PhoneScanReceiver.svelte,
+routes/app/scan/+page.svelte and +page.server.ts, app/+layout.svelte (sixth tab), the ROG session page, Build SPUs page,
+page-titles.ts, models/index.ts, scripts/hub/analysis-collections.mjs.
+Checks here: vitest page-titles + src/lib/rog 35 pass; check:ci no errors in these files (the 6 passkeys errors from
+this worktree's missing module, as before). Not exercised: no phone or camera on this workstation, so the camera
+reading, the relay round trip and Take PO Photo have not been run. Test on the branch preview.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/h2D2d5xttp292r3WcH7y5EuEiLBE
+Source: branch master @ commit 13c72ed9 (PR #174, squash of feat/app-phone-scanner)
+Retrieve this exact code: git checkout master at commit 13c72ed9
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: phone app Scan tab (/app/scan) and Phone Scanner on the ROG session page and Build SPUs.
+Checked: PR check green, production build success, /app/scan answers (login redirect), /api/phone-scan refuses without a login (401). Not run on a phone.
+>>>>>>> origin/master
