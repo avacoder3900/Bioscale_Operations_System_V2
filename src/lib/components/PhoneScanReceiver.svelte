@@ -12,7 +12,14 @@
 	const POLL_MS = 1000;
 	const tabId = Math.random().toString(36).slice(2) + Date.now().toString(36);
 
-	let on = $state(false);
+	interface Props {
+		/** Listening for the phone. Bind it to show or switch it from the page. */
+		on?: boolean;
+		/** The phone is sending paperwork to this page: called at the start and at the end. */
+		onPhoto?: (phase: 'start' | 'end', result: { ok: boolean; text: string; poId?: string }) => void;
+	}
+	let { on = $bindable(false), onPhoto }: Props = $props();
+
 	let last = $state('');
 	let warn = $state('');
 	let lastBox: HTMLInputElement | null = null;
@@ -59,10 +66,20 @@
 			const q = new URLSearchParams({ tab: tabId, path: location.pathname, title: document.title, field: boxName(targetBox()) });
 			const res = await fetch(`/api/phone-scan?${q}`);
 			if (!res.ok) return;
-			const { events } = await res.json() as { events: { kind: string; code: string }[] };
+			const { events } = await res.json() as { events: { kind: string; code: string; note: string }[] };
 			for (const ev of events ?? []) {
 				if (ev.kind === 'refresh') {
 					await invalidateAll();
+					continue;
+				}
+				if (ev.kind === 'photo') {
+					let result = { ok: true, text: '' } as { ok: boolean; text: string; poId?: string };
+					try {
+						if (ev.code) result = JSON.parse(ev.code);
+					} catch { /* a result that did not arrive whole: the page still reloads */ }
+					const phase = ev.note === 'start' ? 'start' : 'end';
+					if (phase === 'end') await invalidateAll();
+					onPhoto?.(phase, result);
 					continue;
 				}
 				if (type(ev.code)) {
@@ -87,8 +104,13 @@
 		}, POLL_MS);
 	}
 
-	function set(next: boolean) {
-		on = next;
+	// The page may switch `on` too (a bound button), so the polling follows the value.
+	let mounted = false;
+	let running = false;
+	$effect(() => {
+		const next = on;
+		if (!mounted || next === running) return;
+		running = next;
 		try {
 			localStorage.setItem(KEY, next ? '1' : '0');
 		} catch { /* private mode */ }
@@ -96,7 +118,7 @@
 		timer = null;
 		if (next) loop();
 		else void fetch(`/api/phone-scan?tab=${tabId}`, { method: 'DELETE', keepalive: true }).catch(() => {});
-	}
+	});
 
 	onMount(() => {
 		const remember = (e: FocusEvent) => {
@@ -104,9 +126,14 @@
 		};
 		document.addEventListener('focusin', remember);
 		if (isScanBox(document.activeElement)) lastBox = document.activeElement;
+		mounted = true;
 		try {
-			if (localStorage.getItem(KEY) === '1') set(true);
+			if (localStorage.getItem(KEY) === '1') on = true;
 		} catch { /* private mode */ }
+		if (on) {
+			running = true;
+			loop();
+		}
 		return () => {
 			document.removeEventListener('focusin', remember);
 			if (timer) clearTimeout(timer);
@@ -129,7 +156,7 @@
 			: 'border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)] text-[var(--color-tron-text-secondary)]'}"
 		aria-pressed={on}
 		onmousedown={(e) => e.preventDefault()}
-		onclick={() => set(!on)}
+		onclick={() => (on = !on)}
 	>
 		Phone Scanner {on ? 'On' : 'Off'}
 	</button>

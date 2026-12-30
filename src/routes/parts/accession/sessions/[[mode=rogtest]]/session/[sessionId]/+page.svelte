@@ -144,6 +144,32 @@
 			readTimer = null;
 		}
 	}
+	// A photo taken in the phone app (Scan tab) while this page listens. The
+	// phone sends it to the reader itself; this page shows the same progress bar.
+	let phoneListening = $state(false);
+	const phoneJobs: number[] = [];
+	function phonePhoto(phase: 'start' | 'end', result: { ok: boolean; text: string; poId?: string }) {
+		if (phase === 'start') {
+			const id = ++readCount;
+			phoneJobs.push(id);
+			readJobs.push({ id, label: `Phone Photo ${++photoCount}`, started: Date.now(), ended: null, ok: false, text: '' });
+			readClock = Date.now();
+			readTimer ??= setInterval(() => (readClock = Date.now()), 250);
+			return;
+		}
+		const job = readJobs.find((j) => j.id === phoneJobs.shift());
+		if (job) {
+			job.ended = Date.now();
+			job.ok = result.ok;
+			job.text = result.text;
+			job.poId = result.poId;
+		}
+		if (readTimer && !readJobs.some((j) => j.ended === null)) {
+			clearInterval(readTimer);
+			readTimer = null;
+		}
+	}
+
 	async function readPhoto(photo: File) {
 		const label = `Photo ${++photoCount}`;
 		void readFiles([await shrink(photo)], label);
@@ -243,7 +269,7 @@
 	/>
 {/if}
 
-<PhoneScanReceiver />
+<PhoneScanReceiver bind:on={phoneListening} onPhoto={phonePhoto} />
 
 <datalist id="rog-parts">
 	{#each data.parts as p (p.partNumber)}
@@ -314,6 +340,24 @@
 					<option value="packing_slip">Packing Slip</option>
 				</select>
 				<CameraCapture label="Take Photo" onCapture={readPhoto} />
+				<button
+					type="button"
+					class="flex min-h-[48px] items-center gap-2 rounded-lg border px-6 text-base font-semibold {phoneListening
+						? 'border-[var(--color-tron-cyan)] bg-[var(--color-tron-cyan)] text-black'
+						: 'tron-button'}"
+					aria-pressed={phoneListening}
+					onclick={() => (phoneListening = !phoneListening)}
+				>
+					{#if phoneListening}
+						<span class="relative flex h-3 w-3" aria-hidden="true">
+							<span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-black/60"></span>
+							<span class="relative inline-flex h-3 w-3 rounded-full bg-black"></span>
+						</span>
+						Listening For Phone Photo
+					{:else}
+						Photo From Phone
+					{/if}
+				</button>
 				<label class="tron-button flex min-h-[48px] cursor-pointer items-center px-6 text-base">
 					Upload Photo Or PDF
 					<input type="file" class="hidden" accept="image/*,application/pdf" multiple onchange={(e) => readPo(e.currentTarget)} />

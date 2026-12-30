@@ -148,6 +148,14 @@
 		if (!file || !path) return;
 		photoBusy = true;
 		msg = { ok: true, text: 'Reading Paperwork' };
+		// The computer shows a progress bar from the start and the result at the end.
+		const tell = (note: 'start' | 'end', result?: { ok: boolean; text: string; poId?: string }) =>
+			fetch('/api/phone-scan', {
+				method: 'POST', headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ kind: 'photo', note, code: result ? JSON.stringify({ ...result, text: result.text.slice(0, 300) }) : '' })
+			}).catch(() => {});
+		let outcome = { ok: false, text: 'Not Sent. No Connection.' } as { ok: boolean; text: string; poId?: string };
+		void tell('start');
 		try {
 			const body = new FormData();
 			body.append('kind', 'po');
@@ -155,14 +163,15 @@
 			const res = await fetch(`${path}?/readPo`, { method: 'POST', body, headers: { 'x-sveltekit-action': 'true' } });
 			const result = deserialize(await res.text());
 			if (result.type === 'success') {
-				msg = { ok: true, text: String((result.data as any)?.message ?? 'Read') };
-				await fetch('/api/phone-scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'refresh' }) });
+				outcome = { ok: true, text: String((result.data as any)?.message ?? 'Read'), poId: (result.data as any)?.poId };
 			} else {
-				msg = { ok: false, text: result.type === 'failure' ? String((result.data as any)?.error ?? 'Could Not Read The Paperwork') : 'Could Not Read The Paperwork' };
+				outcome = { ok: false, text: result.type === 'failure' ? String((result.data as any)?.error ?? 'Could Not Read The Paperwork') : 'Could Not Read The Paperwork' };
 			}
 		} catch {
-			msg = { ok: false, text: '⚠ Not Sent. No Connection.' };
+			// outcome stays Not Sent
 		} finally {
+			msg = { ok: outcome.ok, text: outcome.ok ? outcome.text : `⚠ ${outcome.text}` };
+			await tell('end', outcome);
 			photoBusy = false;
 		}
 	}
