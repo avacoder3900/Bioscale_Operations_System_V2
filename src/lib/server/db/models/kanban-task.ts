@@ -162,6 +162,16 @@ const kanbanTaskSchema = new Schema({
 	reviewerId: String, // who should review agent work on this item
 	// Present only on review items (one per agent session). Never write review: null.
 	review: { type: new Schema({ ofTaskId: String, sessionId: String, reviewerId: String }, { _id: false }), default: undefined },
+	// Goals (hub PRD 22 R2, PRD 23). All optional; a task with none of them behaves as before.
+	goalId: String, // the goal this task sits under
+	goalOrder: Number, // order inside the goal, lowest first
+	// Who it goes to when it is pulled onto a list; unset = the goal's owner.
+	plannedFor: { type: new Schema({ _id: String, username: String }, { _id: false }), default: undefined },
+	// Only meaningful for a task with no goal that sits in holding; unset reads as 'later'.
+	horizon: { type: String, enum: ['next', 'later'] },
+	laterReviewedAt: Date, // "Keep" on a flagged Later item (PRD 23 R14)
+	// Work someone asked for another person during the day: placed by the next night's plan (PRD 23 R9).
+	pendingPlacement: { type: new Schema({ by: String, at: Date }, { _id: false }), default: undefined },
 	archived: { type: Boolean, default: false },
 	archivedAt: Date,
 	createdBy: String
@@ -196,5 +206,7 @@ kanbanTaskSchema.index(
 	{ unique: true, partialFilterExpression: { 'review.sessionId': { $exists: true } } }
 );
 kanbanTaskSchema.index({ 'review.ofTaskId': 1 }, { sparse: true });
+// Hub PRD 22: a goal's tasks in order.
+kanbanTaskSchema.index({ goalId: 1, goalOrder: 1 });
 
 export const KanbanTask = mongoose.models.KanbanTask || mongoose.model('KanbanTask', kanbanTaskSchema, 'kanban_tasks');

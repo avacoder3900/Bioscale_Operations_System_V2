@@ -112,7 +112,9 @@ export const NOT_GRANTED = [
 	// added 2026-12-30 by hub PRD 17 (session notes and questions); not reviewed for analysis use
 	'hub_session_notes',
 	// added 2026-12-30 by hub PRD 18 (nightly synthesis); not reviewed for analysis use
-	'daily_syntheses'
+	'daily_syntheses',
+	// added 2026-12-30 by hub PRD 22 (goals); not reviewed for analysis use
+	'goals'
 ];
 
 export const ALLOWED = Object.values(ALLOWED_GROUPS).flat();
