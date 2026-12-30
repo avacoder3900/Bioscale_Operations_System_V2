@@ -32366,3 +32366,51 @@ real Claude session writing these files, the Vercel API with a real token, the t
 Still to do by a person: create the indexes of hub_session_notes
 (npx tsx --tsconfig tsconfig.json scripts/ensure-indexes.ts, then --apply), dev and production.
 `npm run test:unit`: 291 files, 4058 tests pass. `npm run check:ci`: 11 errors (baseline 12), no new ones.
+
+================================================================================
+2026-12-30 — hub/prototype — Goals, Now / Next / Later and pacing: server side (hub PRD 22, 23 and their Amendment 1)
+================================================================================
+PRD 22. New collection goals (model Goal, classified not granted for the analysis login) and
+src/lib/server/goals: logic.ts (pure), service.ts (the only writer of goals and of a task's goal fields),
+now-plan.ts, refs.ts, http.ts. kanban_tasks gains goalId, goalOrder, plannedFor, horizon,
+laterReviewedAt, pendingPlacement and actualDays, all optional. Only management (list:manage or admin)
+creates, changes, ranks, checks and closes goals; a goal's owner may also arrange its tasks. The service
+reads that from the actor's roles, so every caller gets the same answer. Routes under /api/list/goals:
+list and create, read and patch, reorder, tasks (attach, detach, reorder), close, check, caps, now-plan
+and now-plan/apply. Every goal write route is human-only: new ids goal_manage, goal_close and
+now_plan_apply. POST /api/list/items and PATCH /api/list/items/[id] accept goalId, plannedFor, horizon,
+laterReviewed and position. ListItem carries goal, plannedFor, horizon, flagged, pendingPlacement and
+actualDays. MCP: kanban_capture and kanban_update_task accept goalId (capture also goalPosition); new
+read tool goals_list (agent route /api/agent/operations/kanban/goals). No tool or agent route creates,
+ranks, checks or closes a goal. scripts/apply-goal-proposals.ts creates reviewed goals as the named
+reviewer (dry run by default, APPLY=1 writes, local database only unless --allow-remote, safe twice).
+PRD 23. hub_settings gains nowCap (6), activeGoalCap (3), laterFlagDays (60) and goalCountAdvice (10),
+read through goalCaps(). buildNowPlan is pure: free slots per person from the Now goals in rank order,
+one task per goal in turn, pending placements first, one agent and one hands-on task ahead of turn when
+the list has none, and the reason for every task it leaves out. It proposes; "Fill Now Lists" applies it.
+Daytime rules, changed behaviour: a follow-up takes the finished task's place and its goal (it used to
+go to the bottom); an item created for, or given to, another person by someone who is not a manager
+waits in holding marked for that person and is placed by the night's plan (create answers
+placed: 'tonight', a give answers 409 WAITS_FOR_NIGHT). Managers, routine work, review items and system
+items are not held. A caller with no person behind it is never a manager.
+Amendment 1. Once a goal has been in Now a change to its output needs a reason
+(OUTPUT_REASON_REQUIRED) and is kept in outputHistory. position 'front' puts a task first in its goal's
+queue. Marking a task done stores actualDays from its time in doing (08:00 to 17:00 lab time, weekdays,
+eight hours a day at most, quarter-day steps, minimum 0.25; nothing when it never was in doing).
+sizeAccuracy(userId?) is in goals/service.ts, the pure sizeAccuracyOf in goals/logic.ts.
+Existing tests changed: src/lib/server/push/assign.test.ts (the giver is now a manager, PRD 23 R11) and
+src/lib/server/list/service.test.ts (a follow-up stands where the finished item stood, PRD 23 R7).
+Checked on the local dev database (bims_dev) over HTTP on port 5180: two goals created, tasks attached
+and reordered, a move to Now refused without an output then accepted, close refused with tasks open
+then forced, a new_plan check and two plans attached with history; a key header with no session gets
+403 HUMAN_ONLY on all ten goal write routes; a non-manager gets 403 on create, rank, close, check, caps
+and the Now plan and can read; a non-manager's task for someone else answers placed: 'tonight', the
+plan proposes it and Fill Now Lists places it; a follow-up lands in the finished task's place under the
+same goal; the output reason and front position. The probe goals, tasks and plans were removed; audit
+rows stay. Indexes of goals and kanban_tasks { goalId, goalOrder } were created on the local database.
+Not checked over HTTP: goals_list and goalId through the MCP connector (needs a key), the pages.
+Still to do by a person: create the same indexes in production
+(npx tsx --tsconfig tsconfig.json scripts/ensure-indexes.ts, then --apply).
+`npm run test:unit`: 302 files, 4286 tests pass. `npm run check:ci`: 11 errors (baseline 12) with this
+work alone; at the time of writing the morning page and synthesis/check.ts, which another session is
+editing, add errors of their own.
