@@ -555,11 +555,8 @@
 </div>
 
 <style>
-	/* Hub PRD 30 R15: on the phone the box stays in reach, above the tab bar (and above the keyboard when it is open). */
+	/* The box sits at the end of the page and scrolls with it (Jacob, 2026-12-30: pinned, it floated over the text). */
 	.review-root :global(.say-pinned) {
-		position: sticky;
-		bottom: calc(env(safe-area-inset-bottom) + 4rem);
-		z-index: 10;
-		box-shadow: 0 -6px 16px rgba(0, 0, 0, 0.45);
+		position: static;
 	}
 </style>
