@@ -6,9 +6,10 @@ import { isListManager } from '$lib/server/list/http';
 import { listPeople } from '$lib/server/list/service';
 import { GoalError, getGoal, goalOutputHistory, goalPlanHistory } from '$lib/server/goals/service';
 import { loadAllHolding, splitHolding } from '../../loose-work.server';
+import { GOAL_CHECK_OUTCOMES } from '$lib/shared/goals';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ locals, params }) => {
+export const load: PageServerLoad = async ({ locals, params, url }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'kanban:read');
 	const found = await getGoal(params.id).catch((e) => {
@@ -44,6 +45,11 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			loose: [...loose.next, ...loose.later].map((i) => ({ id: i.id, trackingNumber: i.trackingNumber, title: i.title })),
 			people,
 			isManager,
+			// `?check=1&outcome=…` (the morning review's link): the check panel open with that choice. Management only.
+			check:
+				isManager && open && url.searchParams.get('check') === '1'
+					? { outcome: ((o) => ((GOAL_CHECK_OUTCOMES as readonly string[]).includes(o ?? '') ? o : null))(url.searchParams.get('outcome')) }
+					: null,
 			canEdit,
 			me: { id: meId, username: locals.user.username }
 		})

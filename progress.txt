@@ -32510,3 +32510,10 @@ rows were removed. Not checked on a database: size history with real finished ta
 none), the start note, the notifications, the morning page in a browser, a real model answer.
 `npm run test:unit`: 302 files, 4291 tests pass. `npm run check:ci`: 11 errors (baseline 12), no new
 ones. Runner `node --test test/`: 25 pass.
+Follow-up (same day): the goal pages read the morning review's links. /list/goals/[id]?check=1&outcome=…
+opens the check panel with that choice made; /list/goals?new=1&title=&output=&tasks=a,b opens New Goal
+filled in (title cut to 80, output to 600, unknown task ids left out) and attaches the tasks once the
+goal exists, then lands on the goal page. Both are management only. The goal form now requires an owner
+(the server refuses a goal without one) and New Goal starts with the viewer as owner. Checked at 390 px
+in headless Chromium; probe rows removed. `npm run test:unit`: 302 files, 4292 tests pass.
+`npm run check:ci`: 11 errors (baseline 12), no new ones.

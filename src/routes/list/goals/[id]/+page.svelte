@@ -52,14 +52,18 @@
 	let error = $state<string | null>(null);
 	let busy = $state(false);
 	type Panel = null | 'edit' | 'add' | 'attach' | 'check' | 'close';
-	let panel = $state<Panel>(null);
+	// Opened from the morning review (?check=1&outcome=…): the check panel with that choice made.
+	// svelte-ignore state_referenced_locally
+	const asked = (data.check as { outcome: GoalCheckOutcome | null } | null) ?? null;
+	// svelte-ignore state_referenced_locally
+	let panel = $state<Panel>(asked ? 'check' : null);
 	let add = $state({ title: '', description: '', doneWhen: '', plannedFor: '' });
 	let search = $state('');
 	/** "Put First" (PRD 22 R21): the task goes to the front of the goal's queue. */
 	let addFirst = $state(false);
 	let attachFirst = $state(false);
 	const pos = (first: boolean): QueuePosition => (first ? 'front' : 'end');
-	let checkChoice = $state<GoalCheckOutcome | null>(null);
+	let checkChoice = $state<GoalCheckOutcome | null>(asked?.outcome ?? null);
 	let checkNote = $state('');
 	/** After "New Plan": where to draft it and how to attach it. */
 	let planNext = $state(false);

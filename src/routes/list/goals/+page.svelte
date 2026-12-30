@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Goals (hub PRD 24 §3): the open goals at each distance, each person's load against the soft caps,
 	// and the management controls. Writes go through /api/list/goals.
-	import { invalidateAll } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
 	import { HORIZONS, HORIZON_LABEL, type GoalView } from '$lib/shared/goals';
 	import ListBanner from '$lib/components/list/ListBanner.svelte';
 	import GoalCard from '$lib/components/list/GoalCard.svelte';
@@ -9,7 +9,7 @@
 	import LoadLine from '$lib/components/list/LoadLine.svelte';
 	import NowPlanPanel from '$lib/components/list/NowPlanPanel.svelte';
 	import { btn, btnPrimary, field, personName, type Person } from '$lib/components/list/list-client';
-	import { createGoal, saveGoalCaps, DEFAULT_GOAL_COUNT_ADVICE, WARN_STYLE, type GoalCaps, type GoalFormProblem, type GoalFormValues, type LooseCounts, type PersonLoad } from '$lib/components/list/goals-client';
+	import { attachTasks, createGoal, saveGoalCaps, DEFAULT_GOAL_COUNT_ADVICE, WARN_STYLE, type GoalCaps, type GoalFormProblem, type GoalFormValues, type LooseCounts, type PersonLoad } from '$lib/components/list/goals-client';
 
 	let { data } = $props();
 	const goals = $derived(data.goals as GoalView[]);
@@ -22,7 +22,11 @@
 
 	let error = $state<string | null>(null);
 	type Panel = null | 'new' | 'caps' | 'fill';
-	let panel = $state<Panel>(null);
+	/** From the morning review's link: New Goal filled in, and the tasks to put under it once it exists. */
+	type Prefill = { title: string; output: string; tasks: { id: string; trackingNumber: string | null; title: string }[] };
+	const prefill = $derived((data.prefill as Prefill | null) ?? null);
+	// svelte-ignore state_referenced_locally
+	let panel = $state<Panel>(data.isManager && data.prefill ? 'new' : null);
 	let capsEdit = $state({ now: 6, activeGoals: 3, laterFlagDays: 60, goalCountAdvice: DEFAULT_GOAL_COUNT_ADVICE });
 	let capsBusy = $state(false);
 
@@ -46,6 +50,14 @@
 		const res = await createGoal({ title: v.title, horizon: v.horizon, ...(v.output ? { output: v.output } : {}), ...(v.ownerId ? { ownerId: v.ownerId } : {}) });
 		if (!res.ok) return { error: res.error, code: res.code };
 		panel = null;
+		if (prefill) {
+			const ids = prefill.tasks.map((t) => t.id);
+			const attached = ids.length ? await attachTasks(res.data.goal.id, ids) : null;
+			if (attached && !attached.ok) error = attached.error;
+			// Leave the filled-in address behind: the goal page when all went well, else the goals screen with the message.
+			await goto(attached && !attached.ok ? '/list/goals' : `/list/goals/${encodeURIComponent(res.data.goal.id)}`, { replaceState: true, invalidateAll: true });
+			return null;
+		}
 		await invalidateAll();
 		return null;
 	}
@@ -91,7 +103,17 @@
 {#if isManager && panel === 'new'}
 	<section class="rounded-lg border border-[var(--color-tron-cyan)] bg-[var(--color-tron-bg-secondary)] p-3" data-panel="new-goal">
 		<h3 class="tron-text-primary mb-2 text-base font-bold">New Goal</h3>
-		<GoalForm {people} submitLabel="Add Goal" onsubmit={addGoal} oncancel={() => (panel = null)} />
+		<GoalForm {people} initial={{ ownerId: data.me.id, ...(prefill ? { title: prefill.title, output: prefill.output } : {}) }} submitLabel="Add Goal" onsubmit={addGoal} oncancel={() => (panel = null)} />
+		{#if prefill?.tasks.length}
+			<div class="mt-2" data-prefill-tasks>
+				<h4 class="tron-text-secondary text-xs font-bold uppercase tracking-wide">Tasks To Attach <span class="tron-text-muted font-medium">{prefill.tasks.length}</span></h4>
+				<ul>
+					{#each prefill.tasks as t (t.id)}
+						<li class="tron-text-secondary break-words py-0.5 text-sm">{#if t.trackingNumber}<span class="tron-text-muted mr-1 font-mono text-xs">{t.trackingNumber}</span>{/if}{t.title}</li>
+					{/each}
+				</ul>
+			</div>
+		{/if}
 	</section>
 {:else if isManager && panel === 'caps'}
 	<form class="space-y-2 rounded-lg border border-[var(--color-tron-cyan)] bg-[var(--color-tron-bg-secondary)] p-3" onsubmit={saveCaps} data-panel="caps">

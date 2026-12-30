@@ -71,8 +71,8 @@
 	{/if}
 	<div class="grid grid-cols-2 gap-2">
 		<label class={label}>Owner
-			<select class={field} bind:value={ownerId} data-field="owner">
-				<option value="">Nobody Yet</option>
+			<select class={field} bind:value={ownerId} required data-field="owner">
+				<option value="" disabled>Owner</option>
 				{#each people as p (p._id)}
 					<option value={p._id}>{personName(p)}</option>
 				{/each}
