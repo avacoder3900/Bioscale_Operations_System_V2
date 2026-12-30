@@ -32606,3 +32606,9 @@ Reader failure messages no longer tell the receiver to enter the PO by hand.
 Files: sessions/session/[sessionId]/+page.svelte, services/rog-extract.ts, services/rog.ts.
 Checks here: vitest src/lib/rog + page-titles 35 pass; check:ci no errors in these files (7 errors from modules not
 installed in this worktree: @simplewebauthn, web-push). Not looked at in a browser.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/ATe7XajQ7ZC5EmZKMeg2PXATWFYy
+Source: branch master @ commit 29ccafa4 (PR #177, squash of feat/rog-session-trim)
+Retrieve this exact code: git checkout master at commit 29ccafa4
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: ROG Test session page without by-hand PO and line entry, with the Quantity Confirmed marker.
+Checked: PR check green, production build success, /parts/accession/sessions/test answers (login redirect). Not looked at in a browser.
