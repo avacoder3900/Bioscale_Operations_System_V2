@@ -32414,3 +32414,41 @@ Still to do by a person: create the same indexes in production
 `npm run test:unit`: 302 files, 4286 tests pass. `npm run check:ci`: 11 errors (baseline 12) with this
 work alone; at the time of writing the morning page and synthesis/check.ts, which another session is
 editing, add errors of their own.
+
+================================================================================
+2026-12-30 — hub/prototype — Goals screens and the list by goal (hub PRD 24, PRD 22 amendment 1)
+================================================================================
+The personal growth pages moved from /list/goals and /list/person/[id]/goals to /list/growth and
+/list/person/[id]/growth (labels "Growth"; server code in src/lib/server/people is not renamed); the old
+person path answers 308. /list/goals is now the work goals screen: Now, Next and Later by rank, a load
+strip ("Now 5 Of 6", "Goals 2 Of 3", warning colour over the cap), New Goal with a word count, Move Up /
+Move Down / Move To / Edit / Keep on a card, Caps, Fill Now Lists (the night plan with skipped tasks, then
+Apply), loose work counts and a Closed list. /list/goals/[id]: output, plan and earlier plans, tasks on
+lists / queued / done, Add Task and Attach Existing (both with Put First), reorder, Planned For, Remove
+From Goal, the check panel (Output Is There, More Tasks, New Plan with Use This Plan), Close Goal with
+Close Anyway, History including Output Changed. A changed output on a goal in Now asks for a reason; the
+field also appears when the server answers OUTPUT_REASON_REQUIRED. Now and Next counts turn the warning
+colour above goalCountAdvice. /list/holding is "Loose Work": tabs Next, Later, Flagged over holding tasks
+with no goal, a line linking to the goals screen, row actions Attach To Goal, Move To Next / Later, Keep,
+and a "Tonight → Person" chip. My list and a person's list group open rows under a heading per goal, then
+Routine, then No Goal; reorder stays inside a group and status. Quick add offers a Goal picker for my own
+items and says when an item waits for tonight. Team page: load line, goal chips, goal number on rows.
+Item page: a Goal line, and Planned For on a queued task. Phone tasks: the goal title in the muted line.
+Tabs: Goals, Loose Work (was Holding), Growth and, for managers, Morning.
+New: src/lib/components/list/{goals-client.ts, goals-client.test.ts, GoalCard, GoalForm, LoadLine,
+NowPlanPanel, ItemGoalLine}.svelte, src/routes/list/goals/**, src/routes/list/growth/**,
+src/routes/list/person/[userId]/{growth/**, goals/+server.ts}, src/routes/list/+layout.server.ts,
+src/routes/list/loose-work.server.ts. Changed: ListBoard, ListItemRow, QuickAdd, ListTabs, list-client.ts,
+page-titles.ts, the loaders and pages of /list, /list/person/[userId], /list/holding, /list/team,
+/list/item/[id], /app/tasks.
+Checked in headless Chromium on the local dev database (bims_dev), server on port 5181, at 390 px and
+1280 px: every route answers 200 for a manager and a non-manager (morning 403 and no controls for the
+non-manager, old growth path 308); create a goal, the refusal on Move To Now with no output, two tasks,
+reorder, to Now, Fill Now Lists and Apply, tasks grouped on my list, Done Next lands in the finished
+task's place under the goal, Needs Check, close as met; and at both widths the output reason, the count
+advice and Put First. At 390 px only: force close with Close Anyway, Move To Later, Attach To Goal, More
+Tasks, New Plan, the tonight notice and chip. Not run: Use This Plan (the check found no finalized plan
+to pick), drag to reorder inside a goal group, the Flagged tab with a flagged task. The probe goals and
+tasks were removed; caps are back at their defaults; audit rows stay. The site header is wider than a
+phone screen on every page; that is older than this work and was left alone.
+`npm run test:unit`: 302 files, 4291 tests pass. `npm run check:ci`: 11 errors (baseline 12), no new ones.
