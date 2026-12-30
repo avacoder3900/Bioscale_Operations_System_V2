@@ -1,0 +1,94 @@
+import mongoose, { Schema } from 'mongoose';
+import { generateId } from '../utils.js';
+
+/**
+ * Nightly synthesis (hub PRD 18). One document per lab day: what happened, in
+ * plain words, and proposals for tomorrow's lists. A draft changes nothing on
+ * anyone's list; a manager accepts, edits or rejects each proposal on
+ * /list/morning and applies the accepted ones.
+ * Written only by src/lib/server/synthesis/service.ts.
+ *
+ * Built from voice notes, the session trail, list changes in the audit log and
+ * the open lists. Nothing here comes from subjects, app users, sessions or keys.
+ */
+const personSchema = new Schema(
+	{
+		username: { type: String, required: true },
+		did: { type: [String], default: [] },
+		doing: { type: [String], default: [] },
+		blocked: { type: [String], default: [] },
+		reported: { type: Boolean, default: false }
+	},
+	{ _id: false }
+);
+
+const proposalSchema = new Schema(
+	{
+		id: { type: String, required: true }, // 'p1' …, stable inside one draft
+		type: {
+			type: String,
+			enum: ['mark_done', 'follow_up', 'add_task', 'assign', 'move_to_holding', 'set_waiting', 'reorder', 'needs_detail'],
+			required: true
+		},
+		taskId: { type: String, default: null },
+		username: { type: String, default: null },
+		payload: { type: Schema.Types.Mixed, default: {} },
+		reason: { type: String, default: '' },
+		sources: { type: [String], default: [] }, // input ids ('n1', 'h3', 'c12')
+		decision: { type: String, enum: ['pending', 'accepted', 'rejected'], default: 'pending' },
+		editedPayload: { type: Schema.Types.Mixed, default: null },
+		appliedAt: { type: Date, default: null },
+		applyError: { type: String, default: null }
+	},
+	{ _id: false }
+);
+
+const dailySynthesisSchema = new Schema(
+	{
+		_id: { type: String, default: () => generateId() },
+		day: { type: String, required: true }, // lab day, 'YYYY-MM-DD'
+		status: { type: String, enum: ['draft', 'reviewed', 'skipped'], default: 'draft' },
+		mode: { type: String, enum: ['ai', 'fallback'], default: 'fallback' },
+		promptVersion: { type: String, default: null },
+		summary: {
+			type: new Schema(
+				{
+					headline: { type: String, default: '' },
+					byPerson: { type: [personSchema], default: [] },
+					decisions: {
+						type: [new Schema({ text: String, by: { type: String, default: null }, source: { type: String, default: null } }, { _id: false })],
+						default: []
+					},
+					risks: { type: [String], default: [] }
+				},
+				{ _id: false }
+			),
+			default: () => ({})
+		},
+		proposals: { type: [proposalSchema], default: [] },
+		/** The input lines the proposals and decisions cite, kept so the review page can quote them. */
+		sourceLines: {
+			type: [new Schema({ id: String, label: String, text: String }, { _id: false })],
+			default: []
+		},
+		inputCut: { type: Boolean, default: false },
+		dropped: { type: Number, default: 0 },
+		model: { type: String, default: null },
+		costUsd: { type: Number, default: null },
+		tokens: { type: Schema.Types.Mixed, default: null }, // { input, output }
+		llmError: { type: String, default: null }, // why the fallback was used
+		trigger: { type: String, enum: ['cron', 'manual'], default: 'cron' },
+		reviewTaskId: { type: String, default: null },
+		applyingAt: { type: Date, default: null }, // short lock while accepted proposals are applied
+		reviewedBy: { type: String, default: null },
+		reviewedAt: { type: Date, default: null }
+	},
+	{ timestamps: true, collection: 'daily_syntheses', versionKey: false }
+);
+
+// One per day. Indexes are not built on boot (scripts/ensure-indexes.ts); the
+// service also looks for the day's document before it writes.
+dailySynthesisSchema.index({ day: 1 }, { unique: true });
+
+export const DailySynthesis =
+	(mongoose.models.DailySynthesis as mongoose.Model<any>) || mongoose.model('DailySynthesis', dailySynthesisSchema, 'daily_syntheses');

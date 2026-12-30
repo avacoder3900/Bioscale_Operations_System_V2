@@ -269,3 +269,5 @@ export { WebauthnChallenge } from './webauthn-challenge.js';
 // Daily list ranking runs (hub PRD 13).
 export { ListRankRun } from './list-rank-run.js';
 export { Newsletter } from './newsletter.js';
+// Nightly synthesis and morning review (hub PRD 18).
+export { DailySynthesis } from './daily-synthesis.js';
