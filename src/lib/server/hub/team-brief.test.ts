@@ -157,7 +157,7 @@ describe('shapeTeamBrief — sessions, related work, everything else (R3, R5, R6
 		const linked = mk({ _id: 'L', description: 'The linked body', dor: { deliverable: 'It ships' }, comments: [handoff('old-one', 'jacob', 3, 'first'), handoff('old-two', 'jacob', 9, 'second and latest')] });
 		const samePlan = Array.from({ length: 11 }, () => mk({ sourceRef: 'plan:p1' }));
 		const b = shapeTeamBrief(
-			base({ task: { _id: 'me', links: [{ taskId: 'L' }], sourceRef: 'plan:p1', comments: [] }, relatedTasks: [...samePlan, linked, mk({ sourceRef: 'plan:other' })] }),
+			base({ task: { _id: 'me', links: [{ taskId: 'L' }], sourceRef: 'plan:p1', comments: [] }, relatedTasks: [...samePlan, linked, mk({ sourceRef: 'plan:other' }), mk({ title: 'Review: Mine', links: [{ taskId: 'me' }], review: { ofTaskId: 'me', sessionId: 's0' } })] }),
 			NOW
 		);
 		expect(b.related).toHaveLength(BRIEF_CAPS.related);
@@ -166,6 +166,7 @@ describe('shapeTeamBrief — sessions, related work, everything else (R3, R5, R6
 		expect(b.related[0].latestHandoff).toMatchObject({ sessionName: 'old-two', at: day(9).toISOString() });
 		expect(b.related[0].latestHandoff!.text).toContain('second and latest');
 		expect(b.related.slice(1).every((r) => r.why === 'same plan')).toBe(true);
+		expect(b.related.some((r) => r.title.startsWith('Review:'))).toBe(false); // a review item only repeats a handoff
 	});
 
 	it('gives the latest handoff or note of other open tasks: 300 characters, newest first, capped at 40', () => {

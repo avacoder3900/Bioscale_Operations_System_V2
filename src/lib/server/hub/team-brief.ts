@@ -310,7 +310,8 @@ export function shapeTeamBrief(input: BriefInputs, now: Date): TeamBrief {
 	const WHY_ORDER = { linked: 0, parent: 1, child: 2, 'same plan': 3 } as const;
 	const relatedAll = (input.relatedTasks ?? [])
 		.map((t) => ({ t, why: taskRelation(task, t) }))
-		.filter((x): x is { t: any; why: BriefRelated['why'] } => x.why !== null && x.t.archived !== true)
+		// A review item only repeats its session's handoff, which the trail already holds.
+		.filter((x): x is { t: any; why: BriefRelated['why'] } => x.why !== null && x.t.archived !== true && !x.t.review?.sessionId)
 		.sort((a, b) => WHY_ORDER[a.why] - WHY_ORDER[b.why] || String(a.t.trackingNumber ?? '').localeCompare(String(b.t.trackingNumber ?? ''), undefined, { numeric: true }));
 	const related: BriefRelated[] = relatedAll.slice(0, BRIEF_CAPS.related).map(({ t, why }) => {
 		const last = handoffsOf(t).at(-1) ?? null;
@@ -368,7 +369,7 @@ export function shapeTeamBrief(input: BriefInputs, now: Date): TeamBrief {
 }
 
 const OPEN_FIELDS =
-	'trackingNumber title status listStatus assignee tags workMode workArea waitingOn personRank listPriority managerPinned pinnedAt onListSince handOrderedOn statusChangedAt createdAt updatedAt sourceRef parentTaskId links comments archived';
+	'trackingNumber title status listStatus assignee tags workMode workArea waitingOn personRank listPriority managerPinned pinnedAt onListSince handOrderedOn statusChangedAt createdAt updatedAt sourceRef parentTaskId links comments archived review';
 const RELATED_FIELDS = `${OPEN_FIELDS} description dor.deliverable`;
 const LIVE = ['starting', 'running'];
 
