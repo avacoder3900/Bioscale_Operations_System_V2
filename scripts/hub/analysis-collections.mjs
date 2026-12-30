@@ -82,6 +82,9 @@ export const DENIED_PATTERNS = [/^ask_bims_/, /^floor_/];
  * rows carry no personal address) and the voice memo capture / digest collections.
  */
 export const NOT_GRANTED = [
+	// ROG receiving sessions (ROG Test): not asked for yet.
+	'part_specs', 'purchase_orders', 'rog_sessions', 'rog_test_lots', 'rog_test_part_specs',
+	'rog_test_purchase_orders', 'rog_test_sessions', 'rog_test_suppliers', 'suppliers',
 	'agent_messages', 'agent_queries', 'analytics_notes', 'approval_requests', 'arm_line_labware_offsets',
 	'arm_line_labware_pins', 'arm_wax_fill_calibrations', 'arm_wax_fill_runs', 'arm_wax_fill_settings',
 	'barcode_inventory', 'barcode_sheet_batches', 'bims_anomalies', 'capture_stations',

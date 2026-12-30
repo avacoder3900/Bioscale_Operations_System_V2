@@ -1,7 +1,7 @@
 import mongoose, { Schema } from 'mongoose';
 import { generateId } from '../utils.js';
 
-const receivingLotSchema = new Schema({
+export const receivingLotSchema = new Schema({
 	_id: { type: String, default: () => generateId() },
 	lotId: { type: String, required: true }, // scanned barcode value (unique)
 	lotNumber: String, // system-generated LOT-YYYYMMDD-XXXX
@@ -58,6 +58,13 @@ const receivingLotSchema = new Schema({
 	disposedAt: Date,
 	disposedBy: { _id: String, username: String },
 	status: { type: String, enum: ['in_progress', 'accepted', 'rejected', 'returned', 'other'], default: 'in_progress' },
+	// ROG sessions: the PO line this lot came from (one line, one lot) and the
+	// session it was received in. One lot is one bag with one sticker.
+	purchaseOrderId: String,
+	poLineNo: Number,
+	rogSessionId: String,
+	supplierId: String,
+	uom: String,
 	waxMelt: {
 		type: new Schema({
 			startedAt: Date,
@@ -76,6 +83,8 @@ receivingLotSchema.index({ bagBarcode: 1 }, { sparse: true });
 receivingLotSchema.index({ 'part._id': 1 });
 receivingLotSchema.index({ status: 1 });
 receivingLotSchema.index({ createdAt: -1 });
+receivingLotSchema.index({ rogSessionId: 1 }, { sparse: true });
+receivingLotSchema.index({ purchaseOrderId: 1, poLineNo: 1 }, { sparse: true });
 
 export const ReceivingLot = mongoose.models.ReceivingLot
 	|| mongoose.model('ReceivingLot', receivingLotSchema, 'receiving_lots');
