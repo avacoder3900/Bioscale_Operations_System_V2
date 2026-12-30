@@ -19,7 +19,5 @@
 			"example": "Parameter 'sp' implicitly has an 'any' type."
 		}
 	},
-	"knownFailingTests": [
-		"src/lib/page-titles.test.ts > page titles names every page"
-	]
+	"knownFailingTests": []
 }
