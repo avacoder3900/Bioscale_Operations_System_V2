@@ -64,7 +64,7 @@ export type GoalView = {
 	/** Starts at 1; goes up each time a new plan version replaces the old one. */
 	cycle: number;
 	counts: GoalCounts;
-	/** Open, in Now, and no task left on a list or queued: management must say met, more tasks or new plan. */
+	/** Open, in Now, no task left on a list or queued, and a task under it has closed since the last check: management must say met, more tasks or new plan. */
 	needsCheck: boolean;
 	/** In Later and untouched for longer than laterFlagDays. Never removed automatically. */
 	flagged: boolean;
