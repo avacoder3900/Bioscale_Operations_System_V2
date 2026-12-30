@@ -32250,3 +32250,9 @@ page-titles.ts, models/index.ts, scripts/hub/analysis-collections.mjs.
 Checks here: vitest page-titles + src/lib/rog 35 pass; check:ci no errors in these files (the 6 passkeys errors from
 this worktree's missing module, as before). Not exercised: no phone or camera on this workstation, so the camera
 reading, the relay round trip and Take PO Photo have not been run. Test on the branch preview.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/h2D2d5xttp292r3WcH7y5EuEiLBE
+Source: branch master @ commit 13c72ed9 (PR #174, squash of feat/app-phone-scanner)
+Retrieve this exact code: git checkout master at commit 13c72ed9
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: phone app Scan tab (/app/scan) and Phone Scanner on the ROG session page and Build SPUs.
+Checked: PR check green, production build success, /app/scan answers (login redirect), /api/phone-scan refuses without a login (401). Not run on a phone.
