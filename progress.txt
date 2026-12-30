@@ -32200,3 +32200,21 @@ Retrieve this exact code: git checkout master at commit 3d7aabbd
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: ROG Test on production (/parts/accession/sessions/test), to try the PO paperwork reader with the production ANTHROPIC_API_KEY; live receiving sessions stay off.
 Checked: PR check green, Vercel production build success, /parts/accession/sessions/test answers (login redirect). Not logged in or clicked through.
+
+================================================================================
+2026-12-30 — feat/rog-order-number-wording — ROG Test reader accepts sales order and similar order numbers
+================================================================================
+Alejandro's ask: the parser should look for sales order, purchase order or similar wording and accept it.
+Before, the reader was told only to return "the purchase order number", so a supplier's sales order, order
+confirmation, invoice or packing slip could come back with no number and the read was refused.
+Now the instructions (services/rog-extract.ts) name the paperwork kinds and the wordings to look under (Purchase
+Order, PO, Customer PO, Your Order, Sales Order, SO, Order No., Order Confirmation, Invoice No., Packing Slip No.,
+Delivery Note No. and similar). The buyer's PO number wins when it is printed anywhere on the paper; otherwise the
+supplier's own order number is taken. New field poNumberLabel carries the wording printed beside the number; the
+result message shows it (Number Read From "Sales Order No.") and it is kept in extractedRaw.
+The refusal message now says order number (purchase order, sales order or similar).
+Known limit: paper that prints only a sales order number makes a PO under that number, separate from the same
+order entered under its PO number. Edit PO corrects the number.
+Files: services/rog-extract.ts, services/rog.ts, sessions/session/[sessionId]/+page.server.ts.
+Checks here: vitest src/lib/rog 29 pass; check:ci no errors in ROG files (6 passkeys errors from this worktree's
+missing @simplewebauthn module, as before). Not run against a real document.
