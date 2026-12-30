@@ -54,6 +54,7 @@ not call the check with that id, or (for a page) also accepts a key. It also fai
 | `goal_manage` | `src/routes/api/list/goals/caps/+server.ts` | `PATCH` (list:manage or admin; PRD 23 R1) |
 | `goal_close` | `src/routes/api/list/goals/[id]/close/+server.ts` | `POST` (list:manage or admin; PRD 22 R13) |
 | `now_plan_apply` | `src/routes/api/list/goals/now-plan/apply/+server.ts` | `POST` (list:manage or admin; PRD 23 R6d) |
+| `goal_manage` | `src/routes/api/list/goals/[id]/tasks/planned-for/+server.ts` | `POST` (list:manage, admin or the goal's owner; PRD 23 R24) |
 | `kanban_set_standing_target` | `src/routes/api/agent/operations/kanban/standing/+server.ts` | `POST` (signed-in person; the body's `actor` is ignored) |
 
 PRD 05 (2026-12-29) removed six ids together with their routes and MCP tools: `kanban_replenish`,

@@ -96,7 +96,7 @@ export type GoalTask = {
 };
 
 /** The short goal reference carried on a list item. */
-export type GoalRef = { id: string; number: string | null; title: string; horizon: Horizon };
+export type GoalRef = { id: string; number: string | null; title: string; horizon: Horizon; /** Set only when true (PRD 23 R21). */ ownerDoesWork?: boolean };
 
 /** One line of the nightly Now plan (PRD 23). */
 export type NowPull = { taskId: string; userId: string; username: string; goalId: string | null; reason: string };

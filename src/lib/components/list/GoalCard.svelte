@@ -3,7 +3,7 @@
 	import { HORIZONS, HORIZON_LABEL, type GoalView, type Horizon } from '$lib/shared/goals';
 	import GoalForm from './GoalForm.svelte';
 	import { btn, chip, personName, type Person } from './list-client';
-	import { movedIds, nameOf, patchGoal, reorderGoals, type GoalFormProblem, type GoalFormValues } from './goals-client';
+	import { movedIds, nameOf, patchGoal, reorderGoals, NEEDS_PERSON_STYLE, type GoalFormProblem, type GoalFormValues } from './goals-client';
 
 	let {
 		goal,
@@ -80,6 +80,7 @@
 				<span data-goal-owner>{goal.owner ? nameOf(goal.owner, people) : 'No Owner'}</span>
 				{#if goal.cycle > 1}<span class="tron-text-muted text-xs">Cycle {goal.cycle}</span>{/if}
 				{#if goal.needsCheck}<a {href} class={chip} style="background: rgba(245, 158, 11, 0.2); color: #f59e0b;" data-chip="needs-check">Needs Check</a>{/if}
+				{#if goal.unassigned}<a {href} class={chip} style={NEEDS_PERSON_STYLE} data-chip="needs-person">Needs A Person {goal.unassigned}</a>{/if}
 				{#if goal.flagged}<span class={chip} style="background: color-mix(in srgb, var(--color-tron-red) 20%, transparent); color: var(--color-tron-red);" data-chip="flagged">Flagged</span>{/if}
 				{#if !open}<span class="{chip} tron-text-secondary bg-[var(--color-tron-bg-tertiary)]">{goal.status === 'closed' ? 'Closed' : 'Dropped'}{goal.closedAt ? ` ${day(goal.closedAt)}` : ''}</span>{/if}
 			</p>

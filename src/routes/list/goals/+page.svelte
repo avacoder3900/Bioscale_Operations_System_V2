@@ -94,7 +94,7 @@
 		{#each loads as l (l.user._id)}
 			<li class="min-w-0 rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)] px-3 py-2 text-sm">
 				<a class="tron-text-primary block truncate font-semibold hover:text-[var(--color-tron-cyan)]" href={l.user._id === data.me.id ? '/list' : `/list/person/${l.user._id}`}>{personName(l.user)}</a>
-				<span class="tron-text-secondary text-xs"><LoadLine now={l.now} goals={l.goals} {caps} /></span>
+				<span class="tron-text-secondary text-xs"><LoadLine now={l.now} goals={l.goals} owns={l.owns ?? 0} {caps} /></span>
 			</li>
 		{/each}
 	</ul>

@@ -66,13 +66,13 @@
 				<span class="font-semibold">Planned For</span>
 				{#if canEdit}
 					<select class="{field} min-h-9 w-auto min-w-0 flex-1 basis-40 text-sm" aria-label="Planned For" disabled={busy} value={item.plannedFor?._id ?? ''} onchange={(e) => save({ plannedFor: e.currentTarget.value || null })}>
-						<option value="">Goal Owner</option>
+						<option value="">{goal?.ownerDoesWork ? 'Goal Owner' : 'No One'}</option>
 						{#each people as p (p._id)}
 							<option value={p._id}>{personName(p)}</option>
 						{/each}
 					</select>
 				{:else}
-					<span>{item.plannedFor ? nameOf(item.plannedFor, people) : 'Goal Owner'}</span>
+					<span>{item.plannedFor ? nameOf(item.plannedFor, people) : goal?.ownerDoesWork ? 'Goal Owner' : 'Needs A Person'}</span>
 				{/if}
 			</p>
 		{/if}

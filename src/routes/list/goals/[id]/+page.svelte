@@ -14,9 +14,12 @@
 		detachTask,
 		movedIds,
 		nameOf,
+		needsPerson,
+		NEEDS_PERSON_STYLE,
 		patchGoal,
 		reorderGoalTasks,
 		setItemGoalFields,
+		setPlannedForMany,
 		type GoalFormProblem,
 		type GoalFormValues,
 		type QueuePosition,
@@ -48,6 +51,15 @@
 	const queued = $derived(tasks.filter((t) => t.listStatus === 'holding'));
 	const done = $derived(tasks.filter((t) => !isOpen(t.listStatus) && t.listStatus !== 'holding'));
 	const queuedIds = $derived(queued.map((t) => t.id));
+	/** PRD 23 R21, R24: queued, nobody named, and the owner does not do the work. */
+	const unassigned = $derived(queued.filter((t) => needsPerson(t, goal)));
+	/** What an empty Planned For means under this goal. */
+	const nobody = $derived(goal.ownerDoesWork ? 'Goal Owner' : 'No One');
+	/** Queued tasks ticked for "Set Planned For" (PRD 23 R24). */
+	let picked = $state<string[]>([]);
+	let pickedFor = $state('');
+	const pickedIds = $derived(picked.filter((id) => queuedIds.includes(id)));
+	const pick = (id: string, on: boolean) => (picked = on ? [...new Set([...picked, id])] : picked.filter((x) => x !== id));
 
 	let error = $state<string | null>(null);
 	let busy = $state(false);
@@ -137,6 +149,12 @@
 		const ids = movedIds(queuedIds, id, dir);
 		if (ids) run(() => reorderGoalTasks(goal.id, ids));
 	};
+	async function planPicked() {
+		if (!pickedIds.length || busy) return;
+		const ids = pickedIds;
+		const ok = await run(() => setPlannedForMany(goal.id, ids, pickedFor || null));
+		if (ok) picked = [];
+	}
 	const planFor = (t: GoalTask, e: Event) => run(() => setItemGoalFields(t.id, { plannedFor: (e.currentTarget as HTMLSelectElement).value || null }));
 
 	async function addTask(e: SubmitEvent) {
@@ -232,8 +250,17 @@
 		{#if goal.cycle > 1}<span class="{chip} tron-text-secondary bg-[var(--color-tron-bg-tertiary)]">Cycle {goal.cycle}</span>{/if}
 		{#if !open}<span class={chip} style="background: rgba(148, 163, 184, 0.2); color: #94a3b8;" data-goal-status={goal.status}>{goal.status === 'dropped' ? 'Dropped' : 'Closed'} {when(goal.closedAt)}</span>{/if}
 		{#if goal.needsCheck}<span class={chip} style="background: rgba(245, 158, 11, 0.2); color: #f59e0b;" data-chip="needs-check">Needs Check</span>{/if}
+		{#if unassigned.length}<span class={chip} style={NEEDS_PERSON_STYLE} data-chip="needs-person">Needs A Person {unassigned.length}</span>{/if}
 		{#if goal.flagged}<span class={chip} style="background: color-mix(in srgb, var(--color-tron-red) 20%, transparent); color: var(--color-tron-red);">Flagged</span>{/if}
 	</p>
+	{#if manage}
+		<label class="tron-text-secondary flex min-h-11 w-fit items-center gap-2 text-sm">
+			<input type="checkbox" class="h-5 w-5" checked={!!goal.ownerDoesWork} disabled={busy} onchange={(e) => { const on = e.currentTarget.checked; run(() => patchGoal(goal.id, { ownerDoesWork: on })); }} data-owner-does-work />
+			Owner Does The Tasks
+		</label>
+	{:else if goal.ownerDoesWork}
+		<p class="tron-text-muted text-xs" data-owner-does-work>Owner Does The Tasks</p>
+	{/if}
 	{#if !open && goal.closeNote}<p class="tron-text-secondary whitespace-pre-wrap break-words text-sm">{goal.closeNote}</p>{/if}
 	{#if manage && panel === 'edit'}
 		<div class="border-t border-[var(--color-tron-border)] pt-2">
@@ -340,7 +367,7 @@
 			</label>
 			<label class={label}>Planned For
 				<select class={field} bind:value={add.plannedFor} data-field="plannedFor">
-					<option value="">Goal Owner</option>
+					<option value="">{nobody}</option>
 					{#each people as p (p._id)}
 						<option value={p._id}>{personName(p)}</option>
 					{/each}
@@ -395,14 +422,42 @@
 	{/if}
 
 	{#if queued.length}
-		<h4 class={sub}>Queued <span class="font-medium">{queued.length}</span></h4>
+		<h4 class={sub}>
+			Queued <span class="font-medium">{queued.length}</span>
+			{#if unassigned.length}<span class="{chip} normal-case tracking-normal" style={NEEDS_PERSON_STYLE} data-needs-person-count>Needs A Person {unassigned.length}</span>{/if}
+		</h4>
+		{#if canEdit}
+			<div class="flex flex-wrap items-center gap-2" data-plan-many>
+				{#if unassigned.length}
+					<button type="button" class="{btn} min-h-9 px-2 text-xs" disabled={busy} onclick={() => (picked = unassigned.map((t) => t.id))} data-pick-unassigned>Select Needs A Person</button>
+				{/if}
+				{#if pickedIds.length}
+					<select class="{field} min-h-9 w-auto min-w-0 flex-1 basis-32 text-sm" aria-label="Planned For" disabled={busy} bind:value={pickedFor} data-plan-many-person>
+						<option value="">{nobody}</option>
+						{#each people as p (p._id)}
+							<option value={p._id}>{personName(p)}</option>
+						{/each}
+					</select>
+					<button type="button" class="{btnPrimary} min-h-9 px-2 text-xs" disabled={busy} onclick={planPicked} data-plan-many-save>Set Planned For {pickedIds.length}</button>
+					<button type="button" class="{btn} min-h-9 px-2 text-xs" disabled={busy} onclick={() => (picked = [])}>Clear</button>
+				{/if}
+			</div>
+		{/if}
 		<ol class="divide-y divide-[var(--color-tron-border)]" data-tasks="queued">
 			{#each queued as t, i (t.id)}
 				<li class="space-y-1.5 py-2" data-task-id={t.id}>
 					<div class="flex items-start gap-2">
-						<span class="tron-text-muted w-5 shrink-0 text-right text-xs leading-5">{i + 1}</span>
+						{#if canEdit}
+							<input type="checkbox" class="mt-0.5 h-5 w-5 shrink-0" aria-label="Select {t.trackingNumber ?? t.title}" checked={picked.includes(t.id)} onchange={(e) => pick(t.id, e.currentTarget.checked)} data-pick />
+						{:else}
+							<span class="tron-text-muted w-5 shrink-0 text-right text-xs leading-5">{i + 1}</span>
+						{/if}
 						{@render taskLine(t)}
-						{#if !canEdit}<span class="tron-text-secondary shrink-0 text-xs">{t.plannedFor ? nameOf(t.plannedFor, people) : goal.owner ? nameOf(goal.owner, people) : ''}</span>{/if}
+						{#if needsPerson(t, goal)}
+							<span class="{chip} shrink-0" style={NEEDS_PERSON_STYLE} data-chip="needs-person">Needs A Person</span>
+						{:else if !canEdit}
+							<span class="tron-text-secondary shrink-0 text-xs">{t.plannedFor ? nameOf(t.plannedFor, people) : goal.owner ? nameOf(goal.owner, people) : ''}</span>
+						{/if}
 					</div>
 					{#if t.needs.length}<p class="tron-text-muted pl-7 text-xs" data-needs={t.needs.join(',')}>Needs Detail</p>{/if}
 					{#if canEdit}
@@ -410,7 +465,7 @@
 							<button type="button" class="{btn} min-h-9 w-11 px-0" disabled={busy || i === 0} onclick={() => move(t.id, -1)} aria-label="Move Up">▲</button>
 							<button type="button" class="{btn} min-h-9 w-11 px-0" disabled={busy || i === queued.length - 1} onclick={() => move(t.id, 1)} aria-label="Move Down">▼</button>
 							<select class="{field} min-h-9 w-auto min-w-0 flex-1 basis-32 text-sm" aria-label="Planned For" disabled={busy} value={t.plannedFor?._id ?? ''} onchange={(e) => planFor(t, e)} data-planned-for>
-								<option value="">Goal Owner</option>
+								<option value="">{nobody}</option>
 								{#each people as p (p._id)}
 									<option value={p._id}>{personName(p)}</option>
 								{/each}

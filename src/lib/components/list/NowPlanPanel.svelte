@@ -48,7 +48,7 @@
 		}
 		const p = res.data.plan;
 		plan = { ...p, skipped: p.skipped ?? [] };
-		for (const k of plan.skipped ?? []) if (k.title) known[k.taskId] = { trackingNumber: k.trackingNumber ?? null, title: k.title };
+		for (const k of [...(plan.skipped ?? []), ...(plan.unassigned ?? [])]) if (k.title) known[k.taskId] = { trackingNumber: k.trackingNumber ?? null, title: k.title };
 		known = { ...known, ...(await labelsFor(plan.pulls)) };
 	}
 	onMount(load);
@@ -109,6 +109,24 @@
 					{/each}
 				</ul>
 			</div>
+		{/if}
+		{#if plan.unassigned?.length}
+			<div data-now-unassigned>
+				<h4 class="text-xs font-bold uppercase tracking-wide" style="color: #f59e0b;">Needs A Person <span class="font-medium">{plan.unassigned.length}</span></h4>
+				<ul>
+					{#each plan.unassigned as u (u.taskId)}
+						<li class="tron-text-muted break-words py-0.5 text-xs">
+							<a class="font-mono hover:underline" href="/list/item/{encodeURIComponent(u.taskId)}">{label(u.taskId)}</a>{title(u.taskId) ? ` · ${title(u.taskId)}` : ''}
+							· <a class="underline hover:text-[var(--color-tron-cyan)]" href="/list/goals/{encodeURIComponent(u.goalId)}">Goal</a>
+						</li>
+					{/each}
+				</ul>
+			</div>
+		{/if}
+		{#if plan.room?.length}
+			<p class="tron-text-secondary break-words text-xs" data-now-room>
+				Has Room: {plan.room.map((r) => `${r.userId ? who(r.userId, r.username) : r.username} ${r.open} Of ${r.cap}`).join(' · ')}
+			</p>
 		{/if}
 		{#if plan.overCap.length}
 			<p class="break-words text-xs" style="color: #f59e0b;" data-now-overcap>

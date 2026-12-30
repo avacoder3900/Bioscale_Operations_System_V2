@@ -49,7 +49,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			closed: all ? all.filter((g) => g.status !== 'open') : null,
 			loose,
 			caps,
-			loads: loads.map(({ nowLoad, activeGoals, ...user }) => ({ user, now: nowLoad, goals: activeGoals })),
+			loads: loads.map(({ nowLoad, activeGoals, ownedGoals, ...user }) => ({ user, now: nowLoad, goals: activeGoals, owns: ownedGoals })),
 			people,
 			prefill,
 			isManager,

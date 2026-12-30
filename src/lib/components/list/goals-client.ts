@@ -7,7 +7,7 @@ export const DEFAULT_GOAL_COUNT_ADVICE = 10;
 /** Where a task lands in a goal's queue (PRD 22 R21). */
 export type QueuePosition = 'front' | 'end';
 /** One person's load against the soft caps (PRD 23 R2, R3). */
-export type PersonLoad = { user: Person; now: number; goals: number };
+export type PersonLoad = { user: Person; now: number; /** Now goals with a task of theirs on their list (PRD 23 R22). */ goals: number; /** Open goals they own. */ owns?: number };
 export type LooseCounts = { next: number; later: number; flagged: number };
 /** A queued task the night plan left where it was, and why (PRD 23 R6). */
 export type NowSkip = { taskId: string; reason: string; trackingNumber?: string | null; title?: string; goalId?: string | null };
@@ -34,7 +34,7 @@ export type GoalFormValues = { title: string; output: string; ownerId: string; h
 /** What a save handler tells the form: null when saved, else the message and the server's code. */
 export type GoalFormProblem = { error: string; code?: string } | null;
 export const OUTPUT_REASON_REQUIRED = 'OUTPUT_REASON_REQUIRED';
-export type GoalInput = { title?: string; output?: string; ownerId?: string; horizon?: Horizon; planId?: string | null; laterReviewed?: true; /** With a changed output on a goal that has been in Now (PRD 22 R20). */ outputReason?: string };
+export type GoalInput = { title?: string; output?: string; ownerId?: string; horizon?: Horizon; planId?: string | null; laterReviewed?: true; /** The owner also does the tasks (PRD 23 R21). */ ownerDoesWork?: boolean; /** With a changed output on a goal that has been in Now (PRD 22 R20). */ outputReason?: string };
 export const createGoal = (body: GoalInput) => listApi<{ goal: GoalView }>('/api/list/goals', 'POST', body);
 export const patchGoal = (id: string, body: GoalInput) => listApi<{ goal: GoalView }>(goalPath(id), 'PATCH', body);
 export const reorderGoals = (horizon: Horizon, orderedIds: string[]) => listApi<{ goals: GoalView[] }>('/api/list/goals/reorder', 'POST', { horizon, orderedIds });
@@ -42,6 +42,12 @@ export const attachTasks = (id: string, taskIds: string[], position: QueuePositi
 	listApi<{ goal: GoalView; tasks: GoalTask[] }>(goalPath(id, '/tasks'), 'POST', { taskIds, ...(position === 'front' ? { position } : {}) });
 export const detachTask = (id: string, taskId: string) => listApi<{ goal: GoalView; tasks: GoalTask[] }>(goalPath(id, `/tasks/${encodeURIComponent(taskId)}`), 'DELETE');
 export const reorderGoalTasks = (id: string, orderedTaskIds: string[]) => listApi<{ tasks: GoalTask[] }>(goalPath(id, '/tasks/reorder'), 'POST', { orderedTaskIds });
+/** "Planned For" on several tasks of a goal at once; null clears it (PRD 23 R24). */
+export const setPlannedForMany = (id: string, taskIds: string[], userId: string | null) =>
+	listApi<{ goal: GoalView; tasks: GoalTask[] }>(goalPath(id, '/tasks/planned-for'), 'POST', { taskIds, userId });
+/** PRD 23 R21, R24: a queued task nobody is named for, under a goal whose owner does not do the work. */
+export const needsPerson = (t: Pick<GoalTask, 'listStatus' | 'plannedFor'>, goal: Pick<GoalView, 'ownerDoesWork'>) => t.listStatus === 'holding' && !t.plannedFor && !goal.ownerDoesWork;
+export const NEEDS_PERSON_STYLE = 'background: rgba(245, 158, 11, 0.2); color: #f59e0b;';
 export const closeGoal = (id: string, body: { outcome: 'met' | 'dropped'; note: string; force?: boolean }) => listApi<{ goal: GoalView }>(goalPath(id, '/close'), 'POST', body);
 export const checkGoal = (id: string, body: { outcome: Exclude<GoalCheckOutcome, 'met'>; note: string }) => listApi<{ goal: GoalView }>(goalPath(id, '/check'), 'POST', body);
 export const getNowPlan = () => listGet<{ plan: NowPlanView }>('/api/list/goals/now-plan');

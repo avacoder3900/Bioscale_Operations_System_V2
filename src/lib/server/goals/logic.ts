@@ -319,7 +319,7 @@ const horizonOf = (v: unknown): Horizon => (isHorizon(v) ? v : 'next');
 const statusOf = (v: unknown): GoalStatus => (v === 'closed' || v === 'dropped' ? v : 'open');
 
 export function goalRef(g: any): GoalRef {
-	return { id: String(g._id), number: g.number ?? null, title: String(g.title ?? ''), horizon: horizonOf(g.horizon) };
+	return { id: String(g._id), number: g.number ?? null, title: String(g.title ?? ''), horizon: horizonOf(g.horizon), ...(g.ownerDoesWork === true ? { ownerDoesWork: true } : {}) };
 }
 
 export function toGoalView(

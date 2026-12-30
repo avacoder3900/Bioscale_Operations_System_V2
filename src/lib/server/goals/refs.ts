@@ -13,7 +13,7 @@ export async function goalRefsByGoalIds(goalIds: readonly (string | null | undef
 	const out = new Map<string, GoalRef>();
 	if (!ids.length) return out;
 	await connectDB();
-	const goals = (await Goal.find({ _id: { $in: ids } }).select('number title horizon').lean()) as any[];
+	const goals = (await Goal.find({ _id: { $in: ids } }).select('number title horizon ownerDoesWork').lean()) as any[];
 	for (const g of goals) out.set(String(g._id), goalRef(g));
 	return out;
 }
