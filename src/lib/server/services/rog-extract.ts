@@ -1,5 +1,7 @@
 /**
- * Read a purchase order or packing slip from a photo or PDF (ROG spec §4 step 2).
+ * Read a purchase order, sales order, order confirmation, invoice or packing slip
+ * from a photo or PDF (ROG spec §4 step 2). Suppliers send their own paperwork, so
+ * the order number is taken under whatever wording it is printed with.
  *
  * A Claude call with a fixed JSON shape. The model transcribes what is printed
  * and, separately, may name the BIMS part a half-legible line most likely is,
@@ -31,6 +33,8 @@ export interface ExtractedPoLine {
 
 export interface ExtractedPo {
 	poNumber: string | null;
+	/** The wording printed beside the number that was taken, for example "Sales Order No.". */
+	poNumberLabel?: string | null;
 	supplierName: string | null;
 	lines: ExtractedPoLine[];
 	unreadable: string | null;
@@ -69,13 +73,17 @@ const nullable = (type: string) => ({ type: [type, 'null'] });
 const SCHEMA = {
 	type: 'object',
 	additionalProperties: false,
-	required: ['rotation', 'poNumber', 'supplierName', 'lines', 'unreadable'],
+	required: ['rotation', 'poNumber', 'poNumberLabel', 'supplierName', 'lines', 'unreadable'],
 	properties: {
 		rotation: {
 			type: 'integer', enum: [0, 90, 180, 270],
 			description: 'Degrees the image must be turned clockwise for the text to read upright. 0 when it is already upright. 180 when it is upside down.'
 		},
-		poNumber: { ...nullable('string'), description: 'The purchase order number as printed.' },
+		poNumber: {
+			...nullable('string'),
+			description: "The order number as printed. The buyer's purchase order number when one is printed anywhere on the paper (PO, P.O. No., Purchase Order, Customer PO, Your Order No., Your Reference). Otherwise the document's own order number under whatever wording it has (Sales Order, SO No., Order No., Order Confirmation, Invoice No., Packing Slip No., Delivery Note No.). Null only when no such number is printed or it cannot be read."
+		},
+		poNumberLabel: { ...nullable('string'), description: 'The wording printed beside the number you gave in poNumber, copied as printed, for example "Sales Order No." or "Customer PO". Null when poNumber is null.' },
 		supplierName: { ...nullable('string'), description: 'The company the goods were ordered from (the seller), not the buyer.' },
 		lines: {
 			type: 'array',
@@ -110,7 +118,9 @@ const SCHEMA = {
 	}
 };
 
-const SYSTEM = `You transcribe purchase orders and packing slips for a receiving clerk at a medical device company.
+const SYSTEM = `You transcribe the paperwork that arrives with goods for a receiving clerk at a medical device company. It may be the company's own purchase order, or the supplier's document for the same order: a sales order, order confirmation, order acknowledgement, invoice, packing slip or delivery note. All of them are accepted and read the same way.
+
+Every such paper carries an order number, under different wording from one supplier to the next. Look for it under any of these and anything similar: Purchase Order, PO, P.O. No., Customer PO, Your Order, Your Reference, Sales Order, SO, Order No., Order Number, Order Confirmation, Acknowledgement No., Invoice No., Packing Slip No., Delivery Note No. If the buyer's purchase order number is printed anywhere, give that one, even on a supplier's sales order, because it is the number the buyer's records use. If it is not, give the supplier's own order number (sales order first, then order, invoice, packing slip or delivery note number). Never return null for the order number just because the paper is not titled Purchase Order. Report in poNumberLabel the wording printed beside the number you took.
 
 The clerk checks every line you return against the physical paper and the parts, and a wrong value that looks plausible is far worse than a flagged or blank one. So copy part numbers, PO numbers and quantities exactly as printed, character for character. Do not correct what looks like a typo, and never change a transcribed value to make it agree with the parts list: the transcription fields record what the paper says.
 
@@ -163,7 +173,7 @@ async function readOnce(anthropic: Anthropic, files: PoFile[], parts: PartHint[]
 	const content: Anthropic.ContentBlockParam[] = files.map((file) => isPdf(file)
 		? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: file.data.toString('base64') } }
 		: { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: file.data.toString('base64') } });
-	content.push({ type: 'text', text: 'Transcribe this purchase order or packing slip.' });
+	content.push({ type: 'text', text: 'Transcribe this order paperwork.' });
 
 	let response: Anthropic.Message;
 	try {

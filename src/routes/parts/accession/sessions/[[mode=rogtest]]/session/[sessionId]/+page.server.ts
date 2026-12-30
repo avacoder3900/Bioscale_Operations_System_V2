@@ -166,6 +166,7 @@ export const actions: Actions = {
 		if (!r.ok) return r.failure;
 		const v = r.value;
 		const parts = [`PO ${v.poNumber} ${v.existing ? 'Rejoined' : 'Read'} In ${Math.round(durationMs / 1000)} s, ${v.lines} Lines`];
+		if (v.poNumberLabel) parts.push(`Number Read From "${v.poNumberLabel}"`);
 		if (rotated) parts.push('Photo Turned Upright');
 		if (v.flagged) parts.push(`${v.flagged} Flagged To Check`);
 		if (v.guessed) parts.push(`⚠ ${v.guessed} Best Guess Parts To Double Check`);

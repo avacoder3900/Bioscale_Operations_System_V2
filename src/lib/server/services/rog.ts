@@ -661,7 +661,7 @@ async function writePoFromExtraction(ctx: RogCtx, sessionId: string, extracted: 
 	const poNumber = extracted.poNumber?.trim();
 	const supplierName = extracted.supplierName?.trim();
 	if (!poNumber || !supplierName) {
-		throw new RogError(`Could not read the ${!poNumber ? 'PO number' : 'supplier'} from this document. Add the PO by hand, then attach the photo.`);
+		throw new RogError(`Could not read the ${!poNumber ? 'order number (purchase order, sales order or similar)' : 'supplier'} from this document. Add the PO by hand, then attach the photo.`);
 	}
 	const { _id: poId, existing } = await addPurchaseOrder(ctx, sessionId, { poNumber, supplierName, extractedRaw: extracted }, user);
 	for (const doc of docs) await addDocument(ctx, sessionId, poId, doc, user);
@@ -779,7 +779,7 @@ async function writePoFromExtraction(ctx: RogCtx, sessionId: string, extracted: 
 		});
 	}
 	const leftOff = issues.filter((i) => i.outcome === 'Left Off The PO').length;
-	return { poId, poNumber, existing, lines: lines.length, unmatched, flagged, guessed, leftOff, unreadable: extracted.unreadable?.trim() || '' };
+	return { poId, poNumber, poNumberLabel: extracted.poNumberLabel?.trim() || '', existing, lines: lines.length, unmatched, flagged, guessed, leftOff, unreadable: extracted.unreadable?.trim() || '' };
 }
 
 // ---------------------------------------------------------------- lots
