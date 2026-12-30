@@ -32452,3 +32452,61 @@ to pick), drag to reorder inside a goal group, the Flagged tab with a flagged ta
 tasks were removed; caps are back at their defaults; audit rows stay. The site header is wider than a
 phone screen on every page; that is older than this work and was left alone.
 `npm run test:unit`: 302 files, 4291 tests pass. `npm run check:ci`: 11 errors (baseline 12), no new ones.
+
+================================================================================
+2026-12-30 — hub/prototype — Goal-aware nightly synthesis and team brief (hub PRD 25 with Amendment 1), start notes (PRD 17 Amendment 1), phone notifications wired (PRD 19 R16)
+================================================================================
+The nightly synthesis and the agents' team brief now know about goals. Not pushed, not deployed.
+Synthesis (src/lib/server/synthesis/): prompt.ts keeps nightly-v1 and its pin test and adds nightly-v2
+beside it (sixteen proposal types, rules 10 to 18, byGoal in the summary); the job sends v2. gather.ts
+adds <goals>, <now_plan>, <loose>, <caps> and <size_history>, and the goal number on each list line;
+<loose> replaces <holding>. check.ts drops a proposal that names an unknown goal and a pull that would
+take a person over the cap, and keeps `front` on an add_task under a goal. apply.ts and service.ts carry
+out the new types through the list and goals services with the reviewer as the actor: attach_to_goal,
+pull_to_now (assignItem), assign of a queued task (setPlannedFor), size, split (new tasks under the same
+goal with a follows link, in the old task's place in the goal order, old task dropped "Split into …"),
+pair (a manager note on both tasks), hold_back (the same task's pull is left out); goal_check and
+suggest_goal change nothing and carry a link to the goals screen. With no model, or when the call
+fails, the draft is exactly the Now plan's pulls and one goal check per goal that needs one. Everything
+the synthesis asks of goals goes through goals-adapter.ts; its reads are soft (a night with no goals
+data still writes its draft), and sizeAccuracy is looked up by name so the file compiles before the
+goals service has it.
+Morning page (/list/morning): By Goal above By Person, goal-level proposals in their own group at the
+top, "Now N Of M" per person counting accepted pulls, Accept All Pulls (new route
+POST /api/list/morning/[id]/accept-pulls), old and new estimate with "Usually 2.1x" beside a size
+proposal, "Next For Goal" on an add_task with front.
+Team brief (src/lib/server/hub/team-brief.ts): each person's item carries its goal, the brief has the
+goal of the session's task with the other tasks under it, the open Now goals in rank order (20), and
+"same goal" as a relation ahead of "same plan". The runner (separate repo) renders "This task's goal"
+before "Team right now" and groups items under their goal; a package with no goal data renders as before.
+Newsletter source block: byGoal per day and one line of team size accuracy for the week.
+Start notes (PRD 17 Amendment 1): note type `start` (model enum, session-notes.ts), rule 19 in
+start-package.ts (count tests updated), the latest start note of each running session in the brief and
+in START.md, "Start" in the task trail, "No Start Note" on /list/sessions for a session running ten
+minutes without one. The runner posts a PROGRESS.md line beginning "- START:" as a start note, and as
+progress to a BIMS that does not know the type.
+Notifications (PRD 19 R16): notifyReviewReady where the nightly and the plan review items are made;
+notifySessionEvent from reportSession and the lazy sweep (sessionEventFor decides: ended; stuck on a
+trust prompt, on sign-in, or on a failed start).
+Also touched outside synthesis: db/models/daily-synthesis.ts (type enum, goalId, summary.byGoal),
+db/models/hub-session-note.ts, plans/service.ts, hub/sessions.ts, list/item/[id]/+page.svelte (one
+label), list/sessions (one chip), docs/agent/MAP.md (one line).
+Differs from the PRD text: the brief keeps people[].items flat with a `goal` on each item and the
+runner does the grouping, so an older runner still renders a new package; Accept All Pulls is a server
+route; `assign` plans a task for a person only when it is queued under a goal, otherwise it gives it
+as before; a pull that was held back is recorded on the proposal as "Held back: not pulled."; the
+links of goal_check and suggest_goal are /list/goals/<id>?check=1&outcome= and
+/list/goals?new=1&title=&output=&tasks=, which the goals pages do not read yet; the old estimate beside
+a size proposal shows only when the task has one by morning (the night sizes tasks that had none).
+Checked on the local dev database (bims_dev) with the model replaced and no network: a Now goal with
+three queued tasks gave a draft holding exactly the plan's two pulls (the third person was at the cap);
+Accept All Pulls then Apply put both tasks on the right two lists under the goal, and a second Apply
+changed nothing; a mocked night proposed a split, an add_task with front and two proposals naming an
+unknown task and goal (both dropped); applying replaced the task by two in its place, dropped the old
+one, and put the new task first in the goal's queue; a session request for a task under the goal
+stored a package with the goal block, 19 rules and the siblings marked "same goal", and the runner's
+renderer wrote the goal section from it. The test goal, tasks, drafts, notes, session and their audit
+rows were removed. Not checked on a database: size history with real finished tasks (bims_dev has
+none), the start note, the notifications, the morning page in a browser, a real model answer.
+`npm run test:unit`: 302 files, 4291 tests pass. `npm run check:ci`: 11 errors (baseline 12), no new
+ones. Runner `node --test test/`: 25 pass.
