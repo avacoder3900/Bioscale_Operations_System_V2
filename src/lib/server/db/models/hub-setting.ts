@@ -23,7 +23,9 @@ const hubSettingSchema = new Schema(
 		activeGoalCap: { type: Number, default: undefined },
 		laterFlagDays: { type: Number, default: undefined },
 		// PRD 22 R22: above this many open goals in Now and Next the goals screen warns. Unset = 10. Advice only.
-		goalCountAdvice: { type: Number, default: undefined }
+		goalCountAdvice: { type: Number, default: undefined },
+		// Hub PRD 30 R14: usernames who see and apply the morning review. Unset = ['jacob'] (synthesis/reviewers.ts).
+		reviewers: { type: [String], default: undefined }
 	},
 	{ collection: 'hub_settings', versionKey: false }
 );
