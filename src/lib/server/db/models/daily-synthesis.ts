@@ -94,9 +94,21 @@ const dailySynthesisSchema = new Schema(
 		llmError: { type: String, default: null }, // why the fallback was used
 		trigger: { type: String, enum: ['cron', 'manual'], default: 'cron' },
 		reviewTaskId: { type: String, default: null },
+		/** Hub PRD 30 R4: review voice notes attached to this draft, oldest first. */
+		reviewNoteIds: { type: [String], default: [] },
+		/**
+		 * Hub PRD 30 R13: the spoken review, for the record: what was said
+		 * (`dictations`), what was understood (`instructions`, each with the
+		 * words it came from, and `removedAt` / `appliedAt` / `applyError`), the
+		 * sentences nobody could place (`unclear`) and who was told (`notified`).
+		 * Written only by src/lib/server/synthesis/review-voice.ts.
+		 */
+		review: { type: Schema.Types.Mixed, default: null },
 		applyingAt: { type: Date, default: null }, // short lock while accepted proposals are applied
 		reviewedBy: { type: String, default: null },
-		reviewedAt: { type: Date, default: null }
+		reviewedAt: { type: Date, default: null },
+		/** Hub PRD 30 R12: who was told their list changed when the day was applied. */
+		notified: { type: [new Schema({ username: String, count: Number }, { _id: false })], default: [] }
 	},
 	{ timestamps: true, collection: 'daily_syntheses', versionKey: false }
 );

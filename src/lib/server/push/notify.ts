@@ -94,6 +94,18 @@ export async function notifyAssigned(userId: string, items: ItemLike[], actorId:
 	return notify(userId, { kind: 'assigned', title: 'On Your List', body, url: '/app/tasks', tag: items.length === 1 && first.id ? `task-${first.id}` : 'assigned' });
 }
 
+/**
+ * Hub PRD 30 R12: the morning review put work on your list. One notification
+ * for one Apply, however many tasks: "3 New Tasks On Your List". The body is
+ * task numbers only (D3: a lock screen shows it).
+ */
+export async function notifyNewTasks(userId: string, items: ItemLike[], actorId: string): Promise<NotifyResult> {
+	if (!userId || userId === actorId || !items?.length) return { ...NOTHING };
+	const n = items.length;
+	const body = n === 1 ? taskLine(items[0].trackingNumber, items[0].title) : items.map((i) => i.trackingNumber).filter(Boolean).join(', ');
+	return notify(userId, { kind: 'assigned', title: `${n} New ${n === 1 ? 'Task' : 'Tasks'} On Your List`, body: cleanText(body, BODY_MAX), url: '/app/tasks', tag: 'morning-review' });
+}
+
 type SessionLike = { _id?: unknown; id?: unknown; trackingNumber?: string | null; taskTitle?: string | null; requestedBy?: { _id?: string | null } | null };
 export type SessionEvent = { type: 'ended' } | { type: 'stuck'; reason: 'trust_prompt' | 'sign_in' | 'failed_start' };
 const STUCK_REASON: Record<string, string> = { trust_prompt: 'Trust Prompt', sign_in: 'Sign-In', failed_start: 'Failed Start' };
@@ -122,10 +134,10 @@ type ReviewLike = ItemLike & { assignee?: { _id?: string | null } | null; review
 
 /**
  * R15 `review_ready`, to the reviewer (the review item's owner, else its `reviewerId`).
- * Not called yet (R16): wired from the review and morning-synthesis code afterwards.
+ * `url` is where a tap goes: the morning review opens /app/review (hub PRD 30 R16).
  */
-export async function notifyReviewReady(item: ReviewLike): Promise<NotifyResult> {
+export async function notifyReviewReady(item: ReviewLike, url = '/app/tasks'): Promise<NotifyResult> {
 	const userId = String(item?.assignee?._id ?? item?.reviewerId ?? '');
 	if (!userId) return { ...NOTHING };
-	return notify(userId, { kind: 'review_ready', title: 'Review Ready', body: cleanText(item.title, BODY_MAX), url: '/app/tasks', tag: item.id ? `review-${item.id}` : 'review' });
+	return notify(userId, { kind: 'review_ready', title: 'Review Ready', body: cleanText(item.title, BODY_MAX), url, tag: item.id ? `review-${item.id}` : 'review' });
 }

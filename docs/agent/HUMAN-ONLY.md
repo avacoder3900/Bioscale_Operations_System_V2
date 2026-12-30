@@ -35,6 +35,7 @@ not call the check with that id, or (for a page) also accepts a key. It also fai
 | `research_calibration_activate_curve` | `src/routes/api/agent/research/[...path]/+server.ts` | `POST calibration/curves/<id>/activate` (never forwarded; done in the research app) |
 | `research_fill_lot_assign_curve_set` | `src/routes/api/agent/research/[...path]/+server.ts` | `POST calibration/fill-lots/<id>/assign-curve-set` (never forwarded; done in the research app) |
 | `hub_settings_write` | `src/routes/api/hub/settings/+server.ts` | `POST` (admin) |
+| `hub_settings_write` | `src/routes/api/hub/settings/reviewers/+server.ts` | `POST` (admin; PRD 30 R17) |
 | `hub_spawn` | `src/routes/api/list/items/[id]/spawn/+server.ts` | `POST` (`agent:run`, off switch, password again) |
 | `hub_stop` | `src/routes/api/hub/sessions/[id]/stop/+server.ts` | `POST` (requester, assignee or admin; PRD 07) |
 | `newsletter_generate` | `src/routes/api/hub/newsletter/generate/+server.ts` | `POST` (admin; PRD 14 §7) |
@@ -42,8 +43,10 @@ not call the check with that id, or (for a page) also accepts a key. It also fai
 | `newsletter_publish` | `src/routes/api/hub/newsletter/[id]/publish/+server.ts` | `POST` (admin) |
 | `plan_finalize` | `src/routes/api/list/plans/[id]/finalize/+server.ts` | `POST` (kanban:write; PRD 14 §4 C3) |
 | `plan_discard` | `src/routes/api/list/plans/[id]/discard/+server.ts` | `POST` (kanban:write; drafts only) |
-| `synthesis_apply` | `src/routes/api/list/morning/[id]/apply/+server.ts` | `POST` (list:manage or admin; PRD 18 R20) |
-| `synthesis_apply` | `src/routes/api/list/morning/[id]/skip/+server.ts` | `POST` (list:manage or admin; PRD 18 R21) |
+| `synthesis_apply` | `src/routes/api/list/morning/[id]/apply/+server.ts` | `POST` (a reviewer in `hub_settings.reviewers`; PRD 18 R20, PRD 30 R11, R14) |
+| `synthesis_apply` | `src/routes/api/list/morning/[id]/skip/+server.ts` | `POST` (a reviewer; PRD 18 R21) |
+| `synthesis_review` | `src/routes/api/list/morning/[id]/understand/+server.ts` | `POST` (a reviewer in `hub_settings.reviewers`; PRD 30 R6) |
+| `synthesis_review` | `src/routes/api/list/morning/[id]/instructions/[iid]/+server.ts` | `DELETE` (a reviewer; PRD 30 R9) |
 | `goal_manage` | `src/routes/api/list/goals/+server.ts` | `POST` (list:manage or admin; PRD 22 R8) |
 | `goal_manage` | `src/routes/api/list/goals/[id]/+server.ts` | `PATCH` (list:manage or admin; PRD 22 R9) |
 | `goal_manage` | `src/routes/api/list/goals/reorder/+server.ts` | `POST` (list:manage or admin; PRD 22 R10) |
@@ -51,10 +54,10 @@ not call the check with that id, or (for a page) also accepts a key. It also fai
 | `goal_manage` | `src/routes/api/list/goals/[id]/tasks/+server.ts` | `POST` (list:manage, admin or the goal's owner; PRD 22 R11) |
 | `goal_manage` | `src/routes/api/list/goals/[id]/tasks/[taskId]/+server.ts` | `DELETE` (list:manage, admin or the goal's owner) |
 | `goal_manage` | `src/routes/api/list/goals/[id]/tasks/reorder/+server.ts` | `POST` (list:manage, admin or the goal's owner) |
+| `goal_manage` | `src/routes/api/list/goals/[id]/tasks/planned-for/+server.ts` | `POST` (list:manage, admin or the goal's owner; PRD 23 R24) |
 | `goal_manage` | `src/routes/api/list/goals/caps/+server.ts` | `PATCH` (list:manage or admin; PRD 23 R1) |
 | `goal_close` | `src/routes/api/list/goals/[id]/close/+server.ts` | `POST` (list:manage or admin; PRD 22 R13) |
 | `now_plan_apply` | `src/routes/api/list/goals/now-plan/apply/+server.ts` | `POST` (list:manage or admin; PRD 23 R6d) |
-| `goal_manage` | `src/routes/api/list/goals/[id]/tasks/planned-for/+server.ts` | `POST` (list:manage, admin or the goal's owner; PRD 23 R24) |
 | `kanban_set_standing_target` | `src/routes/api/agent/operations/kanban/standing/+server.ts` | `POST` (signed-in person; the body's `actor` is ignored) |
 
 PRD 05 (2026-12-29) removed six ids together with their routes and MCP tools: `kanban_replenish`,

@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
 	night: null as any,
 	write: null as any,
 	notified: [] as any[],
+	told: [] as any[],
 	n: 0
 }));
 
@@ -104,8 +105,10 @@ vi.mock('./goals-adapter', () => {
 		sizeAccuracy: async (userId?: string | null) => (userId === 'u2' ? { ratio: 2.1, count: 9 } : userId ? { ratio: null, count: 0 } : { ratio: 1.8, count: 14 })
 	};
 });
-vi.mock('$lib/server/plans/service', () => ({ resolveReviewer: async () => ({ _id: 'u1', username: 'jacob' }) }));
-vi.mock('$lib/server/push/notify', () => ({ notifyReviewReady: async (item: any) => void state.notified.push(item) }));
+// Hub PRD 30 R14: the review item goes to a reviewer (hub_settings.reviewers).
+vi.mock('./reviewers', () => ({ reviewerPeople: async () => [{ _id: 'u1', username: 'jacob' }] }));
+vi.mock('./review-notes', () => ({ attachReviewNotes: async () => null }));
+vi.mock('$lib/server/push/notify', () => ({ notifyReviewReady: async (item: any) => void state.notified.push(item), notifyNewTasks: async (userId: string, items: any[]) => void state.told.push({ userId, count: items.length }) }));
 vi.mock('./llm', async (orig) => ({ ...(await orig<typeof import('./llm')>()), writeSynthesis: (...a: any[]) => state.write(...a) }));
 
 import { acceptPlanPulls, applyAccepted, dayAfter, decideProposal, getMorning, HELD_BACK, reviewContext, runNightly } from './service';
@@ -132,6 +135,7 @@ beforeEach(() => {
 		night: { goals: day.goals, nowPlan: day.nowPlan, caps: day.caps, holding: day.holding, lists: day.lists.map((l) => ({ ...l, userId: ids[l.username] })) },
 		write: null,
 		notified: [],
+		told: [],
 		n: 0
 	});
 	delete process.env.ANTHROPIC_API_KEY;
@@ -229,7 +233,20 @@ describe('Apply Accepted, goal-aware types (R7, R9)', () => {
 		state.n = 10;
 		for (const p of state.doc.proposals) p.decision = 'accepted';
 	};
-	const work = () => state.calls.filter((c) => !(c[0] === 'setItemStatus' && c[1] === 'made-1')); // without closing the review item
+	// Without closing the review item. assignItem and createListItem also get the reviewer's options (hub PRD 30 R12), checked on their own below.
+	const work = () => state.calls.filter((c) => !(c[0] === 'setItemStatus' && c[1] === 'made-1')).map((c) => (['assignItem', 'createListItem'].includes(c[0]) && c.at(-1)?.manager === true ? c.slice(0, -1) : c));
+
+	it('the reviewer is not held by "waits for night", and each person is told once for the whole Apply (hub PRD 30 R12)', async () => {
+		await runNightly({ day: DAY, trigger: 'cron' });
+		state.calls = [];
+		await acceptPlanPulls(state.doc._id, jacob);
+		const r = await applyAccepted(state.doc._id, jacob);
+		const gives = state.calls.filter((c) => c[0] === 'assignItem');
+		expect(gives.length).toBeGreaterThan(0);
+		for (const c of gives) expect(c.at(-1)).toMatchObject({ manager: true, given: expect.any(Array) });
+		expect(r.notified.every((n: any) => n.count > 0)).toBe(true);
+		expect(state.told.length).toBe(r.notified.length);
+	});
 
 	it('the plan’s pulls put those tasks on the right lists, as the reviewer; the tasks keep their goal', async () => {
 		await runNightly({ day: DAY, trigger: 'cron' });

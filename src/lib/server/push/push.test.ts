@@ -52,7 +52,7 @@ vi.mock('$lib/server/db', () => ({
 
 import { BODY_MAX, TITLE_MAX, buildPayload, cleanKindsOff, cleanText, isAllowedPushEndpoint, makeRateLimiter, parseSubscription, safeAppPath } from './logic';
 import { readPushKeys } from './config';
-import { notify, notifyAssigned, notifyMany, notifyReviewReady, notifySessionEvent, pushState } from './notify';
+import { notify, notifyAssigned, notifyMany, notifyNewTasks, notifyReviewReady, notifySessionEvent, pushState } from './notify';
 import { PushError, removeSubscription, saveSubscription, setKindsOff } from './subscriptions';
 import { SERVICE_WORKER_SOURCE } from './sw-source';
 import { GET as getConfig } from '../../../routes/api/app/push/config/+server';
@@ -286,6 +286,20 @@ describe('the kinds (R15)', () => {
 			[FCM, 'Review Ready', 'Morning Review']
 		]);
 		expect(JSON.stringify(state.sends)).not.toContain('PRIVATE');
+	});
+	it('review ready for the morning draft opens the phone app\u2019s Review screen (hub PRD 30 R16)', async () => {
+		await notifyReviewReady({ id: 'r3', title: 'Review the morning draft for 2026-12-29', assignee: { _id: 'u1' } } as any, '/app/review?day=2026-12-29');
+		expect(state.sends[0].payload).toMatchObject({ title: 'Review Ready', url: '/app/review?day=2026-12-29' });
+	});
+	it('new tasks from the morning review: one notification a person, numbers only (hub PRD 30 R12)', async () => {
+		await notifyNewTasks('u2', [{ id: 'a', trackingNumber: 'TASK-1', title: 'SECRET A' }, { id: 'b', trackingNumber: 'TASK-2', title: 'B' }, { id: 'c', trackingNumber: 'TASK-3', title: 'C' }], 'u1');
+		expect(state.sends).toHaveLength(1);
+		expect(state.sends[0].payload).toEqual({ title: '3 New Tasks On Your List', body: 'TASK-1, TASK-2, TASK-3', tag: 'morning-review', url: '/app/tasks' });
+		await notifyNewTasks('u2', [{ id: 'a', trackingNumber: 'TASK-1', title: 'Fix the pump' }], 'u1');
+		expect(state.sends[1].payload).toMatchObject({ title: '1 New Task On Your List', body: 'TASK-1 Fix the pump' });
+		await notifyNewTasks('u1', [{ id: 'a', title: 'Mine' }], 'u1');
+		await notifyNewTasks('u2', [], 'u1');
+		expect(state.sends).toHaveLength(2);
 	});
 });
 

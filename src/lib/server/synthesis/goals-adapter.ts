@@ -8,8 +8,8 @@
  * a failure is the proposal's `applyError`.
  */
 import type { Actor } from '$lib/server/list/logic';
-import type { GoalTask, GoalView } from '$lib/shared/goals';
-import { attachTasks as attach, getGoal, listGoals, reorderGoalTasks as reorder, setPlannedFor as planFor } from '$lib/server/goals/service';
+import { isHorizon, type GoalTask, type GoalView, type Horizon, type NowRoom, type NowUnassigned } from '$lib/shared/goals';
+import { attachTasks as attach, getGoal, listGoals, reorderGoals, reorderGoalTasks as reorder, setPlannedFor as planFor, updateGoal } from '$lib/server/goals/service';
 import { buildNowPlan, loadNowPlanInputs } from '$lib/server/goals/now-plan';
 import { goalCaps } from '$lib/server/hub/settings';
 import * as goalsService from '$lib/server/goals/service';
@@ -86,4 +86,40 @@ export async function setPlannedFor(taskId: string, userId: string | null, actor
 
 export async function reorderGoalTasks(goalId: string, orderedTaskIds: string[], actor: Actor): Promise<void> {
 	await reorder(goalId, orderedTaskIds, actor);
+}
+
+/**
+ * Hub PRD 30 R1: what the morning review shows beside the draft, read from the
+ * Now plan for `day` (PRD 23 R21, R23): the queued tasks that need a person
+ * and who has room. Soft: empty when goals cannot be read.
+ */
+export async function reviewPlan(day: string): Promise<{ unassigned: NowUnassigned[]; room: NowRoom[]; cap: number; error: string | null }> {
+	try {
+		const caps = await goalCaps();
+		const plan = buildNowPlan(await loadNowPlanInputs(), caps, day);
+		return { unassigned: plan.unassigned ?? [], room: plan.room ?? [], cap: caps.now, error: null };
+	} catch (e) {
+		console.error('[SYNTHESIS] plan for the review unavailable', (e as Error)?.message);
+		return { unassigned: [], room: [], cap: DEFAULT_CAPS.now, error: ((e as Error)?.message || 'Goals could not be read.').slice(0, 300) };
+	}
+}
+
+/**
+ * Hub PRD 30 `goal_move`: a goal to another distance, to a rank inside its
+ * distance (1 is first), or both. No task moves (PRD 23 R12). The goals
+ * service decides whether the actor may.
+ */
+export async function moveGoal(goalId: string, to: { horizon?: Horizon; rank?: number }, actor: Actor): Promise<void> {
+	let goal = (await getGoal(goalId)).goal;
+	if (to.horizon && isHorizon(to.horizon) && to.horizon !== goal.horizon) goal = await updateGoal(goalId, { horizon: to.horizon }, actor);
+	if (to.rank && to.rank >= 1) {
+		const ids = (await listGoals({ status: 'open', horizon: goal.horizon })).map((g) => g.id).filter((id) => id !== goalId);
+		ids.splice(Math.min(Math.round(to.rank) - 1, ids.length), 0, goalId);
+		await reorderGoals(goal.horizon, ids, actor);
+	}
+}
+
+/** Hub PRD 30 `goal_owner`. */
+export async function setGoalOwner(goalId: string, userId: string, actor: Actor): Promise<void> {
+	await updateGoal(goalId, { ownerId: userId }, actor);
 }

@@ -21,17 +21,17 @@ export type ModelCall = (system: string, user: string) => Promise<ModelAnswer>;
 
 let _client: Anthropic | null = null;
 
-/** One request. Throws on a missing key, a refusal or a cut-off answer. */
-export const callModel: ModelCall = async (system, user) => {
+/** One request for an answer in `schema`. Throws on a missing key, a refusal or a cut-off answer. */
+export const callModelFor = (schema: unknown, maxTokens = 16000): ModelCall => async (system, user) => {
 	const apiKey = process.env.ANTHROPIC_API_KEY;
 	if (!apiKey) throw new Error('ANTHROPIC_API_KEY not set');
 	_client ??= new Anthropic({ apiKey });
 	const model = synthesisModel();
 	const response = await _client.messages.create({
 		model,
-		max_tokens: 16000,
+		max_tokens: maxTokens,
 		system: [{ type: 'text', text: system }],
-		output_config: { format: { type: 'json_schema', schema: SYNTHESIS_SCHEMA_V2 as any } },
+		output_config: { format: { type: 'json_schema', schema: schema as any } },
 		messages: [{ role: 'user', content: user }]
 	});
 	if ((response.stop_reason as string) === 'refusal') throw new Error('The model declined to write the synthesis.');
@@ -39,6 +39,9 @@ export const callModel: ModelCall = async (system, user) => {
 	const text = response.content.find((b): b is Anthropic.TextBlock => b.type === 'text')?.text ?? '';
 	return { text, model, tokens: { input: response.usage?.input_tokens ?? 0, output: response.usage?.output_tokens ?? 0 } };
 };
+
+/** The nightly call (nightly-v2's schema). */
+export const callModel: ModelCall = callModelFor(SYNTHESIS_SCHEMA_V2);
 
 /**
  * Dollars for a run, when the prices are configured (SYNTHESIS_USD_PER_MTOK_IN /

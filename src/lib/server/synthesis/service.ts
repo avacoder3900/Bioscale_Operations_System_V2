@@ -33,18 +33,20 @@ import {
 	setItemStatus,
 	updateItem,
 	SYSTEM_ACTOR,
-	type Actor
+	type Actor,
+	type ListItem
 } from '$lib/server/list/service';
 import { deriveListStatus } from '$lib/shared/list-status';
-import { resolveReviewer } from '$lib/server/plans/service';
 import { isDay } from '$lib/server/voice-memos/checkin';
-import { notifyReviewReady } from '$lib/server/push/notify';
+import { notifyNewTasks, notifyReviewReady } from '$lib/server/push/notify';
+import { reviewerPeople } from './reviewers';
 import { ApplyError, effectivePayload, pairNote, planApply, proposalLink, spliceGoalOrder, splitReason, type ApplyCall } from './apply';
 import { checkEdit, EDITABLE, planProposals, type Proposal } from './check';
 import { buildInput, capInput, fallbackSummary, isQuietDay, nowLoadOf, SIZE_HISTORY_TASKS, type DayInput, type DaySummary, type Known, type RawDay, type SizeHistoryRaw } from './gather';
 import * as goalsDoor from './goals-adapter';
 import { costUsd, writeSynthesis, type Tokens } from './llm';
 import { CURRENT_PROMPT_VERSION } from './prompt';
+import { attachReviewNotes } from './review-notes';
 
 export type { Actor };
 export type SynthesisErrorCode = 'NOT_FOUND' | 'REVIEWED' | 'INVALID_INPUT' | 'BUSY';
@@ -192,9 +194,14 @@ export function serialize(d: any) {
 		tokens: d.tokens ?? null,
 		llmError: d.llmError ?? null,
 		reviewTaskId: d.reviewTaskId ?? null,
+		/** Hub PRD 30: the review voice notes attached to the draft, and the spoken review as review-voice.ts stores it. */
+		reviewNoteIds: ((d.reviewNoteIds ?? []) as unknown[]).map(String),
+		review: (d.review ?? null) as import('./review-voice').StoredReview | null,
 		createdAt: iso(d.createdAt),
 		reviewedBy: d.reviewedBy ?? null,
-		reviewedAt: iso(d.reviewedAt)
+		reviewedAt: iso(d.reviewedAt),
+		/** Hub PRD 30 R12: who was told their list changed, and by how many tasks. */
+		notified: ((d.notified ?? []) as any[]).map((n) => ({ username: String(n.username), count: Number(n.count) || 0 }))
 	};
 }
 export type Synthesis = ReturnType<typeof serialize>;
@@ -212,12 +219,13 @@ async function openReviewItem(id: string, day: string, existingTaskId: string | 
 		if (existingTaskId && (await isOpenItem(existingTaskId))) return existingTaskId;
 		const before: any = await KanbanTask.findOne({ source: MORNING_REVIEW_SOURCE, sourceRef: synthesisRef(id) }).select('_id').sort({ createdAt: -1 }).lean();
 		if (before) return String(before._id); // made already for this day (open or closed): never a second one
-		const reviewer = await resolveReviewer(null);
+		// Hub PRD 30 R14: the item goes only to a reviewer (hub_settings.reviewers), never to a manager who is not one.
+		const reviewer = (await reviewerPeople())[0] ?? null;
 		if (!reviewer) return null;
 		const item = await createListItem(
 			{
 				title: `Review the morning draft for ${day}`,
-				description: `The nightly synthesis for ${day} is waiting. Accept, edit or reject each proposal, then Apply Accepted or Skip This Day. This item closes on its own when you do.\n\n/list/morning?day=${day}`,
+				description: `The nightly synthesis for ${day} is waiting. Say or type what you think, or accept, edit or reject each proposal, then Apply or Skip This Day. This item closes on its own when you do.\n\n/app/review?day=${day}\n/list/morning?day=${day}`,
 				assigneeId: reviewer._id,
 				source: MORNING_REVIEW_SOURCE,
 				sourceRef: synthesisRef(id),
@@ -227,7 +235,7 @@ async function openReviewItem(id: string, day: string, existingTaskId: string | 
 			SYSTEM_ACTOR
 		);
 		// PRD 19 R15 `review_ready`: once, when the item is made. Never throws.
-		await notifyReviewReady(item);
+		await notifyReviewReady(item, `/app/review?day=${day}`);
 		return item.id;
 	} catch (e) {
 		console.error('[SYNTHESIS] could not create the review item', { id, error: (e as Error)?.message });
@@ -326,6 +334,8 @@ export async function runNightly(input: { day?: string | null; actor?: Actor; tr
 		llmError
 	});
 	if (!doc) return { outcome: 'kept', reason: 'reviewed', id, day };
+	// Hub PRD 30 R5: review notes recorded while there was no draft are offered to this one. Soft.
+	await attachReviewNotes(id).catch((e) => console.error('[SYNTHESIS] review notes not attached', (e as Error)?.message));
 	const reviewTaskId = await openReviewItem(id, day, existing?.reviewTaskId ?? null);
 	if (reviewTaskId !== (doc.reviewTaskId ?? null)) await DailySynthesis.updateOne({ _id: id }, { $set: { reviewTaskId } });
 	await audit(id, actor, existing ? 'UPDATE' : 'INSERT', { day, status: 'draft', mode, trigger: input.trigger, proposals: proposals.length, dropped, inputCut: capped.inputCut, llmError, reviewTaskId });
@@ -433,18 +443,34 @@ export async function decideProposal(id: string, proposalId: string, change: { d
 	return serialize(next);
 }
 
-/** Run one planned call through the list service. Returns the id of the item it made, when it made one. */
-async function runCall(call: ApplyCall, actor: Actor): Promise<string | null> {
+/** The items put on each person's list by one Apply, so each person is told once (hub PRD 30 R12). */
+export type Given = Map<string, ListItem[]>;
+const bucket = (given: Given | undefined, userId: string | null | undefined) => {
+	if (!given || !userId) return undefined;
+	if (!given.has(userId)) given.set(userId, []);
+	return given.get(userId)!;
+};
+
+/**
+ * Run one planned call through the list service. Returns the id of the item it
+ * made, when it made one. The reviewer applying the morning draft puts work on
+ * other people's lists on purpose, so "waits for night" does not hold it (hub
+ * PRD 25 R9): `manager: true`. With `given`, the people are told once at the end.
+ */
+export async function runCall(call: ApplyCall, actor: Actor, given?: Given): Promise<string | null> {
 	switch (call.fn) {
 		case 'setItemStatus':
 			await setItemStatus(call.taskId, call.to, actor, call.opts);
 			return null;
 		case 'finishWithFollowUp':
 			return (await finishWithFollowUp(call.taskId, call.next, actor)).next.id;
-		case 'createListItem':
-			return (await createListItem(call.input, actor)).id;
+		case 'createListItem': {
+			const item = await createListItem(call.input, actor, { manager: true });
+			if (call.input.assigneeId && call.input.assigneeId !== actor._id) bucket(given, call.input.assigneeId)?.push(item);
+			return item.id;
+		}
 		case 'assignItem':
-			await assignItem(call.taskId, call.userId, actor);
+			await assignItem(call.taskId, call.userId, actor, { manager: true, ...(bucket(given, call.userId) ? { given: bucket(given, call.userId) } : {}) });
 			return null;
 		case 'reorderList':
 			await reorderList(call.userId, call.order, actor);
@@ -523,17 +549,39 @@ async function splitTask(call: Extract<ApplyCall, { fn: 'split' }>, actor: Actor
 	return made[0]?.id ?? null;
 }
 
-export type ApplyResult = { synthesis: Synthesis; applied: number; failed: number; alreadyReviewed: boolean };
+export type ApplyResult = { synthesis: Synthesis; applied: number; failed: number; alreadyReviewed: boolean; notified: { username: string; count: number }[] };
 export const HELD_BACK = 'Held back: not pulled.';
+
+/** What a step that runs before the proposals (the spoken review, hub PRD 30) is handed. */
+export type ApplyTools = {
+	id: string;
+	day: string;
+	actor: Actor;
+	/** The draft as it was when Apply began. */
+	doc: any;
+	team: { _id: string; username: string }[];
+	userIdOf: (username: string) => string | null;
+	given: Given;
+	/** Accept or reject one proposal on the draft. Changes no list. */
+	setDecision: (proposalId: string, decision: 'accepted' | 'rejected') => Promise<void>;
+	/** Apply one proposal now, as the proposal loop would. Returns its error, or null. */
+	applyProposal: (proposalId: string) => Promise<string | null>;
+	/** A task made outside the proposals, for the audit row. */
+	created: (taskId: string) => void;
+};
 
 /**
  * R20: apply the accepted proposals through the list service with the reviewer
  * as the actor, record `appliedAt` or `applyError` on each, mark the day
  * reviewed and close the review item. A day that is already reviewed is left
  * alone (a second Apply does nothing). The caller has checked that a signed-in
- * manager is asking.
+ * reviewer is asking.
+ *
+ * Hub PRD 30: `opts.before` runs first, under the same lock (the spoken review's
+ * instructions); the proposals it accepted and did not apply itself are applied
+ * by the loop after it. Each person whose list changed is told once (R12).
  */
-export async function applyAccepted(id: string, actor: Actor): Promise<ApplyResult> {
+export async function applyAccepted(id: string, actor: Actor, opts: { before?: (tools: ApplyTools) => Promise<void> } = {}): Promise<ApplyResult> {
 	await connectDB();
 	const now = new Date();
 	const doc: any = await DailySynthesis.findOneAndUpdate(
@@ -544,7 +592,7 @@ export async function applyAccepted(id: string, actor: Actor): Promise<ApplyResu
 	if (!doc) {
 		const there: any = await DailySynthesis.findById(id).lean();
 		if (!there || there.status === 'skipped') throw new SynthesisError('NOT_FOUND', 'That day has no morning draft.');
-		if (there.status === 'reviewed') return { synthesis: serialize(there), applied: 0, failed: 0, alreadyReviewed: true };
+		if (there.status === 'reviewed') return { synthesis: serialize(there), applied: 0, failed: 0, alreadyReviewed: true, notified: [] };
 		throw new SynthesisError('BUSY', 'This draft is being applied. Try again in a moment.');
 	}
 
@@ -553,34 +601,86 @@ export async function applyAccepted(id: string, actor: Actor): Promise<ApplyResu
 	let applied = 0;
 	let failed = 0;
 	const createdTaskIds: string[] = [];
-	// PRD 25 R7 `hold_back`: an accepted one leaves the pull of the same task out.
-	const heldBack = new Set(((doc.proposals ?? []) as Proposal[]).filter((p) => p.type === 'hold_back' && p.decision === 'accepted' && p.taskId).map((p) => p.taskId as string));
-	for (const p of (doc.proposals ?? []) as Proposal[]) {
-		if (p.decision !== 'accepted' || p.appliedAt) continue;
+	const given: Given = new Map();
+	let proposals = (doc.proposals ?? []) as Proposal[];
+	const setDecision = async (proposalId: string, decision: 'accepted' | 'rejected') => {
+		await DailySynthesis.updateOne({ _id: id }, { $set: { 'proposals.$[p].decision': decision } }, { arrayFilters: [{ 'p.id': proposalId }] });
+		proposals = proposals.map((p) => (p.id === proposalId ? { ...p, decision } : p));
+	};
+	/** One accepted proposal. Recorded at once, so an interrupted run never applies the same proposal twice. */
+	const tried = new Set<string>();
+	const applyOne = async (p: Proposal): Promise<string | null> => {
+		tried.add(p.id);
+		// PRD 25 R7 `hold_back`: an accepted one leaves the pull of the same task out.
+		const heldBack = p.type === 'pull_to_now' && !!p.taskId && proposals.some((x) => x.type === 'hold_back' && x.decision === 'accepted' && x.taskId === p.taskId);
 		let set: Record<string, unknown>;
-		if (p.type === 'pull_to_now' && p.taskId && heldBack.has(p.taskId)) {
-			await DailySynthesis.updateOne({ _id: id }, { $set: { 'proposals.$[p].applyError': HELD_BACK } }, { arrayFilters: [{ 'p.id': p.id }] });
+		let error: string | null = null;
+		const at = new Date();
+		if (heldBack) {
+			error = HELD_BACK;
+			set = { 'proposals.$[p].applyError': HELD_BACK };
 			failed++;
-			continue;
+		} else {
+			try {
+				const made = await runCall(planApply(p, { synthesisId: id, day: doc.day, userIdOf }), actor, given);
+				if (made) createdTaskIds.push(made);
+				set = { 'proposals.$[p].appliedAt': at, 'proposals.$[p].applyError': null };
+				applied++;
+			} catch (e) {
+				if (!(e instanceof ApplyError) && !['ListError', 'GoalError'].includes((e as any)?.name)) console.error('[SYNTHESIS] apply failed', { id, proposal: p.id, error: e });
+				error = ((e as Error)?.message || 'Something went wrong.').slice(0, 300);
+				set = { 'proposals.$[p].applyError': error };
+				failed++;
+			}
 		}
-		try {
-			const made = await runCall(planApply(p, { synthesisId: id, day: doc.day, userIdOf }), actor);
-			if (made) createdTaskIds.push(made);
-			set = { 'proposals.$[p].appliedAt': new Date(), 'proposals.$[p].applyError': null };
-			applied++;
-		} catch (e) {
-			if (!(e instanceof ApplyError) && !['ListError', 'GoalError'].includes((e as any)?.name)) console.error('[SYNTHESIS] apply failed', { id, proposal: p.id, error: e });
-			set = { 'proposals.$[p].applyError': ((e as Error)?.message || 'Something went wrong.').slice(0, 300) };
-			failed++;
-		}
-		// Recorded one by one, so an interrupted run never applies the same proposal twice.
 		await DailySynthesis.updateOne({ _id: id }, { $set: set }, { arrayFilters: [{ 'p.id': p.id }] });
+		proposals = proposals.map((x) => (x.id === p.id ? { ...x, ...(error ? { applyError: error } : { appliedAt: at, applyError: null }) } : x));
+		return error;
+	};
+
+	if (opts.before) {
+		try {
+			await opts.before({
+				id,
+				day: doc.day,
+				actor,
+				doc,
+				team,
+				userIdOf,
+				given,
+				setDecision,
+				created: (taskId) => void createdTaskIds.push(taskId),
+				applyProposal: async (proposalId) => {
+					const p = proposals.find((x) => x.id === proposalId);
+					if (!p) return 'That proposal is not in this draft.';
+					if (p.appliedAt) return null;
+					return applyOne(p);
+				}
+			});
+		} catch (e) {
+			// The spoken review must never leave the draft locked or stop the accepted proposals.
+			console.error('[SYNTHESIS] review step failed', { id, error: (e as Error)?.message });
+		}
 	}
 
-	const done: any = await DailySynthesis.findOneAndUpdate({ _id: id }, { $set: { status: 'reviewed', reviewedBy: actor.username, reviewedAt: new Date(), applyingAt: null } }, { new: true }).lean();
+	for (const p of [...proposals]) {
+		const now = proposals.find((x) => x.id === p.id)!;
+		if (now.decision !== 'accepted' || now.appliedAt || tried.has(now.id)) continue;
+		await applyOne(now);
+	}
+
+	// Hub PRD 30 R12: one notification for each person whose list changed. Never throws.
+	const notified: { username: string; count: number }[] = [];
+	for (const [userId, items] of given) {
+		if (!items.length || userId === actor._id) continue;
+		await notifyNewTasks(userId, items, actor._id);
+		notified.push({ username: team.find((u) => u._id === userId)?.username ?? userId, count: items.length });
+	}
+
+	const done: any = await DailySynthesis.findOneAndUpdate({ _id: id }, { $set: { status: 'reviewed', reviewedBy: actor.username, reviewedAt: new Date(), applyingAt: null, notified } }, { new: true }).lean();
 	await closeReviewItem(doc.reviewTaskId, actor, 'Morning draft reviewed');
-	await audit(id, actor, 'UPDATE', { day: doc.day, status: 'reviewed', applied, failed, createdTaskIds });
-	return { synthesis: serialize(done), applied, failed, alreadyReviewed: false };
+	await audit(id, actor, 'UPDATE', { day: doc.day, status: 'reviewed', applied, failed, createdTaskIds, notified });
+	return { synthesis: serialize(done), applied, failed, alreadyReviewed: false, notified };
 }
 
 /**

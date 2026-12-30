@@ -16,7 +16,8 @@ const state = vi.hoisted(() => ({
 	listCalls: [] as any[],
 	write: null as any,
 	failOn: null as string | null,
-	notified: [] as any[]
+	notified: [] as any[],
+	told: [] as any[]
 }));
 
 vi.mock('$lib/server/db', () => {
@@ -97,7 +98,9 @@ vi.mock('$lib/server/list/service', () => {
 		addManagerNote: rec('addManagerNote')
 	};
 });
-vi.mock('$lib/server/plans/service', () => ({ resolveReviewer: async () => ({ _id: 'u1', username: 'jacob' }) }));
+// Hub PRD 30 R14: the review item goes to a reviewer (hub_settings.reviewers).
+vi.mock('./reviewers', () => ({ reviewerPeople: async () => [{ _id: 'u1', username: 'jacob' }] }));
+vi.mock('./review-notes', () => ({ attachReviewNotes: async () => null }));
 // Hub PRD 25: no goals here (service-goals.test.ts has them). PRD 19: the phone notification is counted, not sent.
 vi.mock('./goals-adapter', () => ({
 	nightGoals: async () => ({ goals: [], nowPlan: null, caps: { now: 6, activeGoals: 3, laterFlagDays: 60 }, error: null }),
@@ -105,7 +108,7 @@ vi.mock('./goals-adapter', () => ({
 	caps: async () => ({ now: 6, activeGoals: 3, laterFlagDays: 60 }),
 	sizeAccuracy: async () => ({ ratio: null, count: 0 })
 }));
-vi.mock('$lib/server/push/notify', () => ({ notifyReviewReady: async (item: any) => void state.notified.push(item) }));
+vi.mock('$lib/server/push/notify', () => ({ notifyReviewReady: async (item: any) => void state.notified.push(item), notifyNewTasks: async (userId: string, items: any[]) => void state.told.push({ userId, count: items.length }) }));
 vi.mock('./llm', async (orig) => ({ ...(await orig<typeof import('./llm')>()), writeSynthesis: (...a: any[]) => state.write(...a) }));
 
 import { applyAccepted, decideProposal, loadDay, runNightly, skipDay, SynthesisError } from './service';
@@ -125,7 +128,7 @@ const written = () => ({
 const reviewItems = () => state.listCalls.filter((c) => c[0] === 'createListItem' && c[1].source === 'system:morning-review');
 
 beforeEach(() => {
-	Object.assign(state, { doc: null, memos: [eod('e1', 'jacob'), eod('e2', 'alejandro')], audits: [], auditRows: [], queried: [], tasks: {}, listCalls: [], write: vi.fn(async () => written()), failOn: null, notified: [] });
+	Object.assign(state, { doc: null, memos: [eod('e1', 'jacob'), eod('e2', 'alejandro')], audits: [], auditRows: [], queried: [], tasks: {}, listCalls: [], write: vi.fn(async () => written()), failOn: null, notified: [], told: [] });
 	process.env.ANTHROPIC_API_KEY = 'test-key';
 });
 afterEach(() => {

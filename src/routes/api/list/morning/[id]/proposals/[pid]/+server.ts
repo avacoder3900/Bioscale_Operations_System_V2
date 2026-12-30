@@ -5,12 +5,12 @@
  */
 import { json } from '@sveltejs/kit';
 import { listBody } from '$lib/server/list/http';
-import { managerActor, synthesisResponse } from '$lib/server/synthesis/http';
+import { reviewerActor, synthesisResponse } from '$lib/server/synthesis/http';
 import { decideProposal } from '$lib/server/synthesis/service';
 import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async ({ request, locals, params }) => {
-	const actor = managerActor(locals);
+	const actor = await reviewerActor(locals);
 	if (actor instanceof Response) return actor;
 	const body = await listBody(request);
 	if (body instanceof Response) return body;
