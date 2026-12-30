@@ -76,7 +76,9 @@ export function planApply(
 					source: SYNTHESIS_SOURCE,
 					sourceRef: proposalRef(ctx.synthesisId, p.id),
 					// No person: it waits, under its goal when one is given, otherwise as loose work (Later).
-					...(p.goalId ? { goalId: p.goalId } : {})
+					...(p.goalId ? { goalId: p.goalId } : {}),
+					// PRD 25 R21 / PRD 22 R21: the goal's next task.
+					...(p.goalId && f.front ? { position: 'front' as const } : {})
 				}
 			};
 		case 'assign':

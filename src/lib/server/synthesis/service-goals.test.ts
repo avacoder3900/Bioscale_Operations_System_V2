@@ -100,7 +100,8 @@ vi.mock('./goals-adapter', () => {
 		caps: async () => state.night.caps,
 		attachTasks: rec('attachTasks'),
 		setPlannedFor: rec('setPlannedFor'),
-		reorderGoalTasks: rec('reorderGoalTasks')
+		reorderGoalTasks: rec('reorderGoalTasks'),
+		sizeAccuracy: async (userId?: string | null) => (userId === 'u2' ? { ratio: 2.1, count: 9 } : userId ? { ratio: null, count: 0 } : { ratio: 1.8, count: 14 })
 	};
 });
 vi.mock('$lib/server/plans/service', () => ({ resolveReviewer: async () => ({ _id: 'u1', username: 'jacob' }) }));
@@ -310,6 +311,20 @@ describe('Apply Accepted, goal-aware types (R7, R9)', () => {
 			['createListItem', { title: 'Order the brass shims', assigneeId: 'u2', source: 'synthesis', sourceRef: 'synthesis:syn1:p1', links: [{ taskId: 't6', type: 'follows' }] }, jacob],
 			['setItemStatus', 't6', 'dropped', jacob, { reason: 'Split into TASK-190, TASK-111' }]
 		]);
+	});
+
+	it('add_task with front goes in as the goal’s next task (R21)', async () => {
+		await draft([{ ...blank, type: 'add_task', title: 'Order pump tubing', goalId: 'g1', front: true }]);
+		await applyAccepted(state.doc._id, jacob);
+		expect(work()).toEqual([['createListItem', { title: 'Order pump tubing', assigneeId: null, source: 'synthesis', sourceRef: 'synthesis:syn1:p1', goalId: 'g1', position: 'front' }, jacob]]);
+	});
+
+	it('a size proposal’s context has the old estimate and the owner’s accuracy (R22)', async () => {
+		await draft([{ ...blank, type: 'size', taskId: 'q2', days: 2 }]);
+		state.tasks.q2 = { _id: 'q2', trackingNumber: 'TASK-12', title: 'Write the dosing test', assignee: { _id: 'u2', username: 'alejandro' }, status: 'ready', listStatus: 'on_list', estimateDays: 0.5 };
+		const ctx = await reviewContext((await getMorning(DAY))!);
+		expect(ctx.tasks.q2.estimateDays).toBe(0.5);
+		expect(ctx.accuracy).toEqual({ alejandro: { ratio: 2.1, count: 9 } });
 	});
 
 	it('pair: a manager note on both tasks naming the other', async () => {

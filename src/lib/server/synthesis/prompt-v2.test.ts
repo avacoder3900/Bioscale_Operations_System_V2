@@ -23,15 +23,15 @@ describe('nightly prompt v2', () => {
 	});
 
 	it('is the PRD text, word for word (change the text → new version, new constant, new hash)', () => {
-		expect(createHash('sha256').update(NIGHTLY_PROMPT_V2).digest('hex')).toBe('febfa11d6df5ac2cbbabf4fceb0507316f2ac9eb9cce5b2bcb0b7f0dcee11855');
+		expect(createHash('sha256').update(NIGHTLY_PROMPT_V2).digest('hex')).toBe('ce4d22bbe2be05d752b7ee0b4492f7355c65e54bd9755fe30eaa6d850433f063');
 	});
 
-	it('is v1 with the new type list, rules 10 to 13 and byGoal, and nothing else changed', () => {
+	it('is v1 with the new type list, rules 10 to 18 and byGoal, and nothing else changed', () => {
 		const lines1 = NIGHTLY_PROMPT_V1.split('\n');
 		const lines2 = NIGHTLY_PROMPT_V2.split('\n');
 		const isType = (l: string) => /^- [a-z_]+: /.test(l) && [...PROPOSAL_TYPES_V2].some((t) => l.startsWith(`- ${t}:`));
 		const added = lines2.filter((l) => !lines1.includes(l) && !isType(l));
-		expect(added.map((l) => l.slice(0, 12))).toEqual(['- byGoal: fo', '10. Goals ar', '11. Work a p', '12. Respect ', '13. Balance '].map((l) => l.slice(0, 12)));
+		expect(added.map((l) => l.slice(0, 12))).toEqual(['- byGoal: fo', '10. Goals ar', '11. Work a p', '12. Respect ', '13. Balance ', '14. Size is ', '15. People h', '16. Prefer s', '17. When a m', '18. Never pr'].map((l) => l.slice(0, 12)));
 		expect(lines1.filter((l) => !lines2.includes(l) && !PROPOSAL_TYPES.some((t) => l.startsWith(`- ${t}:`)))).toEqual([]);
 		expect(NIGHTLY_PROMPT_V2).toContain('- byGoal: for each goal in Now: what moved today, what is next, and whether anything blocks it.');
 		expect(NIGHTLY_PROMPT_V2).toContain('10. Goals are set by management. Do not rename, rank, move, close or create a goal. Use goal_check and suggest_goal to raise them.');
@@ -45,5 +45,28 @@ describe('nightly prompt v2', () => {
 		expect(SYNTHESIS_SCHEMA_V2.properties.proposals.items.properties.type.enum).toEqual([...PROPOSAL_TYPES_V2]);
 		expect(SYNTHESIS_SCHEMA_V2.required).toContain('byGoal');
 		for (const k of ['goalId', 'days', 'parts', 'otherTaskId', 'outcome', 'output', 'taskIds']) expect(SYNTHESIS_SCHEMA_V2.properties.proposals.items.required).toContain(k);
+	});
+});
+
+describe('PRD 25 Amendment 1 (R20, R21)', () => {
+	it('nightly-v2 carries rules 14 to 18, in order, before the task standard', () => {
+		const rules = [
+			'14. Size is the work in the task itself, in working days, as if one capable person did nothing else. Never stretch a size because the person is busy; the caps handle load.',
+			'15. People here underestimate. Use <size_history>: if finished tasks took twice their estimate, size new ones accordingly and say so in the reason.',
+			'16. Prefer small tasks. When the notes show that one task holds several separate pieces of work, propose split, not a bigger size. A good task is a day or less.',
+			'17. When a meeting or note names the next step for a goal in <goals>, propose add_task with that goal and "front": true so it is the next task pulled for that goal.',
+			"18. Never propose a goal's horizon or rank. A new goal is only ever a suggest_goal."
+		];
+		const at = rules.map((r) => NIGHTLY_PROMPT_V2.indexOf(`\n${r}\n`));
+		expect(at.every((i) => i > 0)).toBe(true);
+		expect([...at].sort((a, b) => a - b)).toEqual(at);
+		expect(at[0]).toBeGreaterThan(NIGHTLY_PROMPT_V2.indexOf('\n13. '));
+		expect(at[4]).toBeLessThan(NIGHTLY_PROMPT_V2.indexOf('Task standard for any short line you write:'));
+		expect(NIGHTLY_PROMPT_V1).not.toContain('size_history');
+	});
+	it('the schema lets a proposal say front', () => {
+		const item = SYNTHESIS_SCHEMA_V2.properties.proposals.items;
+		expect(item.properties.front).toEqual({ type: 'boolean' });
+		expect(item.required).toContain('front');
 	});
 });

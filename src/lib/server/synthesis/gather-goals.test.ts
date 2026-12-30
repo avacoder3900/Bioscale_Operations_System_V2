@@ -142,3 +142,39 @@ describe('fallbackSummary with goals', () => {
 		expect(s.risks).toEqual(['jacob has 8 on their list; the cap is 3.']);
 	});
 });
+
+describe('<size_history> (PRD 25 R19)', () => {
+	const history = {
+		team: { ratio: 2.137, count: 12 },
+		people: [
+			{ username: 'Alejandro', ratio: 2.5, count: 7 },
+			{ username: 'jacob', ratio: null, count: 0 },
+			{ username: 'ghost', ratio: 1, count: 3 }
+		],
+		recent: [
+			{ trackingNumber: 'TASK-50', title: 'Cut the  rig plate', owner: 'alejandro', estimateDays: 0.5, actualDays: 1.25 },
+			{ trackingNumber: 'TASK-51', title: 'No actual', owner: 'jacob', estimateDays: 1, actualDays: null },
+			...Array.from({ length: 30 }, (_, i) => ({ trackingNumber: `TASK-${60 + i}`, title: `Finished ${i}`, owner: 'jacob', estimateDays: 1, actualDays: 2 }))
+		]
+	};
+	it('carries the team’s and each known person’s accuracy and at most 20 finished tasks that had both numbers', () => {
+		const { input } = buildInput({ ...goalDay(), sizeHistory: history });
+		expect(input.sizeHistory.team).toEqual({ ratio: 2.14, count: 12 });
+		expect(input.sizeHistory.people).toEqual([{ username: 'alejandro', ratio: 2.5, count: 7 }]);
+		expect(input.sizeHistory.recent).toHaveLength(20);
+		expect(input.sizeHistory.recent[0]).toEqual({ number: 'TASK-50', title: 'Cut the rig plate', owner: 'alejandro', estimateDays: 0.5, actualDays: 1.25 });
+		expect(input.sizeHistory.recent.some((t) => t.title === 'No actual')).toBe(false);
+	});
+	it('renders as a block after <caps>: one line of accuracy, then one line per task', () => {
+		const text = renderInput(buildInput({ ...goalDay(), sizeHistory: history }).input);
+		const block = text.split('<size_history>\n')[1].split('\n</size_history>')[0].split('\n').map((l) => JSON.parse(l));
+		expect(block[0]).toEqual({ team: { ratio: 2.14, count: 12 }, people: [{ username: 'alejandro', ratio: 2.5, count: 7 }] });
+		expect(block).toHaveLength(21);
+		expect(text.indexOf('<size_history>')).toBeGreaterThan(text.indexOf('<caps>'));
+	});
+	it('with no history the block says so and nothing else changes', () => {
+		const { input } = buildInput(goalDay());
+		expect(input.sizeHistory).toEqual({ team: { ratio: null, count: 0 }, people: [], recent: [] });
+		expect(renderInput(input)).toContain('<size_history>\n{"team":{"ratio":null,"count":0},"people":[]}\n</size_history>');
+	});
+});

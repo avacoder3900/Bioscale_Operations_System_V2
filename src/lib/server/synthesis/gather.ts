@@ -64,6 +64,44 @@ export interface RawDay {
 	caps?: Caps | null;
 	/** When the night runs: for a loose task's age and its flag. */
 	now?: Date | string | null;
+	/** PRD 25 R19: how estimates have held up (`sizeAccuracy`, PRD 23 R20) and the recent finished tasks that had both numbers. */
+	sizeHistory?: SizeHistoryRaw | null;
+}
+
+/** PRD 23 R20: the median of actual over estimate, and how many tasks it is from. Above 1 = work runs longer than estimated. */
+export type SizeAccuracy = { ratio: number | null; count: number };
+export type SizeHistoryRaw = {
+	team?: SizeAccuracy | null;
+	people?: ({ username: string } & SizeAccuracy)[];
+	/** Finished tasks, newest first. */
+	recent?: { number?: string | null; trackingNumber?: string | null; title?: string | null; owner?: string | null; estimateDays?: unknown; actualDays?: unknown }[];
+};
+export type SizeHistory = {
+	team: SizeAccuracy;
+	people: ({ username: string } & SizeAccuracy)[];
+	recent: { number: string | null; title: string; owner: string | null; estimateDays: number; actualDays: number }[];
+};
+export const SIZE_HISTORY_TASKS = 20;
+const NO_ACCURACY: SizeAccuracy = { ratio: null, count: 0 };
+const accuracy = (a: Partial<SizeAccuracy> | null | undefined): SizeAccuracy => {
+	const count = typeof a?.count === 'number' && a.count > 0 ? Math.floor(a.count) : 0;
+	const ratio = count && typeof a?.ratio === 'number' && Number.isFinite(a.ratio) && a.ratio > 0 ? Math.round(a.ratio * 100) / 100 : null;
+	return ratio === null ? { ...NO_ACCURACY } : { ratio, count };
+};
+/** R19: the block as the model sees it. People with no finished, sized task are left out; at most 20 tasks. */
+export function sizeHistoryOf(raw: SizeHistoryRaw | null | undefined, usernames: readonly string[]): SizeHistory {
+	const known = new Map(usernames.map((u) => [u.toLowerCase(), u]));
+	const days = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : 0);
+	return {
+		team: accuracy(raw?.team),
+		people: (raw?.people ?? [])
+			.map((p) => ({ username: known.get(String(p?.username ?? '').toLowerCase()) ?? '', ...accuracy(p) }))
+			.filter((p) => p.username && p.count > 0),
+		recent: (raw?.recent ?? [])
+			.map((t) => ({ number: (t?.number ?? t?.trackingNumber ?? null) as string | null, title: clip(oneLine(t?.title), 140), owner: known.get(String(t?.owner ?? '').toLowerCase()) ?? null, estimateDays: days(t?.estimateDays), actualDays: days(t?.actualDays) }))
+			.filter((t) => t.title && t.estimateDays > 0 && t.actualDays > 0)
+			.slice(0, SIZE_HISTORY_TASKS)
+	};
 }
 
 export type GoalInput = { goal: GoalView; tasks: GoalTask[] };
@@ -109,6 +147,8 @@ export interface DayInput {
 	nowPlan: PlanInput;
 	loose: LooseLine[];
 	caps: CapsInput;
+	/** PRD 25 R19. */
+	sizeHistory: SizeHistory;
 	noNoteFrom: string[];
 	inputCut: boolean;
 }
@@ -220,6 +260,7 @@ export function buildInput(raw: RawDay): { input: DayInput; known: Known; source
 		nowPlan: { day, pulls: [], skipped: [], overCap: [], needsCheck: [] },
 		loose: [],
 		caps: { nowCap: caps.now, activeGoalCap: caps.activeGoals, laterFlagDays: caps.laterFlagDays, people: [] },
+		sizeHistory: { team: { ...NO_ACCURACY }, people: [], recent: [] },
 		noNoteFrom: [],
 		inputCut: false
 	};
@@ -271,7 +312,7 @@ export function buildInput(raw: RawDay): { input: DayInput; known: Known; source
 	for (const n of raw.sessionNotes ?? []) {
 		const text = typeof n?.text === 'string' ? n.text.trim() : '';
 		if (!text || !within(n.createdAt, day)) continue;
-		const kind = ['progress', 'question', 'answer'].includes(n.kind) ? n.kind : 'progress';
+		const kind = ['progress', 'question', 'answer', 'start'].includes(n.kind) ? n.kind : 'progress';
 		trail.push({ at: time(n.createdAt), kind, session: orNull(n.sessionName), taskId: n.taskId ? String(n.taskId) : null, by: null, text });
 	}
 	trail.sort((a, b) => a.at - b.at);
@@ -440,6 +481,7 @@ export function buildInput(raw: RawDay): { input: DayInput; known: Known; source
 	// R6: people with open items or activity today who sent no end-of-day note.
 	for (const s of sessions) for (const u of [s.requestedBy?.username, s.forUser?.username]) if (u && isPerson.has(String(u).toLowerCase())) active.add(String(u).toLowerCase());
 	for (const s of input.spikes) if (s.speaker) active.add(s.speaker.toLowerCase());
+	input.sizeHistory = sizeHistoryOf(raw.sizeHistory, usernames);
 	input.noNoteFrom = usernames.filter((u) => !reported.has(u.toLowerCase()) && (hasList.has(u) || active.has(u.toLowerCase())));
 
 	const goalByNumber: Record<string, string> = {};
@@ -492,6 +534,7 @@ export function renderInput(i: DayInput): string {
 		block('now_plan', [i.nowPlan]),
 		block('loose', i.loose),
 		block('caps', [i.caps]),
+		block('size_history', [{ team: i.sizeHistory.team, people: i.sizeHistory.people }, ...i.sizeHistory.recent]),
 		block('no_note_from', i.noNoteFrom)
 	].join('\n\n');
 }

@@ -85,3 +85,12 @@ describe('proposalLink', () => {
 		expect(proposalLink(p({ type: 'pull_to_now', taskId: 'q1' }))).toBeNull();
 	});
 });
+
+describe('add_task front (PRD 25 R21)', () => {
+	it("passes position: 'front' under a goal, and nothing otherwise", () => {
+		const call = (over: Partial<Proposal>) => planApply(p({ type: 'add_task', payload: { title: 'Order pump tubing', front: true }, ...over }), ctx) as any;
+		expect(call({ goalId: 'g1' }).input).toMatchObject({ goalId: 'g1', position: 'front' });
+		expect('position' in call({}).input).toBe(false);
+		expect('position' in call({ goalId: 'g1', payload: { title: 'Order pump tubing' } }).input).toBe(false);
+	});
+});

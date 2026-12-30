@@ -12,7 +12,8 @@ import type { GoalTask, GoalView } from '$lib/shared/goals';
 import { attachTasks as attach, getGoal, listGoals, reorderGoalTasks as reorder, setPlannedFor as planFor } from '$lib/server/goals/service';
 import { buildNowPlan, loadNowPlanInputs } from '$lib/server/goals/now-plan';
 import { goalCaps } from '$lib/server/hub/settings';
-import { DEFAULT_CAPS, type Caps, type GoalInput, type NightPlan } from './gather.js';
+import * as goalsService from '$lib/server/goals/service';
+import { DEFAULT_CAPS, type Caps, type GoalInput, type NightPlan, type SizeAccuracy } from './gather.js';
 
 /** Every open goal, by distance then rank. */
 export async function openGoals(): Promise<GoalView[]> {
@@ -50,6 +51,23 @@ export async function nightGoals(planDay: string): Promise<NightGoals> {
 	} catch (e) {
 		console.error('[SYNTHESIS] goals unavailable', (e as Error)?.message);
 		return { goals: [], nowPlan: null, caps: { ...DEFAULT_CAPS }, error: ((e as Error)?.message || 'Goals could not be read.').slice(0, 300) };
+	}
+}
+
+/**
+ * PRD 23 R20 through the door: how one person's estimates (or, with no id, the
+ * team's) have held up. Soft: `{ ratio: null, count: 0 }` when the goals service
+ * has no `sizeAccuracy` or it fails, so the night and the review page carry on.
+ */
+export async function sizeAccuracy(userId?: string | null): Promise<SizeAccuracy> {
+	try {
+		const fn = (goalsService as Record<string, unknown>).sizeAccuracy as ((userId?: string | null) => Promise<SizeAccuracy>) | undefined;
+		if (typeof fn !== 'function') return { ratio: null, count: 0 };
+		const a = await fn(userId ?? null);
+		return { ratio: typeof a?.ratio === 'number' ? a.ratio : null, count: typeof a?.count === 'number' ? a.count : 0 };
+	} catch (e) {
+		console.error('[SYNTHESIS] size accuracy unavailable', (e as Error)?.message);
+		return { ratio: null, count: 0 };
 	}
 }
 

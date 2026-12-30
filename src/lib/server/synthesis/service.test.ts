@@ -102,7 +102,8 @@ vi.mock('$lib/server/plans/service', () => ({ resolveReviewer: async () => ({ _i
 vi.mock('./goals-adapter', () => ({
 	nightGoals: async () => ({ goals: [], nowPlan: null, caps: { now: 6, activeGoals: 3, laterFlagDays: 60 }, error: null }),
 	openGoals: async () => [],
-	caps: async () => ({ now: 6, activeGoals: 3, laterFlagDays: 60 })
+	caps: async () => ({ now: 6, activeGoals: 3, laterFlagDays: 60 }),
+	sizeAccuracy: async () => ({ ratio: null, count: 0 })
 }));
 vi.mock('$lib/server/push/notify', () => ({ notifyReviewReady: async (item: any) => void state.notified.push(item) }));
 vi.mock('./llm', async (orig) => ({ ...(await orig<typeof import('./llm')>()), writeSynthesis: (...a: any[]) => state.write(...a) }));

@@ -41,7 +41,7 @@ import { isDay } from '$lib/server/voice-memos/checkin';
 import { notifyReviewReady } from '$lib/server/push/notify';
 import { ApplyError, effectivePayload, pairNote, planApply, proposalLink, spliceGoalOrder, splitReason, type ApplyCall } from './apply';
 import { checkEdit, EDITABLE, planProposals, type Proposal } from './check';
-import { buildInput, capInput, fallbackSummary, isQuietDay, nowLoadOf, type DayInput, type DaySummary, type Known, type RawDay } from './gather';
+import { buildInput, capInput, fallbackSummary, isQuietDay, nowLoadOf, SIZE_HISTORY_TASKS, type DayInput, type DaySummary, type Known, type RawDay, type SizeHistoryRaw } from './gather';
 import * as goalsDoor from './goals-adapter';
 import { costUsd, writeSynthesis, type Tokens } from './llm';
 import { CURRENT_PROMPT_VERSION } from './prompt';
@@ -69,6 +69,16 @@ const LIST_EVENTS = ['list.create', 'list.status', 'list.assign', 'list.follow_u
 const APPLY_LOCK_MS = 2 * 60_000;
 /** Holding is read whole (up to this many), so the loose tasks can be sent flagged first (PRD 25 R3). */
 const HOLDING_READ = 500;
+
+/** PRD 25 R19: the team's and each person's size accuracy, and the last finished tasks that had an estimate and an actual. */
+async function loadSizeHistory(team: { _id: string; username: string }[]): Promise<SizeHistoryRaw> {
+	const [teamAccuracy, each, recent] = await Promise.all([
+		goalsDoor.sizeAccuracy(null),
+		Promise.all(team.map(async (p) => ({ username: p.username, ...(await goalsDoor.sizeAccuracy(p._id)) }))),
+		KanbanTask.find({ status: 'done', estimateDays: { $gt: 0 }, actualDays: { $gt: 0 } }).select('_id trackingNumber title assignee estimateDays actualDays completedDate').sort({ completedDate: -1 }).limit(SIZE_HISTORY_TASKS).lean()
+	]);
+	return { team: teamAccuracy, people: each, recent: (recent as any[]).map((t) => ({ number: t.trackingNumber ?? null, title: t.title ?? '', owner: t.assignee?.username ?? null, estimateDays: t.estimateDays, actualDays: t.actualDays })) };
+}
 
 /** The day after a lab day: the day the Now plan is for. */
 export const dayAfter = (day: string) => new Date(new Date(`${day}T12:00:00Z`).getTime() + 86_400_000).toISOString().slice(0, 10);
@@ -127,6 +137,7 @@ export async function loadDay(day: string, now: Date = new Date()): Promise<RawD
 		Promise.all(team.map(async (p) => ({ username: p.username, items: await loadPersonList(p._id) }))),
 		goalsDoor.nightGoals(dayAfter(day))
 	]);
+	const sizeHistory = await loadSizeHistory(team);
 	// A loose task's age needs the day it was made, which a list item does not carry.
 	const born: any[] = holdingItems.length ? await KanbanTask.find({ _id: { $in: holdingItems.map((t: any) => String(t.id)) } }).select('_id createdAt').lean() : [];
 	const bornAt = new Map(born.map((t) => [String(t._id), t.createdAt]));
@@ -137,7 +148,7 @@ export async function loadDay(day: string, now: Date = new Date()): Promise<RawD
 	const open = new Set([...holding, ...lists.flatMap((l) => l.items)].map((t: any) => String(t.id)));
 	const named = [...new Set([...(audits as any[]).map((a) => String(a.recordId)), ...(sessions as any[]).map((s) => String(s.taskId ?? '')), ...notes.map((n) => String(n.taskId ?? ''))])].filter((id) => id && !open.has(id));
 	const otherTasks = named.length ? await KanbanTask.find({ _id: { $in: named.slice(0, 500) } }).select('_id trackingNumber title').lean() : [];
-	return { day, people: team, memos, plans, sessions, sessionNotes: notes, audits, lists, holding, otherTasks, goals: night.goals, nowPlan: night.nowPlan, caps: night.caps, now };
+	return { day, people: team, memos, plans, sessions, sessionNotes: notes, audits, lists, holding, otherTasks, goals: night.goals, nowPlan: night.nowPlan, caps: night.caps, now, sizeHistory };
 }
 
 const iso = (d: unknown) => (d ? new Date(d as any).toISOString() : null);
@@ -347,10 +358,10 @@ export async function reviewContext(s: Synthesis) {
 	await connectDB();
 	const team = await people();
 	const ids = [...new Set(s.proposals.flatMap((p) => [p.taskId, p.payload?.otherTaskId, ...(p.payload?.taskIds ?? []), ...(p.payload?.order ?? []), ...(p.editedPayload?.order ?? [])]).filter((x): x is string => !!x))];
-	const rows: any[] = ids.length ? await KanbanTask.find({ _id: { $in: ids } }).select('_id trackingNumber title description assignee status listStatus dor.deliverable').lean() : [];
-	const tasks: Record<string, { id: string; number: string | null; title: string; description: string | null; doneWhen: string | null; owner: string | null; status: string }> = {};
+	const rows: any[] = ids.length ? await KanbanTask.find({ _id: { $in: ids } }).select('_id trackingNumber title description assignee status listStatus dor.deliverable estimateDays').lean() : [];
+	const tasks: Record<string, { id: string; number: string | null; title: string; description: string | null; doneWhen: string | null; owner: string | null; status: string; estimateDays: number | null }> = {};
 	for (const t of rows) {
-		tasks[String(t._id)] = { id: String(t._id), number: t.trackingNumber ?? null, title: t.title ?? '', description: t.description ?? null, doneWhen: t.dor?.deliverable ?? null, owner: t.assignee?.username ?? null, status: deriveListStatus(t) };
+		tasks[String(t._id)] = { id: String(t._id), number: t.trackingNumber ?? null, title: t.title ?? '', description: t.description ?? null, doneWhen: t.dor?.deliverable ?? null, owner: t.assignee?.username ?? null, status: deriveListStatus(t), estimateDays: typeof t.estimateDays === 'number' && t.estimateDays > 0 ? t.estimateDays : null };
 	}
 	const lists: Record<string, { id: string; number: string | null; title: string }[]> = {};
 	for (const p of s.proposals.filter((x) => x.type === 'reorder')) {
@@ -378,7 +389,15 @@ export async function reviewContext(s: Synthesis) {
 			console.error('[SYNTHESIS] goals for the review page unavailable', (e as Error)?.message);
 		}
 	}
-	return { tasks, people: team.map((p) => p.username), lists, goals, loads };
+	// PRD 25 R22: beside a size proposal, how the task's owner's estimates have held up ("Usually 2.1x").
+	const accuracy: Record<string, { ratio: number; count: number }> = {};
+	const sizers = [...new Set(s.proposals.filter((p) => p.type === 'size' && p.taskId).map((p) => tasks[p.taskId!]?.owner).filter((u): u is string => !!u))];
+	for (const username of sizers) {
+		const person = team.find((u) => u.username === username);
+		const a = person ? await goalsDoor.sizeAccuracy(person._id) : null;
+		if (a && a.ratio !== null && a.count > 0) accuracy[username] = { ratio: a.ratio, count: a.count };
+	}
+	return { tasks, people: team.map((p) => p.username), lists, goals, loads, accuracy };
 }
 
 async function draftOrThrow(id: string): Promise<any> {

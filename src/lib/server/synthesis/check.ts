@@ -59,6 +59,8 @@ export type ProposalPayload = {
 	output?: string;
 	/** suggest_goal: the loose tasks that point at it. */
 	taskIds?: string[];
+	/** add_task under a goal (PRD 25 R21): the task goes first in the goal's queue. */
+	front?: boolean;
 	/** pull_to_now: true when the pull is the Now plan's own, unchanged (R12 "Accept All Pulls"). */
 	fromPlan?: boolean;
 	/** assign: true when the task is queued under a goal, so accepting plans it for the person and does not move it. */
@@ -185,6 +187,8 @@ export function checkSynthesis(raw: unknown, known: Known): { summary: DaySummar
 					payload.title = text(p.title, CHECK_LIMITS.title);
 					if (body(p.description, 1)) payload.description = body(p.description, CHECK_LIMITS.description);
 					if (text(p.doneWhen, 1)) payload.doneWhen = text(p.doneWhen, CHECK_LIMITS.doneWhen);
+					// R21: only under a goal; with no goal there is no queue to be first in.
+					if (p.front === true && goalId) payload.front = true;
 					ok = !!payload.title;
 					break;
 				case 'assign':
@@ -358,7 +362,7 @@ export function checkEdit(type: ProposalType, raw: unknown, known: Pick<Known, '
 			const days = Math.round(Number(r.estimateDays) * 4) / 4;
 			if (!Number.isFinite(days) || days < CHECK_LIMITS.minDays || days > CHECK_LIMITS.maxDays) return { error: 'Days must be between 0.25 and 10.' };
 			out.estimateDays = days;
-		} else if (key === 'parts' || key === 'otherTaskId' || key === 'outcome' || key === 'taskIds' || key === 'fromPlan' || key === 'queued') {
+		} else if (key === 'parts' || key === 'otherTaskId' || key === 'outcome' || key === 'taskIds' || key === 'fromPlan' || key === 'queued' || key === 'front') {
 			continue; // never editable
 		} else if (key === 'description') {
 			out.description = body(r.description, CHECK_LIMITS.description);

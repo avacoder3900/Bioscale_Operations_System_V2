@@ -194,3 +194,15 @@ describe('checkEdit, new types', () => {
 		for (const t of ['attach_to_goal', 'hold_back', 'split', 'pair', 'goal_check'] as const) expect(checkEdit(t, { username: 'jacob', title: 'x', goalId: 'g1' }, k)).toEqual({ payload: null });
 	});
 });
+
+describe('add_task front (PRD 25 R21)', () => {
+	it('keeps front only when it is true and the task has a goal', () => {
+		const r = check([
+			{ ...blank, type: 'add_task', title: 'Order pump tubing', goalId: 'g1', front: true },
+			{ ...blank, type: 'add_task', title: 'Print nozzle jig', goalId: 'g1', front: false },
+			{ ...blank, type: 'add_task', title: 'Tidy the cable drawer', front: true },
+			{ ...blank, type: 'add_task', title: 'Label the reagent shelf', goalId: 'g1', front: 'yes' }
+		]);
+		expect(r.proposals.map((p) => p.payload.front ?? null)).toEqual([true, null, null, null]);
+	});
+});

@@ -7,7 +7,7 @@
 
 	type Payload = {
 		title?: string; description?: string; doneWhen?: string; waitingOn?: string; order?: string[]; missing?: string; username?: string | null;
-		estimateDays?: number; parts?: { title: string; description?: string; doneWhen?: string }[]; otherTaskId?: string; outcome?: string; output?: string; taskIds?: string[]; fromPlan?: boolean; queued?: boolean;
+		estimateDays?: number; parts?: { title: string; description?: string; doneWhen?: string }[]; otherTaskId?: string; outcome?: string; output?: string; taskIds?: string[]; fromPlan?: boolean; queued?: boolean; front?: boolean;
 	};
 	type Proposal = {
 		id: string; type: string; taskId: string | null; username: string | null; goalId: string | null; link: string | null; payload: Payload; reason: string; sources: string[];
@@ -21,8 +21,8 @@
 		summary: { headline: string; byPerson: Person[]; byGoal?: GoalDay[]; decisions: { text: string; by: string | null; source: string | null }[]; risks: string[] };
 		proposals: Proposal[]; sourceLines: { id: string; label: string; text: string }[]; reviewedBy: string | null; reviewedAt: string | null;
 	};
-	type Task = { id: string; number: string | null; title: string; description: string | null; doneWhen: string | null; owner: string | null; status: string };
-	type Context = { tasks: Record<string, Task>; people: string[]; lists: Record<string, { id: string; number: string | null; title: string }[]>; goals?: Record<string, Goal>; loads?: Record<string, { now: number; cap: number }> };
+	type Task = { id: string; number: string | null; title: string; description: string | null; doneWhen: string | null; owner: string | null; status: string; estimateDays?: number | null };
+	type Context = { accuracy?: Record<string, { ratio: number; count: number }>; tasks: Record<string, Task>; people: string[]; lists: Record<string, { id: string; number: string | null; title: string }[]>; goals?: Record<string, Goal>; loads?: Record<string, { now: number; cap: number }> };
 
 	let { data } = $props();
 	const s = $derived(data.synthesis as Synthesis | null);
@@ -50,6 +50,7 @@
 	const HOLDING = 'Holding';
 	const GOALS = 'Goals';
 	const GOAL_LEVEL = ['goal_check', 'suggest_goal'];
+	const dayCount = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`;
 
 	const fmtDay = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 	const eff = (p: Proposal): Payload => ({ ...p.payload, ...(p.editedPayload ?? {}), username: p.editedPayload?.username !== undefined ? p.editedPayload.username : p.username });
@@ -281,6 +282,7 @@
 						{/if}
 						{#if p.editedPayload}<span class={chip} style="background: rgba(245,158,11,0.15); color: #f59e0b;">Edited</span>{/if}
 						{#if p.type === 'pull_to_now' && p.payload.fromPlan && !p.editedPayload}<span class={chip} style="background: rgba(148,163,184,0.15); color: #94a3b8;">From Plan</span>{/if}
+						{#if p.type === 'add_task' && p.goalId && e.front}<span class={chip} style="background: rgba(148,163,184,0.15); color: #94a3b8;">Next For Goal</span>{/if}
 					</div>
 
 					{#if p.goalId && goalLabel(p.goalId)}
@@ -305,7 +307,14 @@
 					{#if e.doneWhen}<p class="tron-text-secondary text-sm">Done When: {e.doneWhen}</p>{/if}
 					{#if p.type === 'assign' || p.type === 'add_task'}<p class="tron-text-secondary text-sm">{e.queued ? 'Planned For' : 'Owner'}: {e.username ?? HOLDING}</p>{/if}
 					{#if p.type === 'pull_to_now'}<p class="tron-text-secondary text-sm">To: {e.username}</p>{/if}
-					{#if e.estimateDays}<p class="tron-text-secondary text-sm">Estimate: {e.estimateDays} {e.estimateDays === 1 ? 'day' : 'days'}</p>{/if}
+					{#if e.estimateDays}
+						{@const was = p.taskId ? ctx.tasks[p.taskId]?.estimateDays : null}
+						{@const usual = p.taskId ? ctx.accuracy?.[ctx.tasks[p.taskId]?.owner ?? ''] : null}
+						<p class="tron-text-secondary flex flex-wrap items-center gap-1.5 text-sm" data-size-line>
+							<span>Estimate: {was ? `${dayCount(was)} → ` : ''}{dayCount(e.estimateDays)}</span>
+							{#if usual}<span class={chip} style="background: rgba(148,163,184,0.15); color: #94a3b8;">Usually {usual.ratio.toFixed(1)}x</span>{/if}
+						</p>
+					{/if}
 					{#if p.type === 'split' && e.parts?.length}
 						<ol class="tron-text-primary list-decimal pl-5 text-sm">
 							{#each e.parts as part, i (i)}<li>{part.title}{part.doneWhen ? ` (Done When: ${part.doneWhen})` : ''}</li>{/each}

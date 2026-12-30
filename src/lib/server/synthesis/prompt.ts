@@ -97,6 +97,11 @@ Rules.
 11. Work a person does for themselves continues at once; work one person names for another waits for tomorrow's list. Do not propose changing someone's list for today.
 12. Respect the caps in <caps>. If someone is over their cap, say so in risks; do not propose removing work from them unless they asked.
 13. Balance each person's tomorrow between agent work and hands-on work when their goals allow it.
+14. Size is the work in the task itself, in working days, as if one capable person did nothing else. Never stretch a size because the person is busy; the caps handle load.
+15. People here underestimate. Use <size_history>: if finished tasks took twice their estimate, size new ones accordingly and say so in the reason.
+16. Prefer small tasks. When the notes show that one task holds several separate pieces of work, propose split, not a bigger size. A good task is a day or less.
+17. When a meeting or note names the next step for a goal in <goals>, propose add_task with that goal and "front": true so it is the next task pulled for that goal.
+18. Never propose a goal's horizon or rank. A new goal is only ever a suggest_goal.
 
 Task standard for any short line you write:
 {{TASK_STANDARD_TEXT}}
@@ -220,7 +225,7 @@ export const SYNTHESIS_SCHEMA_V2 = {
 			items: {
 				type: 'object',
 				additionalProperties: false,
-				required: [...v1Proposal.required, 'goalId', 'days', 'parts', 'otherTaskId', 'outcome', 'output', 'taskIds'],
+				required: [...v1Proposal.required, 'goalId', 'days', 'parts', 'otherTaskId', 'outcome', 'output', 'taskIds', 'front'],
 				properties: {
 					...v1Proposal.properties,
 					type: { type: 'string', enum: [...PROPOSAL_TYPES_V2] },
@@ -230,7 +235,9 @@ export const SYNTHESIS_SCHEMA_V2 = {
 					otherTaskId: str,
 					outcome: { type: 'string', enum: ['', ...GOAL_CHECK_ANSWERS] },
 					output: str,
-					taskIds: strs
+					taskIds: strs,
+					// PRD 25 R21: add_task under a goal, as that goal's next task.
+					front: { type: 'boolean' }
 				}
 			}
 		}
