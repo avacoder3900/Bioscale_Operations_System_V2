@@ -32333,3 +32333,36 @@ calls its buttons make), the cron firing on Vercel.
 Still to do by a person: create the unique index on daily_syntheses.day
 (npx tsx --tsconfig tsconfig.json scripts/ensure-indexes.ts, then --apply), dev and production.
 `npm run test:unit`: 291 files, 4058 tests pass. `npm run check:ci`: 11 errors (baseline 12), no new ones.
+
+================================================================================
+2026-12-30 — hub/prototype — Team brief at boot-up, session notes and questions (hub PRD 16, 17)
+================================================================================
+PRD 16. A session's start package is now version 2 and carries a team brief, built when the session is
+requested and frozen with it: each active person's open items in list order (12 a person), holding and
+on-ice items, live sessions with their latest progress note, this task's whole trail (handoffs and notes,
+no age limit, folded to first sentences over 24 KB), related work in full (linked, same plan, parent or
+child; 10), the latest note on other open work (40), the map and deployments. Package cap 160 KB; over it
+the brief gives way first. A brief that cannot be built does not block the spawn: `brief: null` and
+`briefError` on the session row. New: src/lib/server/hub/team-brief.ts, map.ts, deployments.ts,
+docs/agent/MAP.md (hand-edited, under 8 KB, unverified facts marked "(to confirm)"). Changed:
+start-package.ts (18 rules, version 2), sessions.ts, db/models/agent-session.ts (briefError).
+Deployments come from the Vercel API only when VERCEL_READ_TOKEN and VERCEL_PROJECT_ID are set
+(VERCEL_TEAM_ID if needed); without them the section reads "Not connected".
+PRD 17. New collection hub_session_notes (model HubSessionNote, append-only, classified not granted for
+the analysis login). src/lib/server/hub/session-notes.ts is its only writer. Runner-key routes:
+POST /api/hub/runner/notes, GET /api/hub/runner/notes/inbox, POST /api/hub/runner/notes/[id]/delivered.
+A question is refused unless the target is a running, related session (NOT_RELATED); a note that looks
+like a key is refused (SECRET_SUSPECTED); 5 questions a session, one open per target. The task page
+shows the trail; /list/sessions shows each live session's latest progress note. No human write path.
+The runner side (START.md sections, git state, PROGRESS.md / OUTBOX / INBOX) is in ~/hub/runner.
+Checked on the local dev database (bims_dev) with a fake runner key on a server on port 5176: a session
+requested for a task with two earlier handoffs and a linked task stores both handoffs in the trail and
+the linked task's description; START.md from that package has the seven new sections with balanced
+fences and "Not connected"; two progress notes, a question and its answer between sessions on linked
+tasks appear in the trail in order; a question to an unrelated session answers NOT_RELATED; a dry-run
+runner carried a PROGRESS.md line, a question and an answer through the real routes. The probe's tasks,
+sessions and notes were removed; its audit rows stay (the audit log refuses deletes). Not checked: a
+real Claude session writing these files, the Vercel API with a real token, the two pages in a browser.
+Still to do by a person: create the indexes of hub_session_notes
+(npx tsx --tsconfig tsconfig.json scripts/ensure-indexes.ts, then --apply), dev and production.
+`npm run test:unit`: 291 files, 4058 tests pass. `npm run check:ci`: 11 errors (baseline 12), no new ones.

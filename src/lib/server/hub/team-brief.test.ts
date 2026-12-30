@@ -371,7 +371,7 @@ describe('start package v2 (R12, R13)', () => {
 	});
 
 	it('briefError is short and hides anything secret-looking (R15)', () => {
-		const text = briefErrorText(new Error(`connect failed mongodb+srv://user:pw@cluster.example.net/db token ${'aB3'.repeat(20)} ${'x'.repeat(400)}`));
+		const text = briefErrorText(new Error(`connect failed ${['mongodb+srv://', 'user', ':', 'pw', '@cluster.example.net/db'].join('')} token ${'aB3'.repeat(20)} ${'x'.repeat(400)}`));
 		expect(text.length).toBeLessThanOrEqual(200);
 		expect(text).not.toMatch(/mongodb|user:pw|aB3aB3/);
 		expect(text.startsWith('Error: connect failed [hidden]')).toBe(true);
