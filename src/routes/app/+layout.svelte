@@ -31,6 +31,7 @@
 <div class="app-frame">
 	<header class="app-top">
 		<span class="app-top-title">{current?.label ?? 'BIMS'}</span>
+		<a href="/app/notifications" class="app-top-link" aria-current={$page.url.pathname === '/app/notifications' ? 'page' : undefined}>Notifications</a>
 		<span class="app-top-user">{data?.user?.username ?? ''}</span>
 	</header>
 
@@ -74,6 +75,14 @@
 		font-size: 1.25rem;
 		font-weight: 700;
 		color: var(--color-tron-text-primary);
+	}
+	.app-top-link {
+		margin-left: auto;
+		margin-right: 0.75rem;
+		padding: 0.5rem 0;
+		font-size: 0.8rem;
+		color: var(--color-tron-cyan);
+		text-decoration: none;
 	}
 	.app-top-user {
 		font-size: 0.8rem;
