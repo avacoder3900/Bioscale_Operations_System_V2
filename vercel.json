@@ -51,6 +51,10 @@
     {
       "path": "/api/cron/newsletter-draft",
       "schedule": "0 21 * * 5"
+    },
+    {
+      "path": "/api/cron/nightly-synthesis",
+      "schedule": "30 5 * * *"
     }
   ]
 }
