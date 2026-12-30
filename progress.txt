@@ -32200,3 +32200,57 @@ Retrieve this exact code: git checkout master at commit 3d7aabbd
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: ROG Test on production (/parts/accession/sessions/test), to try the PO paperwork reader with the production ANTHROPIC_API_KEY; live receiving sessions stay off.
 Checked: PR check green, Vercel production build success, /parts/accession/sessions/test answers (login redirect). Not logged in or clicked through.
+
+================================================================================
+2026-12-30 — hub/prototype — Hub PRD 20: receiving by phone photo, fitted to ROG sessions (PR #171)
+================================================================================
+Found first (PRD R1). The PRD was written against src/routes/_receiving; PR #171 (3d7aabbd) landed after it and
+already does most of sections 3, 5 and 6: receiving sessions under /parts/accession/sessions hold purchase orders;
+a photo or PDF of a PO or packing slip is read by one model call (services/rog-extract.ts) into a PO and its
+expected lines, each unclear or unmatched line flagged for a person; the image is kept on the PO
+(purchase_orders.documents: kind po | packing_slip | coc | other, r2Key, fileUrl) in R2 through
+services/r2.ts uploadToR2 and shown through /api/r2/files; nothing becomes a lot until a person confirms the
+quantity and scans a sticker. It ships as ROG Test only: ROG_LIVE_ENABLED = false, rogCtx(false) refuses, test
+mode writes rog_test_* collections and the R2 prefix rog-test/ and leaves no audit rows. Its capture
+(CameraCapture on the session page) is an in-page camera on a desktop page outside /app: no per-photo upload state,
+no retry, no browser downsizing, no byte check, no way to attach a photo without a read from the camera.
+So: no receiving_intakes collection, no second reader, no new storage. The phone is a capture front end.
+
+Built. /app/receive (inventory:write on the screen, the photo endpoint and both actions): pick an open session or
+Start Test Session; Take Photo (file input, capture="environment"); each photo is downsized in the browser (2000 px
+long side, JPEG 0.85) and sent alone to POST /app/receive/photo, with Uploading / Saved / Retry per photo and one
+worker sending in order; a type per photo; Purchase Order is Read From Photos (hidden with no ANTHROPIC_API_KEY), a
+PO already in the session, or Enter PO Number (PO number and supplier); Save Photos; then Saved with New Capture and
+Open On Desktop (the session page). At most 12 photos. The server checks each upload by its bytes (JPEG, PNG, WebP),
+re-encodes it with sharp (upright, 2576 px, no metadata, so no location data is stored) and stores it under
+rog[-test]/session/<sessionId>/phone/. Save accepts only keys of that shape for that session, then writes through
+the ROG service: addPurchaseOrder, createPoFromExtraction (the PO and packing-slip photos are fetched back and read
+as one document), addDocument. A photo already on the PO is skipped, so a repeated save cannot double it.
+The phone follows the ROG gate through rogCtx(!ROG_LIVE_ENABLED): test collections only today, live when that flag
+is turned on. No #171 file was edited.
+Files: src/lib/receive/photo.ts (+test), src/lib/server/receive/capture.ts (+test), src/lib/server/receive/deps.ts,
+src/routes/app/receive/+page.server.ts, +page.svelte, photo/+server.ts; one line each in
+src/routes/app/+layout.svelte (Receive link in the top bar, beside Notifications) and src/lib/page-titles.ts.
+
+Departures from PRD 20, each because #171 is live and already covers it:
+- R2 receiving_intakes, R11 Photo Intakes tab, R12 intake page, R13 discard: not built. Photos go on a PO of a
+  session; the session page is the desktop side. A photo therefore needs a PO: read, picked or typed.
+- R3 audit: through the ROG service, which audits in live mode and deliberately not in test mode.
+- R5 kinds are #171's (PO, Packing Slip, Certificate, Other); label and item photos are Other. No note field:
+  the PO document record has none.
+- R8 "New Intake" is "New Capture".
+- R14 to R16 Read Slip: #171's reader, model and prompt, started from the phone's Save instead of a desktop button.
+- R9 HEIC: only what the phone's browser can decode is converted (the canvas step); the server takes no HEIC.
+- R10: the phone app has no home page (/app opens Stock), so the link is in the top bar.
+
+Checked by running, on a local server (port 5179, bims_dev, headless Chromium at 390x844) with R2 and the model
+replaced by an in-process stand-in (no request left the machine): start a test session; a dropped upload shows
+Retry and then saves; a 3000x4000 photo left the browser as 425 kB; two photos saved to a typed PO; one photo read
+(stand-in answer) into a PO with 2 lines; the desktop test session page lists both POs and links the photos; a
+non-image, an unknown session and a foreign storage key are refused; the viewer account gets 403 on the screen,
+the endpoint and both actions; signed out is sent to login. Unit tests cover the byte check, limits, key rule,
+metadata removal, each save path, the repeated save and the refusals (25 tests).
+Not run: real R2 (this machine has no R2 keys, so the upload and the fetch-back for reading are untested against
+Cloudflare), a real model read, a real phone camera, live mode. A photo removed before saving stays in R2
+(services/r2.ts has no delete outside the Worker).
+`npm run check:ci`: 11 errors, baseline 12, no new ones. `npm run test:unit`: 291 files, 4058 tests pass.
