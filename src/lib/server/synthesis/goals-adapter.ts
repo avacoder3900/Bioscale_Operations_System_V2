@@ -1,0 +1,71 @@
+/**
+ * The one door from the nightly synthesis and the team brief to the goals
+ * service (hub PRD 22, 23). Everything they need from goals is asked for here,
+ * so the two packages meet in one file.
+ *
+ * Reads are soft: when goals cannot be read the night still writes its draft
+ * and a session still gets its brief, with no goal data. Writes are not soft:
+ * a failure is the proposal's `applyError`.
+ */
+import type { Actor } from '$lib/server/list/logic';
+import type { GoalTask, GoalView } from '$lib/shared/goals';
+import { attachTasks as attach, getGoal, listGoals, reorderGoalTasks as reorder, setPlannedFor as planFor } from '$lib/server/goals/service';
+import { buildNowPlan, loadNowPlanInputs } from '$lib/server/goals/now-plan';
+import { goalCaps } from '$lib/server/hub/settings';
+import { DEFAULT_CAPS, type Caps, type GoalInput, type NightPlan } from './gather.js';
+
+/** Every open goal, by distance then rank. */
+export async function openGoals(): Promise<GoalView[]> {
+	return listGoals({ status: 'open' });
+}
+
+/** One goal with its tasks, or null when it is gone. */
+export async function goalWithTasks(goalId: string): Promise<{ goal: GoalView; tasks: GoalTask[] } | null> {
+	try {
+		return await getGoal(goalId);
+	} catch (e) {
+		if ((e as any)?.code === 'NOT_FOUND') return null;
+		throw e;
+	}
+}
+
+export type NightGoals = { goals: GoalInput[]; nowPlan: NightPlan | null; caps: Caps; error: string | null };
+
+/**
+ * PRD 25 R1, R2, R4: the open goals in Now and Next with their tasks, the plan
+ * for `planDay`, and the caps. Never throws: on a failure the night runs with
+ * no goals and `error` says why.
+ */
+export async function nightGoals(planDay: string): Promise<NightGoals> {
+	try {
+		const caps = await goalCaps();
+		const open = (await openGoals()).filter((g) => g.horizon === 'now' || g.horizon === 'next');
+		const goals: GoalInput[] = [];
+		for (const g of open) {
+			const one = await goalWithTasks(g.id);
+			if (one) goals.push(one);
+		}
+		const nowPlan = buildNowPlan(await loadNowPlanInputs(), caps, planDay);
+		return { goals, nowPlan, caps, error: null };
+	} catch (e) {
+		console.error('[SYNTHESIS] goals unavailable', (e as Error)?.message);
+		return { goals: [], nowPlan: null, caps: { ...DEFAULT_CAPS }, error: ((e as Error)?.message || 'Goals could not be read.').slice(0, 300) };
+	}
+}
+
+/** The three settings (PRD 23 R1). */
+export async function caps(): Promise<Caps> {
+	return goalCaps();
+}
+
+export async function attachTasks(goalId: string, taskIds: string[], actor: Actor): Promise<void> {
+	await attach(goalId, taskIds, actor);
+}
+
+export async function setPlannedFor(taskId: string, userId: string | null, actor: Actor): Promise<void> {
+	await planFor(taskId, userId, actor);
+}
+
+export async function reorderGoalTasks(goalId: string, orderedTaskIds: string[], actor: Actor): Promise<void> {
+	await reorder(goalId, orderedTaskIds, actor);
+}

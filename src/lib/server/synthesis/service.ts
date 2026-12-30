@@ -13,6 +13,11 @@
  * the reason is kept (`llmError`). A draft changes nothing on anyone's list:
  * every list write happens in applyAccepted, through the list service, with
  * the reviewer as the actor.
+ *
+ * Hub PRD 25: the night knows goals. loadDay adds the open goals, tomorrow's
+ * Now plan and the caps (through goals-adapter.ts); with no model the draft's
+ * proposals are the plan's pulls and one goal check per goal that needs one;
+ * applyAccepted carries out the goal-aware types.
  */
 import { connectDB, mongoose, generateId, AgentSession, AuditLog, DailySynthesis, KanbanTask, PlanningDocument, User, VoiceMemo } from '$lib/server/db';
 import { dateKey } from '$lib/server/cleaning/recurrence';
@@ -33,11 +38,13 @@ import {
 import { deriveListStatus } from '$lib/shared/list-status';
 import { resolveReviewer } from '$lib/server/plans/service';
 import { isDay } from '$lib/server/voice-memos/checkin';
-import { ApplyError, effectivePayload, planApply, type ApplyCall } from './apply';
-import { checkEdit, EDITABLE, type Proposal } from './check';
-import { buildInput, capInput, fallbackSummary, isQuietDay, LIMITS, type DayInput, type DaySummary, type Known, type RawDay } from './gather';
+import { notifyReviewReady } from '$lib/server/push/notify';
+import { ApplyError, effectivePayload, pairNote, planApply, proposalLink, spliceGoalOrder, splitReason, type ApplyCall } from './apply';
+import { checkEdit, EDITABLE, planProposals, type Proposal } from './check';
+import { buildInput, capInput, fallbackSummary, isQuietDay, nowLoadOf, type DayInput, type DaySummary, type Known, type RawDay } from './gather';
+import * as goalsDoor from './goals-adapter';
 import { costUsd, writeSynthesis, type Tokens } from './llm';
-import { NIGHTLY_PROMPT_VERSION } from './prompt';
+import { CURRENT_PROMPT_VERSION } from './prompt';
 
 export type { Actor };
 export type SynthesisErrorCode = 'NOT_FOUND' | 'REVIEWED' | 'INVALID_INPUT' | 'BUSY';
@@ -60,6 +67,11 @@ const SERVICE_USERNAME = 'voicenotes';
 const SESSION_NOTES = 'hub_session_notes';
 const LIST_EVENTS = ['list.create', 'list.status', 'list.assign', 'list.follow_up'];
 const APPLY_LOCK_MS = 2 * 60_000;
+/** Holding is read whole (up to this many), so the loose tasks can be sent flagged first (PRD 25 R3). */
+const HOLDING_READ = 500;
+
+/** The day after a lab day: the day the Now plan is for. */
+export const dayAfter = (day: string) => new Date(new Date(`${day}T12:00:00Z`).getTime() + 86_400_000).toISOString().slice(0, 10);
 
 async function audit(recordId: string, actor: Actor, action: string, newData: Record<string, unknown>) {
 	await AuditLog.create({ _id: generateId(), tableName: 'daily_syntheses', recordId, action, newData: { ...newData, actorId: actor._id }, changedBy: actor.username, changedAt: new Date() });
@@ -89,14 +101,14 @@ async function sessionNotes(start: Date, end: Date): Promise<any[]> {
 	}
 }
 
-/** One lab day's records (R1–R6), as the rows gather.ts sorts. */
-export async function loadDay(day: string): Promise<RawDay> {
+/** One lab day's records (R1–R6; PRD 25 R1–R4), as the rows gather.ts sorts. */
+export async function loadDay(day: string, now: Date = new Date()): Promise<RawDay> {
 	await connectDB();
 	const { start, end } = labDayRange(day);
 	// Voice notes use a 4 a.m. cutoff (a note at 12:30 a.m. belongs to the day that ended); buildInput keeps exactly the day.
 	const wide = { $gte: new Date(start.getTime() - 6 * 3_600_000), $lt: new Date(end.getTime() + 6 * 3_600_000) };
 	const team = await people();
-	const [memos, sessions, audits, notes, holding, lists] = await Promise.all([
+	const [memos, sessions, audits, notes, holdingItems, lists, night] = await Promise.all([
 		VoiceMemo.find({ recordedAt: wide, kind: { $in: ['eod', 'spike', 'meeting'] }, sourceDeletedAt: null })
 			.select('_id kind speaker needsPerson title restTitle transcript recordedAt sourceDeletedAt parts')
 			.lean(),
@@ -111,16 +123,21 @@ export async function loadDay(day: string): Promise<RawDay> {
 			.limit(2000)
 			.lean(),
 		sessionNotes(wide.$gte, wide.$lt),
-		loadHolding({ limit: LIMITS.holding }),
-		Promise.all(team.map(async (p) => ({ username: p.username, items: await loadPersonList(p._id) })))
+		loadHolding({ limit: HOLDING_READ }),
+		Promise.all(team.map(async (p) => ({ username: p.username, items: await loadPersonList(p._id) }))),
+		goalsDoor.nightGoals(dayAfter(day))
 	]);
+	// A loose task's age needs the day it was made, which a list item does not carry.
+	const born: any[] = holdingItems.length ? await KanbanTask.find({ _id: { $in: holdingItems.map((t: any) => String(t.id)) } }).select('_id createdAt').lean() : [];
+	const bornAt = new Map(born.map((t) => [String(t._id), t.createdAt]));
+	const holding = holdingItems.map((t: any) => ({ ...t, createdAt: bornAt.get(String(t.id)) ?? null }));
 	const planIds = [...new Set((memos as any[]).flatMap((m) => (Array.isArray(m.parts?.planIds) ? m.parts.planIds : [])))];
 	const plans = planIds.length ? await PlanningDocument.find({ _id: { $in: planIds } }).select('_id title').lean() : [];
 	// Titles for tasks the day's records name that are no longer on an open list.
 	const open = new Set([...holding, ...lists.flatMap((l) => l.items)].map((t: any) => String(t.id)));
 	const named = [...new Set([...(audits as any[]).map((a) => String(a.recordId)), ...(sessions as any[]).map((s) => String(s.taskId ?? '')), ...notes.map((n) => String(n.taskId ?? ''))])].filter((id) => id && !open.has(id));
 	const otherTasks = named.length ? await KanbanTask.find({ _id: { $in: named.slice(0, 500) } }).select('_id trackingNumber title').lean() : [];
-	return { day, people: team, memos, plans, sessions, sessionNotes: notes, audits, lists, holding, otherTasks };
+	return { day, people: team, memos, plans, sessions, sessionNotes: notes, audits, lists, holding, otherTasks, goals: night.goals, nowPlan: night.nowPlan, caps: night.caps, now };
 }
 
 const iso = (d: unknown) => (d ? new Date(d as any).toISOString() : null);
@@ -137,13 +154,17 @@ export function serialize(d: any) {
 			headline: d.summary?.headline ?? '',
 			byPerson: (d.summary?.byPerson ?? []).map((p: any) => ({ username: p.username, did: p.did ?? [], doing: p.doing ?? [], blocked: p.blocked ?? [], reported: p.reported !== false })),
 			decisions: (d.summary?.decisions ?? []).map((x: any) => ({ text: x.text, by: x.by ?? null, source: x.source ?? null })),
-			risks: d.summary?.risks ?? []
-		} as DaySummary,
+			risks: d.summary?.risks ?? [],
+			byGoal: (d.summary?.byGoal ?? []).map((g: any) => ({ goalId: g.goalId, number: g.number ?? null, title: g.title ?? '', moved: g.moved ?? [], next: g.next ?? [], blocked: g.blocked ?? [] }))
+		} as DaySummary & { byGoal: NonNullable<DaySummary['byGoal']> },
 		proposals: (d.proposals ?? []).map((p: any) => ({
 			id: p.id,
 			type: p.type,
 			taskId: p.taskId ?? null,
 			username: p.username ?? null,
+			goalId: p.goalId ?? null,
+			/** Where accepting a goal-level proposal sends the reviewer (PRD 25 R7); null for the rest. */
+			link: proposalLink({ type: p.type, goalId: p.goalId ?? null, payload: p.payload ?? {}, editedPayload: p.editedPayload ?? null, username: p.username ?? null }),
 			payload: p.payload ?? {},
 			reason: p.reason ?? '',
 			sources: p.sources ?? [],
@@ -151,7 +172,7 @@ export function serialize(d: any) {
 			editedPayload: p.editedPayload ?? null,
 			appliedAt: iso(p.appliedAt),
 			applyError: p.applyError ?? null
-		})) as (Omit<Proposal, 'appliedAt'> & { appliedAt: string | null })[],
+		})) as (Omit<Proposal, 'appliedAt'> & { appliedAt: string | null; goalId: string | null; link: string | null })[],
 		sourceLines: (d.sourceLines ?? []).map((s: any) => ({ id: s.id, label: s.label, text: s.text })) as { id: string; label: string; text: string }[],
 		inputCut: !!d.inputCut,
 		dropped: d.dropped ?? 0,
@@ -194,6 +215,8 @@ async function openReviewItem(id: string, day: string, existingTaskId: string | 
 			},
 			SYSTEM_ACTOR
 		);
+		// PRD 19 R15 `review_ready`: once, when the item is made. Never throws.
+		await notifyReviewReady(item);
 		return item.id;
 	} catch (e) {
 		console.error('[SYNTHESIS] could not create the review item', { id, error: (e as Error)?.message });
@@ -229,7 +252,7 @@ export async function runNightly(input: { day?: string | null; actor?: Actor; tr
 	const existing: any = await DailySynthesis.findOne({ day }).select('_id status reviewTaskId').lean();
 	if (existing?.status === 'reviewed') return { outcome: 'kept', reason: 'reviewed', id: String(existing._id), day };
 
-	const built = buildInput(await loadDay(day));
+	const built = buildInput(await loadDay(day, input.now ?? new Date()));
 	const id = existing?._id ? String(existing._id) : generateId();
 	const save = async (fields: Record<string, unknown>) => {
 		const doc = await DailySynthesis.findOneAndUpdate(
@@ -256,9 +279,12 @@ export async function runNightly(input: { day?: string | null; actor?: Actor; tr
 	let model: string | null = null;
 	let tokens: Tokens | null = null;
 	let llmError: string | null = null;
+	// PRD 25 R8: with no model the proposals are exactly the Now plan's pulls and one goal check per goal that needs one.
+	const fromPlan = () => planProposals(built.known, capped.nowPlan.needsCheck);
 	if (!process.env.ANTHROPIC_API_KEY) {
 		llmError = 'No model key is set, so no summary was written.';
 		summary = fallbackSummary(capped);
+		proposals = fromPlan();
 	} else {
 		try {
 			const w = await writeSynthesis(capped, built.known);
@@ -268,6 +294,7 @@ export async function runNightly(input: { day?: string | null; actor?: Actor; tr
 			llmError = (e instanceof Error ? e.message : String(e)).slice(0, 500);
 			console.error(`[SYNTHESIS] ${day} model call failed: ${llmError}`);
 			summary = fallbackSummary(capped);
+			proposals = fromPlan();
 		}
 	}
 
@@ -276,7 +303,7 @@ export async function runNightly(input: { day?: string | null; actor?: Actor; tr
 	const doc = await save({
 		status: 'draft',
 		mode,
-		promptVersion: mode === 'ai' ? NIGHTLY_PROMPT_VERSION : null,
+		promptVersion: mode === 'ai' ? CURRENT_PROMPT_VERSION : null,
 		summary,
 		proposals,
 		sourceLines: built.sourceLines.filter((s) => cited.has(s.id)),
@@ -319,7 +346,7 @@ export async function getMorning(day?: string | null): Promise<Synthesis | null>
 export async function reviewContext(s: Synthesis) {
 	await connectDB();
 	const team = await people();
-	const ids = [...new Set(s.proposals.flatMap((p) => [p.taskId, ...(p.payload?.order ?? []), ...(p.editedPayload?.order ?? [])]).filter((x): x is string => !!x))];
+	const ids = [...new Set(s.proposals.flatMap((p) => [p.taskId, p.payload?.otherTaskId, ...(p.payload?.taskIds ?? []), ...(p.payload?.order ?? []), ...(p.editedPayload?.order ?? [])]).filter((x): x is string => !!x))];
 	const rows: any[] = ids.length ? await KanbanTask.find({ _id: { $in: ids } }).select('_id trackingNumber title description assignee status listStatus dor.deliverable').lean() : [];
 	const tasks: Record<string, { id: string; number: string | null; title: string; description: string | null; doneWhen: string | null; owner: string | null; status: string }> = {};
 	for (const t of rows) {
@@ -332,7 +359,26 @@ export async function reviewContext(s: Synthesis) {
 		if (!person || lists[person.username]) continue;
 		lists[person.username] = (await loadPersonList(person._id)).map((i) => ({ id: i.id, number: i.trackingNumber, title: i.title }));
 	}
-	return { tasks, people: team.map((p) => p.username), lists };
+	// PRD 25 R10, R11: the goals the draft names, and tomorrow's load of each person a pull names.
+	const goals: Record<string, { id: string; number: string | null; title: string; horizon: string; owner: string | null }> = {};
+	const loads: Record<string, { now: number; cap: number }> = {};
+	const goalIds = new Set([...s.proposals.map((p) => p.goalId), ...(s.summary.byGoal ?? []).map((g) => g.goalId)].filter((x): x is string => !!x));
+	const pullers = [...new Set(s.proposals.filter((p) => p.type === 'pull_to_now').map((p) => effectivePayload(p).username).filter((u): u is string => !!u))];
+	if (goalIds.size || pullers.length) {
+		try {
+			for (const g of goalIds.size ? await goalsDoor.openGoals() : []) {
+				if (goalIds.has(g.id)) goals[g.id] = { id: g.id, number: g.number, title: g.title, horizon: g.horizon, owner: g.owner?.username ?? null };
+			}
+			const cap = pullers.length ? (await goalsDoor.caps()).now : 0;
+			for (const username of pullers) {
+				const person = team.find((u) => u.username === username);
+				if (person) loads[username] = { now: nowLoadOf(await loadPersonList(person._id)), cap };
+			}
+		} catch (e) {
+			console.error('[SYNTHESIS] goals for the review page unavailable', (e as Error)?.message);
+		}
+	}
+	return { tasks, people: team.map((p) => p.username), lists, goals, loads };
 }
 
 async function draftOrThrow(id: string): Promise<any> {
@@ -390,10 +436,76 @@ async function runCall(call: ApplyCall, actor: Actor): Promise<string | null> {
 		case 'addManagerNote':
 			await addManagerNote(call.taskId, call.note, actor);
 			return null;
+		case 'attachTasks':
+			await goalsDoor.attachTasks(call.goalId, call.taskIds, actor);
+			return null;
+		case 'setPlannedFor':
+			await goalsDoor.setPlannedFor(call.taskId, call.userId, actor);
+			return null;
+		case 'split':
+			return splitTask(call, actor);
+		case 'pairNotes': {
+			const rows: any[] = await KanbanTask.find({ _id: { $in: call.notes.map((n) => n.otherTaskId) } }).select('_id trackingNumber title').lean();
+			const byId = new Map(rows.map((t) => [String(t._id), t]));
+			for (const n of call.notes) {
+				const other = byId.get(n.otherTaskId);
+				if (!other) throw new ApplyError('One task of the pair is gone.');
+				await addManagerNote(n.taskId, pairNote(n.kind, other), actor);
+			}
+			return null;
+		}
+		case 'none':
+			return null; // hold_back, goal_check, suggest_goal: accepting changes nothing (PRD 25 R7)
 	}
 }
 
+/**
+ * PRD 25 R7 `split`: the new tasks are made under the old task's goal, each
+ * with a `follows` link to it, and take its place in the goal order; then the
+ * old task is dropped with "Split into …". They go to whoever had the old task
+ * (on that person's list, or planned for them while queued). Asking again after
+ * an interruption makes no second copy: tasks already made for this proposal
+ * are found by its ref.
+ */
+async function splitTask(call: Extract<ApplyCall, { fn: 'split' }>, actor: Actor): Promise<string | null> {
+	const old: any = await KanbanTask.findById(call.taskId).select('_id goalId assignee plannedFor project tags workArea').lean();
+	if (!old) throw new ApplyError('The task to split is gone.');
+	const goalId: string | null = old.goalId ? String(old.goalId) : null;
+	const before: any[] = await KanbanTask.find({ sourceRef: call.sourceRef, source: call.source }).select('_id trackingNumber title').lean();
+	const made: { id: string; trackingNumber: string | null; title: string }[] = before.map((t) => ({ id: String(t._id), trackingNumber: t.trackingNumber ?? null, title: t.title ?? '' }));
+	for (const part of call.parts.slice(made.length)) {
+		const item = await createListItem(
+			{
+				title: part.title,
+				...(part.description ? { description: part.description } : {}),
+				...(part.doneWhen ? { doneWhen: part.doneWhen } : {}),
+				assigneeId: old.assignee?._id ? String(old.assignee._id) : null,
+				...(old.project ? { project: old.project } : {}),
+				...(Array.isArray(old.tags) && old.tags.length ? { tags: old.tags } : {}),
+				...(old.workArea ? { workArea: old.workArea } : {}),
+				source: call.source,
+				sourceRef: call.sourceRef,
+				links: [{ taskId: call.taskId, type: 'follows' }],
+				...(goalId ? { goalId } : {}),
+				...(!old.assignee?._id && old.plannedFor?._id ? { plannedForId: String(old.plannedFor._id) } : {})
+			},
+			actor
+		);
+		made.push({ id: item.id, trackingNumber: item.trackingNumber, title: item.title });
+	}
+	if (goalId) {
+		const goal = await goalsDoor.goalWithTasks(goalId);
+		if (goal) {
+			const order = [...goal.tasks].filter((t) => !['done', 'dropped'].includes(t.listStatus)).sort((a, b) => (a.goalOrder ?? 0) - (b.goalOrder ?? 0)).map((t) => t.id);
+			await goalsDoor.reorderGoalTasks(goalId, spliceGoalOrder(order, call.taskId, made.map((t) => t.id)), actor);
+		}
+	}
+	if (await isOpenItem(call.taskId)) await setItemStatus(call.taskId, 'dropped', actor, { reason: splitReason(made) });
+	return made[0]?.id ?? null;
+}
+
 export type ApplyResult = { synthesis: Synthesis; applied: number; failed: number; alreadyReviewed: boolean };
+export const HELD_BACK = 'Held back: not pulled.';
 
 /**
  * R20: apply the accepted proposals through the list service with the reviewer
@@ -422,16 +534,23 @@ export async function applyAccepted(id: string, actor: Actor): Promise<ApplyResu
 	let applied = 0;
 	let failed = 0;
 	const createdTaskIds: string[] = [];
+	// PRD 25 R7 `hold_back`: an accepted one leaves the pull of the same task out.
+	const heldBack = new Set(((doc.proposals ?? []) as Proposal[]).filter((p) => p.type === 'hold_back' && p.decision === 'accepted' && p.taskId).map((p) => p.taskId as string));
 	for (const p of (doc.proposals ?? []) as Proposal[]) {
 		if (p.decision !== 'accepted' || p.appliedAt) continue;
 		let set: Record<string, unknown>;
+		if (p.type === 'pull_to_now' && p.taskId && heldBack.has(p.taskId)) {
+			await DailySynthesis.updateOne({ _id: id }, { $set: { 'proposals.$[p].applyError': HELD_BACK } }, { arrayFilters: [{ 'p.id': p.id }] });
+			failed++;
+			continue;
+		}
 		try {
 			const made = await runCall(planApply(p, { synthesisId: id, day: doc.day, userIdOf }), actor);
 			if (made) createdTaskIds.push(made);
 			set = { 'proposals.$[p].appliedAt': new Date(), 'proposals.$[p].applyError': null };
 			applied++;
 		} catch (e) {
-			if (!(e instanceof ApplyError) && (e as any)?.name !== 'ListError') console.error('[SYNTHESIS] apply failed', { id, proposal: p.id, error: e });
+			if (!(e instanceof ApplyError) && !['ListError', 'GoalError'].includes((e as any)?.name)) console.error('[SYNTHESIS] apply failed', { id, proposal: p.id, error: e });
 			set = { 'proposals.$[p].applyError': ((e as Error)?.message || 'Something went wrong.').slice(0, 300) };
 			failed++;
 		}
@@ -443,6 +562,22 @@ export async function applyAccepted(id: string, actor: Actor): Promise<ApplyResu
 	await closeReviewItem(doc.reviewTaskId, actor, 'Morning draft reviewed');
 	await audit(id, actor, 'UPDATE', { day: doc.day, status: 'reviewed', applied, failed, createdTaskIds });
 	return { synthesis: serialize(done), applied, failed, alreadyReviewed: false };
+}
+
+/**
+ * PRD 25 R12 "Accept All Pulls": accept every pending pull that came unchanged
+ * from the Now plan (the model kept it, or there was no model) and that the
+ * reviewer has not edited. Changes nothing on any list.
+ */
+export async function acceptPlanPulls(id: string, actor: Actor): Promise<{ synthesis: Synthesis; accepted: number }> {
+	await connectDB();
+	const doc = await draftOrThrow(id);
+	const ids = ((doc.proposals ?? []) as Proposal[]).filter((p) => p.type === 'pull_to_now' && p.payload?.fromPlan === true && !p.editedPayload && p.decision === 'pending' && !p.appliedAt).map((p) => p.id);
+	if (!ids.length) return { synthesis: serialize(doc), accepted: 0 };
+	const next: any = await DailySynthesis.findOneAndUpdate({ _id: id, status: 'draft', applyingAt: null }, { $set: { 'proposals.$[p].decision': 'accepted' } }, { arrayFilters: [{ 'p.id': { $in: ids } }], new: true }).lean();
+	if (!next) throw new SynthesisError('BUSY', 'This draft is being applied. Try again in a moment.');
+	await audit(id, actor, 'UPDATE', { acceptedPlanPulls: ids });
+	return { synthesis: serialize(next), accepted: ids.length };
 }
 
 /** R21: mark the day reviewed with nothing applied, and close the review item. */

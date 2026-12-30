@@ -15,7 +15,8 @@ const state = vi.hoisted(() => ({
 	tasks: {} as Record<string, any>,
 	listCalls: [] as any[],
 	write: null as any,
-	failOn: null as string | null
+	failOn: null as string | null,
+	notified: [] as any[]
 }));
 
 vi.mock('$lib/server/db', () => {
@@ -97,6 +98,13 @@ vi.mock('$lib/server/list/service', () => {
 	};
 });
 vi.mock('$lib/server/plans/service', () => ({ resolveReviewer: async () => ({ _id: 'u1', username: 'jacob' }) }));
+// Hub PRD 25: no goals here (service-goals.test.ts has them). PRD 19: the phone notification is counted, not sent.
+vi.mock('./goals-adapter', () => ({
+	nightGoals: async () => ({ goals: [], nowPlan: null, caps: { now: 6, activeGoals: 3, laterFlagDays: 60 }, error: null }),
+	openGoals: async () => [],
+	caps: async () => ({ now: 6, activeGoals: 3, laterFlagDays: 60 })
+}));
+vi.mock('$lib/server/push/notify', () => ({ notifyReviewReady: async (item: any) => void state.notified.push(item) }));
 vi.mock('./llm', async (orig) => ({ ...(await orig<typeof import('./llm')>()), writeSynthesis: (...a: any[]) => state.write(...a) }));
 
 import { applyAccepted, decideProposal, loadDay, runNightly, skipDay, SynthesisError } from './service';
@@ -116,7 +124,7 @@ const written = () => ({
 const reviewItems = () => state.listCalls.filter((c) => c[0] === 'createListItem' && c[1].source === 'system:morning-review');
 
 beforeEach(() => {
-	Object.assign(state, { doc: null, memos: [eod('e1', 'jacob'), eod('e2', 'alejandro')], audits: [], auditRows: [], queried: [], tasks: {}, listCalls: [], write: vi.fn(async () => written()), failOn: null });
+	Object.assign(state, { doc: null, memos: [eod('e1', 'jacob'), eod('e2', 'alejandro')], audits: [], auditRows: [], queried: [], tasks: {}, listCalls: [], write: vi.fn(async () => written()), failOn: null, notified: [] });
 	process.env.ANTHROPIC_API_KEY = 'test-key';
 });
 afterEach(() => {
@@ -127,7 +135,7 @@ afterEach(() => {
 describe('loadDay', () => {
 	it('reads only the collections the PRD names (R7), and never the service account', async () => {
 		const raw = await loadDay(DAY);
-		expect([...new Set(state.queried)].sort()).toEqual(['agent_sessions', 'audit_log', 'users', 'voice_memos']);
+		expect([...new Set(state.queried)].sort()).toEqual(['agent_sessions', 'audit_log', 'kanban_tasks', 'users', 'voice_memos']); // kanban_tasks: the day a loose task was made (PRD 25 R3)
 		expect(raw.people.map((p) => p.username)).toEqual(['jacob', 'alejandro']);
 		expect(raw.sessionNotes).toEqual([]); // the collection does not exist yet
 	});
@@ -137,7 +145,7 @@ describe('runNightly', () => {
 	it('writes a draft with the model’s proposals and puts one review item on the reviewer’s list', async () => {
 		const r = await runNightly({ day: DAY, trigger: 'cron' });
 		expect(r).toMatchObject({ outcome: 'draft', day: DAY, mode: 'ai', proposals: 3, dropped: 2, llmError: null });
-		expect(state.doc).toMatchObject({ day: DAY, status: 'draft', mode: 'ai', promptVersion: 'nightly-v1', model: 'test-model', tokens: { input: 900, output: 90 }, costUsd: null, dropped: 2, trigger: 'cron' });
+		expect(state.doc).toMatchObject({ day: DAY, status: 'draft', mode: 'ai', promptVersion: 'nightly-v2', model: 'test-model', tokens: { input: 900, output: 90 }, costUsd: null, dropped: 2, trigger: 'cron' });
 		expect(state.doc.sourceLines.map((s: any) => s.id)).toEqual(['n1']); // only the lines the answer cites
 		expect(reviewItems()).toHaveLength(1);
 		expect(reviewItems()[0][1]).toMatchObject({ title: `Review the morning draft for ${DAY}`, assigneeId: 'u1', sourceRef: `synthesis:${state.doc._id}` });
@@ -190,6 +198,9 @@ describe('runNightly', () => {
 		expect(state.doc.proposals[0].decision).toBe('pending');
 		expect(reviewItems()).toHaveLength(1);
 		expect(state.doc.reviewTaskId).toBe('made-1');
+		// PRD 19 R15 `review_ready`: the reviewer is told once, when the item is made, not again on the re-run.
+		expect(state.notified).toHaveLength(1);
+		expect(state.notified[0]).toMatchObject({ id: 'made-1' });
 	});
 
 	it('never touches a reviewed day (R14)', async () => {
