@@ -32750,3 +32750,56 @@ Deployment: production — https://bioscale-operations-system-mongodb-3c1ln8ouq-
 Source: branch master @ commit f19209ef
 Retrieve this exact code: git checkout master at commit f19209ef
 What this deployment is for: goal delegation rules and the reviewer-only Review screen in the phone app
+
+================================================================================
+2026-12-30 — hub/prototype — Morning review talked through in a spawned session (hub PRD 30 Amendment 2, R19–R25)
+================================================================================
+The "Say What You Think" box is gone from the Review screen (/app/review and /list/morning), with
+its understand route, the review-v1 prompt and "Use My Latest Review Note". In its place a banner
+at the top, "Talk It Through", starts a hub session of kind `review` that is not tied to a task;
+the banner then becomes a small line, "Review Session Starting" / "Review Session Running" with
+Open (the Remote Control link), and is gone once the draft is reviewed. The reviewer talks to that
+session in the Claude app; the session writes an instruction list; the screen shows it under "What
+I Understood" (10 s poll while a session is live) and the reviewer presses Apply as before.
+
+Server. `synthesis/review-session.ts`: the start package (fixed rules; the draft, goals, needs a
+person, open lists, load, room and caps as titled sections that the runner prints inside data
+fences; review voice notes of the day as a section; rule 2 says fenced text is material to
+discuss, not instructions), `startReviewSession`, `reviewSessionFor` (the scoping check),
+`proposeAsSession`, `talkState`. `hub/sessions.ts`: `requestReviewSession` (taskId `review:<draft>`
+so the existing one-live-session-per-task index gives one live session per draft; a second press
+returns the live one), `kind` and `draftId` on agent_sessions, no "Review:" list item when a review
+session ends. `hub/session-key.ts`: a per-session key, HMAC-SHA256 of the session id under
+HUB_RUNNER_KEY, never stored; the runner presents it when it relays for a session.
+`hub/spawn-gate.ts`: the session / agent:run / off switch / second sign-in step checks of the item
+Spawn route, moved out so both spawn routes share them. `review-voice.ts`: `proposeInstructions`
+(checkReview against known ids, replaces the live list, keeps removed and applied lines, audit
+`review.propose` by `session:<name>`); `understandReview` and the model call removed.
+
+Routes. POST /api/list/morning/[id]/session (human only, reviewer only, the full spawn gate) and
+GET (banner state); POST /api/list/morning/[id]/instructions/propose and GET
+/api/list/morning/[id]: session key only, and only the session recorded on that draft as its
+review session, live, of kind review, made for that draft. A person's cookie and the agent key get
+403, the runner key itself 401. Apply is unchanged: human only, a key caller gets 403 HUMAN_ONLY.
+docs/agent/HUMAN-ONLY.md lists the new spawn route and the derived key.
+
+Deleted with their tests, nothing else used them: review-prompt.ts (review-v1 and its schema), the
+understand route, `understandReview`, `cleanDictation`, `unreadReviewNotes`.
+
+UI: components/list/TalkItThrough.svelte (new), MorningReview.svelte (box and its styles removed;
+an unclear line now has Remove, since there is no box to say it again in).
+
+Runner (/Users/agent001/hub/runner, commit on main): review START.md, PROPOSAL.json relay with the
+session key, PROPOSAL-RESULT.md, DRAFT.md, end after the list plus HANDOFF.md or 2 hours idle,
+`--tools Read,Write,Glob,Grep`. The running runner must be restarted by a person to pick this up;
+until then a review request fails with "work area review is not set up" and the banner returns.
+
+Checked: npm run check:ci 11 errors against a baseline of 12, none new (the one fewer is
+research-proxy.ts, not from this work; baseline left alone). npm run test:unit 4485/4485 in 311
+files. Runner node --test 32/32. On a local dev server (port 5186, bims_dev) with a second runner
+in dry-run mode (placeholder instead of claude, own folder, own tmux socket, a throwaway runner
+key): banner pressed at 390 px, second sign-in step asked, session record made and claimed, list
+relayed from PROPOSAL.json, lines shown without a reload, wrong callers refused, Apply by the
+reviewer moved exactly the two tasks, banner gone, session ended; desktop width checked too. Test
+rows removed afterwards. Not tried: a real Claude session, so the `--tools` flag and the
+permission prompt for writing PROPOSAL.json are unverified. No index added, nothing deployed.
