@@ -149,7 +149,7 @@ let client: Anthropic | null = null;
 function getClient(): Anthropic {
 	if (client) return client;
 	const apiKey = process.env.ANTHROPIC_API_KEY;
-	if (!apiKey) throw new RogError('PO reading is not set up on this server (no ANTHROPIC_API_KEY). Enter the PO by hand.');
+	if (!apiKey) throw new RogError('PO reading is not set up on this server (no ANTHROPIC_API_KEY).');
 	client = new Anthropic({ apiKey });
 	return client;
 }
@@ -189,14 +189,14 @@ async function readOnce(anthropic: Anthropic, files: PoFile[], parts: PartHint[]
 			messages: [{ role: 'user', content }]
 		});
 	} catch (err) {
-		if (err instanceof Anthropic.AuthenticationError) throw new RogError('PO reading failed: the server API key was rejected. Enter the PO by hand.');
-		if (err instanceof Anthropic.RateLimitError) throw new RogError('PO reading is busy. Try again in a minute, or enter the PO by hand.');
+		if (err instanceof Anthropic.AuthenticationError) throw new RogError('PO reading failed: the server API key was rejected.');
+		if (err instanceof Anthropic.RateLimitError) throw new RogError('PO reading is busy. Try again in a minute.');
 		if (err instanceof Anthropic.BadRequestError) throw new RogError(`PO reading could not use this file: ${err.message}`);
-		if (err instanceof Anthropic.APIError) throw new RogError(`PO reading failed (${err.status ?? 'network'}). Try again, or enter the PO by hand.`);
+		if (err instanceof Anthropic.APIError) throw new RogError(`PO reading failed (${err.status ?? 'network'}). Try again.`);
 		throw err;
 	}
 
-	if (response.stop_reason === 'refusal') throw new RogError('PO reading declined this document. Enter the PO by hand.');
+	if (response.stop_reason === 'refusal') throw new RogError('PO reading declined this document. Try a clearer photo.');
 	if (response.stop_reason === 'max_tokens') throw new RogError('This document is too long to read in one go. Upload fewer pages at a time.');
 
 	const text = response.content.find((b): b is Anthropic.TextBlock => b.type === 'text')?.text ?? '';
@@ -204,7 +204,7 @@ async function readOnce(anthropic: Anthropic, files: PoFile[], parts: PartHint[]
 		const parsed = JSON.parse(text) as ExtractedPo;
 		return { ...parsed, lines: Array.isArray(parsed.lines) ? parsed.lines : [] };
 	} catch {
-		throw new RogError('PO reading returned nothing usable. Try a clearer photo, or enter the PO by hand.');
+		throw new RogError('PO reading returned nothing usable. Try a clearer photo.');
 	}
 }
 
