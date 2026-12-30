@@ -8,7 +8,12 @@
  *
  * Nothing here is bounded by date (D2): caps are counts and bytes. Every string goes through
  * `sanitizeText`, so brief text can never close a fence in START.md.
+ *
+ * Hub PRD 25 § 6: the brief knows goals. Each person's item carries its goal, `goal` is the goal
+ * of the session's task with the other tasks under it, `goals` is every open goal in Now, and a
+ * task under the same goal is related work.
  */
+import type { GoalCounts, GoalTask, GoalView } from '$lib/shared/goals';
 import { deriveListStatus } from '$lib/shared/list-status';
 import { compareListOrder, listOrderMode, mapListItem } from '$lib/server/list/logic';
 import { sanitizeText } from './start-package.js';
@@ -22,16 +27,34 @@ export const BRIEF_CAPS = {
 	trailBytes: 24 * 1024,
 	related: 10,
 	others: 40,
-	otherNoteChars: 300
+	otherNoteChars: 300,
+	nowGoals: 20, // PRD 25 R16
+	goalTasks: 40
 } as const;
 
 export const ON_ICE_TAG = 'on-ice';
 const HANDOFF_PREFIX = 'Agent session ';
 const HANDOFF_HEAD = /^Agent session (\S+) — requested by ([^,\s]+)/;
 
-export type RelationWhy = 'linked' | 'same plan' | 'same repo';
+export type RelationWhy = 'linked' | 'same goal' | 'same plan' | 'same repo';
 
-export type BriefItem = { trackingNumber: string | null; title: string; listStatus: string; waitingOn?: string; workMode: string };
+export type BriefGoalRef = { number: string | null; title: string };
+/** `goal` is absent on an item with no goal (PRD 25 R14: the runner groups a person's items by it, "No Goal" last). */
+export type BriefItem = { trackingNumber: string | null; title: string; listStatus: string; waitingOn?: string; workMode: string; goal?: BriefGoalRef };
+/** PRD 25 R15: the goal of the session's task, and the other tasks under it. */
+export type BriefGoal = {
+	number: string | null;
+	title: string;
+	output: string | null;
+	owner: string | null;
+	horizon: string;
+	cycle: number;
+	plan: string | null;
+	tasks: { trackingNumber: string | null; title: string; status: string; owner: string | null }[];
+	tasksCut: number;
+};
+/** PRD 25 R16: one open goal in Now. */
+export type BriefNowGoal = { number: string | null; title: string; owner: string | null; counts: GoalCounts };
 export type TrailEntry = {
 	at: string | null;
 	kind: 'handoff' | 'progress' | 'question' | 'answer';
@@ -60,7 +83,7 @@ export type BriefRelated = {
 	title: string;
 	status: string;
 	owner: string | null;
-	why: 'linked' | 'same plan' | 'parent' | 'child';
+	why: 'linked' | 'same goal' | 'same plan' | 'parent' | 'child';
 	description: string | null;
 	doneWhen: string | null;
 	latestHandoff: { at: string | null; sessionName: string | null; text: string } | null;
@@ -84,6 +107,11 @@ export type TeamBrief = {
 	othersCut: number;
 	map: string;
 	deployments: DeploymentsBrief;
+	/** PRD 25 R15; null when the task has no goal. Absent on a brief built before goals. */
+	goal?: BriefGoal | null;
+	/** PRD 25 R16: open goals in Now, in rank order, at most 20. */
+	goals?: BriefNowGoal[];
+	goalsCut?: number;
 };
 
 /** A stored session note, as the loader hands it over (requester joined from its session). */
@@ -123,6 +151,10 @@ export type BriefInputs = {
 	latestProgressBySession: Record<string, NoteRow>;
 	map: string;
 	deployments: DeploymentsBrief;
+	/** PRD 25: every open goal (any distance), for the goal on each item and the Now list. Absent = no goal data. */
+	goals?: GoalView[];
+	/** PRD 25 R15: the task's own goal with its tasks; null when it has none. */
+	goal?: { goal: GoalView; tasks: GoalTask[] } | null;
 };
 
 const iso = (v: unknown): string | null => {
@@ -138,11 +170,13 @@ const bytesOf = (s: string): number => Buffer.byteLength(s, 'utf8');
 const idOf = (t: any): string => String(t?._id ?? t?.id ?? '');
 const linkIds = (t: any): string[] => (Array.isArray(t?.links) ? t.links : []).map((l: any) => String(l?.taskId ?? '')).filter(Boolean);
 const planOf = (t: any): string | null => (typeof t?.sourceRef === 'string' && /^plan:\S+/.test(t.sourceRef) ? t.sourceRef : null);
+const goalIdOf = (t: any): string | null => (typeof t?.goalId === 'string' && t.goalId ? t.goalId : null);
 const areaOf = (t: any): string => (typeof t?.workArea === 'string' && t.workArea ? t.workArea : 'none');
 
 /**
  * PRD 17 R16: how task `b` is tied to task `a`, or null. A link in either direction (a parent
- * or child counts as a link), then the same plan, then the same work area other than `none`.
+ * or child counts as a link), then the same goal (PRD 25 R15), then the same plan, then the same
+ * work area other than `none`.
  * Pass each task with the work area its session actually has.
  */
 export function relationBetween(a: any, b: any): RelationWhy | null {
@@ -151,6 +185,8 @@ export function relationBetween(a: any, b: any): RelationWhy | null {
 	if (!ai || !bi || ai === bi) return null;
 	if (linkIds(a).includes(bi) || linkIds(b).includes(ai)) return 'linked';
 	if ((a?.parentTaskId && String(a.parentTaskId) === bi) || (b?.parentTaskId && String(b.parentTaskId) === ai)) return 'linked';
+	const goal = goalIdOf(a);
+	if (goal && goal === goalIdOf(b)) return 'same goal';
 	const plan = planOf(a);
 	if (plan && plan === planOf(b)) return 'same plan';
 	const area = areaOf(a);
@@ -166,6 +202,8 @@ export function taskRelation(task: any, other: any): BriefRelated['why'] | null 
 	if (linkIds(task).includes(oi) || linkIds(other).includes(ti)) return 'linked';
 	if (task?.parentTaskId && String(task.parentTaskId) === oi) return 'parent';
 	if (other?.parentTaskId && String(other.parentTaskId) === ti) return 'child';
+	const goal = goalIdOf(task);
+	if (goal && goal === goalIdOf(other)) return 'same goal';
 	const plan = planOf(task);
 	if (plan && plan === planOf(other)) return 'same plan';
 	return null;
@@ -246,6 +284,15 @@ export function shapeTeamBrief(input: BriefInputs, now: Date): TeamBrief {
 	const me = { ...task, workArea: input.workArea || areaOf(task) };
 	const open = (input.openTasks ?? []).filter((t) => t && t.archived !== true);
 
+	// PRD 25 R14: the goal of each item, from the open goals.
+	const goalRef = new Map<string, BriefGoalRef>();
+	for (const g of input.goals ?? []) if (g?.id) goalRef.set(String(g.id), { number: g.number ? sanitizeText(g.number, 40) : null, title: sanitizeText(g.title, 120) });
+	const goalOfTask = new Map<string, BriefGoalRef>();
+	for (const t of open) {
+		const ref = goalRef.get(goalIdOf(t) ?? '');
+		if (ref) goalOfTask.set(idOf(t), ref);
+	}
+
 	// R1: each active person's open items, in their list order.
 	const byPerson = new Map<string, any[]>();
 	const holding: any[] = [];
@@ -271,7 +318,8 @@ export function shapeTeamBrief(input: BriefInputs, now: Date): TeamBrief {
 				title: sanitizeText(i.title, 300),
 				listStatus: i.listStatus,
 				...(i.waitingOn ? { waitingOn: sanitizeText(i.waitingOn, 200) } : {}),
-				workMode: i.workMode
+				workMode: i.workMode,
+				...(goalOfTask.has(i.id) ? { goal: goalOfTask.get(i.id)! } : {})
 			})),
 			cut: Math.max(0, mine.length - BRIEF_CAPS.itemsPerPerson)
 		});
@@ -307,7 +355,7 @@ export function shapeTeamBrief(input: BriefInputs, now: Date): TeamBrief {
 		});
 
 	// R5: related work, links first.
-	const WHY_ORDER = { linked: 0, parent: 1, child: 2, 'same plan': 3 } as const;
+	const WHY_ORDER = { linked: 0, parent: 1, child: 2, 'same goal': 3, 'same plan': 4 } as const;
 	const relatedAll = (input.relatedTasks ?? [])
 		.map((t) => ({ t, why: taskRelation(task, t) }))
 		// A review item only repeats its session's handoff, which the trail already holds.
@@ -344,6 +392,33 @@ export function shapeTeamBrief(input: BriefInputs, now: Date): TeamBrief {
 	}
 	othersAll.sort((a, b) => ms(b.at) - ms(a.at) || String(a.trackingNumber ?? '').localeCompare(String(b.trackingNumber ?? '')));
 
+	// PRD 25 R15: this task's goal and the other tasks under it, in the order the goals service gives.
+	const mine = input.goal?.goal ? input.goal : null;
+	const goalTasks = (mine?.tasks ?? []).filter((t) => t && String(t.id) !== taskId);
+	const goal: BriefGoal | null = mine
+		? {
+				number: mine.goal.number ? sanitizeText(mine.goal.number, 40) : null,
+				title: sanitizeText(mine.goal.title, 120),
+				output: sanitizeText(mine.goal.output, 800).trim() ? sanitizeText(mine.goal.output, 800) : null,
+				owner: mine.goal.owner?.username ? sanitizeText(mine.goal.owner.username, 80) : null,
+				horizon: sanitizeText(mine.goal.horizon, 10),
+				cycle: Number(mine.goal.cycle) || 1,
+				plan: mine.goal.plan?.title ? sanitizeText(mine.goal.plan.title, 200) : null,
+				tasks: goalTasks.slice(0, BRIEF_CAPS.goalTasks).map((t) => ({
+					trackingNumber: t.trackingNumber ? sanitizeText(t.trackingNumber, 40) : null,
+					title: sanitizeText(t.title, 300),
+					status: sanitizeText(t.listStatus, 20),
+					owner: t.assignee?.username ? sanitizeText(t.assignee.username, 80) : null
+				})),
+				tasksCut: Math.max(0, goalTasks.length - BRIEF_CAPS.goalTasks)
+			}
+		: null;
+
+	// PRD 25 R16: open goals in Now, in rank order.
+	const nowGoals = (input.goals ?? []).filter((g) => g && (g.status ?? 'open') === 'open' && g.horizon === 'now').sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
+	const zero: GoalCounts = { queued: 0, onLists: 0, doing: 0, waiting: 0, done: 0, dropped: 0 };
+	const num = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Number(v)) : 0);
+
 	// R7: the map, cut at 8 KB.
 	let map = sanitizeText(input.map ?? '', 20_000);
 	while (bytesOf(map) > MAP_MAX_BYTES) map = map.slice(0, Math.max(0, map.length - 200));
@@ -364,12 +439,20 @@ export function shapeTeamBrief(input: BriefInputs, now: Date): TeamBrief {
 		others: othersAll.slice(0, BRIEF_CAPS.others),
 		othersCut: Math.max(0, othersAll.length - BRIEF_CAPS.others),
 		map,
-		deployments: input.deployments
+		deployments: input.deployments,
+		goal,
+		goals: nowGoals.slice(0, BRIEF_CAPS.nowGoals).map((g) => ({
+			number: g.number ? sanitizeText(g.number, 40) : null,
+			title: sanitizeText(g.title, 120),
+			owner: g.owner?.username ? sanitizeText(g.owner.username, 80) : null,
+			counts: Object.fromEntries(Object.keys(zero).map((k) => [k, num((g.counts as any)?.[k])])) as GoalCounts
+		})),
+		goalsCut: Math.max(0, nowGoals.length - BRIEF_CAPS.nowGoals)
 	};
 }
 
 const OPEN_FIELDS =
-	'trackingNumber title status listStatus assignee tags workMode workArea waitingOn personRank listPriority managerPinned pinnedAt onListSince handOrderedOn statusChangedAt createdAt updatedAt sourceRef parentTaskId links comments archived review';
+	'trackingNumber title status listStatus assignee tags workMode workArea waitingOn personRank listPriority managerPinned pinnedAt onListSince handOrderedOn statusChangedAt createdAt updatedAt sourceRef parentTaskId links comments archived review goalId';
 const RELATED_FIELDS = `${OPEN_FIELDS} description dor.deliverable`;
 const LIVE = ['starting', 'running'];
 
@@ -388,6 +471,18 @@ export async function loadTaskNotes(taskId: string): Promise<NoteRow[]> {
 	await connectDB();
 	const notes = (await HubSessionNote.find({ $or: [{ taskId }, { toTaskId: taskId }] }).sort({ createdAt: 1, _id: 1 }).lean()) as any[];
 	return withRequesters(notes);
+}
+
+/** PRD 25: the open goals and the task's own goal. A failure here leaves the brief without goals, never without the rest. */
+async function loadBriefGoals(goalId: string | null): Promise<{ goals: GoalView[]; goal: { goal: GoalView; tasks: GoalTask[] } | null }> {
+	try {
+		const { openGoals, goalWithTasks } = await import('$lib/server/synthesis/goals-adapter');
+		const [goals, goal] = await Promise.all([openGoals(), goalId ? goalWithTasks(goalId) : Promise.resolve(null)]);
+		return { goals, goal };
+	} catch (e) {
+		console.warn('[hub] goals for the brief unavailable:', e instanceof Error ? e.message : e);
+		return { goals: [], goal: null };
+	}
 }
 
 /** Reads for the brief. `workArea` is the area the session will get. */
@@ -410,11 +505,12 @@ export async function loadTeamBriefInputs(taskId: string, opts: { workArea?: str
 	const direct = [...linkIds(task), ...(task.parentTaskId ? [String(task.parentTaskId)] : [])];
 	if (direct.length) or.push({ _id: { $in: direct } });
 	if (plan) or.push({ sourceRef: plan });
+	if (goalIdOf(task)) or.push({ goalId: goalIdOf(task) }); // PRD 25 R15: tasks under the same goal
 	const relatedTasks = (await KanbanTask.find({ _id: { $ne: taskId }, archived: { $ne: true }, $or: or }).select(RELATED_FIELDS).limit(200).lean()) as any[];
 
 	const sessionTaskIds = [...new Set(sessions.map((s) => String(s.taskId)))];
 	const sessionTasks = sessionTaskIds.length
-		? ((await KanbanTask.find({ _id: { $in: sessionTaskIds } }).select('title trackingNumber links sourceRef parentTaskId').lean()) as any[])
+		? ((await KanbanTask.find({ _id: { $in: sessionTaskIds } }).select('title trackingNumber links sourceRef parentTaskId goalId').lean()) as any[])
 		: [];
 
 	const latestBy = async (match: Record<string, unknown>, key: string): Promise<Record<string, NoteRow>> => {
@@ -426,11 +522,12 @@ export async function loadTeamBriefInputs(taskId: string, opts: { workArea?: str
 		return Object.fromEntries(rows.map((r) => [String(r._id), r.note as NoteRow]));
 	};
 	const openIds = openTasks.map((t) => String(t._id)).filter((id) => id !== taskId);
-	const [taskNotes, latestNoteByTask, latestProgressBySession, deployments] = await Promise.all([
+	const [taskNotes, latestNoteByTask, latestProgressBySession, deployments, goalData] = await Promise.all([
 		loadTaskNotes(taskId),
 		openIds.length ? latestBy({ taskId: { $in: openIds } }, 'taskId') : Promise.resolve({}),
 		sessions.length ? latestBy({ sessionId: { $in: sessions.map((s) => String(s._id)) }, kind: 'progress' }, 'sessionId') : Promise.resolve({}),
-		fetchDeployments()
+		fetchDeployments(),
+		loadBriefGoals(goalIdOf(task))
 	]);
 
 	return {
@@ -445,7 +542,9 @@ export async function loadTeamBriefInputs(taskId: string, opts: { workArea?: str
 		latestNoteByTask,
 		latestProgressBySession,
 		map: MAP_TEXT,
-		deployments
+		deployments,
+		goals: goalData.goals,
+		goal: goalData.goal
 	};
 }
 
@@ -463,7 +562,7 @@ export type RelatedSession = { sessionId: string; sessionName: string | null; ta
 export async function relatedSessions(taskId: string, opts: { workArea?: string | null } = {}): Promise<RelatedSession[]> {
 	const { connectDB, KanbanTask, AgentSession } = await import('$lib/server/db');
 	await connectDB();
-	const fields = 'links sourceRef parentTaskId workArea';
+	const fields = 'links sourceRef parentTaskId workArea goalId';
 	const task = (await KanbanTask.findById(taskId).select(fields).lean()) as any;
 	if (!task) return [];
 	const sessions = (await AgentSession.find({ status: 'running', taskId: { $ne: taskId } }).select('taskId sessionName workArea').lean()) as any[];
