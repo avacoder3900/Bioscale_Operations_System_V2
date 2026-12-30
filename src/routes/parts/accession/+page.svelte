@@ -169,11 +169,11 @@
 		</div>
 		<div class="flex items-center gap-3 shrink-0">
 			<a
-				href="/parts/accession/sessions"
+				href="/parts/accession/sessions/test"
 				class="px-4 py-2 bg-[var(--color-tron-cyan)] text-black text-sm font-semibold rounded-lg hover:brightness-110 whitespace-nowrap"
 				style="box-shadow: 0 0 10px rgba(0, 212, 255, 0.4);"
 			>
-				Receiving Sessions
+				ROG Test
 			</a>
 			<a
 				href="/parts/accession/replicate-print"

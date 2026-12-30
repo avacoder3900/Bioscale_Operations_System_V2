@@ -12,6 +12,7 @@
  * throwaway collections and never writes anywhere else: no receiving_lots, no
  * inventory, no audit log. It only reads the parts list, to match lines.
  */
+import { error } from '@sveltejs/kit';
 import type { Model } from 'mongoose';
 import {
 	connectDB, RogSession, PurchaseOrder, Supplier, ReceivingLot, PartDefinition, AuditLog,
@@ -49,7 +50,16 @@ const TEST: RogCtx = {
 	test: true, base: rogBase(true), sessionPrefix: 'TEST-ROG',
 	Session: RogTestSession, Po: RogTestPurchaseOrder, Supplier: RogTestSupplier, Lot: RogTestLot, Spec: RogTestPartSpec
 };
+/**
+ * ROG sessions ship as "ROG Test" only. While this is false the live context is
+ * refused everywhere (pages, actions, the resolve API), so nothing can reach
+ * receiving_lots, inventory or the audit log through sessions. Set it true when
+ * receiving sessions go live.
+ */
+export const ROG_LIVE_ENABLED = false;
+
 export function rogCtx(test: boolean): RogCtx {
+	if (!test && !ROG_LIVE_ENABLED) throw error(403, 'ROG receiving sessions are in test only. Use ROG Test at /parts/accession/sessions/test');
 	return test ? TEST : LIVE;
 }
 

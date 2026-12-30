@@ -32173,3 +32173,24 @@ all eight routes render at 390x844; a deduct and a send-to-servicing made from t
 the desktop actions store matching transaction, audit and service rows. Not checked: an install on a
 real iPhone, Stop on a live session, a spawn from the phone. `npm run check:ci`: 12 errors
 (baseline 12), no new ones.
+
+================================================================================
+2026-12-30 — feat/rog-receiving-sessions — ROG sessions to master as ROG Test only
+================================================================================
+Alejandro's ask: put the PO paperwork reader on master as "ROG Test" so it runs with production's
+ANTHROPIC_API_KEY, without real receiving going live.
+Merged origin/master into the branch (only progress.txt conflicted; both logs kept). Committed the PO preview
+work that had been sitting uncommitted in the worktree since 2026-12-15.
+Live mode is off: ROG_LIVE_ENABLED = false in services/rog.ts and rogCtx(false) now refuses with 403, so no page,
+action or /api/rog/resolve call can reach receiving_lots, inventory or the audit log through sessions. Page
+addresses without /test go to their /test twin (sessions/[[mode=rogtest]]/+layout.server.ts). The ROG page button
+is now ROG Test and opens /parts/accession/sessions/test; Leave Test Mode is hidden while live mode is off.
+Test mode still writes only rog_test_sessions, rog_test_purchase_orders, rog_test_suppliers, rog_test_lots and the
+R2 prefix rog-test/. Page titles added for the three session pages (page-titles.ts).
+Going live later: set ROG_LIVE_ENABLED = true.
+Files: services/rog.ts, sessions/[[mode=rogtest]]/+layout.server.ts (new), sessions/[[mode=rogtest]]/+page.svelte,
+parts/accession/+page.svelte, lib/page-titles.ts.
+Checks on this workstation: vitest src/lib/rog + page-titles 35 pass. npm run check:ci shows 6 errors over the
+baseline, all in src/lib/passkeys (module @simplewebauthn not installed in this worktree's node_modules, which
+predates the merge); none in ROG files. The PR check on GitHub is the gate.
+Not exercised: the photo reading has still not been run against a real PO; that is what ROG Test on production is for.

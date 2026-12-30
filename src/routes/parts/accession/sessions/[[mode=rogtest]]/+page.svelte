@@ -39,9 +39,11 @@
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<h1 class="text-lg font-bold text-[var(--color-tron-text)]">{data.test ? 'Test Receiving Sessions' : 'Receiving Sessions'}</h1>
 		<div class="flex flex-wrap items-center gap-3">
-			<a href={data.test ? '/parts/accession/sessions' : '/parts/accession/sessions/test'} class="tron-button flex min-h-[48px] items-center px-4 text-sm">
-				{data.test ? 'Leave Test Mode' : 'Test Mode'}
-			</a>
+			{#if data.liveEnabled}
+				<a href={data.test ? '/parts/accession/sessions' : '/parts/accession/sessions/test'} class="tron-button flex min-h-[48px] items-center px-4 text-sm">
+					{data.test ? 'Leave Test Mode' : 'Test Mode'}
+				</a>
+			{/if}
 			<form method="POST" action="?/start" use:enhance={() => {
 				starting = true;
 				return async ({ update }) => {
