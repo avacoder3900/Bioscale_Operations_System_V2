@@ -20,7 +20,9 @@ export const load: PageServerLoad = async ({ locals }) => {
 			listStatus: i.listStatus,
 			dueDate: i.dueDate,
 			waitingOn: i.waitingOn,
-			activeSession: i.activeSession
+			activeSession: i.activeSession,
+			// Hub PRD 24 R27: the goal this task serves, for the muted line.
+			goalTitle: i.goal?.title ?? null
 		})),
 		canWrite: hasPermission(locals.user, 'kanban:write'),
 		canSpawn: settings.spawnEnabled && hasPermission(locals.user, 'agent:run')

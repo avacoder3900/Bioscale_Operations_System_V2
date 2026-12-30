@@ -8,6 +8,8 @@ import { getDayActivity } from '$lib/server/list/activity';
 import { isListManager } from '$lib/server/list/http';
 import { dateKey } from '$lib/server/cleaning/recurrence';
 import { allowedWorkAreas } from '$lib/server/hub/work-areas';
+import { goalCaps, listGoals } from '$lib/server/goals/service';
+import { activeGoalIds, nowLoad } from '$lib/server/goals/logic';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, params }) => {
@@ -19,6 +21,9 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 	const [items, people] = person
 		? await Promise.all([loadPersonList(person._id, { includeDoneToday: true }), listPeople()])
 		: [[], []];
+	const [goals, caps] = await Promise.all([listGoals({ status: 'open' }), goalCaps()]);
+	const open = items.filter((i) => i.listStatus === 'on_list' || i.listStatus === 'doing' || i.listStatus === 'waiting');
+	const nowGoals = goals.filter((g) => g.horizon === 'now').map((g) => ({ id: g.id, ownerId: g.owner?._id ?? null }));
 	const order = orderOf(items);
 	const suggested = suggestOrder(items, { keepOrder: order === 'hand' });
 	const activity = person
@@ -30,6 +35,10 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 	return JSON.parse(
 		JSON.stringify({
 			person,
+			// PRD 24 R20, R21: goal order for the headings, and the load line.
+			goalOrder: goals.map((g) => g.id),
+			caps,
+			load: { now: nowLoad(open), goals: person ? activeGoalIds(person._id, nowGoals, open.map((i) => i.goal?.id)).length : 0 },
 			// PRD 14 E1: agent work bracketed with hands-on work that fits inside it. Nothing moves on a hand-ordered day.
 			items: suggested.items,
 			pairs: suggested.pairs,

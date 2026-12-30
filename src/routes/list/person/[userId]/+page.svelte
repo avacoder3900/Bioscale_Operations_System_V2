@@ -5,6 +5,8 @@
 	import QuickAdd from '$lib/components/list/QuickAdd.svelte';
 	import RankLine from '$lib/components/list/RankLine.svelte';
 	import PairingHint from '$lib/components/list/PairingHint.svelte';
+	import LoadLine from '$lib/components/list/LoadLine.svelte';
+	import type { GoalCaps } from '$lib/components/list/goals-client';
 	import { personName, type ListItem, type ListOrder, type Pairing, type Person, type SuggestedPair } from '$lib/components/list/list-client';
 
 	let { data } = $props();
@@ -25,6 +27,7 @@
 {:else}
 	<header class="space-y-1">
 		<h2 class="tron-text-primary text-2xl font-bold">{personName(person)}'s List</h2>
+		<p class="tron-text-secondary text-sm"><LoadLine now={data.load.now} goals={data.load.goals} caps={data.caps as GoalCaps} /></p>
 		<p class="tron-text-secondary text-sm">{count('doing')} Doing · {count('on_list')} On List · {count('waiting')} Waiting</p>
 		<RankLine {items} order={data.order as ListOrder} userId={person._id} canRank={data.canWrite && data.isManager} />
 		{#if data.activityLine}<p class="tron-text-muted text-sm" data-activity-line>{data.activityLine}</p>{/if}
@@ -49,6 +52,8 @@
 		meId={data.me.id}
 		canWrite={data.canWrite}
 		ownerId={person._id}
+		byGoal
+		goalOrder={data.goalOrder as string[]}
 		emptyText="Nothing on this list."
 		onerror={(m) => (error = m)}
 	/>

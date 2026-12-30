@@ -5,6 +5,8 @@
 	import { LIST_STATUS_META, type ListStatus } from '$lib/shared/list-status';
 	import ListBanner from '$lib/components/list/ListBanner.svelte';
 	import Deliverables from '$lib/components/list/Deliverables.svelte';
+	import ItemGoalLine from '$lib/components/list/ItemGoalLine.svelte';
+	import type { GoalRef } from '$lib/shared/goals';
 	import SpawnButton from '$lib/components/hub/SpawnButton.svelte';
 	import StationPhoto from '$lib/components/routine/StationPhoto.svelte';
 	import WorkAreaPicker from '$lib/components/hub/WorkAreaPicker.svelte';
@@ -300,9 +302,10 @@
 			{#if item.assignee}
 				<a class="underline hover:text-[var(--color-tron-cyan)]" href={mine ? '/list' : `/list/person/${item.assignee._id}`}>{owner ? personName(owner) : item.assignee.username}</a>
 			{:else}
-				<a class="underline hover:text-[var(--color-tron-cyan)]" href="/list/holding">Holding</a>
+				<a class="underline hover:text-[var(--color-tron-cyan)]" href="/list/holding">{item.goal ? 'Queued' : 'Loose Work'}</a>
 			{/if}
 		</p>
+		<ItemGoalLine {item} {people} choices={(data.goalChoices as GoalRef[] | undefined) ?? []} canEdit={editable && data.canSetGoal === true} onerror={(m) => (error = m)} />
 
 		{#if editable}
 			<div class="flex flex-wrap items-center gap-2 pt-1">

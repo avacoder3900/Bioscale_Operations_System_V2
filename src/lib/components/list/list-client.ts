@@ -1,5 +1,6 @@
 /** Browser-side calls to the list API, and the shapes and classes the list components share. */
 import type { ListStatus } from '$lib/shared/list-status';
+import type { GoalRef, Horizon } from '$lib/shared/goals';
 
 // Mirrors ListItem in $lib/server/list/logic.ts (server module, so restated for the client).
 export type ListItem = {
@@ -49,6 +50,16 @@ export type ListItem = {
 	// Hub PRD 14 Package E: estimates in working days.
 	estimateDays: number | null;
 	effortDays: number | null;
+	// Hub PRD 22 R4, PRD 23 R9. Optional: a row built before the goals service sends none of them.
+	goal?: GoalRef | null;
+	/** Who a queued task goes to when it is pulled onto a list. */
+	plannedFor?: { _id: string; username: string } | null;
+	/** Now on a list; else where it waits: its goal's distance, or its own when it has no goal. */
+	horizon?: Horizon | null;
+	/** Created for someone else during the day; the night plan places it. */
+	pendingPlacement?: { by: string; at: string } | null;
+	/** In Later and untouched past the limit (PRD 23 R13). */
+	flagged?: boolean;
 };
 /** What the task standard can find missing (mirrors $lib/server/list/task-standard.ts). */
 export type MissingKind = 'clear_title' | 'description' | 'done_when' | 'steps';
@@ -116,7 +127,8 @@ export async function listApi<T = unknown>(path: string, method: 'POST' | 'PATCH
 	}
 }
 
-export const createItem = (body: Record<string, unknown>) => listApi<{ item: ListItem }>('/api/list/items', 'POST', body);
+/** `placed: 'tonight'`: made for someone else by a non-manager, so it waits in holding for the night's plan (PRD 23 R9). */
+export const createItem = (body: Record<string, unknown>) => listApi<{ item: ListItem; placed?: 'now' | 'tonight' }>('/api/list/items', 'POST', body);
 export const changeItem = (id: string, body: ItemChange) =>
 	listApi<{ item: ListItem; next?: ListItem }>(`/api/list/items/${encodeURIComponent(id)}`, 'PATCH', body);
 export const reorder = (userId: string, orderedTaskIds: string[]) =>

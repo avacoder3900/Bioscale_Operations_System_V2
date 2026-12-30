@@ -1,10 +1,13 @@
 <script lang="ts">
 	// One list item, used on every list page. All actions are plain buttons (no hover-only controls).
+	import { invalidateAll } from '$app/navigation';
 	import { LIST_STATUS_META } from '$lib/shared/list-status';
 	import SpawnButton from '$lib/components/hub/SpawnButton.svelte';
 	import WorkAreaPicker from '$lib/components/hub/WorkAreaPicker.svelte';
 	import Deliverables from './Deliverables.svelte';
 	import { suggestWorkMode } from '$lib/shared/list-pairing';
+	import type { GoalRef } from '$lib/shared/goals';
+	import { goalLabel, setItemGoalFields } from './goals-client';
 	import { btn, btnPrimary, chip, field, fixHref, needsChip, personName, titleProblem, type ItemChange, type ListItem, type Person } from './list-client';
 
 	let {
@@ -13,6 +16,9 @@
 		meId,
 		canWrite = false,
 		showOwner = false,
+		showStatus = false,
+		goals = [],
+		looseTab = null,
 		busy = false,
 		onchange,
 		onmove,
@@ -31,6 +37,12 @@
 		canWrite?: boolean;
 		/** Show whose item it is (team and holding views). */
 		showOwner?: boolean;
+		/** Show the status chip on open rows too (a list grouped by goal has no status headings). */
+		showStatus?: boolean;
+		/** Open goals a loose row can be attached to (Loose Work, PRD 24 R18). */
+		goals?: GoalRef[];
+		/** Which Loose Work tab the row is on: adds Move To Next or Later, and Keep on Flagged. */
+		looseTab?: 'next' | 'later' | 'flagged' | null;
 		busy?: boolean;
 		onchange: (id: string, change: ItemChange) => void | Promise<void>;
 		/** Present only where the list can be re-ordered. */
@@ -50,7 +62,20 @@
 		onerror?: (message: string) => void;
 	} = $props();
 
-	type Panel = null | 'more' | 'wait' | 'drop' | 'give' | 'edit' | 'reviewdone' | 'deliverables' | 'next';
+	type Panel = null | 'more' | 'wait' | 'drop' | 'give' | 'edit' | 'reviewdone' | 'deliverables' | 'next' | 'attach';
+	let attachTo = $state('');
+	let working = $state(false);
+	/** Goal, distance and Keep go through the item route; the page reloads to show where the row went. */
+	async function setGoalFields(body: Parameters<typeof setItemGoalFields>[1]) {
+		if (working) return;
+		working = true;
+		panel = null;
+		const res = await setItemGoalFields(item.id, body);
+		working = false;
+		if (!res.ok) onerror?.(res.error);
+		await invalidateAll();
+	}
+	const looseHorizon = $derived(item.horizon === 'next' ? 'next' : 'later');
 	let panel = $state<Panel>(null);
 	let waitingOn = $state('');
 	let reason = $state('');
@@ -106,6 +131,7 @@
 		if (p === 'wait') waitingOn = item.waitingOn ?? '';
 		if (p === 'drop') reason = '';
 		if (p === 'next') nextTitle = '';
+		if (p === 'attach') attachTo = '';
 		if (p === 'give') {
 			giveTo = '';
 			givePin = false;
@@ -200,7 +226,7 @@
 			{#if item.summary}<p class="tron-text-muted mt-0.5 truncate text-sm" title={item.summary} data-row-summary>{item.summary}</p>{/if}
 			<div class="mt-1.5 flex flex-wrap items-center gap-1.5">
 				{#if item.trackingNumber}<span class="tron-text-muted text-xs">{item.trackingNumber}</span>{/if}
-				{#if showOwner || status === 'done' || status === 'dropped'}
+				{#if showOwner || status === 'done' || status === 'dropped' || (showStatus && status !== 'on_list')}
 					<span class={chip} style="background: {LIST_STATUS_META[status].color}22; color: {LIST_STATUS_META[status].color};">
 						{LIST_STATUS_META[status].label}
 					</span>
@@ -235,6 +261,8 @@
 					<span class="text-xs" style={overdue ? 'color: var(--color-tron-red);' : 'color: var(--color-tron-text-secondary);'}>Due {fmtDay(due)}</span>
 				{/if}
 				{#if status === 'holding'}<span class="tron-text-muted text-xs capitalize">{sourceLabel}</span>{/if}
+				{#if item.pendingPlacement && item.plannedFor}<span class={chip} style="background: rgba(59, 130, 246, 0.2); color: #3b82f6;" data-chip="tonight">Tonight → {people.find((p) => p._id === item.plannedFor?._id)?.displayName || item.plannedFor.username}</span>{/if}
+				{#if item.flagged}<span class={chip} style="background: color-mix(in srgb, var(--color-tron-red) 20%, transparent); color: var(--color-tron-red);" data-chip="flagged">Flagged</span>{/if}
 				{#if item.derivedStatus}<span class={chip} style="background: {LIST_STATUS_META[item.derivedStatus].color}22; color: {LIST_STATUS_META[item.derivedStatus].color};" data-derived-status>Was {LIST_STATUS_META[item.derivedStatus].label}</span>{/if}
 				{#if item.deliverables.length}<span class="{chip} tron-text-secondary bg-[var(--color-tron-bg-tertiary)]" title="Deliverables Done">{deliverablesDone}/{item.deliverables.length}</span>{/if}
 				{#if item.activeSession}
@@ -302,6 +330,15 @@
 				{#if status === 'waiting'}
 					<button type="button" class={btn} onclick={() => openPanel('wait')}>Waiting On…</button>
 				{/if}
+				{#if status === 'holding' && !item.goal}
+					{#if goals.length}<button type="button" class={btn} onclick={() => openPanel('attach')} data-action="attach-goal">Attach To Goal</button>{/if}
+					{#if looseTab}
+						<button type="button" class={btn} disabled={working} onclick={() => setGoalFields({ horizon: looseHorizon === 'next' ? 'later' : 'next' })} data-action="move-horizon">{looseHorizon === 'next' ? 'Move To Later' : 'Move To Next'}</button>
+					{/if}
+					{#if looseTab === 'flagged' || item.flagged}
+						<button type="button" class={btn} disabled={working} onclick={() => setGoalFields({ laterReviewed: true })} data-action="keep">Keep</button>
+					{/if}
+				{/if}
 				{#if status !== 'holding'}
 					<button type="button" class={btn} onclick={() => openPanel('give')}>Give To…</button>
 					<button type="button" class={btn} onclick={() => send({ assigneeId: null })}>To Holding</button>
@@ -319,6 +356,17 @@
 				<button type="button" class={btn} onclick={() => openPanel('deliverables')}>Deliverables</button>
 				<a class={btn} href="/list/item/{item.id}">Open Detail</a>
 			</div>
+		{:else if panel === 'attach'}
+			<form class="mt-2 flex flex-wrap gap-2 border-t border-[var(--color-tron-border)] pt-2" onsubmit={(e) => { e.preventDefault(); if (attachTo) setGoalFields({ goalId: attachTo }); }} data-panel="attach-goal">
+				<select class="{field} min-w-0 flex-1 basis-48" aria-label="Goal" bind:value={attachTo}>
+					<option value="" disabled>Goal</option>
+					{#each goals as g (g.id)}
+						<option value={g.id}>{goalLabel(g)}</option>
+					{/each}
+				</select>
+				<button type="submit" class={btnPrimary} disabled={!attachTo || working}>Attach</button>
+				<button type="button" class={btn} onclick={() => (panel = null)}>Cancel</button>
+			</form>
 		{:else if panel === 'deliverables'}
 			<div class="mt-2 space-y-2 border-t border-[var(--color-tron-border)] pt-2">
 				<Deliverables {item} {canWrite} {onreplace} {onerror} />

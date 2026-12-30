@@ -2,6 +2,9 @@
 	import { LIST_STATUS_META } from '$lib/shared/list-status';
 	import { invalidateAll } from '$app/navigation';
 	import ListBanner from '$lib/components/list/ListBanner.svelte';
+	import LoadLine from '$lib/components/list/LoadLine.svelte';
+	import type { GoalRef } from '$lib/shared/goals';
+	import type { GoalCaps } from '$lib/components/list/goals-client';
 	import { btn, chip, fixHref, personName, rankAll, type ListItem, type Person } from '$lib/components/list/list-client';
 
 	let { data } = $props();
@@ -11,7 +14,10 @@
 		doing: number;
 		waiting: number;
 		oldestDays: number;
-		items: Pick<ListItem, 'id' | 'trackingNumber' | 'title' | 'listStatus' | 'daysOnList' | 'waitingOn' | 'managerPinned' | 'needs' | 'needsText'>[];
+		items: (Pick<ListItem, 'id' | 'trackingNumber' | 'title' | 'listStatus' | 'daysOnList' | 'waitingOn' | 'managerPinned' | 'needs' | 'needsText'> & { goalNumber: string | null })[];
+		/** PRD 24 R24: load against the soft caps, and the goals this person's open items serve. */
+		load: { now: number; goals: number };
+		goals: GoalRef[];
 		agentDoing: number;
 		handsOnDoing: number;
 		rankedAt: string | null;
@@ -83,6 +89,16 @@
 					{row.doing} Doing · {row.open - row.doing - row.waiting} On List · {row.waiting} Waiting
 				</p>
 			</a>
+			<p class="tron-text-secondary mt-0.5 text-xs"><LoadLine now={row.load.now} goals={row.load.goals} caps={data.caps as GoalCaps} /></p>
+			{#if row.goals.length}
+				<p class="mt-1 flex flex-wrap gap-1.5" data-person-goals>
+					{#each row.goals as g (g.id)}
+						<a class="{chip} max-w-full border border-[var(--color-tron-border)] tron-text-secondary hover:border-[var(--color-tron-cyan)] hover:text-[var(--color-tron-cyan)]" href="/list/goals/{encodeURIComponent(g.id)}" title={g.title}>
+							<span class="truncate">{g.number ?? g.title}</span>
+						</a>
+					{/each}
+				</p>
+			{/if}
 			{#if row.open}
 				<p class="mt-0.5 flex flex-wrap gap-x-3 text-xs">
 					<span style={ageStyle(row.oldestDays)}>Oldest {row.oldestDays}d</span>
@@ -102,6 +118,7 @@
 								{#if item.listStatus === 'waiting' && item.waitingOn}
 									<span class="tron-text-muted hidden max-w-40 shrink-0 truncate text-xs sm:inline">On {item.waitingOn}</span>
 								{/if}
+								{#if item.goalNumber}<span class="tron-text-muted shrink-0 font-mono text-xs" data-item-goal>{item.goalNumber}</span>{/if}
 								{#if item.trackingNumber}<span class="tron-text-muted hidden shrink-0 font-mono text-xs sm:inline">{item.trackingNumber}</span>{/if}
 								<span class="w-8 shrink-0 text-right text-xs" style={ageStyle(item.daysOnList)}>{item.daysOnList}d</span>
 							</a>
@@ -113,7 +130,7 @@
 	{/each}
 	<a class={card} href="/list/holding">
 		<div class="flex items-baseline justify-between gap-2">
-			<p class="tron-text-primary text-base font-bold">Holding</p>
+			<p class="tron-text-primary text-base font-bold">Loose Work</p>
 			<p class="tron-text-secondary text-sm">{data.holdingCount} {data.holdingCount === 1 ? 'Item' : 'Items'}</p>
 		</div>
 	</a>

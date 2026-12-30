@@ -3,6 +3,8 @@
 	// a person's list (sectioned) and holding (flat). Re-order by the arrow buttons or by drag.
 	import { invalidateAll } from '$app/navigation';
 	import ListItemRow from './ListItemRow.svelte';
+	import type { GoalRef } from '$lib/shared/goals';
+	import { groupByGoal as groupRows, groupKeyOf } from './goals-client';
 	import { bracketRows, changeItem, inView, optimisticRows, reorder, type ItemChange, type ListItem, type ListOrder, type ListView, type Person, type SuggestedPair } from './list-client';
 
 	let {
@@ -20,6 +22,10 @@
 		allowedWorkAreas = null,
 		inlineActions = false,
 		pairs = [],
+		goals = [],
+		looseTab = null,
+		byGoal = false,
+		goalOrder = [],
 		onerror
 	}: {
 		items: ListItem[];
@@ -43,6 +49,13 @@
 		inlineActions?: boolean;
 		/** PRD 14 E1: agent + hands-on pairs to bracket in the On List section. */
 		pairs?: SuggestedPair[];
+		/** Loose Work (PRD 24 R18): open goals a row can be attached to, and the tab the rows are on. */
+		goals?: GoalRef[];
+		looseTab?: 'next' | 'later' | 'flagged' | null;
+		/** Open rows under one heading per goal, then Routine, then No Goal (PRD 24 R20). */
+		byGoal?: boolean;
+		/** Open goals' ids by distance then rank, for the order of the headings. */
+		goalOrder?: string[];
 		onerror?: (message: string) => void;
 	} = $props();
 
@@ -62,6 +75,10 @@
 		{ key: 'waiting', label: 'Waiting' }
 	] as const;
 	const by = (status: string) => rows.filter((i) => i.listStatus === status);
+	// Grouped by goal: inside a group the rows keep the section order (Doing, On List, Waiting) and their order in it.
+	const groups = $derived(byGoal && !flat ? groupRows(SECTIONS.flatMap((s) => by(s.key)), goalOrder) : []);
+	/** The rows a row can trade places with: same status, and under the same heading when grouped. */
+	const peersOf = (item: ListItem) => rows.filter((r) => r.listStatus === item.listStatus && (!byGoal || groupKeyOf(r) === groupKeyOf(item)));
 	const done = $derived(rows.filter((i) => i.listStatus === 'done'));
 	const showScores = $derived(
 		!flat && order === 'ai' && rows.some((i) => i.listPriority !== null && i.listStatus !== 'done' && i.listStatus !== 'dropped')
@@ -135,18 +152,20 @@
 	function move(id: string, dir: -1 | 1) {
 		const me = rows.find((r) => r.id === id);
 		if (!me) return;
-		const section = by(me.listStatus);
-		const i = section.findIndex((r) => r.id === id);
-		const j = i + dir;
-		if (j < 0 || j >= section.length) return;
-		// Moving down past j means landing before the row after j.
-		place(id, dir === -1 ? section[j].id : (section[j + 1]?.id ?? null));
+		const peers = peersOf(me);
+		const target = peers[peers.findIndex((r) => r.id === id) + dir];
+		if (!target) return;
+		// Land just before the neighbour above, or just after the neighbour below.
+		const without = rows.filter((r) => r.id !== id);
+		const at = without.indexOf(target) + (dir === 1 ? 1 : 0);
+		saveOrder([...without.slice(0, at), me, ...without.slice(at)], rows);
 	}
 
 	function dropOn(target: ListItem) {
 		const moving = rows.find((r) => r.id === dragId);
 		dragId = null;
 		if (!moving || moving.id === target.id || moving.listStatus !== target.listStatus) return;
+		if (byGoal && groupKeyOf(moving) !== groupKeyOf(target)) return;
 		place(moving.id, target.id);
 	}
 </script>
@@ -187,6 +206,9 @@
 			{meId}
 			{canWrite}
 			showOwner={flat}
+			showStatus={byGoal && !flat}
+			{goals}
+			{looseTab}
 			busy={!!busyIds[item.id]}
 			onchange={change}
 			onmove={sortable ? move : undefined}
@@ -217,7 +239,37 @@
 	{#if openCount === 0}
 		<p class="tron-text-muted py-8 text-center text-sm">{emptyText}</p>
 	{/if}
-	{#each SECTIONS as s (s.key)}
+	{#each groups as g (g.key)}
+		<section class="space-y-2" data-goal-group={g.key}>
+			<h3 class="flex items-baseline gap-2 text-sm font-bold">
+				{#if g.goal}
+					<a class="tron-text-secondary min-w-0 break-words hover:text-[var(--color-tron-cyan)]" href="/list/goals/{encodeURIComponent(g.goal.id)}">
+						{#if g.goal.number}<span class="tron-text-muted mr-1 font-mono text-xs font-medium">{g.goal.number}</span>{/if}{g.goal.title}
+					</a>
+				{:else}
+					<span class="tron-text-secondary uppercase tracking-wide">{g.label}</span>
+				{/if}
+				<span class="tron-text-muted shrink-0 text-xs font-medium">{g.items.length}</span>
+			</h3>
+			<div class="space-y-2" role="list">
+				{#each bracketRows(g.items, pairs) as b (b.key)}
+					{#if b.pair}
+						<div class="space-y-2 rounded-l-lg border-l-2 border-[var(--color-tron-cyan)] pl-2" data-pair={b.key}>
+							<p class="tron-text-muted text-xs" data-pair-text>{b.pair.text}</p>
+							{#each b.items as item (item.id)}
+								{@const peers = peersOf(item)}
+								{@render row(item, peers.indexOf(item), peers.length, !!ownerId && canWrite)}
+							{/each}
+						</div>
+					{:else}
+						{@const peers = peersOf(b.items[0])}
+						{@render row(b.items[0], peers.indexOf(b.items[0]), peers.length, !!ownerId && canWrite)}
+					{/if}
+				{/each}
+			</div>
+		</section>
+	{/each}
+	{#each byGoal ? [] : SECTIONS as s (s.key)}
 		{@const list = by(s.key)}
 		{#if list.length}
 			<section class="space-y-2">

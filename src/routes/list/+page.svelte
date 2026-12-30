@@ -5,6 +5,9 @@
 	import QuickAdd from '$lib/components/list/QuickAdd.svelte';
 	import RankLine from '$lib/components/list/RankLine.svelte';
 	import PairingHint from '$lib/components/list/PairingHint.svelte';
+	import LoadLine from '$lib/components/list/LoadLine.svelte';
+	import type { GoalRef } from '$lib/shared/goals';
+	import type { GoalCaps } from '$lib/components/list/goals-client';
 	import WaitingStrip from '$lib/components/voice/WaitingStrip.svelte';
 	import EodReminder from '$lib/components/voice/EodReminder.svelte';
 	import type { ListItem, ListOrder, Pairing, Person, SuggestedPair } from '$lib/components/list/list-client';
@@ -31,16 +34,17 @@
 		<h2 class="tron-text-primary text-2xl font-bold">My List</h2>
 		<p class="tron-text-muted text-sm">{day}</p>
 	</div>
+	<p class="tron-text-secondary text-sm"><LoadLine now={data.load.now} goals={data.load.goals} caps={data.caps as GoalCaps} /></p>
 	<p class="tron-text-secondary text-sm">
 		{count('doing')} Doing · {count('on_list')} On List · {count('waiting')} Waiting ·
-		<a class="underline hover:text-[var(--color-tron-cyan)]" href="/list/holding">{data.holdingCount} Holding</a>
+		<a class="underline hover:text-[var(--color-tron-cyan)]" href="/list/holding">{data.holdingCount} Loose</a>
 	</p>
 	<RankLine {items} order={data.order as ListOrder} userId="me" canRank={data.canWrite} />
 	{#if data.activityLine}<p class="tron-text-muted text-sm" data-activity-line>{data.activityLine}</p>{/if}
 </header>
 
 {#if data.canWrite}
-	<QuickAdd {people} meId={data.me.id} defaultTo="me" isManager={data.isManager} onadded={invalidateAll} onerror={(m) => (error = m)} />
+	<QuickAdd {people} meId={data.me.id} defaultTo="me" isManager={data.isManager} goals={data.myGoals as GoalRef[]} onadded={invalidateAll} onerror={(m) => (error = m)} />
 {/if}
 
 <PairingHint
@@ -62,6 +66,8 @@
 	meId={data.me.id}
 	canWrite={data.canWrite}
 	ownerId={data.me.id}
-	emptyText="Nothing on your list. Add something above or take an item from Holding."
+	byGoal
+	goalOrder={data.goalOrder as string[]}
+	emptyText="Nothing on your list. Add something above or take an item from Loose Work."
 	onerror={(m) => (error = m)}
 />

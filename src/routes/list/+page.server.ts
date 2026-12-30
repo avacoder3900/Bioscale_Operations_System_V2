@@ -8,17 +8,24 @@ import { getDayActivity } from '$lib/server/list/activity';
 import { isListManager } from '$lib/server/list/http';
 import { dateKey } from '$lib/server/cleaning/recurrence';
 import { allowedWorkAreas } from '$lib/server/hub/work-areas';
+import { goalCaps, listGoals } from '$lib/server/goals/service';
+import { activeGoalIds, nowLoad } from '$lib/server/goals/logic';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'kanban:read');
 	const meId = String(locals.user._id);
-	const [items, people, holdingCount] = await Promise.all([
+	const [items, people, holdingCount, goals, caps] = await Promise.all([
 		loadPersonList(meId, { includeDoneToday: true }),
 		listPeople(),
-		countHolding()
+		countHolding(),
+		listGoals({ status: 'open' }),
+		goalCaps()
 	]);
+	const open = items.filter((i) => i.listStatus === 'on_list' || i.listStatus === 'doing' || i.listStatus === 'waiting');
+	const nowGoals = goals.filter((g) => g.horizon === 'now').map((g) => ({ id: g.id, ownerId: g.owner?._id ?? null }));
+	const under = new Set(open.map((i) => i.goal?.id).filter(Boolean));
 	const order = orderOf(items);
 	const suggested = suggestOrder(items, { keepOrder: order === 'hand' });
 	const activity = await getDayActivity(meId).catch((err) => {
@@ -39,6 +46,11 @@ export const load: PageServerLoad = async ({ locals }) => {
 			canSpawn: hasPermission(locals.user, 'agent:run') || isAdmin(locals.user),
 			people,
 			holdingCount,
+			// PRD 24 R20, R21, R23: goal order for the headings, the load line, and the goals a new item of mine may go under.
+			goalOrder: goals.map((g) => g.id),
+			caps,
+			load: { now: nowLoad(open), goals: activeGoalIds(meId, nowGoals, open.map((i) => i.goal?.id)).length },
+			myGoals: goals.filter((g) => g.owner?._id === meId || under.has(g.id)).map((g) => ({ id: g.id, number: g.number, title: g.title, horizon: g.horizon })),
 			today: dateKey(new Date()),
 			me: { id: meId, username: locals.user.username },
 			canWrite: hasPermission(locals.user, 'kanban:write') || isAdmin(locals.user)

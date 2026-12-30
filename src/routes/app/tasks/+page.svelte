@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 
-	type Item = { id: string; trackingNumber: string | null; title: string; listStatus: string; dueDate: string | null; waitingOn: string | null; activeSession: { id: string; status: string } | null };
+	type Item = { id: string; trackingNumber: string | null; title: string; listStatus: string; dueDate: string | null; waitingOn: string | null; activeSession: { id: string; status: string } | null; goalTitle?: string | null };
 
 	let { data }: { data: { items: Item[]; canWrite: boolean; canSpawn: boolean } } = $props();
 
@@ -77,7 +77,7 @@
 					<span class="status shrink-0" class:doing={item.listStatus === 'doing'} class:waiting={item.listStatus === 'waiting'}>{LABEL[item.listStatus] ?? item.listStatus}</span>
 				</div>
 				<p class="app-muted">
-					{item.trackingNumber ?? ''}{item.dueDate ? ` · Due ${item.dueDate.slice(0, 10)}` : ''}{item.waitingOn ? ` · Waiting On ${item.waitingOn}` : ''}{item.activeSession ? ` · Agent ${item.activeSession.status}` : ''}
+					{item.trackingNumber ?? ''}{item.dueDate ? ` · Due ${item.dueDate.slice(0, 10)}` : ''}{item.waitingOn ? ` · Waiting On ${item.waitingOn}` : ''}{item.activeSession ? ` · Agent ${item.activeSession.status}` : ''}{item.goalTitle ? `${item.trackingNumber || item.dueDate || item.waitingOn || item.activeSession ? ' · ' : ''}${item.goalTitle}` : ''}
 				</p>
 				{#if data.canWrite}
 					<div class="mt-2 flex gap-2">

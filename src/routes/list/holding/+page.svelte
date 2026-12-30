@@ -3,12 +3,22 @@
 	import ListBoard from '$lib/components/list/ListBoard.svelte';
 	import ListBanner from '$lib/components/list/ListBanner.svelte';
 	import QuickAdd from '$lib/components/list/QuickAdd.svelte';
+	import type { GoalRef } from '$lib/shared/goals';
 	import { btn, btnPrimary, field, giveMany, personName, type ListItem, type Person } from '$lib/components/list/list-client';
 
 	let { data } = $props();
 	const items = $derived(data.items as ListItem[]);
 	const people = $derived(data.people as Person[]);
 	let error = $state<string | null>(null);
+	type Tab = 'next' | 'later' | 'flagged';
+	const tab = $derived(data.tab as Tab);
+	const counts = $derived(data.counts as Record<Tab, number>);
+	const TABS: { key: Tab; label: string }[] = [
+		{ key: 'next', label: 'Next' },
+		{ key: 'later', label: 'Later' },
+		{ key: 'flagged', label: 'Flagged' }
+	];
+	const tabHref = (t: Tab, needs = false) => `/list/holding?tab=${t}${needs ? '&needs=1' : ''}`;
 
 	// Bulk give (managers): pick rows, then one request.
 	const bulk = $derived(data.canWrite && data.isManager);
@@ -48,12 +58,12 @@
 <ListBanner bind:message={error} />
 
 <header class="flex flex-wrap items-baseline justify-between gap-2">
-	<h2 class="tron-text-primary text-2xl font-bold">Holding</h2>
+	<h2 class="tron-text-primary text-2xl font-bold">Loose Work</h2>
 	<div class="flex flex-wrap items-center gap-2">
 		{#if data.needsDetailCount || data.needsOnly}
 			<a
 				class="{btn} {data.needsOnly ? 'border-[var(--color-tron-cyan)] text-[var(--color-tron-cyan)]' : ''}"
-				href={data.needsOnly ? '/list/holding' : '/list/holding?needs=1'}
+				href={tabHref(tab, !data.needsOnly)}
 				aria-current={data.needsOnly ? 'true' : undefined}
 				data-needs-filter
 			>
@@ -63,6 +73,18 @@
 		<p class="tron-text-secondary text-sm">{data.total} {data.total === 1 ? 'Item' : 'Items'}</p>
 	</div>
 </header>
+
+<p class="text-sm" data-queued-line>
+	<a class="tron-text-secondary underline hover:text-[var(--color-tron-cyan)]" href="/list/goals">{data.queuedCount} Queued Under Goals</a>
+</p>
+
+<nav class="flex gap-2" aria-label="Distance" data-loose-tabs>
+	{#each TABS as t (t.key)}
+		<a class="{btn} flex-1 {tab === t.key ? 'border-[var(--color-tron-cyan)] text-[var(--color-tron-cyan)]' : ''}" href={tabHref(t.key)} aria-current={tab === t.key ? 'page' : undefined} data-loose-tab={t.key}>
+			{t.label} <span class="tron-text-muted ml-1.5 text-xs">{counts[t.key]}</span>
+		</a>
+	{/each}
+</nav>
 
 {#if data.canWrite}
 	<QuickAdd {people} meId={data.me.id} defaultTo="holding" isManager={data.isManager} onadded={invalidateAll} onerror={(m) => (error = m)} />
@@ -90,18 +112,14 @@
 	canWrite={data.canWrite}
 	isManager={data.isManager}
 	selectable={bulk}
+	goals={data.goals as GoalRef[]}
+	looseTab={tab}
 	bind:selected
 	flat
 	inlineActions
-	emptyText={data.needsOnly ? 'Every holding item has the detail it needs.' : data.triageClosed ? 'Holding is clear. Your triage item was closed.' : 'Holding is clear.'}
+	emptyText={data.needsOnly ? 'Every loose task here has the detail it needs.' : data.triageClosed ? 'Loose work is clear. Your triage item was closed.' : tab === 'flagged' ? 'Nothing is flagged.' : 'Nothing here.'}
 	onerror={(m) => (error = m)}
 />
-
-{#if data.nextBefore}
-	<div class="flex justify-center">
-		<a class={btn} href="/list/holding?before={encodeURIComponent(data.nextBefore)}">Load More</a>
-	</div>
-{/if}
 
 {#if bulk && chosen.length}
 	<form
