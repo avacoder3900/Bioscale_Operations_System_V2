@@ -232,3 +232,27 @@ describe('links and titles', () => {
 		expect(hrefFor('meeting', 'm', 'jacob')).toBe('/list/voice');
 	});
 });
+
+describe('daily summaries (hub PRD 18 R24)', () => {
+	const raw = { memos: [], plans: [], doneTasks: [], openTasks: [] };
+	it('adds the week’s nightly summaries, oldest first, and leaves the rest as it was', () => {
+		const m = buildMaterial('2026-12-23', {
+			...raw,
+			dailySummaries: [
+				{ day: '2026-12-23', summary: { headline: 'Rail quote arrived.', decisions: [{ text: 'Order two rails' }, { text: '' }] } },
+				{ day: '2026-12-21', summary: { headline: 'The  shim is cut.', decisions: [] } },
+				{ day: '2026-12-28', summary: { headline: 'Next week', decisions: [] } },
+				{ day: '2026-12-22', summary: { headline: '', decisions: [] } }
+			]
+		});
+		expect(m.dailySummaries).toEqual([
+			{ day: '2026-12-21', headline: 'The shim is cut.', decisions: [] },
+			{ day: '2026-12-23', headline: 'Rail quote arrived.', decisions: ['Order two rails'] }
+		]);
+		expect(m.sources).toEqual([]);
+		expect(fallbackMarkdown(m)).toBe(fallbackMarkdown(buildMaterial('2026-12-23', raw)));
+	});
+	it('is empty when none are given', () => {
+		expect(buildMaterial('2026-12-23', raw).dailySummaries).toEqual([]);
+	});
+});

@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
 	opts: null as any,
 	audits: [] as any[],
 	queried: [] as string[],
+	daily: [] as any[],
 	writeIssue: null as any
 }));
 
@@ -32,6 +33,7 @@ vi.mock('$lib/server/db', () => {
 			}
 		},
 		PlanningDocument: { find: () => (state.queried.push('planning_documents'), chain([])) },
+		DailySynthesis: { find: () => chain(state.daily ?? []) },
 		KanbanTask: {
 			find: (f: any) => {
 				state.queried.push('kanban_tasks');

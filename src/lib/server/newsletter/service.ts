@@ -3,14 +3,15 @@
  * writing the draft, editing it and publishing it. The only writer of the
  * `newsletters` collection.
  *
- * Reads voice_memos, planning_documents and kanban_tasks and nothing else. It
+ * Reads voice_memos, planning_documents, kanban_tasks and daily_syntheses (the
+ * nightly summaries, hub PRD 18 R24) and nothing else. It
  * never reads subjects, app users, sessions, users or integrations.
  *
  * One model call per issue when a key is set. Without a key, or when the call
  * fails, the issue is the plain listing from gather.ts and the reason is kept
  * on the record (`llmError`) — generating never fails because of the model.
  */
-import { connectDB, generateId, AuditLog, KanbanTask, Newsletter, PlanningDocument, VoiceMemo } from '$lib/server/db';
+import { connectDB, generateId, AuditLog, DailySynthesis, KanbanTask, Newsletter, PlanningDocument, VoiceMemo } from '$lib/server/db';
 import { addDays, isDay, labDay } from '$lib/server/voice-memos/checkin';
 import { renderDigestMarkdown } from '$lib/server/voice-memos/markdown';
 import { buildMaterial, counts, fallbackMarkdown, isEmpty, issueTitle, weekRange, type Material } from './gather';
@@ -51,7 +52,7 @@ export async function loadWeekMaterial(day?: string): Promise<Material> {
 	const to = new Date(`${addDays(weekEnd, 2)}T23:59:59Z`);
 	const between = { $gte: from, $lte: to };
 
-	const [memos, plans, doneTasks, openTasks] = await Promise.all([
+	const [memos, plans, doneTasks, openTasks, dailySummaries] = await Promise.all([
 		VoiceMemo.find({ recordedAt: between, kind: { $in: ['eod', 'meeting', 'experiment'] }, sourceDeletedAt: null })
 			.select('_id kind speaker needsPerson title restTitle transcript experimentRef recordedAt sourceDeletedAt parts')
 			.lean(),
@@ -68,9 +69,11 @@ export async function loadWeekMaterial(day?: string): Promise<Material> {
 			$or: [{ dueDate: { $gte: from, $lte: new Date(`${addDays(weekEnd, 16)}T00:00:00Z`) } }, { listStatus: 'doing' }, { status: 'wip' }]
 		})
 			.select('_id trackingNumber title description assignee tags status listStatus dueDate listPriority routine review')
-			.lean()
+			.lean(),
+		// Hub PRD 18 R24: the nightly summaries a model wrote for the days of this week (not skipped days, not plain counts).
+		DailySynthesis.find({ day: { $gte: week, $lte: weekEnd }, status: { $ne: 'skipped' }, mode: 'ai' }).select('day summary.headline summary.decisions').lean()
 	]);
-	return buildMaterial(week, { memos, plans, doneTasks, openTasks });
+	return buildMaterial(week, { memos, plans, doneTasks, openTasks, dailySummaries });
 }
 
 export function serialize(n: any, withBody = false) {

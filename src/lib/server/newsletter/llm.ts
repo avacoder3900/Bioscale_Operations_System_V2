@@ -102,7 +102,9 @@ export function materialForPrompt(m: Material, max = MAX_MATERIAL_CHARS): string
 			tasksFinished: m.doneTasks,
 			experimentNotes: m.experiments.map((e) => ({ ...e, text: e.text.slice(0, noteChars) })),
 			experimentTasksInProgress: m.experimentTasks,
-			tasksDueSoon: m.comingUp
+			tasksDueSoon: m.comingUp,
+			// Hub PRD 18 R24: present only when the week has nightly summaries.
+			...(m.dailySummaries?.length ? { dailySummaries: m.dailySummaries } : {})
 		});
 	let chars = 2500;
 	let text = build(chars);

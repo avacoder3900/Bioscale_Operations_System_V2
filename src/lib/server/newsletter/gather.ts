@@ -30,6 +30,8 @@ export interface Material {
 	experiments: { ref: string; name: string; notes: number; speakers: string[]; text: string }[];
 	experimentTasks: { ref: string; title: string; description: string | null; owner: string | null }[];
 	comingUp: { ref: string; title: string; owner: string | null; dueDate: string }[];
+	/** Hub PRD 18 R24: the week's nightly summaries (headline and decisions), oldest first. A source block for the writer only: no source reference, not in the plain listing. */
+	dailySummaries: { day: string; headline: string; decisions: string[] }[];
 	sources: Source[];
 }
 
@@ -40,6 +42,8 @@ export interface RawInput {
 	doneTasks: any[];
 	/** Open tasks: used for "Coming Up" (due soon) and the experiment in progress. */
 	openTasks: any[];
+	/** daily_syntheses rows of the week (hub PRD 18 R24): { day, summary: { headline, decisions[{ text }] } }. Optional. */
+	dailySummaries?: any[];
 }
 
 /** How much of one note is kept, and how many items of each kind. */
@@ -86,7 +90,13 @@ export function buildMaterial(day: string, raw: RawInput): Material {
 		sources.push({ ref, kind, id: String(id), label: clip(oneLine(label) || kind, 120), href: hrefFor(kind, String(id), speaker) });
 		return ref;
 	};
-	const m: Material = { week, weekEnd, eodNotes: [], plans: [], decisions: [], openQuestions: [], doneTasks: [], experiments: [], experimentTasks: [], comingUp: [], sources };
+	const m: Material = { week, weekEnd, eodNotes: [], plans: [], decisions: [], openQuestions: [], doneTasks: [], experiments: [], experimentTasks: [], comingUp: [], dailySummaries: [], sources };
+
+	for (const d of [...(raw.dailySummaries ?? [])].filter((x) => x && inWeek(x.day)).sort((a, b) => String(a.day).localeCompare(String(b.day))).slice(0, 7)) {
+		const headline = clip(oneLine(d.summary?.headline), 400);
+		const decisions = (Array.isArray(d.summary?.decisions) ? d.summary.decisions : []).map((x: any) => clip(oneLine(x?.text), 400)).filter(Boolean).slice(0, 20);
+		if (headline || decisions.length) m.dailySummaries.push({ day: d.day, headline, decisions });
+	}
 
 	const memos = (raw.memos ?? [])
 		.filter((x) => x && !x.sourceDeletedAt && inWeek(dayOf(x.recordedAt)))
