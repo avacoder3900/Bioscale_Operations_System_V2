@@ -302,8 +302,9 @@ export async function createListItem(
 	const owner = input.assigneeId ? await resolveUser(input.assigneeId) : null;
 	let manager: boolean | undefined = opts.manager;
 	const isManager = async () => (manager ??= await actorIsManager(actor));
-	const systemWork = actor._id === 'system' || !!opts.followUp || isSystemWork({ routine: input.routine, review: input.review, source: input.source });
-	// PRD 23 R9: work for someone else waits for the night, unless a manager (or the list itself) put it there.
+	const systemWork = !!opts.followUp || isSystemWork({ routine: input.routine, review: input.review, source: input.source });
+	// PRD 23 R9: work for someone else waits for the night, unless a manager put it there or it is the list's own item
+	// (routine work, a review item, a system item). A caller with no person behind it is never a manager.
 	const waits = !!owner && owner._id !== actor._id && !systemWork && !(await isManager());
 	const assignee = waits ? null : owner;
 	let plannedFor = waits ? owner : null;
@@ -319,7 +320,7 @@ export async function createListItem(
 		const goal: any = await Goal.findById(String(input.goalId)).select('status owner').lean();
 		if (!goal) throw new ListError('NOT_FOUND', 'Goal not found.');
 		if (goal.status !== 'open') throw new ListError('INVALID_INPUT', 'That goal is closed.');
-		if (actor._id !== 'system') {
+		{
 			const goalOwner = !!goal.owner?._id && String(goal.owner._id) === actor._id;
 			const taskIsOwn = !!assignee && assignee._id === actor._id;
 			const allowed =
@@ -334,7 +335,7 @@ export async function createListItem(
 	}
 	let horizon: 'next' | 'later' | undefined;
 	if (input.horizon === 'next' || input.horizon === 'later') {
-		if (input.horizon === 'next' && actor._id !== 'system' && !(await isManager())) throw new ListError('FORBIDDEN', 'Only a manager can mark loose work as Next.');
+		if (input.horizon === 'next' && !(await isManager())) throw new ListError('FORBIDDEN', 'Only a manager can mark loose work as Next.');
 		if (!assignee && !goalId) horizon = input.horizon;
 	}
 	const workArea = input.workArea === undefined ? 'none' : checkWorkArea(input.workArea);
@@ -631,7 +632,7 @@ export async function assignItem(taskId: string, userId: string | null, actor: A
 	const sameOwner = (next?._id ?? null) === prevId;
 	if (sameOwner && from === to) return readItem(taskId);
 
-	if (next && !sameOwner && next._id !== actor._id && actor._id !== 'system' && !isSystemWork(task) && !(opts.manager ?? (await actorIsManager(actor)))) {
+	if (next && !sameOwner && next._id !== actor._id && !isSystemWork(task) && !(opts.manager ?? (await actorIsManager(actor)))) {
 		const details = { to: next.username, from: task.assignee?.username ?? null, kind: 'waits' };
 		await KanbanTask.updateOne(
 			{ _id: task._id },

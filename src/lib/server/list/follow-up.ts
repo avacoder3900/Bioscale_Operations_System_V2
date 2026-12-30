@@ -17,7 +17,7 @@ export const FOLLOW_UP_RULE = `Follow-ups. When the speaker says a listed task i
 - taskRef: the finished task, by its taskId or number exactly as listed. Never a task that is not in the list.
 - title: the short line for the next piece of work, to the task standard.
 - description: the description of the standard, from what was said. null when the speaker gave nothing beyond the short line.
-The list then marks the old task done, adds the new one at the bottom of the same person's list and links the two. Use a follow-up only when the next work carries on from the finished task. Work that is new and unrelated is a new task. A task that is finished with nothing named next is not a follow-up. Do not also return the same next work as a new task.`;
+The list then marks the old task done, puts the new one in its place on the same person's list, under the same goal, and links the two. Use a follow-up only when the next work carries on from the finished task. Work that is new and unrelated is a new task. A task that is finished with nothing named next is not a follow-up. Do not also return the same next work as a new task.`;
 
 /** JSON-schema fragment for the `followUps` array of a structured-output call. */
 export const FOLLOW_UPS_SCHEMA = {

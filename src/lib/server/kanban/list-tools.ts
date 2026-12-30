@@ -31,6 +31,7 @@ import {
 import { deriveListStatus, isListStatus, LEGACY_STATUS_FOR, LIST_STATUSES, type ListStatus } from '$lib/shared/list-status';
 import { ALL_STATUSES, LINK_INVERSE, isKanbanLinkType, type KanbanLinkType } from '$lib/shared/kanban-status';
 import { addLink, removeLink, setParent, readLinks, TransitionError } from './transition.js';
+import { GoalError, listGoals, setTaskGoal } from '$lib/server/goals/service';
 
 /** Arguments from the two-tier board that the list has no use for (R17). */
 export const IGNORED_ARGS = [
@@ -158,6 +159,7 @@ async function noteChange(taskId: string, actor: Actor, action: string, details:
 export function taskEcho(task: any, item: ListItem) {
 	return {
 		id: item.id,
+		goalId: task?.goalId ?? item.goalId ?? null,
 		trackingNumber: item.trackingNumber,
 		title: item.title,
 		listStatus: item.listStatus,
@@ -249,7 +251,9 @@ export async function captureItem(body: any, actor: Actor, defaults: CaptureDefa
 			workMode: b.workMode,
 			workArea: b.workArea,
 			source: tpl ? 'template' : b.source || defaults.source || 'agent',
-			sourceRef: tpl ? `template:${tpl._id}` : b.sourceRef || undefined
+			sourceRef: tpl ? `template:${tpl._id}` : b.sourceRef || undefined,
+			// Hub PRD 22 R19: under a goal. The list service decides whether this actor may put it there.
+			...(typeof b.goalId === 'string' && b.goalId.trim() ? { goalId: b.goalId.trim() } : {})
 		},
 		actor
 	);
@@ -291,6 +295,8 @@ export async function captureItem(body: any, actor: Actor, defaults: CaptureDefa
 	const task: any = await KanbanTask.findById(item.id).lean();
 	return {
 		...taskEcho(task, item),
+		// Hub PRD 23 R9: 'tonight' = it is for someone else and waits in holding for the night's plan.
+		placed: item.placed ?? 'now',
 		...(tpl ? { template: tpl.name } : {}),
 		...(linkResults.length ? { linkResults } : {}),
 		ignored: ignoredArgs(b)
@@ -357,6 +363,19 @@ export async function updateTask(taskRef: unknown, body: any, actor: Actor) {
 		const before = task.assignee?._id ? String(task.assignee._id) : null;
 		item = await assignItem(id, next?._id ?? null, actor);
 		if ((next?._id ?? null) !== before) changedFields.push('assignee');
+	}
+
+	// Hub PRD 22 R19: a goal id puts the item under that goal, null takes it out. Management or the goal's owner.
+	if (b.goalId !== undefined) {
+		const before = task.goalId ?? null;
+		const next = typeof b.goalId === 'string' && b.goalId.trim() ? b.goalId.trim() : null;
+		if (next !== before) {
+			item = await setTaskGoal(id, next, actor).catch((e) => {
+				if (e instanceof GoalError) throw new ListError(e.code === 'NOT_FOUND' ? 'NOT_FOUND' : e.code === 'FORBIDDEN' ? 'FORBIDDEN' : 'INVALID_INPUT', e.message);
+				throw e;
+			});
+			changedFields.push('goalId');
+		}
 	}
 
 	if (b.status !== undefined && b.status !== null) {
@@ -650,4 +669,11 @@ export function toolFailure(e: unknown): { status: number; body: { success: fals
 		return { status: e.code === 'NOT_FOUND' ? 404 : 400, body: { success: false, error: e.message, code: e.code } };
 	}
 	return null;
+}
+
+/** goals_list (hub PRD 22 R19): the goals as the goals screen shows them. Read only: no tool creates, ranks or closes a goal. */
+export async function goalsList(opts: { horizon?: string | null; status?: string | null } = {}) {
+	const horizon = opts.horizon === 'now' || opts.horizon === 'next' || opts.horizon === 'later' ? opts.horizon : null;
+	const status = opts.status === 'closed' || opts.status === 'dropped' || opts.status === 'all' ? opts.status : 'open';
+	return { goals: await listGoals({ horizon, status }) };
 }

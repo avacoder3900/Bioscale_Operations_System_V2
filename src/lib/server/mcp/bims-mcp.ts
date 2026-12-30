@@ -168,6 +168,7 @@ const CAPTURE_ITEM_SHAPE = {
 	tags: z.array(z.string()).optional().describe('Trimmed and case-folded onto the existing vocabulary server-side. At most 12.'),
 	parentTaskId: z.string().optional().describe('Create as a subtask of this task.'),
 	sourceRef: z.string().optional().describe('External reference (e.g. pr:123, branch:name, plan:<planId>, or a ticket id).'),
+	goalId: z.string().optional().describe('Put the item under this goal (an id from goals_list). Allowed for a manager, the goal\'s owner, or a person adding their own task to a goal they already have tasks under. Omit for work with no goal.'),
 	dor: DOR_FIELD,
 	links: LINKS_FIELD,
 	blockedBy: BLOCKED_BY_FIELD,
@@ -932,8 +933,24 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 			})
 	);
 
+	server.registerTool(
+		'goals_list',
+		{ annotations: READ_ONLY,
+			description:
+				'The goals: the streams of work tasks sit under. Each goal has id, number (GOAL-001), title, output (what exists when it is done), owner, horizon (now, next or later), rank inside its horizon, status, plan, cycle, counts (queued, onLists, doing, waiting, done, dropped), needsCheck (in Now with nothing left to do: management must say whether the output is there) and flagged (in Later and untouched for a long time). Ordered by horizon, then rank. ' +
+				'READ ONLY. No tool creates, changes, ranks, checks or closes a goal: only management does, in BIMS on the Goals screen. You may suggest a goal in words. To put a task under a goal, pass its id as goalId to kanban_capture or kanban_update_task.',
+			inputSchema: z.object({
+				horizon: z.enum(['now', 'next', 'later']).optional().describe('Only goals at this distance.'),
+				status: z.enum(['open', 'closed', 'dropped', 'all']).optional().describe('Default open.')
+			})
+		},
+		async ({ horizon, status }) => callAgentApi(fetcher, '/api/agent/operations/kanban/goals', { query: { horizon, status } })
+	);
+
 	const CAPTURE_DOCTRINE =
 		'Only a title is required. WHERE IT LANDS: name an owner (assignee = BIMS username) and it goes to the bottom of that person\'s list as on_list; name nobody and it goes to holding, where anyone can take it. Clear owner → their list; unclear → holding. ' +
+		'WORK FOR SOMEONE ELSE WAITS: when the owner is not the actor and the actor is not a manager, the item is NOT put on that person\'s list now. It is stored in holding, marked for them, and the night\'s plan places it; the result says placed:"tonight" (otherwise placed:"now"). Tell the person that. An item for the actor themselves, or one a manager gives, lands at once. ' +
+		'GOALS: goalId puts the item under a goal (see goals_list). No tool creates, ranks, checks or closes a goal: management does that in BIMS on the Goals screen. ' +
 		'There are no gates: no sizing, no Definition of Ready, no limits. ' +
 		'DISCOVERED-WORK TEST — when the idea came up while working another item, ask: "If work stopped right now, is that ' +
 		"item's stated outcome achieved?\" YES → create it here with origin:'discovered' and spawnedFrom set. NO → it was always " +
@@ -1122,7 +1139,9 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 				'SPOKEN OR TYPED WORK UPDATES GO TO kanban_my_tasks + kanban_memo, NOT HERE: when a person tells you what they did, are doing, finished or are stuck on, call kanban_my_tasks and then kanban_memo. Use this tool for deliberate edits. ' +
 				`Change one list item: its status, its owner, or its fields. status is a list status — ${LIST_STATUS_NAMES.join(', ')} — and any move is allowed; nothing is refused and there is no limit on how many items a person has in doing. ` +
 				'An old board status name is still accepted and mapped (wip → doing; blocked, review → waiting; declined → dropped; ready, captured, processed, icebox → on_list when the item has an owner, else holding); the result\'s listStatus says where it ended up. ' +
-				'OWNER: assignee (username) gives the item to that person (a give; your own actor name is a take); assignee:null sends it to holding. Holding means no owner: moving a holding item to doing takes it for the actor. Reopening a done or dropped item puts it at the bottom of the owner\'s list. ' +
+				'OWNER: assignee (username) gives the item to that person (a give; your own actor name is a take); assignee:null sends it to holding. Only a manager gives work to another person during the day: for anyone else the give is refused with WAITS_FOR_NIGHT, the item is marked for that person and the night\'s plan places it (say so; do not retry). ' +
+				'GOAL: goalId puts the item under a goal (ids from goals_list), null takes it out; a manager or the goal\'s owner may do this. No tool creates, ranks, checks or closes a goal. ' +
+				'Holding means no owner: moving a holding item to doing takes it for the actor. Reopening a done or dropped item puts it at the bottom of the owner\'s list. ' +
 				'When you rewrite a title or description, write it to the task standard: ' + TASK_STANDARD_TEXT + ' ' +
 				'Applied in this order: owner, status, fields. reason is kept with waiting and dropped; waitingOn names what a waiting item waits on. Every change is logged with who did it. The result carries ignored[] — arguments from the old board that were accepted and not used.',
 			inputSchema: z.object({
@@ -1141,6 +1160,7 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 				dueDate: z.string().nullable().optional().describe('ISO date string; null clears it.'),
 				tags: z.array(z.string()).optional(),
 				sourceRef: z.string().optional().describe("External link — software items: pr:<number>, branch:<name>, commit:<sha>; plan imports: plan:<planId> (from kanban_file_plan)."),
+				goalId: z.string().nullable().optional().describe('Goal id from goals_list to put the item under; null takes it out of its goal.'),
 				dor: DOR_FIELD,
 				links: LINKS_FIELD,
 				blockedBy: BLOCKED_BY_FIELD,
