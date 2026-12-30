@@ -1,6 +1,6 @@
 /**
  * Send a unit to servicing (hub PRD 15 R14). One function for the desktop unit
- * page (/spu/[spuId], action openService) and the phone app (/app/spu/[spuId]),
+ * page (/spu/[spuId], action openService) and the phone app (/app/spu, action service),
  * so a service intake is recorded the same way wherever it is made.
  */
 import { Spu, AuditLog, generateId } from '$lib/server/db';
