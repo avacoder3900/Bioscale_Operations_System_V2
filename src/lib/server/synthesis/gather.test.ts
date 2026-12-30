@@ -1,4 +1,4 @@
-/** Nightly synthesis input (hub PRD 18 §2): shaping, what is left out, the caps and the plain summary. */
+/** Nightly synthesis input (hub PRD 18 §2): shaping, what is left out, the caps and the plain summary. The goal blocks of hub PRD 25 are in gather-goals.test.ts. */
 import { describe, it, expect } from 'vitest';
 import { buildInput, byteLength, capInput, changeOf, fallbackSummary, isQuietDay, LIMITS, MAX_INPUT_BYTES, renderInput, type RawDay } from './gather';
 
@@ -79,10 +79,10 @@ describe('buildInput', () => {
 
 	it('open lists in the order given, without routine chores, system reminders or unknown people', () => {
 		expect(input.lists).toEqual([
-			{ username: 'jacob', items: [{ taskId: 't1', number: 'TASK-1', title: 'Cut aluminum shim on the Cricut', status: 'doing', doneWhen: 'Shim fits', waitingOn: null, waitingReason: null }] },
-			{ username: 'alejandro', items: [{ taskId: 't2', number: 'TASK-2', title: 'Ask linear rail supplier about tolerance', status: 'waiting', doneWhen: null, waitingOn: 'supplier', waitingReason: null }] }
+			{ username: 'jacob', items: [{ taskId: 't1', number: 'TASK-1', title: 'Cut aluminum shim on the Cricut', status: 'doing', doneWhen: 'Shim fits', waitingOn: null, waitingReason: null, goal: null }] },
+			{ username: 'alejandro', items: [{ taskId: 't2', number: 'TASK-2', title: 'Ask linear rail supplier about tolerance', status: 'waiting', doneWhen: null, waitingOn: 'supplier', waitingReason: null, goal: null }] }
 		]);
-		expect(input.holding).toEqual([{ taskId: 't3', number: 'TASK-3', title: 'Buy small Wi-Fi scanner' }]);
+		expect(input.loose).toEqual([{ taskId: 't3', number: 'TASK-3', title: 'Buy small Wi-Fi scanner', distance: 'later', ageDays: null, flagged: false, pendingFor: null }]);
 	});
 
 	it('names who sent no end-of-day note, among people with open items or activity', () => {
@@ -102,7 +102,7 @@ describe('buildInput', () => {
 
 	it('renders the labelled blocks', () => {
 		const text = renderInput(input);
-		for (const b of ['eod_notes', 'spikes', 'meetings', 'session_trail', 'list_changes', 'commits', 'lists', 'holding', 'no_note_from']) {
+		for (const b of ['eod_notes', 'spikes', 'meetings', 'session_trail', 'list_changes', 'commits', 'lists', 'goals', 'now_plan', 'loose', 'caps', 'no_note_from']) {
 			expect(text).toContain(`<${b}>`);
 			expect(text).toContain(`</${b}>`);
 		}
@@ -111,7 +111,7 @@ describe('buildInput', () => {
 
 	it('holding is capped at 80', () => {
 		const many = buildInput(raw({ holding: Array.from({ length: 200 }, (_, i) => item(`h${i}`, 1000 + i, `Holding item ${i}`)) })).input;
-		expect(many.holding).toHaveLength(LIMITS.holding);
+		expect(many.loose).toHaveLength(LIMITS.holding);
 	});
 
 	it('a day with no notes, handoffs or list changes is quiet', () => {
@@ -155,7 +155,7 @@ describe('capInput (R8)', () => {
 		const { input } = buildInput(raw());
 		const out = capInput(input, 600);
 		expect(out.inputCut).toBe(true);
-		expect(byteLength(renderInput(out))).toBeLessThanOrEqual(1200);
+		expect(byteLength(renderInput(out))).toBeLessThanOrEqual(1600); // the block labels and the caps line are never cut
 	});
 });
 

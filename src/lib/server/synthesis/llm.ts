@@ -11,7 +11,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { checkSynthesis, MalformedSynthesis, type Proposal } from './check.js';
 import { renderInput, type DayInput, type DaySummary, type Known } from './gather.js';
-import { nightlySystemPrompt, SYNTHESIS_SCHEMA } from './prompt.js';
+import { nightlySystemPrompt, SYNTHESIS_SCHEMA_V2 } from './prompt.js';
 
 export const synthesisModel = () => process.env.SYNTHESIS_MODEL || process.env.VOICE_SPIKE_MODEL || process.env.KANBAN_MEMO_MODEL || 'claude-opus-5-5';
 
@@ -31,7 +31,7 @@ export const callModel: ModelCall = async (system, user) => {
 		model,
 		max_tokens: 16000,
 		system: [{ type: 'text', text: system }],
-		output_config: { format: { type: 'json_schema', schema: SYNTHESIS_SCHEMA as any } },
+		output_config: { format: { type: 'json_schema', schema: SYNTHESIS_SCHEMA_V2 as any } },
 		messages: [{ role: 'user', content: user }]
 	});
 	if ((response.stop_reason as string) === 'refusal') throw new Error('The model declined to write the synthesis.');

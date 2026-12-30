@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { costUsd, writeSynthesis, type ModelCall } from './llm';
 import { buildInput } from './gather';
-import { NIGHTLY_PROMPT_V1 } from './prompt';
+import { NIGHTLY_PROMPT_V1, NIGHTLY_PROMPT_V2 } from './prompt';
 
 const { input, known } = buildInput({
 	day: '2026-12-29',
@@ -30,7 +30,9 @@ describe('writeSynthesis', () => {
 		const w = await writeSynthesis(input, known, call);
 		expect(call).toHaveBeenCalledTimes(1);
 		const [system, user] = call.mock.calls[0];
-		expect(system.startsWith(NIGHTLY_PROMPT_V1.split('{{')[0])).toBe(true);
+		expect(system.startsWith(NIGHTLY_PROMPT_V2.split('{{')[0])).toBe(true); // nightly-v2 is the one sent (hub PRD 25)
+		expect(system).not.toBe(NIGHTLY_PROMPT_V1);
+		expect(user).toContain('<now_plan>');
 		expect(user).toContain('<eod_notes>');
 		expect(user).toContain('Shim is cut.');
 		expect(w.proposals.map((p) => [p.type, p.taskId, p.sources])).toEqual([['mark_done', 't1', ['n1']]]);

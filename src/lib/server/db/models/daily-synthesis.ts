@@ -27,11 +27,16 @@ const proposalSchema = new Schema(
 		id: { type: String, required: true }, // 'p1' …, stable inside one draft
 		type: {
 			type: String,
-			enum: ['mark_done', 'follow_up', 'add_task', 'assign', 'move_to_holding', 'set_waiting', 'reorder', 'needs_detail'],
+			// nightly-v1 (PRD 18), then the goal-aware types of nightly-v2 (PRD 25).
+			enum: [
+				'mark_done', 'follow_up', 'add_task', 'assign', 'move_to_holding', 'set_waiting', 'reorder', 'needs_detail',
+				'attach_to_goal', 'pull_to_now', 'hold_back', 'size', 'split', 'pair', 'goal_check', 'suggest_goal'
+			],
 			required: true
 		},
 		taskId: { type: String, default: null },
 		username: { type: String, default: null },
+		goalId: { type: String, default: null }, // PRD 25: the goal it serves or is about
 		payload: { type: Schema.Types.Mixed, default: {} },
 		reason: { type: String, default: '' },
 		sources: { type: [String], default: [] }, // input ids ('n1', 'h3', 'c12')
@@ -59,7 +64,17 @@ const dailySynthesisSchema = new Schema(
 						type: [new Schema({ text: String, by: { type: String, default: null }, source: { type: String, default: null } }, { _id: false })],
 						default: []
 					},
-					risks: { type: [String], default: [] }
+					risks: { type: [String], default: [] },
+					// PRD 25: each goal in Now: what moved, what is next, what blocks it.
+					byGoal: {
+						type: [
+							new Schema(
+								{ goalId: String, number: { type: String, default: null }, title: { type: String, default: '' }, moved: { type: [String], default: [] }, next: { type: [String], default: [] }, blocked: { type: [String], default: [] } },
+								{ _id: false }
+							)
+						],
+						default: []
+					}
 				},
 				{ _id: false }
 			),
