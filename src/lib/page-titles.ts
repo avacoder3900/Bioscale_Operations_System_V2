@@ -50,6 +50,7 @@ export const PAGE_TITLES: Record<string, TitleEntry> = {
 	'/app/wi/[sectionId]': { parts: ['WI', 'BIMS'], id: (d) => d.section?.label },
 	'/app/tasks': { parts: ['Tasks', 'BIMS'] },
 	'/app/agents': { parts: ['Agents', 'BIMS'] },
+	'/app/notifications': { parts: ['Notifications', 'BIMS'] },
 
 	// Kanban
 	'/list': { parts: ['My List'] },

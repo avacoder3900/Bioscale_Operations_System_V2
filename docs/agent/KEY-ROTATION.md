@@ -33,6 +33,7 @@ Run in this order.
 | `MCP_API_KEY`, `MCP_INTERNAL_KEY` | Vercel; the Claude connector | Every 90 days | Alejandro |
 | `HUB_RUNNER_KEY` | Vercel; `~/hub/runner/runner.key` | Every 90 days | Jacob |
 | `FLOOR_SYNC_KEY`, `CRON_SECRET` | Vercel; floor server | Every 90 days | Alejandro |
+| `VAPID_PRIVATE_KEY` (PRD 19; server only, with `VAPID_PUBLIC_KEY` and `VAPID_SUBJECT`) | Vercel | Only if exposed: a new pair turns every phone's notifications off until Turn On is tapped again | Jacob |
 | Voice-notes webhook key (PRD 06) | Vercel; the voice-notes app | Every 90 days | Jacob |
 | GitHub bot token (PRD 10) | `~/hub/keys/github.env` | Every 90 days (the token expires) | Jacob |
 | MongoDB logins: BIMS, analysis read-only (PRD 11) | Atlas; Vercel; `~/hub/keys` | Every 180 days | Jacob |
