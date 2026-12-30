@@ -12,7 +12,8 @@ const phoneScanEventSchema = new Schema({
 	_id: { type: String, default: () => generateId() },
 	userId: { type: String, required: true },
 	// code: a barcode to type. refresh: the phone changed the open page's data, reload it.
-	kind: { type: String, enum: ['code', 'refresh'], default: 'code' },
+	// photo: the phone is sending paperwork to the open page (note 'start' or 'end'; code carries the result).
+	kind: { type: String, enum: ['code', 'refresh', 'photo'], default: 'code' },
 	code: String,
 	note: String,
 	claimedBy: String, // computer tab id

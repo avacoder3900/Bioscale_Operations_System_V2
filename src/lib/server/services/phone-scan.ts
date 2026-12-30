@@ -43,10 +43,10 @@ export async function pushFromPhone(userId: string, input: { kind?: unknown; cod
 	void ensureIndexes();
 	const listener = await currentListener(userId);
 	if (!listener) return { sent: false as const, listener: null };
-	const kind = input.kind === 'refresh' ? 'refresh' : 'code';
+	const kind = input.kind === 'refresh' ? 'refresh' : input.kind === 'photo' ? 'photo' : 'code';
 	const code = clip(input.code, MAX_CODE);
 	if (kind === 'code' && !code) return { sent: false as const, listener };
-	await PhoneScanEvent.create({ _id: generateId(), userId, kind, code: kind === 'code' ? code : undefined, note: clip(input.note, 200) || undefined });
+	await PhoneScanEvent.create({ _id: generateId(), userId, kind, code: kind === 'refresh' ? undefined : code, note: clip(input.note, 200) || undefined });
 	return { sent: true as const, listener };
 }
 

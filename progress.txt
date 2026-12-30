@@ -32612,3 +32612,20 @@ Retrieve this exact code: git checkout master at commit 29ccafa4
   (or: git log master --oneline to find it if the branch has since moved on)
 What this deployment is for: ROG Test session page without by-hand PO and line entry, with the Quantity Confirmed marker.
 Checked: PR check green, production build success, /parts/accession/sessions/test answers (login redirect). Not looked at in a browser.
+
+================================================================================
+2026-12-30 — feat/rog-phone-photo-listen — ROG session page: Photo From Phone button
+================================================================================
+Alejandro's ask: a button on the ROG page that listens for a photo from the phone app.
+Read PO From Paperwork now has Photo From Phone between Take Photo and Upload. Pressed, it turns cyan with a
+pulsing dot and reads Listening For Phone Photo; it is the same switch as Phone Scanner On/Off at the bottom right
+(one bound value in components/PhoneScanReceiver.svelte, which now follows that value instead of its own setter).
+While it listens, the phone's Scan tab shows Take PO Photo. When the phone sends a photo, the page shows a progress
+bar named Phone Photo N like any other read; when the read ends it shows the result line and the PO preview, and
+the PO appears. The phone tells the page through the relay: kind photo, note start or end, the result as JSON
+(ok, text, poId). The earlier plain refresh event is still handled.
+Files: components/PhoneScanReceiver.svelte, sessions/session/[sessionId]/+page.svelte, app/scan/+page.svelte,
+models/phone-scan.ts, services/phone-scan.ts.
+This branch starts from docs/rog-trim-deploy-log, so it carries the deployment log entry of PR #177 (PR #178).
+Checks here: vitest src/lib/rog + page-titles 35 pass; check:ci no errors in these files (7 from modules not
+installed in this worktree). Not run with a phone.
