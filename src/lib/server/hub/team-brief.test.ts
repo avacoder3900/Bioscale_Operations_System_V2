@@ -325,7 +325,7 @@ describe('start package v2 (R12, R13)', () => {
 		expect(p.brief).not.toBe(brief);
 		expect(p.truncated).toBe(false);
 		expect(Object.keys(p)).toEqual(['version', 'session', 'requestedBy', 'forUser', 'task', 'workArea', 'rules', 'note', 'previousHandoff', 'brief', 'truncated']);
-		expect(p.rules).toHaveLength(18);
+		expect(p.rules).toHaveLength(19);
 		expect(buildStartPackage(task, { username: 'jacob' }, null, sess).brief).toBeNull();
 	});
 

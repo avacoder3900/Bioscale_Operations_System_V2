@@ -2,7 +2,7 @@ import { hasPermission, isAdmin, requirePermission } from '$lib/server/permissio
 import { listSessions } from '$lib/server/hub/sessions';
 import { getHubSettings, runnerStatusOf } from '$lib/server/hub/settings';
 import { checkRunnerAlert } from '$lib/server/hub/alert';
-import { latestProgressNotes } from '$lib/server/hub/session-notes';
+import { lacksStartNote, latestProgressNotes, latestStartNotes } from '$lib/server/hub/session-notes';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals }) => {
@@ -13,9 +13,13 @@ export const load: PageServerLoad = async ({ locals }) => {
 	// Hub PRD 17 R15: each running session's latest progress note.
 	const live = sessions.filter((s) => s.status === 'running' || s.status === 'starting').map((s) => String(s.id));
 	const progress = await latestProgressNotes(live).catch(() => ({}));
+	// Hub PRD 17 Amendment 1, R-A2: running 10 minutes with no start note. Nothing is blocked.
+	const starts: Record<string, unknown> | null = await latestStartNotes(live).catch(() => null);
+	const noStartNote = starts ? sessions.filter((s) => lacksStartNote(s, !!starts[String(s.id)])).map((s) => String(s.id)) : [];
 	return {
 		sessions,
 		progress,
+		noStartNote,
 		spawnEnabled: settings.spawnEnabled,
 		runner: runnerStatusOf(settings),
 		canSpawn: hasPermission(locals.user, 'agent:run'),

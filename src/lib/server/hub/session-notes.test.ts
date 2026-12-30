@@ -81,7 +81,7 @@ vi.mock('$lib/server/db', () => ({
 	KanbanTask: collection(() => store.tasks)
 }));
 
-import { validateNote, secretSuspected, postNote, inboxFor, markDelivered, taskTrail, NoteError, NOTE_MAX, QUESTIONS_PER_SESSION } from './session-notes';
+import { validateNote, secretSuspected, postNote, inboxFor, markDelivered, taskTrail, lacksStartNote, NoteError, NOTE_KINDS, NOTE_MAX, QUESTIONS_PER_SESSION } from './session-notes';
 
 const code = async (p: Promise<unknown>) => {
 	try {
@@ -274,5 +274,26 @@ describe('the task trail (R15, R20)', () => {
 		expect((await taskTrail('t2')).map((t) => t.kind)).toEqual(['question', 'answer']);
 		expect(await taskTrail('t3')).toEqual([]);
 		expect(await taskTrail('missing')).toEqual([]);
+	});
+});
+
+describe('the start note (PRD 17 Amendment 1)', () => {
+	const START = '- START: wire the pump form in src/routes/list; expect to touch the list service and its tests';
+	it('R-A1: `start` is a note type; it is stored like a progress line and shows in the task trail', async () => {
+		expect(NOTE_KINDS).toContain('start');
+		expect(validateNote({ sessionId: 'sA', kind: 'start', text: START })).toMatchObject({ kind: 'start', text: START, toSessionName: null, inReplyTo: null });
+		const n = await postNote('mini-1', { sessionId: 'sA', kind: 'start', text: START }, at(1));
+		expect(n).toMatchObject({ sessionId: 'sA', taskId: 't1', kind: 'start', toSessionId: null });
+		expect((await taskTrail('t1')).filter((t) => t.kind === 'start').map((t) => t.text)).toEqual([START]);
+	});
+	it('R-A2: "No Start Note" is a running session, 10 minutes in, that wrote none', () => {
+		const now = new Date('2026-12-30T18:00:00Z');
+		const started = (min: number) => new Date(now.getTime() - min * 60_000);
+		expect(lacksStartNote({ status: 'running', startedAt: started(10) }, false, now)).toBe(true);
+		expect(lacksStartNote({ status: 'running', startedAt: started(9.9) }, false, now)).toBe(false);
+		expect(lacksStartNote({ status: 'running', startedAt: started(45) }, true, now)).toBe(false);
+		expect(lacksStartNote({ status: 'running', startedAt: started(45).toISOString() }, false, now)).toBe(true);
+		for (const status of ['requested', 'starting', 'ended', 'failed', 'expired', 'cancelled']) expect(lacksStartNote({ status, startedAt: started(45) }, false, now)).toBe(false);
+		expect(lacksStartNote({ status: 'running', startedAt: null }, false, now)).toBe(false);
 	});
 });

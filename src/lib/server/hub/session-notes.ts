@@ -8,7 +8,16 @@ import { scanText } from '../../../../scripts/scan-secrets';
 import { sanitizeText } from './start-package.js';
 import { buildTrail, loadTaskNotes, relationBetween, type TrailEntry } from './team-brief.js';
 
-export const NOTE_KINDS = ['progress', 'question', 'answer'] as const;
+/** `start` (Amendment 1, R-A1): the one line a session writes before it changes anything. */
+export const NOTE_KINDS = ['progress', 'question', 'answer', 'start'] as const;
+/** Amendment 1, R-A2: a session that has run this long with no `start` note is shown as "No Start Note". */
+export const NO_START_NOTE_AFTER_MS = 10 * 60_000;
+/** R-A2, pure: running, started at least 10 minutes ago, and no `start` note. */
+export function lacksStartNote(s: { status?: string | null; startedAt?: Date | string | null }, hasStart: boolean, now: Date = new Date()): boolean {
+	if (hasStart || s?.status !== 'running' || !s.startedAt) return false;
+	const started = new Date(s.startedAt).getTime();
+	return Number.isFinite(started) && now.getTime() - started >= NO_START_NOTE_AFTER_MS;
+}
 export type NoteKind = (typeof NOTE_KINDS)[number];
 export const NOTE_MAX = 1500;
 /** PRD 17 R12. */
@@ -218,12 +227,16 @@ export async function taskTrail(taskId: string): Promise<TrailEntry[]> {
 }
 
 /** /list/sessions (R15): the newest progress note of each session. */
-export async function latestProgressNotes(sessionIds: string[]): Promise<Record<string, { at: string | null; text: string }>> {
+export const latestProgressNotes = (sessionIds: string[]) => latestNotesOf(sessionIds, 'progress');
+/** /list/sessions (Amendment 1): the newest start note of each session. */
+export const latestStartNotes = (sessionIds: string[]) => latestNotesOf(sessionIds, 'start');
+
+async function latestNotesOf(sessionIds: string[], kind: NoteKind): Promise<Record<string, { at: string | null; text: string }>> {
 	if (!sessionIds.length) return {};
 	const { connectDB, HubSessionNote } = await db();
 	await connectDB();
 	const rows = (await HubSessionNote.aggregate([
-		{ $match: { sessionId: { $in: sessionIds }, kind: 'progress' } },
+		{ $match: { sessionId: { $in: sessionIds }, kind } },
 		{ $sort: { createdAt: -1, _id: -1 } },
 		{ $group: { _id: '$sessionId', at: { $first: '$createdAt' }, text: { $first: '$text' } } }
 	])) as any[];

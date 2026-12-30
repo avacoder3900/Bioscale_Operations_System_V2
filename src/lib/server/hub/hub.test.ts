@@ -213,8 +213,8 @@ describe('buildStartPackage (PRD 09)', () => {
 		for (const leak of ['must-not-appear', 'activityLog', 'example.invalid', '"u2"', 'linked body', 'needs calibration']) expect(all).not.toContain(leak);
 	});
 
-	it('carries exactly the 18 fixed rules, whatever the task says', () => {
-		expect(START_RULES).toHaveLength(18);
+	it('carries exactly the 19 fixed rules, whatever the task says', () => {
+		expect(START_RULES).toHaveLength(19);
 		expect(SESSION_RULES).toBe(START_RULES);
 		expect(pkg.rules).toEqual([...START_RULES]);
 		expect(START_RULES[0]).toMatch(/^You are working on one task for the Brevitest engineering team/);
@@ -231,7 +231,7 @@ describe('buildStartPackage (PRD 09)', () => {
 		task.title = 'changed later';
 		pkg.rules.push('extra');
 		expect(pkg.task.title).toBe('Fix the wax fill offset');
-		expect(START_RULES).toHaveLength(18);
+		expect(START_RULES).toHaveLength(19);
 	});
 
 	it('handles a bare task', () => {

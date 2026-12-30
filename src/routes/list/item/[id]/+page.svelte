@@ -58,8 +58,8 @@
 		branch: string | null;
 		receipt: { summary: string | null; endedReason: string | null; commits: string[]; filesChanged: number | null } | null;
 	};
-	type TrailEntry = { at: string | null; kind: 'handoff' | 'progress' | 'question' | 'answer'; sessionName: string | null; requestedBy: string | null; toSessionName?: string; text: string };
-	const TRAIL_LABEL: Record<TrailEntry['kind'], string> = { handoff: 'Handoff', progress: 'Progress', question: 'Question', answer: 'Answer' };
+	type TrailEntry = { at: string | null; kind: 'handoff' | 'progress' | 'question' | 'answer' | 'start'; sessionName: string | null; requestedBy: string | null; toSessionName?: string; text: string };
+	const TRAIL_LABEL: Record<TrailEntry['kind'], string> = { handoff: 'Handoff', progress: 'Progress', question: 'Question', answer: 'Answer', start: 'Start' };
 	type Git = { sessions: number; commits: number; filesChanged: number; branches: string[]; text: string | null };
 
 	let { data } = $props();

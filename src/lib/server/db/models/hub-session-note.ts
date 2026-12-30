@@ -7,7 +7,8 @@ import { generateId } from '../utils.js';
  * Only the delivery stamps (`deliveredAt`, `answeredAt`, `undeliverableAt`) are set later.
  * The only writer is src/lib/server/hub/session-notes.ts, called with the runner key.
  */
-export const HUB_NOTE_KINDS = ['progress', 'question', 'answer'] as const;
+// `start` (PRD 17 Amendment 1, R-A1): what a session says it is going to do, before it changes anything.
+export const HUB_NOTE_KINDS = ['progress', 'question', 'answer', 'start'] as const;
 
 const hubSessionNoteSchema = new Schema(
 	{

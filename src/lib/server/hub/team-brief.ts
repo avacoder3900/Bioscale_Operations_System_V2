@@ -57,7 +57,7 @@ export type BriefGoal = {
 export type BriefNowGoal = { number: string | null; title: string; owner: string | null; counts: GoalCounts };
 export type TrailEntry = {
 	at: string | null;
-	kind: 'handoff' | 'progress' | 'question' | 'answer';
+	kind: 'handoff' | 'progress' | 'question' | 'answer' | 'start';
 	sessionName: string | null;
 	requestedBy: string | null;
 	/** A question names the session it was put to. */
@@ -75,6 +75,8 @@ export type BriefSession = {
 	workArea: string;
 	status: string;
 	latestNote: { at: string | null; text: string } | null;
+	/** PRD 17 Amendment 1: the session's latest `start` note, what it said it was going to do. Absent when it wrote none. */
+	start?: { at: string | null; text: string };
 	related: boolean;
 	why: RelationWhy | null;
 };
@@ -120,7 +122,7 @@ export type NoteRow = {
 	sessionId?: string | null;
 	sessionName?: string | null;
 	taskId: string;
-	kind: 'progress' | 'question' | 'answer';
+	kind: 'progress' | 'question' | 'answer' | 'start';
 	text: string;
 	toSessionName?: string | null;
 	toTaskId?: string | null;
@@ -149,6 +151,8 @@ export type BriefInputs = {
 	latestNoteByTask: Record<string, NoteRow>;
 	/** The newest progress note of each live session. */
 	latestProgressBySession: Record<string, NoteRow>;
+	/** The newest start note of each live session (PRD 17 Amendment 1). */
+	latestStartBySession?: Record<string, NoteRow>;
 	map: string;
 	deployments: DeploymentsBrief;
 	/** PRD 25: every open goal (any distance), for the goal on each item and the Now list. Absent = no goal data. */
@@ -340,6 +344,7 @@ export function shapeTeamBrief(input: BriefInputs, now: Date): TeamBrief {
 			const theirs = sessionTask.get(String(s.taskId)) ?? { _id: s.taskId };
 			const why = relationBetween(me, { ...theirs, workArea: s.workArea ?? 'none' });
 			const note = input.latestProgressBySession?.[String(s._id)] ?? null;
+			const start = input.latestStartBySession?.[String(s._id)] ?? null;
 			return {
 				sessionName: s.sessionName ? sanitizeText(s.sessionName, 120) : null,
 				trackingNumber: s.trackingNumber ? sanitizeText(s.trackingNumber, 40) : null,
@@ -349,6 +354,7 @@ export function shapeTeamBrief(input: BriefInputs, now: Date): TeamBrief {
 				workArea: sanitizeText(s.workArea ?? 'none', 20) || 'none',
 				status: sanitizeText(s.status, 20),
 				latestNote: note ? { at: iso(note.createdAt), text: sanitizeText(note.text, 1500) } : null,
+				...(start ? { start: { at: iso(start.createdAt), text: sanitizeText(start.text, 1500) } } : {}),
 				related: why !== null,
 				why
 			};
@@ -522,10 +528,12 @@ export async function loadTeamBriefInputs(taskId: string, opts: { workArea?: str
 		return Object.fromEntries(rows.map((r) => [String(r._id), r.note as NoteRow]));
 	};
 	const openIds = openTasks.map((t) => String(t._id)).filter((id) => id !== taskId);
-	const [taskNotes, latestNoteByTask, latestProgressBySession, deployments, goalData] = await Promise.all([
+	const liveIds = sessions.map((s) => String(s._id));
+	const [taskNotes, latestNoteByTask, latestProgressBySession, latestStartBySession, deployments, goalData] = await Promise.all([
 		loadTaskNotes(taskId),
 		openIds.length ? latestBy({ taskId: { $in: openIds } }, 'taskId') : Promise.resolve({}),
-		sessions.length ? latestBy({ sessionId: { $in: sessions.map((s) => String(s._id)) }, kind: 'progress' }, 'sessionId') : Promise.resolve({}),
+		liveIds.length ? latestBy({ sessionId: { $in: liveIds }, kind: 'progress' }, 'sessionId') : Promise.resolve({}),
+		liveIds.length ? latestBy({ sessionId: { $in: liveIds }, kind: 'start' }, 'sessionId') : Promise.resolve({}),
 		fetchDeployments(),
 		loadBriefGoals(goalIdOf(task))
 	]);
@@ -541,6 +549,7 @@ export async function loadTeamBriefInputs(taskId: string, opts: { workArea?: str
 		taskNotes,
 		latestNoteByTask,
 		latestProgressBySession,
+		latestStartBySession,
 		map: MAP_TEXT,
 		deployments,
 		goals: goalData.goals,

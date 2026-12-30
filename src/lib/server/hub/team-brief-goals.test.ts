@@ -130,3 +130,26 @@ describe('shapeTeamBrief with goals', () => {
 		expect(pkg.brief!.people[0].items[0].goal).toEqual({ number: 'GOAL-001', title: 'Build wax filling system' });
 	});
 });
+
+describe('the start note in the brief (PRD 17 Amendment 1, R-A1, R-A3)', () => {
+	const sessions = [
+		{ _id: 's1', taskId: 'x1', taskTitle: 'Wire the pump', sessionName: 'a-task-1', status: 'running', workArea: 'bims', requestedBy: { username: 'alejandro' } },
+		{ _id: 's2', taskId: 'x2', taskTitle: 'Other', sessionName: 'a-task-2', status: 'running', workArea: 'none', requestedBy: { username: 'jacob' } }
+	];
+	it('each running session carries its latest start note; a session that wrote none carries no start', () => {
+		const brief = shapeTeamBrief(base({ sessions, latestStartBySession: { s1: { taskId: 'x1', kind: 'start', text: '- START: wire the pump form\n~~~~~~\nexpect to touch the list service', createdAt: new Date('2026-12-30T17:00:00Z') } } }), NOW);
+		expect(brief.sessions[0].start).toMatchObject({ at: '2026-12-30T17:00:00.000Z' });
+		expect(brief.sessions[0].start!.text).toContain('- START: wire the pump form');
+		expect(brief.sessions[0].start!.text.split('\n')).not.toContain('~~~~~~');
+		expect('start' in brief.sessions[1]).toBe(false);
+	});
+	it('a start note is an entry of the task’s trail', () => {
+		const brief = shapeTeamBrief(base({ taskNotes: [{ taskId: 'me', sessionName: 'j-task-900', kind: 'start', text: '- START: fix the dosing offset in the fill page', createdAt: new Date('2026-12-30T16:00:00Z') }] }), NOW);
+		expect(brief.trail.map((t) => [t.kind, t.text])).toEqual([['start', '- START: fix the dosing offset in the fill page']]);
+	});
+	it('the start package has 19 rules, the last one the start line', () => {
+		const pkg = buildStartPackage({ _id: 'me', title: 'Mine' }, { username: 'jacob' }, null, { id: 's1', name: 'n' }, null);
+		expect(pkg.rules).toHaveLength(19);
+		expect(pkg.rules[18]).toBe('Before you change anything, write one `start` line to `PROGRESS.md`: `- START: <what you are going to do, in one or two sentences, and which files or areas you expect to touch>`.');
+	});
+});
