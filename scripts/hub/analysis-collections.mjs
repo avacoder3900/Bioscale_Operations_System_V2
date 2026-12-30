@@ -87,6 +87,8 @@ export const NOT_GRANTED = [
 	'rog_test_purchase_orders', 'rog_test_sessions', 'rog_test_suppliers', 'suppliers',
 	// Phone notification devices (hub PRD 19): endpoints and keys that let a caller send to a phone.
 	'push_subscriptions',
+	// Phone Scanner relay: scans in transit, nothing to analyse.
+	'phone_scan_events', 'phone_scan_listeners',
 	'agent_messages', 'agent_queries', 'analytics_notes', 'approval_requests', 'arm_line_labware_offsets',
 	'arm_line_labware_pins', 'arm_wax_fill_calibrations', 'arm_wax_fill_runs', 'arm_wax_fill_settings',
 	'barcode_inventory', 'barcode_sheet_batches', 'bims_anomalies', 'capture_stations',

@@ -52,6 +52,7 @@ export const PAGE_TITLES: Record<string, TitleEntry> = {
 	'/app/agents': { parts: ['Agents', 'BIMS'] },
 	'/app/receive': { parts: ['Receive', 'BIMS'] },
 	'/app/notifications': { parts: ['Notifications', 'BIMS'] },
+	'/app/scan': { parts: ['Scan', 'BIMS'] },
 
 	// Kanban
 	'/list': { parts: ['My List'] },

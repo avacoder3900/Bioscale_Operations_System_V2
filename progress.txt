@@ -32517,3 +32517,57 @@ goal exists, then lands on the goal page. Both are management only. The goal for
 (the server refuses a goal without one) and New Goal starts with the viewer as owner. Checked at 390 px
 in headless Chromium; probe rows removed. `npm run test:unit`: 302 files, 4292 tests pass.
 `npm run check:ci`: 11 errors (baseline 12), no new ones.
+2026-12-30 — feat/rog-order-number-wording — ROG Test reader accepts sales order and similar order numbers
+================================================================================
+Alejandro's ask: the parser should look for sales order, purchase order or similar wording and accept it.
+Before, the reader was told only to return "the purchase order number", so a supplier's sales order, order
+confirmation, invoice or packing slip could come back with no number and the read was refused.
+Now the instructions (services/rog-extract.ts) name the paperwork kinds and the wordings to look under (Purchase
+Order, PO, Customer PO, Your Order, Sales Order, SO, Order No., Order Confirmation, Invoice No., Packing Slip No.,
+Delivery Note No. and similar). The buyer's PO number wins when it is printed anywhere on the paper; otherwise the
+supplier's own order number is taken. New field poNumberLabel carries the wording printed beside the number; the
+result message shows it (Number Read From "Sales Order No.") and it is kept in extractedRaw.
+The refusal message now says order number (purchase order, sales order or similar).
+Known limit: paper that prints only a sales order number makes a PO under that number, separate from the same
+order entered under its PO number. Edit PO corrects the number.
+Files: services/rog-extract.ts, services/rog.ts, sessions/session/[sessionId]/+page.server.ts.
+Checks here: vitest src/lib/rog 29 pass; check:ci no errors in ROG files (6 passkeys errors from this worktree's
+missing @simplewebauthn module, as before). Not run against a real document.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/6vYG7FCA7jNozpM3FraBs4VmsgEN
+Source: branch master @ commit 453d4594 (PR #173, squash of feat/rog-order-number-wording)
+Retrieve this exact code: git checkout master at commit 453d4594
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: ROG Test reader accepting sales order and similar order numbers.
+
+================================================================================
+2026-12-30 — feat/app-phone-scanner — phone app Scan tab: the phone as the barcode scanner for the computer
+================================================================================
+Alejandro's ask: a section in the /app phone version to scan POs and work instruction barcodes, so the phone is the
+scanner and the scan lands in the right place. He chose: scans go into the computer's screen; work instruction scans
+are the SPU build part scans.
+How it works: the phone and the computer are tied by the login, no pairing. On the computer, the ROG session page
+and Build SPUs (/spu/assembly-wi/build) have a Phone Scanner On/Off button (bottom right, remembered per browser).
+While on, the page asks /api/phone-scan about once a second, says where it is (page title, the scan box with the
+cursor) and takes waiting scans. A scan is typed into the box that has the cursor, then Enter, exactly like a scanner
+gun, so the page's own scan handling, checks and audit apply unchanged. Build SPUs already moves the cursor to where
+the next scan goes, so phone scans follow the build step by step. Each scan goes to one tab only; a scan nobody takes
+within 20 s is dropped; no scan box selected shows a warning with the code.
+On the phone: new Scan tab (/app/scan). Live camera, reads with the browser's BarcodeDetector where there is one,
+otherwise jsQR (QR codes only: iPhone Safari). Shows Sending To (page and scan box) or No Computer Listening. A label
+held in view sends once per 4 s. Type A Barcode sends by hand. When the computer is on a ROG session, Take PO Photo
+sends the paperwork to that session's reader and the computer page reloads itself with the new PO.
+Data: phone_scan_events (expires after 10 min) and phone_scan_listeners (one row per person); both build their own
+indexes on first use; both marked NOT_GRANTED for the analysis login. Relay rows are messages in transit and get no
+audit entry: the receiving page writes the record and its audit entry.
+Files: models/phone-scan.ts, services/phone-scan.ts, routes/api/phone-scan/+server.ts, components/PhoneScanReceiver.svelte,
+routes/app/scan/+page.svelte and +page.server.ts, app/+layout.svelte (sixth tab), the ROG session page, Build SPUs page,
+page-titles.ts, models/index.ts, scripts/hub/analysis-collections.mjs.
+Checks here: vitest page-titles + src/lib/rog 35 pass; check:ci no errors in these files (the 6 passkeys errors from
+this worktree's missing module, as before). Not exercised: no phone or camera on this workstation, so the camera
+reading, the relay round trip and Take PO Photo have not been run. Test on the branch preview.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/h2D2d5xttp292r3WcH7y5EuEiLBE
+Source: branch master @ commit 13c72ed9 (PR #174, squash of feat/app-phone-scanner)
+Retrieve this exact code: git checkout master at commit 13c72ed9
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: phone app Scan tab (/app/scan) and Phone Scanner on the ROG session page and Build SPUs.
+Checked: PR check green, production build success, /app/scan answers (login redirect), /api/phone-scan refuses without a login (401). Not run on a phone.
