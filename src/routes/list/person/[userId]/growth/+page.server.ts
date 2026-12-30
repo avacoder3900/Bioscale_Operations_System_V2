@@ -1,4 +1,4 @@
-/** One person's goals (hub PRD 14 §5 D2): their own page is editable; a manager can read everyone's. */
+/** One person's growth page (hub PRD 14 §5 D2): their own page is editable; a manager can read everyone's. */
 import { error, fail, redirect } from '@sveltejs/kit';
 import { requirePermission, hasPermission, isAdmin } from '$lib/server/permissions';
 import { isListManager } from '$lib/server/list/http';
@@ -13,7 +13,7 @@ async function open(locals: App.Locals, idOrUsername: string) {
 	const person = await findGoalsPerson(idOrUsername);
 	if (!person) error(404, 'Person not found.');
 	const access = goalAccess(String(locals.user._id), person._id, isListManager(locals.user));
-	if (!access.canRead) error(403, 'Goals are private. You can see your own.');
+	if (!access.canRead) error(403, 'Growth pages are private. You can see your own.');
 	return { person, access, actor: { _id: String(locals.user._id), username: locals.user.username } };
 }
 
@@ -36,7 +36,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 export const actions: Actions = {
 	save: async ({ request, locals, params }) => {
 		const { person, access, actor } = await open(locals, params.userId);
-		if (!access.canEdit) return fail(403, { error: 'Only the person can change their own goals.' });
+		if (!access.canEdit) return fail(403, { error: 'Only the person can change their own growth page.' });
 		const form = await request.formData();
 		const input = { strengths: String(form.get('strengths') ?? ''), weaknesses: String(form.get('weaknesses') ?? ''), growth: String(form.get('growth') ?? '') };
 		try {

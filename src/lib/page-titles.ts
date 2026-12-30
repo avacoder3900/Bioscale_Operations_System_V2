@@ -55,7 +55,7 @@ export const PAGE_TITLES: Record<string, TitleEntry> = {
 
 	// Kanban
 	'/list': { parts: ['My List'] },
-	'/list/holding': { parts: ['Holding', 'List'] },
+	'/list/holding': { parts: ['Loose Work', 'List'] },
 	'/list/person/[userId]': { parts: ['Person', 'List'], id: (d) => d.person?.displayName ?? d.person?.username },
 	'/list/team': { parts: ['Team', 'List'] },
 	'/list/routine': { parts: ['Routine', 'List'] },
@@ -63,10 +63,12 @@ export const PAGE_TITLES: Record<string, TitleEntry> = {
 	'/list/voice': { parts: ['Voice', 'List'] },
 	'/list/archive': { parts: ['Archive', 'List'] },
 	'/list/goals': { parts: ['Goals', 'List'] },
+	'/list/goals/[id]': { parts: ['Goal', 'Goals', 'List'], id: (d) => d.goal?.number ?? d.goal?.title },
+	'/list/growth': { parts: ['Growth', 'List'] },
 	'/list/morning': { parts: ['Morning Review', 'List'] },
 	'/list/newsletter': { parts: ['Newsletter', 'List'] },
 	'/list/newsletter/[id]': { parts: ['Issue', 'Newsletter', 'List'] },
-	'/list/person/[userId]/goals': { parts: ['Goals', 'Person', 'List'] },
+	'/list/person/[userId]/growth': { parts: ['Growth', 'Person', 'List'] },
 	'/list/routine/stations': { parts: ['Stations', 'Routine', 'List'] },
 	'/list/voice/meeting/[id]': { parts: ['Meeting', 'Voice', 'List'] },
 	'/list/voice/checkin': { parts: ['End Of Day', 'Voice', 'List'] },

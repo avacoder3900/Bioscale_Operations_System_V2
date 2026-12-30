@@ -28,7 +28,7 @@
 		<p class="tron-text-secondary text-sm">{count('doing')} Doing · {count('on_list')} On List · {count('waiting')} Waiting</p>
 		<RankLine {items} order={data.order as ListOrder} userId={person._id} canRank={data.canWrite && data.isManager} />
 		{#if data.activityLine}<p class="tron-text-muted text-sm" data-activity-line>{data.activityLine}</p>{/if}
-		{#if data.isManager}<p class="text-sm"><a class="text-[var(--color-tron-cyan)] hover:underline" href={`/list/person/${person._id}/goals`}>Goals</a></p>{/if}
+		{#if data.isManager}<p class="text-sm"><a class="text-[var(--color-tron-cyan)] hover:underline" href={`/list/person/${person._id}/growth`}>Growth</a></p>{/if}
 	</header>
 
 	{#if data.canWrite}

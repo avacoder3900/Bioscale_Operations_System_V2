@@ -21,13 +21,13 @@
 	const earlier = $derived(data.goals.revisions.slice(1));
 </script>
 
-<svelte:head><title>Goals</title></svelte:head>
+<svelte:head><title>Growth</title></svelte:head>
 
 <div class="space-y-5">
 	<div class="flex flex-wrap items-center justify-between gap-3">
-		<h2 class="tron-text-primary text-2xl font-bold">{data.canEdit ? 'My Goals' : `${name}'s Goals`}</h2>
+		<h2 class="tron-text-primary text-2xl font-bold">{data.canEdit ? 'My Growth' : `${name}'s Growth`}</h2>
 		<div class="flex flex-wrap gap-2">
-			{#if data.isManager}<a class={btn} href="/list/goals">Everyone</a>{/if}
+			{#if data.isManager}<a class={btn} href="/list/growth">Everyone</a>{/if}
 			<a class={btn} href={data.canEdit ? '/list' : `/list/person/${data.person._id}`}>{data.canEdit ? 'My List' : 'Their List'}</a>
 		</div>
 	</div>

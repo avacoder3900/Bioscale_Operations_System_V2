@@ -2,13 +2,16 @@
 	// Tab bar shared by every /list page. Voice, Routine and Sessions belong to other packages; this only links to them.
 	import { page } from '$app/stores';
 
-	const tabs = [
+	type Tab = { href: string; label: string; manager?: boolean };
+	const ALL: Tab[] = [
 		{ href: '/list', label: 'My List' },
-		{ href: '/list/holding', label: 'Holding' },
+		{ href: '/list/goals', label: 'Goals' },
+		{ href: '/list/holding', label: 'Loose Work' },
 		{ href: '/list/team', label: 'Team' },
+		{ href: '/list/morning', label: 'Morning', manager: true },
 		{ href: '/list/voice', label: 'Voice' },
 		{ href: '/list/routine', label: 'Routine' },
-		{ href: '/list/goals', label: 'Goals' },
+		{ href: '/list/growth', label: 'Growth' },
 		{ href: '/list/sessions', label: 'Sessions' },
 		{ href: '/list/plans', label: 'Plans' },
 		{ href: '/list/voice/journal', label: 'Journal' },
@@ -16,8 +19,12 @@
 		{ href: '/list/voice/checkin', label: 'EOD check-in' },
 		{ href: '/list/archive', label: 'Archive' }
 	];
+	// "Morning" is the managers' review of the night's draft (hub PRD 24 R26); the page refuses anyone else.
+	const tabs = $derived(ALL.filter((t) => !t.manager || $page.data.listManager === true));
 	const path = $derived($page.url.pathname);
-	const active = (href: string) => (href === '/list' ? path === '/list' : path === href || path.startsWith(`${href}/`));
+	// A person's growth page lives under /list/person/…/growth and still belongs to the Growth tab.
+	const active = (href: string) =>
+		href === '/list' ? path === '/list' : href === '/list/growth' ? path === href || /^\/list\/person\/[^/]+\/growth$/.test(path) : path === href || path.startsWith(`${href}/`);
 </script>
 
 <nav class="-mx-1 flex gap-1 overflow-x-auto border-b border-[var(--color-tron-border)] px-1" aria-label="List">
