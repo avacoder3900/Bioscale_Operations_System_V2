@@ -1,6 +1,8 @@
 /**
  * POST /api/list/give  { taskIds: string[] (≤ 50), assigneeId, pin?, note? } → { items, failed: [{ id, error }] }
  * Bulk give (hub PRD 13 R24). kanban:write; `pin` or `note` need list:manage.
+ * PRD 23 R11: when the caller is not a manager and the items are for someone else, each one answers in `failed` with
+ * the WAITS_FOR_NIGHT message and is marked for that person; the night's plan places it.
  */
 import { json } from '@sveltejs/kit';
 import { PIN_FORBIDDEN, isListManager, listActor, listBody, listResponse } from '$lib/server/list/http';

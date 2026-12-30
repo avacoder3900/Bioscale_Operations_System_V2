@@ -44,6 +44,16 @@ not call the check with that id, or (for a page) also accepts a key. It also fai
 | `plan_discard` | `src/routes/api/list/plans/[id]/discard/+server.ts` | `POST` (kanban:write; drafts only) |
 | `synthesis_apply` | `src/routes/api/list/morning/[id]/apply/+server.ts` | `POST` (list:manage or admin; PRD 18 R20) |
 | `synthesis_apply` | `src/routes/api/list/morning/[id]/skip/+server.ts` | `POST` (list:manage or admin; PRD 18 R21) |
+| `goal_manage` | `src/routes/api/list/goals/+server.ts` | `POST` (list:manage or admin; PRD 22 R8) |
+| `goal_manage` | `src/routes/api/list/goals/[id]/+server.ts` | `PATCH` (list:manage or admin; PRD 22 R9) |
+| `goal_manage` | `src/routes/api/list/goals/reorder/+server.ts` | `POST` (list:manage or admin; PRD 22 R10) |
+| `goal_manage` | `src/routes/api/list/goals/[id]/check/+server.ts` | `POST` (list:manage or admin; PRD 22 R14) |
+| `goal_manage` | `src/routes/api/list/goals/[id]/tasks/+server.ts` | `POST` (list:manage, admin or the goal's owner; PRD 22 R11) |
+| `goal_manage` | `src/routes/api/list/goals/[id]/tasks/[taskId]/+server.ts` | `DELETE` (list:manage, admin or the goal's owner) |
+| `goal_manage` | `src/routes/api/list/goals/[id]/tasks/reorder/+server.ts` | `POST` (list:manage, admin or the goal's owner) |
+| `goal_manage` | `src/routes/api/list/goals/caps/+server.ts` | `PATCH` (list:manage or admin; PRD 23 R1) |
+| `goal_close` | `src/routes/api/list/goals/[id]/close/+server.ts` | `POST` (list:manage or admin; PRD 22 R13) |
+| `now_plan_apply` | `src/routes/api/list/goals/now-plan/apply/+server.ts` | `POST` (list:manage or admin; PRD 23 R6d) |
 | `kanban_set_standing_target` | `src/routes/api/agent/operations/kanban/standing/+server.ts` | `POST` (signed-in person; the body's `actor` is ignored) |
 
 PRD 05 (2026-12-29) removed six ids together with their routes and MCP tools: `kanban_replenish`,

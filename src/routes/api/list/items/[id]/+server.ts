@@ -5,6 +5,11 @@
  * Also: `finalOutput` (string, '' clears) and `archive: true` (Done or Dropped items only) → { item }.
  * `followUp: { title, description? }` ("Done, next…", PRD 14 B) marks the item done and adds a linked follow-up at the
  * bottom of the same person's list → { item, next }. It is sent on its own.
+ * Goals (hub PRD 22 §4, PRD 23 R14), at the top level or inside `patch`: `goalId` (a goal id, or null = out of its goal),
+ * `plannedFor` (a user id, 'me' or null), `horizon` ('next' | 'later', a loose item's distance; managers) and
+ * `laterReviewed: true` ("Keep" on a flagged Later item).
+ * Giving an item to someone else when you are not a manager answers 409 WAITS_FOR_NIGHT: it is marked for them and the
+ * night's plan places it (PRD 23 R11).
  * patch.managerPinned needs list:manage (PRD 13 R23). `closeOriginal: true` with status 'done' on a review item also closes the reviewed item (R42).
  */
 import { json } from '@sveltejs/kit';
@@ -12,6 +17,8 @@ import { addManagerNote, assignItem, finishWithFollowUp, setItemStatus, updateIt
 import { isListManager, listActor, listBody, listResponse } from '$lib/server/list/http';
 import { archiveItem, loadItemDetail, setFinalOutput } from '$lib/server/list/detail';
 import { getListItem } from '$lib/server/list/service';
+import { markLaterReviewed, setPlannedFor, setTaskGoal, setTaskHorizon } from '$lib/server/goals/service';
+import { goalResponse } from '$lib/server/goals/http';
 import { isListStatus } from '$lib/shared/list-status';
 import type { RequestHandler } from './$types';
 
@@ -54,14 +61,31 @@ export const PATCH: RequestHandler = async ({ params, request, locals }) => {
 	if (note && !isListManager(locals.user)) return json({ error: 'Only a manager can add a note.', code: 'FORBIDDEN' }, { status: 403 });
 	const hasFinal = typeof body.finalOutput === 'string';
 	const archive = body.archive === true;
-	if (!hasPatch && body.assigneeId === undefined && body.status === undefined && !hasFinal && !archive) {
+	// Goal fields may come at the top level or inside `patch`.
+	const g = (key: 'goalId' | 'plannedFor' | 'horizon' | 'laterReviewed') => (body[key] !== undefined ? body[key] : hasPatch ? body.patch[key] : undefined);
+	const goalId = g('goalId');
+	const plannedFor = g('plannedFor');
+	const horizon = g('horizon');
+	const laterReviewed = g('laterReviewed') === true;
+	const hasGoalFields = goalId !== undefined || plannedFor !== undefined || horizon !== undefined || laterReviewed;
+	for (const [name, v] of [['goalId', goalId], ['plannedFor', plannedFor]] as const) {
+		if (v !== undefined && v !== null && typeof v !== 'string') return json({ error: `${name} must be an id or null.`, code: 'INVALID_INPUT' }, { status: 400 });
+	}
+	if (horizon !== undefined && horizon !== 'next' && horizon !== 'later') {
+		return json({ error: "horizon must be 'next' or 'later'.", code: 'INVALID_INPUT' }, { status: 400 });
+	}
+	if (!hasPatch && body.assigneeId === undefined && body.status === undefined && !hasFinal && !archive && !hasGoalFields) {
 		return json({ error: 'Nothing to change.' }, { status: 400 });
 	}
-	return listResponse(async () => {
+	return goalResponse(async () => {
 		let item: ListItem | null = null;
+		if (goalId !== undefined) item = await setTaskGoal(params.id, goalId || null, actor);
+		if (plannedFor !== undefined) item = await setPlannedFor(params.id, plannedFor === 'me' ? actor._id : plannedFor || null, actor);
+		if (horizon !== undefined) item = await setTaskHorizon(params.id, horizon, actor);
+		if (laterReviewed) item = await markLaterReviewed(params.id, actor);
 		if (body.assigneeId !== undefined) {
 			const to = body.assigneeId === 'me' ? actor._id : body.assigneeId || null;
-			item = await assignItem(params.id, to, actor);
+			item = await assignItem(params.id, to, actor, { manager: isListManager(locals.user) });
 		}
 		if (body.status !== undefined) {
 			item = await setItemStatus(params.id, body.status, actor, {

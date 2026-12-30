@@ -1,0 +1,40 @@
+/**
+ * GET   /api/list/goals/[id] → { goal, tasks, planHistory }
+ * PATCH /api/list/goals/[id] { title?, output?, ownerId?, horizon?, planId?, laterReviewed? } → { goal }   management; human-only (goal_manage)
+ * A goal cannot move to Now without an output (OUTPUT_REQUIRED) and an owner (OWNER_REQUIRED). Hub PRD 22 §4, PRD 23 R14.
+ */
+import { json } from '@sveltejs/kit';
+import { requireHuman } from '$lib/server/machine-actor';
+import { goalBody, goalReader, goalResponse, goalWriter } from '$lib/server/goals/http';
+import { getGoal, goalPlanHistory, updateGoal } from '$lib/server/goals/service';
+import type { RequestHandler } from './$types';
+
+export const GET: RequestHandler = async ({ params, locals }) => {
+	const actor = goalReader(locals);
+	if (actor instanceof Response) return actor;
+	return goalResponse(async () => json({ ...(await getGoal(params.id)), planHistory: await goalPlanHistory(params.id) }));
+};
+
+export const PATCH: RequestHandler = async ({ params, request, locals }) => {
+	const gate = await requireHuman({ request, locals }, 'goal_manage');
+	if (!gate.ok) return gate.response;
+	const actor = goalWriter(locals);
+	if (actor instanceof Response) return actor;
+	const body = await goalBody(request);
+	if (body instanceof Response) return body;
+	return goalResponse(async () => {
+		const goal = await updateGoal(
+			params.id,
+			{
+				title: body.title,
+				output: body.output,
+				ownerId: body.ownerId === 'me' ? actor._id : body.ownerId,
+				horizon: body.horizon,
+				planId: body.planId,
+				laterReviewed: body.laterReviewed === true ? true : undefined
+			},
+			actor
+		);
+		return json({ goal });
+	});
+};

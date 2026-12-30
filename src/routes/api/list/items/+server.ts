@@ -1,4 +1,9 @@
-/** POST /api/list/items — body = createListItem input → 201 { item }. No assigneeId (or null) = holding; 'me' = my list. */
+/**
+ * POST /api/list/items — body = createListItem input → 201 { item, placed }. No assigneeId (or null) = holding; 'me' = my list.
+ * Goals (hub PRD 22, 23): `goalId` puts it under a goal, `plannedFor` (a user id, for an item with no owner) says who it goes
+ * to later, `horizon` ('next' | 'later') is the distance of a loose item. `placed` is 'now' or, when the item is for someone
+ * else and the caller is not a manager, 'tonight': it waits in holding for the night's plan (PRD 23 R9).
+ */
 import { json } from '@sveltejs/kit';
 import { addManagerNote, createListItem, updateItem } from '$lib/server/list/service';
 import { PIN_FORBIDDEN, isListManager, listActor, listBody, listResponse } from '$lib/server/list/http';
@@ -28,14 +33,19 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 				source: str(body.source),
 				sourceRef: str(body.sourceRef),
 				routine: body.routine && typeof body.routine === 'object' ? body.routine : undefined,
-				reviewerId: str(body.reviewerId)
+				reviewerId: str(body.reviewerId),
+				doneWhen: str(body.doneWhen),
+				goalId: str(body.goalId),
+				plannedForId: body.plannedFor === 'me' ? actor._id : str(body.plannedFor),
+				horizon: body.horizon === 'next' || body.horizon === 'later' ? body.horizon : undefined
 			},
-			actor
+			actor,
+			{ manager: isListManager(locals.user) }
 		);
 		if (item.assignee) {
 			if (pin) item = await updateItem(item.id, { managerPinned: true }, actor, { manager: true });
 			if (note) item = await addManagerNote(item.id, note, actor);
 		}
-		return json({ item }, { status: 201 });
+		return json({ item, placed: item.placed ?? 'now' }, { status: 201 });
 	});
 };
