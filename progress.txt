@@ -32590,3 +32590,41 @@ Source: branch master @ commit 59a43bc3
 Retrieve this exact code: git checkout master at commit 59a43bc3
 What this deployment is for: goals and the goal-aware list, nightly synthesis and morning review, team
 brief and session notes, phone notifications, phone photo receiving (behind ROG_LIVE_ENABLED).
+
+================================================================================
+2026-12-30 — hub/prototype — Goals amendment 2: owning a goal is not doing its tasks (hub PRD 23 R21–R24, R26)
+================================================================================
+Commits 17093ffc (server) and fa46f76c (screens). Not pushed, not deployed.
+Server: buildNowPlan no longer pulls a queued task with no planned person for the goal's owner. It is
+listed in plan.unassigned ({ taskId, goalId, trackingNumber, title }, goal rank then queue order, not in
+skipped) and stays queued. A goal with the new setting ownerDoesWork (goals.ownerDoesWork, default false;
+PATCH/POST /api/list/goals accept it, management only, audited) keeps the old fallback. plan.room lists
+every active person below the cap with their load once the plan's pulls are placed ({ userId, username,
+open, cap }). activeGoalIds counts only Now goals a person has a task from on their list (on_list, doing,
+waiting); peopleLoad adds ownedGoals (open goals owned, any distance). GoalView carries ownerDoesWork and
+unassigned (queued tasks with no planned person; 0 when the owner does the work). New route
+POST /api/list/goals/[id]/tasks/planned-for { taskIds, userId | null } (setPlannedForMany: management or
+the goal's owner, human-only goal_manage, every task must be under the goal or nothing is written);
+listed in docs/agent/HUMAN-ONLY.md.
+Contract (src/lib/shared/goals.ts): NowPlan.unassigned and NowPlan.room are optional on the base type so
+hand-written plans in the synthesis fixtures still type-check; NowPlanDetail (what buildNowPlan and the
+API return) has them required. GoalView.ownerDoesWork, GoalView.unassigned and GoalRef.ownerDoesWork are
+optional for the same reason.
+Screens: LoadLine reads "Now 5 Of 6 · Working On 2 Of 3", plus "Owns 10" on the goals screen. GoalCard and
+the goal page show the chip "Needs A Person N"; queued rows show "Needs A Person"; an empty Planned For
+reads "No One" ("Goal Owner" only when the owner does the work), also on the item page. The goal page has
+tick boxes on queued tasks, "Select Needs A Person" and "Set Planned For N", and the checkbox "Owner Does
+The Tasks" (management). Fill Now Lists lists "Needs A Person" and "Has Room".
+Existing tests changed, all because the owner fallback is gone or active goals no longer count owned goals:
+now-plan.test.ts (the task fixture is planned for jacob by default; the planned-person test no longer
+expects the owner fallback; the result-keys test adds room and unassigned; the inactive-owner and
+nobody-to-give-it-to tests use an ownerDoesWork goal; two pending-placement tests name alejandro on the
+goal's queued task), logic.test.ts (active goals), service.test.ts (peopleLoad numbers; the end-to-end
+plan and the front-of-queue test name a planned person). New tests cover R21, the exception, R22, R23,
+R24 and the R26 case.
+Checked on bims_dev through a dev server on 5183 (HTTP and headless browser, 390 px and 1280 px): a goal
+owned by alejandro with three unassigned queued tasks pulls nothing and lists three unassigned; naming
+intern1 on one from the goal page pulls it for intern1; two more set at once; Owner Does The Tasks brings
+the fallback back; a task not under the goal is refused (400); no cookie 401. The check goals were dropped
+and their tasks archived afterwards.
+npm run check:ci: 11 errors vs baseline 12, no new errors. npm run test:unit: 4311/4311 (302 files).
