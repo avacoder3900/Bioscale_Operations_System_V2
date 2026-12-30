@@ -501,38 +501,6 @@ Firmware `ms` timestamps are from the device's internal clock; webhook/event tim
 
 
 ================================================================================
-2026-12-30 — feat/rog-po-remove-autofill — ROG Test: Remove PO, and the add-line form fills itself from the PO
-================================================================================
-Asked for by Alejandro after the first DigiKey test (PO 103291519, session in ROG Test): a PO that was
-read wrong could not be taken off the session, and the form at the bottom of the PO (Supplier P/N, BIMS
-Part, ...) sat empty even though the paperwork had been read. The read itself was right (extractedRaw
-holds 36-8671-ND and 486-3615-ND); the PO simply had no lines left on it, and the only form on screen
-was a blank one with no title.
-
-Remove PO. New removePurchaseOrder() in services/rog.ts and a removePo action. Refused once the session
-has issued a lot for the PO. A PO left in no session and with no lots is deleted, so reading the paper
-again starts clean instead of rejoining the wrong record (addPurchaseOrder rejoins by PO number and
-supplier); a PO that belongs to another session is only taken out of this one. Audit-logged in live
-mode with the removed lines and documents. On the page it is two presses: Remove PO, then Confirm
-Remove PO <number>.
-
-Autofill. The form under the lines is now titled Add Line. The session load sends, per PO, the lines
-the reader found that the PO does not carry (unusedReadLines() in lib/rog/rules.ts, matched on supplier
-or Brevitest part number), and the form fills itself with the first of them: supplier P/N, BIMS part
-(looked up from the parts list), description, quantity, unit, units per pack. Each remaining read line
-is a button above the form. Add Line then puts it with the other lines, where quantity received is
-already filled from quantity ordered. By hand, either part number fills the other: typing a supplier
-P/N picks the one BIMS part that carries it, and picking a BIMS part fills its supplier P/N on file.
-Nothing typed is overwritten. Clear empties the form and keeps it empty.
-
-Files: src/lib/rog/rules.ts (+ rules.test.ts, 3 new tests), src/lib/server/services/rog.ts,
-src/lib/components/receiving/RogAddLineForm.svelte, and the session page's +page.server.ts and
-+page.svelte under src/routes/parts/accession/sessions/[[mode=rogtest]]/session/[sessionId]/.
-Checks: rules.test.ts 32 of 32 pass. npm run check:ci shows no error in any touched file; the only
-errors outside the baseline locally are six "Cannot find module @simplewebauthn/*" in passkeys files,
-from this worktree borrowing an older node_modules, not from this change.
-
-================================================================================
 # 2026-04-22 → 2026-04-23 — Cartridge/Backing-Lot Refactor + Manufacturing Analytics
 ================================================================================
 
@@ -32250,3 +32218,42 @@ order entered under its PO number. Edit PO corrects the number.
 Files: services/rog-extract.ts, services/rog.ts, sessions/session/[sessionId]/+page.server.ts.
 Checks here: vitest src/lib/rog 29 pass; check:ci no errors in ROG files (6 passkeys errors from this worktree's
 missing @simplewebauthn module, as before). Not run against a real document.
+
+================================================================================
+2026-12-30 — feat/rog-po-remove-autofill — ROG Test: Remove PO, and the add-line form fills itself from the PO
+================================================================================
+Asked for by Alejandro after the first DigiKey test (PO 103291519, session in ROG Test): a PO that was
+read wrong could not be taken off the session, and the form at the bottom of the PO (Supplier P/N, BIMS
+Part, ...) sat empty even though the paperwork had been read. The read itself was right (extractedRaw
+holds 36-8671-ND and 486-3615-ND); the PO simply had no lines left on it, and the only form on screen
+was a blank one with no title.
+
+Remove PO. New removePurchaseOrder() in services/rog.ts and a removePo action. Refused once the session
+has issued a lot for the PO. A PO left in no session and with no lots is deleted, so reading the paper
+again starts clean instead of rejoining the wrong record (addPurchaseOrder rejoins by PO number and
+supplier); a PO that belongs to another session is only taken out of this one. Audit-logged in live
+mode with the removed lines and documents. On the page it is two presses: Remove PO, then Confirm
+Remove PO <number>.
+
+Autofill. The form under the lines is now titled Add Line. The session load sends, per PO, the lines
+the reader found that the PO does not carry (unusedReadLines() in lib/rog/rules.ts, matched on supplier
+or Brevitest part number), and the form fills itself with the first of them: supplier P/N, BIMS part
+(looked up from the parts list), description, quantity, unit, units per pack. Each remaining read line
+is a button above the form. Add Line then puts it with the other lines, where quantity received is
+already filled from quantity ordered. By hand, either part number fills the other: typing a supplier
+P/N picks the one BIMS part that carries it, and picking a BIMS part fills its supplier P/N on file.
+Nothing typed is overwritten. Clear empties the form and keeps it empty.
+
+Files: src/lib/rog/rules.ts (+ rules.test.ts, 3 new tests), src/lib/server/services/rog.ts,
+src/lib/components/receiving/RogAddLineForm.svelte, and the session page's +page.server.ts and
++page.svelte under src/routes/parts/accession/sessions/[[mode=rogtest]]/session/[sessionId]/.
+Checks: rules.test.ts 32 of 32 pass. npm run check:ci shows no error in any touched file; the only
+errors outside the baseline locally are six "Cannot find module @simplewebauthn/*" in passkeys files,
+from this worktree borrowing an older node_modules, not from this change.
+
+Pull request: #175 to master. Automated check green, Vercel preview built.
+Deployment: preview — https://bioscale-operations-syste-git-6d52ca-alejandro-valdezs-projects.vercel.app
+Source: branch feat/rog-po-remove-autofill @ commit 0aaf8cd60
+Retrieve this exact code: git checkout feat/rog-po-remove-autofill at commit 0aaf8cd60
+  (or: git log feat/rog-po-remove-autofill --oneline to find it if the branch has since moved on)
+What this deployment is for: testing Remove PO and the Add Line autofill in ROG Test at /parts/accession/sessions/test
