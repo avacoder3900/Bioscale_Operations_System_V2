@@ -36,6 +36,7 @@ import {
 	type WorkMode
 } from './logic.js';
 import { checkTask } from './task-standard.js';
+import { notifyAssigned } from '$lib/server/push/notify';
 
 export { ListError, mapListItem, SYSTEM_ACTOR } from './logic.js';
 export type { Actor, ListItem } from './logic.js';
@@ -462,7 +463,7 @@ export async function finishWithFollowUp(
  * `userId === actor._id` is a take. A holding or closed item lands On list; a
  * Doing or Waiting item keeps its status. The new owner gets it at the bottom.
  */
-export async function assignItem(taskId: string, userId: string | null, actor: Actor): Promise<ListItem> {
+export async function assignItem(taskId: string, userId: string | null, actor: Actor, opts: { given?: ListItem[] } = {}): Promise<ListItem> {
 	requireActor(actor);
 	await connectDB();
 	const task = await getTask(taskId, true);
@@ -504,6 +505,11 @@ export async function assignItem(taskId: string, userId: string | null, actor: A
 	});
 	const item = await readItem(String(task._id));
 	if (from !== to) await runStatusHooks(item, from, to, actor);
+	// PRD 19 R16: tell the new owner's phone, unless they took it themselves. giveItems collects and sends one.
+	if (next && !sameOwner && next._id !== actor._id) {
+		if (opts.given) opts.given.push(item);
+		else await notifyAssigned(next._id, [item], actor._id);
+	}
 	return item;
 }
 
@@ -900,9 +906,10 @@ export async function giveItems(
 	const to = await resolveUser(assigneeId);
 	const items: ListItem[] = [];
 	const failed: { id: string; error: string }[] = [];
+	const given: ListItem[] = [];
 	for (const id of ids) {
 		try {
-			let item = await assignItem(id, to._id, actor);
+			let item = await assignItem(id, to._id, actor, { given });
 			if (opts.pin) item = await updateItem(id, { managerPinned: true }, actor, { manager: true });
 			if (opts.note?.trim()) item = await addManagerNote(id, opts.note, actor);
 			items.push(item);
@@ -911,6 +918,7 @@ export async function giveItems(
 			failed.push({ id, error: e instanceof ListError ? e.message : 'Something went wrong. Try again.' });
 		}
 	}
+	await notifyAssigned(to._id, given, actor._id); // PRD 19 R16: one notification for the whole give
 	return { items, failed };
 }
 
