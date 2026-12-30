@@ -32590,3 +32590,19 @@ Source: branch master @ commit 59a43bc3
 Retrieve this exact code: git checkout master at commit 59a43bc3
 What this deployment is for: goals and the goal-aware list, nightly synthesis and morning review, team
 brief and session notes, phone notifications, phone photo receiving (behind ROG_LIVE_ENABLED).
+
+================================================================================
+2026-12-30 — feat/rog-session-trim — ROG session page: by-hand entry removed, Quantity Confirmed marker
+================================================================================
+Alejandro's ask: remove the PO by hand section and the form under the lines; show clearly that the confirmation is done.
+Removed from the session page: the Add PO By Hand card, and the add-line form under each PO's lines
+(components/receiving/RogAddLineForm.svelte deleted, it had no other use). A PO now only comes from paperwork
+(Take Photo, Upload Photo Or PDF, or the phone) and its lines only from the read; Edit Line and Remove Line stay.
+The server actions addPo and addLine are left in place, unused by the page.
+Confirmation marker: a line whose quantity is confirmed (and one with its lot issued) gets a green left edge and a
+green Quantity Confirmed badge with a check mark beside Received. The button on a confirmed line reads Change
+Quantity and is no longer the highlighted one. A flagged line keeps its yellow edge until the flags are cleared.
+Reader failure messages no longer tell the receiver to enter the PO by hand.
+Files: sessions/session/[sessionId]/+page.svelte, services/rog-extract.ts, services/rog.ts.
+Checks here: vitest src/lib/rog + page-titles 35 pass; check:ci no errors in these files (7 errors from modules not
+installed in this worktree: @simplewebauthn, web-push). Not looked at in a browser.

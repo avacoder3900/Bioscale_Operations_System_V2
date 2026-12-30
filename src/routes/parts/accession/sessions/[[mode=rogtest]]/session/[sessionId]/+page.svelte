@@ -3,7 +3,6 @@
 	import { deserialize } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import ScanBox from '$lib/components/receiving/ScanBox.svelte';
-	import RogAddLineForm from '$lib/components/receiving/RogAddLineForm.svelte';
 	import CameraCapture from '$lib/components/receiving/CameraCapture.svelte';
 	import PoPreview from '$lib/components/receiving/PoPreview.svelte';
 	import PhoneScanReceiver from '$lib/components/PhoneScanReceiver.svelte';
@@ -53,16 +52,6 @@
 			};
 		} catch (err) {
 			return { ok: false, text: err instanceof Error ? err.message : 'Not saved' };
-		}
-	}
-
-	// Add PO
-	let poNumber = $state('');
-	let supplierName = $state('');
-	async function addPo() {
-		if (await post('addPo', { poNumber, supplierName })) {
-			poNumber = '';
-			supplierName = '';
 		}
 	}
 
@@ -463,7 +452,7 @@
 			<div class="mt-4 space-y-3">
 				{#each po.lines as line (line.lineNo)}
 					{@const k = key(po.id, line.lineNo)}
-					<div id="line-{po.id}-{line.lineNo}" class="scroll-mt-24 rounded border p-3 {line.flags.length ? 'border-l-4 border-yellow-400 bg-yellow-400/5' : 'border-[var(--color-tron-border)]'}">
+					<div id="line-{po.id}-{line.lineNo}" class="scroll-mt-24 rounded border p-3 {line.flags.length ? 'border-l-4 border-yellow-400 bg-yellow-400/5' : line.status === 'confirmed' || line.status === 'lot_issued' ? 'border-l-4 border-green-400 bg-green-400/5' : 'border-[var(--color-tron-border)]'}">
 						{#if line.flags.length}
 							<div class="mb-2 flex flex-wrap items-center gap-2">
 								{#each line.flags as flag (flag)}
@@ -542,6 +531,12 @@
 							<div class="text-right text-sm text-[var(--color-tron-text)]">
 								<div class={line.qtyOrdered > 0 ? '' : 'font-semibold text-yellow-300'}>Ordered <span class="font-mono">{line.qtyOrdered}</span> {line.uom}{#if line.unitsPerPack > 1} × <span class="font-mono">{line.unitsPerPack}</span>{/if}</div>
 								{#if line.qtyReceived !== null}
+									{#if line.status === 'confirmed' || line.status === 'lot_issued'}
+										<div class="mb-1 inline-flex items-center gap-1 rounded bg-green-500 px-2 py-1 text-xs font-bold text-black">
+											<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10.5l4 4 8-9" /></svg>
+											Quantity Confirmed
+										</div>
+									{/if}
 									<div>
 										Received <span class="font-mono">{line.qtyReceived}</span>
 										{#if line.variance}
@@ -580,11 +575,11 @@
 											bind:value={() => received[k] ?? String(line.qtyReceived ?? line.qtyOrdered), (v) => (received[k] = String(v ?? ''))}
 										/>
 									</label>
-									<TronButton variant="primary" class="min-h-[44px]" onclick={() => {
+									<TronButton variant={line.status === 'confirmed' ? 'default' : 'primary'} class="min-h-[44px]" onclick={() => {
 										const qty = received[k] ?? String(line.qtyReceived ?? line.qtyOrdered);
 										if (line.critical) openSignoff(po.id, line.lineNo, 'operator', qty);
 										else void post('confirmLine', { poId: po.id, lineNo: line.lineNo, qtyReceived: qty });
-									}}>Confirm Quantity</TronButton>
+									}}>{line.status === 'confirmed' ? 'Change Quantity' : 'Confirm Quantity'}</TronButton>
 								</div>
 							</div>
 						{/if}
@@ -639,10 +634,6 @@
 					</div>
 				{/each}
 			</div>
-
-			{#if isOpen}
-				<RogAddLineForm partsList="rog-parts" onAdd={(line) => post('addLine', { poId: po.id, ...line })} />
-			{/if}
 		</TronCard>
 	{:else}
 		<TronCard>
@@ -651,23 +642,6 @@
 	{/each}
 
 	{#if isOpen}
-		<TronCard>
-			<h2 class="mb-3 text-sm font-semibold text-[var(--color-tron-text)]">Add PO By Hand</h2>
-			<form class="grid gap-3 sm:grid-cols-3" onsubmit={(e) => { e.preventDefault(); void addPo(); }}>
-				<label class="block">
-					<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">PO Number</span>
-					<input class="tron-input min-h-[44px] w-full font-mono text-base" bind:value={poNumber} autocomplete="off" />
-				</label>
-				<label class="block">
-					<span class="mb-1 block text-xs font-semibold text-[var(--color-tron-text-secondary)]">Supplier</span>
-					<input class="tron-input min-h-[44px] w-full text-base" list="rog-suppliers" bind:value={supplierName} autocomplete="off" />
-				</label>
-				<div class="flex items-end">
-					<TronButton type="submit" variant="primary" class="min-h-[44px] w-full" disabled={!poNumber.trim() || !supplierName.trim()}>Add PO</TronButton>
-				</div>
-			</form>
-		</TronCard>
-
 		{#if !data.pos.some((po: any) => po.lines.some((l: any) => l.lot?.inThisSession))}
 			<TronCard>
 				<h2 class="mb-3 text-sm font-semibold text-[var(--color-tron-text)]">Void Session</h2>
