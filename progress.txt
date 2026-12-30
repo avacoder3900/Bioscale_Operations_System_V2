@@ -32734,3 +32734,19 @@ page-titles.ts; comments in services/inventory-withdraw.ts and spu-service.ts.
 Checks here: page-titles test 6 pass; check:ci no new errors; lookup, refusals and send run on a dev server in a
 390px headless browser. Camera not run on a phone. Most production SPUs have no barcode bound yet.
 Owed from 2026-12-29: the first phone app (/app, PR #170) deployed to production from master @ bb3b2d4f.
+
+================================================================================
+2026-12-30 — hub/prototype — Deployment: delegation amendment and morning review by voice
+================================================================================
+Pushed hub/prototype to master (1ce2381c..f19209ef) on Jacob's word: hub PRD 23 Amendment 2
+(unassigned tasks no longer fall to the goal owner; "Needs A Person"; room per person) and hub
+PRD 30 with Amendment 1 (reviewer-only morning review at /app/review, review voice notes,
+review-v1 prompt, nightly-v2 rule 19). Merged origin/master twice first (ROG session page; phone
+app tab changes, one conflict in src/routes/app/+layout.svelte, Review kept as a seventh tab).
+Before the push: npm run check:ci no new errors, npm run test:unit 4450/4450, scan-secrets clean,
+seven-tab bar checked at 390 and 360 px on a local dev server. After: scripts/ensure-indexes.ts
+report against production, 230 models ok, nothing to apply.
+Deployment: production — https://bioscale-operations-system-mongodb-3c1ln8ouq-brevitest.vercel.app
+Source: branch master @ commit f19209ef
+Retrieve this exact code: git checkout master at commit f19209ef
+What this deployment is for: goal delegation rules and the reviewer-only Review screen in the phone app
