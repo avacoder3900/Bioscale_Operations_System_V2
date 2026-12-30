@@ -162,3 +162,56 @@ export function closeBlockers(pos: { poNumber: string; poBarcode?: string | null
 	}
 	return out;
 }
+
+/** A line as the paperwork reader returned it. */
+export interface ReadLineLike {
+	supplierPartNumber?: string | null;
+	buyerPartNumber?: string | null;
+	description?: string | null;
+	quantity?: number | null;
+	unit?: string | null;
+	unitsPerPack?: number | null;
+}
+
+/** A read line that is not on the PO, ready to go into the add-line form. */
+export interface LineSuggestion {
+	supplierPartNumber: string;
+	buyerPartNumber: string;
+	description: string;
+	qtyOrdered: number;
+	uom: string;
+	unitsPerPack: number;
+}
+
+/**
+ * The lines the reader found on the paper that the PO does not carry now, for
+ * example because the line was removed. A line is on the PO when one of its
+ * part numbers is; a read line with no part number cannot be told apart, so it
+ * is never offered.
+ */
+export function unusedReadLines(read: unknown, lines: PoLineLike[]): LineSuggestion[] {
+	const onPo = new Set<string>();
+	for (const l of lines as { supplierPartNumber?: unknown; buyerPartNumber?: unknown }[]) {
+		for (const pn of [l.supplierPartNumber, l.buyerPartNumber]) {
+			const k = supplierPartKey(pn);
+			if (k) onPo.add(k);
+		}
+	}
+	const out: LineSuggestion[] = [];
+	for (const row of (Array.isArray(read) ? read : []) as ReadLineLike[]) {
+		const spn = String(row?.supplierPartNumber ?? '').trim();
+		const buyerPn = String(row?.buyerPartNumber ?? '').trim();
+		const keys = [spn, buyerPn].map(supplierPartKey).filter(Boolean);
+		if (keys.length === 0 || keys.some((k) => onPo.has(k))) continue;
+		for (const k of keys) onPo.add(k); // the paper listing a part twice is offered once
+		const qty = Number(row.quantity);
+		const perPack = Number(row.unitsPerPack);
+		out.push({
+			supplierPartNumber: spn, buyerPartNumber: buyerPn, description: String(row.description ?? '').trim(),
+			qtyOrdered: Number.isFinite(qty) && qty > 0 ? qty : 0,
+			uom: String(row.unit ?? '').trim() || 'ea',
+			unitsPerPack: Number.isFinite(perPack) && perPack > 0 ? perPack : 1
+		});
+	}
+	return out;
+}

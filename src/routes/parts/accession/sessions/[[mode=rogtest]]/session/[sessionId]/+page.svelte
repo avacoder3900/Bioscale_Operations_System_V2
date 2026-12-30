@@ -225,6 +225,15 @@
 
 	let voidReason = $state('');
 
+	// Removing a PO takes two presses, so a slip of the thumb does not drop it.
+	let removingPo = $state('');
+	async function removePo(poId: string) {
+		if (await post('removePo', { poId })) {
+			removingPo = '';
+			readJobs = readJobs.filter((j) => j.poId !== poId);
+		}
+	}
+
 	const kindLabel: Record<string, string> = { po: 'PO', packing_slip: 'Packing Slip', coc: 'COC', other: 'Other' };
 	const statusLabel: Record<string, string> = {
 		expected: 'Expected', confirmed: 'Confirmed', lot_issued: 'Lot Issued', rejected: 'Rejected',
@@ -416,7 +425,17 @@
 						</div>
 					</form>
 				{:else}
-					<TronButton variant="ghost" class="mt-2 min-h-[44px] text-xs" onclick={() => (poEdit[po.id] = { poNumber: po.poNumber, supplierName: po.supplierName })}>Edit PO</TronButton>
+					<div class="mt-2 flex flex-wrap items-center gap-2">
+						<TronButton variant="ghost" class="min-h-[44px] text-xs" onclick={() => (poEdit[po.id] = { poNumber: po.poNumber, supplierName: po.supplierName })}>Edit PO</TronButton>
+						{#if po.canRemove}
+							{#if removingPo === po.id}
+								<TronButton variant="danger" class="min-h-[44px] text-xs" disabled={busy === 'removePo'} onclick={() => removePo(po.id)}>Confirm Remove PO {po.poNumber}</TronButton>
+								<TronButton class="min-h-[44px] text-xs" onclick={() => (removingPo = '')}>Cancel</TronButton>
+							{:else}
+								<TronButton size="sm" class="min-h-[44px] !border !border-red-400/70 !px-3 !text-red-300" onclick={() => (removingPo = po.id)}>Remove PO</TronButton>
+							{/if}
+						{/if}
+					</div>
 				{/if}
 			{/if}
 
@@ -638,7 +657,7 @@
 			</div>
 
 			{#if isOpen}
-				<RogAddLineForm partsList="rog-parts" onAdd={(line) => post('addLine', { poId: po.id, ...line })} />
+				<RogAddLineForm partsList="rog-parts" parts={data.parts} suggestions={po.readNotOnPo} onAdd={(line) => post('addLine', { poId: po.id, ...line })} />
 			{/if}
 		</TronCard>
 	{:else}

@@ -341,6 +341,33 @@ export async function updatePurchaseOrder(ctx: RogCtx, sessionId: string, poId: 
 		{ poNumber: po.poNumber, supplier: po.supplierName });
 }
 
+/**
+ * Take a PO out of the session, for example when the paperwork was misread.
+ * Refused once the session has issued a lot for it. A PO left in no session
+ * and with no lots is deleted, so reading the paper again starts clean instead
+ * of rejoining the wrong record.
+ */
+export async function removePurchaseOrder(ctx: RogCtx, sessionId: string, poId: string, user: RogUser) {
+	await requireOpenSession(ctx, sessionId);
+	const po = await requirePoInSession(ctx, sessionId, poId);
+	const lotsHere = await ctx.Lot.countDocuments({ purchaseOrderId: poId, rogSessionId: sessionId });
+	if (lotsHere > 0) throw new RogError(`PO ${po.poNumber} has lots in this session and cannot be removed`);
+	const otherSessions = (po.rogSessionIds ?? []).filter((id: string) => String(id) !== String(sessionId));
+	const lotsAnywhere = otherSessions.length ? 1 : await ctx.Lot.countDocuments({ purchaseOrderId: poId });
+	if (otherSessions.length === 0 && lotsAnywhere === 0) {
+		// The filter keeps the delete from racing another session joining the PO.
+		const gone = await ctx.Po.deleteOne({ _id: poId, rogSessionIds: { $size: 1, $all: [sessionId] } });
+		if (gone.deletedCount === 1) {
+			await audit(ctx, 'purchase_orders', poId, 'DELETE', user, null, 'PO removed from session',
+				{ poNumber: po.poNumber, supplier: po.supplierName, sessionId, lines: po.lines ?? [], documents: po.documents ?? [] });
+			return { poNumber: po.poNumber as string, deleted: true };
+		}
+	}
+	await ctx.Po.updateOne({ _id: poId }, { $pull: { rogSessionIds: sessionId }, $set: { updatedBy: who(user) } });
+	await audit(ctx, 'purchase_orders', poId, 'UPDATE', user, { removedFromSession: sessionId }, 'PO removed from session');
+	return { poNumber: po.poNumber as string, deleted: false };
+}
+
 export async function setPoBarcode(ctx: RogCtx, sessionId: string, poId: string, rawCode: unknown, user: RogUser) {
 	await requireOpenSession(ctx, sessionId);
 	const po = await requirePoInSession(ctx, sessionId, poId);
