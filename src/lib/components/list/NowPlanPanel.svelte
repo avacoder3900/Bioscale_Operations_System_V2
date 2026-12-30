@@ -88,7 +88,8 @@
 					<li class="py-1.5 text-sm">
 						<p class="tron-text-primary break-words">
 							<a class="font-mono text-xs hover:underline" href="/list/item/{encodeURIComponent(p.taskId)}">{label(p.taskId)}</a>
-							→ <span class="font-semibold">{who(p.userId, p.username)}</span>{#if title(p.taskId)}<span class="tron-text-secondary"> · {title(p.taskId)}</span>{/if}
+							→ <span class="font-semibold">{who(p.userId, p.username)}</span>
+							{#if title(p.taskId)}<span class="tron-text-secondary">· {title(p.taskId)}</span>{/if}
 						</p>
 						<p class="tron-text-muted break-words text-xs">{p.reason}</p>
 					</li>
