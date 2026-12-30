@@ -30046,3 +30046,16 @@ Decided by Alejandro 2026-12-10:
 Built: corrections[] on purchase_orders, requestCorrection / decideCorrection / applyCorrection in services/rog.ts,
 rog-signer.ts (login or badge), PO page correction forms and approval, home waiting lists.
 npm run check 14 errors (baseline 14); vitest src/lib/rog 29 pass.
+
+================================================================================
+2026-12-15 — feat/rog-receiving-sessions — ROG sessions: PO preview with part numbers after a read
+================================================================================
+Alejandro's ask: the part numbers of the scanned PO should show up, with a preview.
+When a photo or PDF finishes reading, a preview opens under its progress bar: the paper (photo or PDF) beside a table
+of every line: part numbers printed on the paper (Brevitest and supplier), the BIMS part, quantity ordered, Critical
+Part, and a Check mark on flagged lines. Line numbers jump to the line. Narrow screens show the table first.
+Each PO card also has Show PO Preview / Hide PO Preview, so it can be opened later and for POs added by hand.
+The printed Brevitest P/N (lines[].buyerPartNumber) was stored but never sent to the page; it is now.
+Files: components/receiving/PoPreview.svelte (new), sessions/session/[sessionId]/+page.svelte and +page.server.ts.
+No database or model change. npm run check 14 errors (baseline 14); vitest src/lib/rog 29 pass.
+Checked by rendering the session page with sample data and a faked read; not run against a real photo.

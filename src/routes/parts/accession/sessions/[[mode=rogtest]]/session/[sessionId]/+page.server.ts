@@ -58,6 +58,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			return {
 				lineNo: line.lineNo,
 				supplierPartNumber: line.supplierPartNumber ?? '',
+				buyerPartNumber: line.buyerPartNumber ?? '',
 				description: line.description ?? '',
 				partNumber: line.partNumber ?? '',
 				partName: line.partName ?? '',
@@ -171,7 +172,7 @@ export const actions: Actions = {
 		if (v.leftOff) parts.push(`⚠ ${v.leftOff} Printed Lines Could Not Be Read And Are Not On The PO`);
 		if (docs.length < read.length) parts.push('Image Not Saved');
 		if (v.unreadable) parts.push(`Check: ${v.unreadable}`);
-		return { message: parts.join(' · ') };
+		return { message: parts.join(' · '), poId: String(v.poId) };
 	},
 
 	samplePo: async ({ request, locals, params }) => {

@@ -5,6 +5,7 @@
 	import ScanBox from '$lib/components/receiving/ScanBox.svelte';
 	import RogAddLineForm from '$lib/components/receiving/RogAddLineForm.svelte';
 	import CameraCapture from '$lib/components/receiving/CameraCapture.svelte';
+	import PoPreview from '$lib/components/receiving/PoPreview.svelte';
 	import CriticalSignoff from '$lib/components/receiving/CriticalSignoff.svelte';
 	import { TronCard, TronButton } from '$lib/components/ui';
 
@@ -35,13 +36,13 @@
 		}
 	}
 
-	async function send(action: string, body: FormData): Promise<{ ok: boolean; text: string }> {
+	async function send(action: string, body: FormData): Promise<{ ok: boolean; text: string; poId?: string }> {
 		try {
 			const res = await fetch(`?/${action}`, { method: 'POST', body, headers: { 'x-sveltekit-action': 'true' } });
 			const result = deserialize(await res.text());
 			if (result.type === 'success') {
 				await invalidateAll();
-				return { ok: true, text: String((result.data as any)?.message ?? 'Saved') };
+				return { ok: true, text: String((result.data as any)?.message ?? 'Saved'), poId: (result.data as any)?.poId };
 			}
 			return {
 				ok: false,
@@ -118,7 +119,7 @@
 	// it fills toward the usual time and slows as it nears the end, and only
 	// reaches the end when the answer is actually back.
 	const READ_TYPICAL_S = 40;
-	type ReadJob = { id: number; label: string; started: number; ended: number | null; ok: boolean; text: string };
+	type ReadJob = { id: number; label: string; started: number; ended: number | null; ok: boolean; text: string; poId?: string };
 	let readJobs = $state<ReadJob[]>([]);
 	let readClock = $state(Date.now());
 	let readTimer: ReturnType<typeof setInterval> | null = null;
@@ -146,6 +147,7 @@
 			job.ended = Date.now();
 			job.ok = r.ok;
 			job.text = r.text;
+			job.poId = r.poId;
 		}
 		if (readTimer && !readJobs.some((j) => j.ended === null)) {
 			clearInterval(readTimer);
@@ -214,6 +216,12 @@
 	function signedAt(d: string | null): string {
 		return d ? new Date(d).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
 	}
+
+	// The preview opens by itself under a finished read, and on demand on the PO.
+	let previewOpen = $state<Record<string, boolean>>({});
+	const readPoOf = (job: ReadJob) => (job.poId ? data.pos.find((p: any) => p.id === job.poId) : undefined);
+	// Two photos of one PO finish as two reads: only the latest shows the preview.
+	const showsPreview = (job: ReadJob) => !readJobs.some((j) => j.id > job.id && j.poId === job.poId);
 
 	let voidReason = $state('');
 
@@ -349,6 +357,9 @@
 							{#if job.text}
 								<div class="mt-1 text-sm {job.ok ? 'text-green-300' : 'text-red-300'}">{job.text}</div>
 							{/if}
+							{#if readPoOf(job) && showsPreview(job)}
+								<PoPreview po={readPoOf(job)} />
+							{/if}
 						</div>
 					{/each}
 					{#if readJobs.length > readsRunning}
@@ -434,6 +445,11 @@
 					</label>
 				{/if}
 			</div>
+
+			<TronButton class="mt-3 min-h-[44px]" onclick={() => (previewOpen[po.id] = !previewOpen[po.id])}>{previewOpen[po.id] ? 'Hide PO Preview' : 'Show PO Preview'}</TronButton>
+			{#if previewOpen[po.id]}
+				<PoPreview {po} />
+			{/if}
 
 			{#each po.leftOff as miss (miss.position)}
 				<div class="mt-3 rounded border-l-4 border-red-400 bg-red-400/10 p-3 text-sm text-red-200">
