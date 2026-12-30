@@ -32,6 +32,7 @@
 	<header class="app-top">
 		<span class="app-top-title">{current?.label ?? 'BIMS'}</span>
 		<a href="/app/notifications" class="app-top-link" aria-current={$page.url.pathname === '/app/notifications' ? 'page' : undefined}>Notifications</a>
+		<a href="/app/receive" class="app-top-link" style="margin-left: 0" aria-current={$page.url.pathname === '/app/receive' ? 'page' : undefined}>Receive</a>
 		<span class="app-top-user">{data?.user?.username ?? ''}</span>
 	</header>
 
