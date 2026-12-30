@@ -159,7 +159,8 @@ export const HUMAN_ONLY_ACTIONS: Record<string, { what: string; where: string }>
 	newsletter_edit: { what: 'Editing a newsletter draft', where: 'List → Newsletter → the draft, Edit' },
 	newsletter_publish: { what: 'Publishing a newsletter', where: 'List → Newsletter → the draft, Publish' },
 	plan_finalize: { what: 'Finalizing a draft plan', where: 'List → Plans → the draft, Finalize' },
-	plan_discard: { what: 'Discarding a draft plan', where: 'List → Plans → the draft, Discard' }
+	plan_discard: { what: 'Discarding a draft plan', where: 'List → Plans → the draft, Discard' },
+	synthesis_apply: { what: "Applying or skipping a morning draft's proposals", where: 'List → Morning Review, Apply Accepted or Skip This Day' }
 };
 
 /** Throws if `actionId` is admin-gated. Machine callers are never admins. */

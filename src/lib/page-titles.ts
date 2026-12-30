@@ -63,6 +63,7 @@ export const PAGE_TITLES: Record<string, TitleEntry> = {
 	'/list/voice': { parts: ['Voice', 'List'] },
 	'/list/archive': { parts: ['Archive', 'List'] },
 	'/list/goals': { parts: ['Goals', 'List'] },
+	'/list/morning': { parts: ['Morning Review', 'List'] },
 	'/list/newsletter': { parts: ['Newsletter', 'List'] },
 	'/list/newsletter/[id]': { parts: ['Issue', 'Newsletter', 'List'] },
 	'/list/person/[userId]/goals': { parts: ['Goals', 'Person', 'List'] },
