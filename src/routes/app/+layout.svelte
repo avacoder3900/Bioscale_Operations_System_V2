@@ -10,6 +10,7 @@
 		{ href: '/app/stock', label: 'Stock', icon: 'M3 7l9-4 9 4-9 4-9-4zm0 0v10l9 4 9-4V7M12 11v10' },
 		{ href: '/app/spu', label: 'SPU', icon: 'M5 4h14v16H5zM9 8h6M9 12h6M9 16h2' },
 		{ href: '/app/wi', label: 'WI', icon: 'M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7' },
+		{ href: '/app/scan', label: 'Scan', icon: 'M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M8 9v6M11 9v6M14 9v6M17 9v6' },
 		{ href: '/app/tasks', label: 'Tasks', icon: 'M4 6l2 2 3-3M4 12l2 2 3-3M4 18l2 2 3-3M12 7h8M12 13h8M12 19h8' },
 		{ href: '/app/agents', label: 'Agents', icon: 'M12 3v3M7 6h10v8H7zM4 10h3M17 10h3M9 18h6M10 14v4M14 14v4M10 10h.01M14 10h.01' }
 	];
@@ -90,7 +91,7 @@
 		bottom: 0;
 		z-index: 30;
 		display: grid;
-		grid-template-columns: repeat(5, 1fr);
+		grid-template-columns: repeat(6, 1fr);
 		max-width: 40rem;
 		margin: 0 auto;
 		padding-bottom: env(safe-area-inset-bottom);

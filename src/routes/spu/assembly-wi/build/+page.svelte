@@ -3,6 +3,7 @@
 	import { newTabLinks } from '$lib/actions/new-tab-links';
 	import { CUT_HEAT_SHIELDS_HREF, isCricutSection, isHeatShieldStep, isHeatShieldTape } from '$lib/heat-shield/heat-shield';
 	import { goto } from '$app/navigation';
+	import PhoneScanReceiver from '$lib/components/PhoneScanReceiver.svelte';
 	import { onMount, tick } from 'svelte';
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import {
@@ -447,6 +448,8 @@
 {#snippet keepButton(label: string)}
 	<button type="button" onclick={() => { correcting = null; focusScan(); }} class="min-h-11 rounded border border-[var(--color-tron-border)] px-4 text-sm text-[var(--color-tron-text-secondary)] hover:text-[var(--color-tron-text)]">{label}</button>
 {/snippet}
+
+<PhoneScanReceiver />
 
 <div class="space-y-5">
 	<!-- ═══ Header ═══ -->

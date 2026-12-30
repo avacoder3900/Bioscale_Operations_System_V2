@@ -19,6 +19,7 @@ export { RogSession } from './rog-session.js';
 export { PurchaseOrder } from './purchase-order.js';
 export { Supplier } from './supplier.js';
 export { RogTestSession, RogTestPurchaseOrder, RogTestSupplier, RogTestLot, RogTestPartSpec } from './rog-test.js';
+export { PhoneScanEvent, PhoneScanListener } from './phone-scan.js';
 export { PartSpec } from './part-spec.js';
 export { InspectionResult } from './inspection-result.js';
 export { InspectionProcedureRevision } from './inspection-procedure-revision.js';
