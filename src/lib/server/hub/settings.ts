@@ -4,6 +4,7 @@
  */
 import { connectDB, HubSetting } from '$lib/server/db';
 import { isRunnerQuiet } from './state.js';
+import { DEFAULT_ACTIVE_GOAL_CAP, DEFAULT_LATER_FLAG_DAYS, DEFAULT_NOW_CAP } from '$lib/shared/goals';
 
 export type HubSettingsView = {
 	spawnEnabled: boolean;
@@ -42,4 +43,43 @@ export async function touchRunnerSeen(runnerId: string, now: Date = new Date()):
 	} catch (e) {
 		console.warn('[hub] could not record runner last seen:', e instanceof Error ? e.message : e);
 	}
+}
+
+/** PRD 23 R1: the soft caps. `now` = tasks on a Now list, `activeGoals` = active goals a person, `laterFlagDays` = age that flags a Later item. */
+export type GoalCaps = { now: number; activeGoals: number; laterFlagDays: number };
+export const DEFAULT_GOAL_CAPS: GoalCaps = { now: DEFAULT_NOW_CAP, activeGoals: DEFAULT_ACTIVE_GOAL_CAP, laterFlagDays: DEFAULT_LATER_FLAG_DAYS };
+export const GOAL_CAP_LIMITS: Record<keyof GoalCaps, [number, number]> = { now: [1, 30], activeGoals: [1, 20], laterFlagDays: [1, 3650] };
+
+const capOf = (v: unknown, key: keyof GoalCaps): number => {
+	const [min, max] = GOAL_CAP_LIMITS[key];
+	return typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : DEFAULT_GOAL_CAPS[key];
+};
+
+/** Pure: the caps a settings document carries; anything missing or out of range reads as the default. */
+export function goalCapsOf(doc: any): GoalCaps {
+	return { now: capOf(doc?.nowCap, 'now'), activeGoals: capOf(doc?.activeGoalCap, 'activeGoals'), laterFlagDays: capOf(doc?.laterFlagDays, 'laterFlagDays') };
+}
+
+/** The one place the caps are read (PRD 23 R1). */
+export async function goalCaps(): Promise<GoalCaps> {
+	await connectDB();
+	return goalCapsOf(await HubSetting.findById('hub').select('nowCap activeGoalCap laterFlagDays').lean());
+}
+
+/** Write the caps a manager changed (the caller audits it; `updatedBy` stays the Spawn switch's). Returns the caps as stored, or null when a value is out of range. */
+export async function writeGoalCaps(patch: Partial<Record<keyof GoalCaps, unknown>>): Promise<GoalCaps | null> {
+	const field: Record<keyof GoalCaps, string> = { now: 'nowCap', activeGoals: 'activeGoalCap', laterFlagDays: 'laterFlagDays' };
+	const $set: Record<string, unknown> = {};
+	for (const key of Object.keys(field) as (keyof GoalCaps)[]) {
+		const v = patch?.[key];
+		if (v === undefined) continue;
+		const [min, max] = GOAL_CAP_LIMITS[key];
+		if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) return null;
+		$set[field[key]] = v;
+	}
+	await connectDB();
+	if (Object.keys($set).length) {
+		await HubSetting.updateOne({ _id: 'hub' }, { $set }, { upsert: true });
+	}
+	return goalCaps();
 }

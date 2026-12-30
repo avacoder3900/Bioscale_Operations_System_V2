@@ -17,7 +17,11 @@ const hubSettingSchema = new Schema(
 		// PRD 14 §5 D1: which numbered workstation is the chemistry bench. Not decided yet: unset = none.
 		chemistryBenchStation: { type: Number, default: undefined },
 		// PRD 19 R17: kill switch for phone notifications. Missing = on.
-		pushEnabled: { type: Boolean, default: true }
+		pushEnabled: { type: Boolean, default: true },
+		// PRD 23 R1: soft caps. Unset = the defaults in $lib/shared/goals (6, 3, 60).
+		nowCap: { type: Number, default: undefined },
+		activeGoalCap: { type: Number, default: undefined },
+		laterFlagDays: { type: Number, default: undefined }
 	},
 	{ collection: 'hub_settings', versionKey: false }
 );

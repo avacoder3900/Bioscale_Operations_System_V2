@@ -12,6 +12,8 @@ import {
 import { STATUS_DATE_FIELD, type KanbanStatus } from '$lib/shared/kanban-status';
 import { dateKey, LAB_TIMEZONE } from '$lib/server/cleaning/recurrence';
 import { checkTask, descriptionLead, needsChip, type MissingKind } from './task-standard.js';
+import { taskDistance } from '$lib/server/goals/logic';
+import type { GoalRef, Horizon } from '$lib/shared/goals';
 
 export type Actor = { _id: string; username: string };
 export const SYSTEM_ACTOR: Actor = { _id: 'system', username: 'system' };
@@ -77,6 +79,22 @@ export type ListItem = {
 	estimateDays: number | null;
 	/** Hands-on effort in working days, when it differs from the duration. */
 	effortDays: number | null;
+	// Goals (hub PRD 22 R4, PRD 23; additive).
+	/** The goal this item sits under (filled by the service); null = no goal. */
+	goal: GoalRef | null;
+	goalId: string | null;
+	/** Who it goes to when it is pulled onto a list; null = the goal's owner. */
+	plannedFor: { _id: string; username: string } | null;
+	/** Now (on a list), or where it waits: its goal's distance, or its own when it has no goal. null on closed items. */
+	horizon: Horizon | null;
+	/** In Later and untouched for longer than the limit (filled by the service). Never removed automatically. */
+	flagged: boolean;
+	/** Asked for another person during the day; the night's plan places it (PRD 23 R9). */
+	pendingPlacement: { by: string; at: string } | null;
+	/** "Keep" on a flagged Later item: when a person last said it stays. */
+	laterReviewedAt: string | null;
+	/** Only on the answer to a create that waits for the night (PRD 23 R9). */
+	placed?: 'tonight';
 };
 
 export type ListErrorCode =
@@ -87,7 +105,8 @@ export type ListErrorCode =
 	| 'INVALID_STATUS'
 	| 'DUPLICATE_ROUTINE'
 	| 'INVALID_INPUT'
-	| 'FORBIDDEN';
+	| 'FORBIDDEN'
+	| 'WAITS_FOR_NIGHT';
 
 /** `code` is for callers to branch on; `status` is the HTTP status the API answers with. */
 export class ListError extends Error {
@@ -97,7 +116,7 @@ export class ListError extends Error {
 		super(message);
 		this.name = 'ListError';
 		this.code = code;
-		this.status = code === 'NOT_FOUND' ? 404 : code === 'FORBIDDEN' ? 403 : 400;
+		this.status = code === 'NOT_FOUND' ? 404 : code === 'FORBIDDEN' ? 403 : code === 'WAITS_FOR_NIGHT' ? 409 : 400;
 	}
 }
 
@@ -246,7 +265,14 @@ export function mapListItem(t: any, now: Date = new Date()): ListItem {
 		needs,
 		needsText: needsChip(needs),
 		estimateDays: positiveDays(t.estimateDays),
-		effortDays: positiveDays(t.effortDays)
+		effortDays: positiveDays(t.effortDays),
+		goal: null,
+		goalId: typeof t.goalId === 'string' && t.goalId ? t.goalId : null,
+		plannedFor: t.plannedFor?._id ? { _id: String(t.plannedFor._id), username: String(t.plannedFor.username ?? '') } : null,
+		horizon: taskDistance(shown, null, t.horizon),
+		flagged: false,
+		laterReviewedAt: iso(t.laterReviewedAt),
+		pendingPlacement: t.pendingPlacement?.at ? { by: String(t.pendingPlacement.by ?? ''), at: iso(t.pendingPlacement.at) ?? '' } : null
 	};
 }
 

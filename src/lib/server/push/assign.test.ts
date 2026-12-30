@@ -79,7 +79,8 @@ vi.mock('$lib/server/push/notify', () => ({
 
 import { assignItem, giveItems } from '$lib/server/list/service';
 
-const jacob = { _id: 'u1', username: 'jacob', isActive: true };
+// PRD 23 R10, R11: only a manager puts work on someone else's list during the day, so the giver here is one.
+const jacob = { _id: 'u1', username: 'jacob', isActive: true, roles: [{ permissions: ['list:manage'] }] };
 const ale = { _id: 'u2', username: 'alejandro', isActive: true };
 const task = (over: any = {}) => ({ _id: `t${++state.n}`, trackingNumber: `TASK-${state.n}`, title: 'Fix the pump', status: 'ready', listStatus: 'on_list', assignee: { _id: 'u1', username: 'jacob' }, tags: [], activityLog: [], transitions: [], personRank: 1, updatedAt: new Date(), ...over });
 

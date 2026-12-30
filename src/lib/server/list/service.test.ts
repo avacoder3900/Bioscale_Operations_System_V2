@@ -101,7 +101,7 @@ const stored = (id: string) => state.tasks.find((t) => t._id === id);
 beforeEach(() => Object.assign(state, { tasks: [], users: [jacob, ale, gone], audits: [], n: 0, num: 400 }));
 
 describe('finishWithFollowUp (hub PRD 14 B)', () => {
-	it('assigned: the old item is done and the follow-up is the last open item on the same list', async () => {
+	it('assigned: the old item is done and the follow-up takes its place on the same list (PRD 23 R7)', async () => {
 		const first = task({ assignee: owner(jacob), project: 'shims', tags: ['spu', 'shim'], source: 'voice:spike', sourceRef: 'memo7' });
 		task({ assignee: owner(jacob), title: 'Measure 3 structure bottoms at the rail seat' });
 		task({ assignee: owner(jacob), title: 'Label finished-goods area for boxed SPUs', status: 'wip', listStatus: 'doing' });
@@ -129,9 +129,10 @@ describe('finishWithFollowUp (hub PRD 14 B)', () => {
 
 		const open = (await loadPersonList(jacob._id)).map((i) => i.id);
 		expect(open).toHaveLength(3);
-		expect(open.at(-1)).toBe(out.next.id);
+		// PRD 23 R7 (was: last on the list): the follow-up stands where the finished item stood.
+		expect(open[0]).toBe(out.next.id);
 		expect(open).not.toContain(first._id);
-		expect(out.next.personRank).toBeGreaterThan(Math.max(...state.tasks.filter((t) => t.assignee?._id === 'u1' && t._id !== out.next.id).map((t) => t.personRank)));
+		expect(out.next.personRank).toBe(first.personRank);
 		// Nobody else's list moved.
 		expect((await loadPersonList(ale._id)).map((i) => i.title)).toEqual(['Order 200 uL tips']);
 	});

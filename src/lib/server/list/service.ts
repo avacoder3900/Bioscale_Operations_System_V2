@@ -11,7 +11,7 @@
  * Invariant: holding ⇔ no assignee. Giving a holding item to someone puts it
  * on their list; taking the owner off any item sends it to holding.
  */
-import { connectDB, KanbanTask, KanbanPeopleBoard, User, AuditLog, generateId, nextTrackingNumber } from '$lib/server/db';
+import { connectDB, KanbanTask, KanbanPeopleBoard, User, AuditLog, Goal, generateId, nextTrackingNumber } from '$lib/server/db';
 import { dateKey } from '$lib/server/cleaning/recurrence';
 import { isListStatus, LEGACY_STATUS_FOR, type ListStatus } from '$lib/shared/list-status';
 import {
@@ -37,6 +37,10 @@ import {
 } from './logic.js';
 import { checkTask } from './task-standard.js';
 import { notifyAssigned } from '$lib/server/push/notify';
+import { goalRefsByGoalIds } from '$lib/server/goals/refs';
+import { canAttachOwnTask, isFlagged, taskDistance } from '$lib/server/goals/logic';
+import { goalCaps } from '$lib/server/hub/settings';
+import { DEFAULT_LATER_FLAG_DAYS } from '$lib/shared/goals';
 
 export { ListError, mapListItem, SYSTEM_ACTOR } from './logic.js';
 export type { Actor, ListItem } from './logic.js';
@@ -45,7 +49,7 @@ export type { Actor, ListItem } from './logic.js';
 const OPEN_LEGACY = ['captured', 'processed', 'icebox', 'ready', 'wip', 'waiting', 'blocked', 'review'];
 export const HOLDING_PAGE = 100;
 
-type ActivityAction = 'list.create' | 'list.status' | 'list.assign' | 'list.update' | 'list.reorder';
+type ActivityAction = 'list.create' | 'list.status' | 'list.assign' | 'list.update' | 'list.reorder' | 'list.waits';
 
 function activity(action: ActivityAction, details: Record<string, unknown>, actor: Actor, at: Date) {
 	return { _id: generateId(), action, details: { ...details, via: 'list' }, createdAt: at, createdBy: actor.username };
@@ -73,6 +77,27 @@ async function resolveUser(userId: string): Promise<{ _id: string; username: str
 	const user: any = key ? await User.findById(key).select('_id username isActive').lean() : null;
 	if (!user || user.isActive === false) throw new ListError('ASSIGNEE_INVALID', 'That person is not an active user.');
 	return { _id: String(user._id), username: String(user.username) };
+}
+
+const MANAGER_PERMISSIONS = ['list:manage', 'admin:full', 'admin:users'];
+
+/**
+ * Is this actor a list manager (list:manage in a role, or an admin; PRD 13 R22)?
+ * Read from the user's roles, so every caller of the service gets the same answer.
+ * The system actor is not a person and is never a manager.
+ */
+export async function actorIsManager(actor: Actor): Promise<boolean> {
+	if (!actor?._id || actor._id === 'system') return false;
+	await connectDB();
+	const u: any = await User.findById(String(actor._id)).select('isActive roles.permissions').lean();
+	if (!u || u.isActive === false) return false;
+	const perms: string[] = (u.roles ?? []).flatMap((r: any) => r.permissions ?? []);
+	return MANAGER_PERMISSIONS.some((p) => perms.includes(p));
+}
+
+/** Items the list makes for itself (routine work, review items, system items): the daytime rules of PRD 23 do not hold them back. */
+function isSystemWork(t: { routine?: any; review?: any; source?: unknown }): boolean {
+	return !!t?.routine?.scheduleId || !!t?.review?.sessionId || (typeof t?.source === 'string' && t.source.startsWith('system:'));
 }
 
 /** The task, or NOT_FOUND. Archived items can only be reopened (`allowArchived`). */
@@ -113,7 +138,35 @@ async function toItems(tasks: any[]): Promise<ListItem[]> {
 	const items = tasks.map((t) => mapListItem(t, now));
 	await attachSessions(items);
 	await attachReviewState(items);
+	await attachGoals(items, now);
 	return items;
+}
+
+/**
+ * PRD 22 R4: the goal each item sits under, its distance, and the Later flag.
+ * An item with no goal that is on a list needs no read at all. Any read error
+ * leaves the defaults: the list must keep working.
+ */
+async function attachGoals(items: ListItem[], now: Date): Promise<void> {
+	const withGoal = items.filter((i) => i.goalId);
+	const waiting = items.filter((i) => i.listStatus === 'holding');
+	if (!withGoal.length && !waiting.length) return;
+	try {
+		const refs = withGoal.length ? await goalRefsByGoalIds(withGoal.map((i) => i.goalId)) : new Map();
+		for (const i of withGoal) {
+			i.goal = refs.get(i.goalId!) ?? null;
+			if (i.goal) i.horizon = taskDistance(i.listStatus, i.goal.horizon, i.horizon);
+		}
+		const loose = waiting.filter((i) => !i.goal && i.horizon === 'later');
+		if (!loose.length) return;
+		const days = await goalCaps().then(
+			(c) => c.laterFlagDays,
+			() => DEFAULT_LATER_FLAG_DAYS
+		);
+		for (const i of loose) i.flagged = isFlagged({ horizon: 'later', updatedAt: i.updatedAt, laterReviewedAt: i.laterReviewedAt }, now, days);
+	} catch (err) {
+		console.error('[list] goal read failed', err);
+	}
 }
 
 /**
@@ -228,13 +281,62 @@ export async function createListItem(
 		links?: { taskId: string; type: 'blocks' | 'blocked_by' | 'relates_to' | 'follows'; note?: string }[];
 		/** PRD 14 A1 (additive): one sentence a second person could check; stored in dor.deliverable. */
 		doneWhen?: string | null;
+		/** PRD 22 R12 (additive): the goal it sits under. */
+		goalId?: string | null;
+		/** PRD 22 (additive): for an item with no owner yet, who it goes to when it is pulled onto a list. */
+		plannedForId?: string | null;
+		/** PRD 22 R3 (additive): distance of a loose item (no owner, no goal). A manager's call; unset = later. */
+		horizon?: 'next' | 'later' | null;
 	},
-	actor: Actor
+	actor: Actor,
+	/**
+	 * `manager`: the caller already knows whether the actor is a manager (else the actor's roles are read).
+	 * `followUp`: set by finishWithFollowUp only: the item continues its owner's own work, so it lands at once,
+	 * in the finished item's place and under its goal (PRD 23 R7).
+	 */
+	opts: { manager?: boolean; followUp?: { personRank?: number; listPriority?: number | null; rankedAt?: Date | null; goalId?: string | null; goalOrder?: number | null } } = {}
 ): Promise<ListItem> {
 	requireActor(actor);
 	await connectDB();
 	const title = cleanTitle(input?.title);
-	const assignee = input.assigneeId ? await resolveUser(input.assigneeId) : null;
+	const owner = input.assigneeId ? await resolveUser(input.assigneeId) : null;
+	let manager: boolean | undefined = opts.manager;
+	const isManager = async () => (manager ??= await actorIsManager(actor));
+	const systemWork = actor._id === 'system' || !!opts.followUp || isSystemWork({ routine: input.routine, review: input.review, source: input.source });
+	// PRD 23 R9: work for someone else waits for the night, unless a manager (or the list itself) put it there.
+	const waits = !!owner && owner._id !== actor._id && !systemWork && !(await isManager());
+	const assignee = waits ? null : owner;
+	let plannedFor = waits ? owner : null;
+	if (!assignee && !plannedFor && input.plannedForId) plannedFor = await resolveUser(input.plannedForId);
+
+	// PRD 22 R12: under a goal. A follow-up inherits its goal; anyone else needs the right to attach.
+	let goalId: string | null = null;
+	let goalOrder: number | null = null;
+	if (opts.followUp) {
+		goalId = opts.followUp.goalId ?? null;
+		goalOrder = opts.followUp.goalOrder ?? null;
+	} else if (input.goalId) {
+		const goal: any = await Goal.findById(String(input.goalId)).select('status owner').lean();
+		if (!goal) throw new ListError('NOT_FOUND', 'Goal not found.');
+		if (goal.status !== 'open') throw new ListError('INVALID_INPUT', 'That goal is closed.');
+		if (actor._id !== 'system') {
+			const goalOwner = !!goal.owner?._id && String(goal.owner._id) === actor._id;
+			const taskIsOwn = !!assignee && assignee._id === actor._id;
+			const allowed =
+				goalOwner ||
+				(await isManager()) ||
+				canAttachOwnTask({ taskIsOwn, hasTasksUnder: taskIsOwn && !!(await KanbanTask.findOne({ goalId: String(goal._id), 'assignee._id': actor._id, archived: { $ne: true } }).select('_id').lean()) });
+			if (!allowed) throw new ListError('FORBIDDEN', 'Only a manager or the goal owner can add work under that goal. You can add your own task to a goal you already have tasks under.');
+		}
+		goalId = String(goal._id);
+		const last: any = await KanbanTask.findOne({ goalId }).sort({ goalOrder: -1 }).select('goalOrder').lean();
+		goalOrder = (typeof last?.goalOrder === 'number' ? last.goalOrder : 0) + 1;
+	}
+	let horizon: 'next' | 'later' | undefined;
+	if (input.horizon === 'next' || input.horizon === 'later') {
+		if (input.horizon === 'next' && actor._id !== 'system' && !(await isManager())) throw new ListError('FORBIDDEN', 'Only a manager can mark loose work as Next.');
+		if (!assignee && !goalId) horizon = input.horizon;
+	}
 	const workArea = input.workArea === undefined ? 'none' : checkWorkArea(input.workArea);
 	// PRD 13 R32: an untouched work mode takes the suggestion.
 	const workMode =
@@ -284,7 +386,14 @@ export async function createListItem(
 			origin: 'planned',
 			assignee: assignee ?? undefined,
 			onListSince: assignee ? now : undefined,
-			personRank: assignee ? await bottomRank(assignee._id) : 0,
+			personRank: assignee ? (opts.followUp?.personRank && opts.followUp.personRank > 0 ? opts.followUp.personRank : await bottomRank(assignee._id)) : 0,
+			...(assignee && opts.followUp && typeof opts.followUp.listPriority === 'number'
+				? { listPriority: opts.followUp.listPriority, rankedAt: opts.followUp.rankedAt ?? now, rankedBy: 'rule', priorityReason: 'Carries on from the task just finished.' }
+				: {}),
+			...(goalId ? { goalId, goalOrder: goalOrder ?? 0 } : {}),
+			...(plannedFor ? { plannedFor } : {}),
+			...(horizon ? { horizon } : {}),
+			...(waits ? { pendingPlacement: { by: actor.username, at: now } } : {}),
 			project: input.project?.trim() || undefined,
 			tags,
 			dueDate,
@@ -304,14 +413,37 @@ export async function createListItem(
 			...(assignee ? { readyDate: now, committedAt: now } : {}),
 			createdBy: actor.username,
 			transitions: [{ _id: generateId(), fromStatus: null, toStatus: legacy, changedBy: actor.username, via: 'list', timestamp: now }],
-			activityLog: [activity('list.create', { listStatus, assignee: assignee?.username ?? null, source: input.source ?? 'list' }, actor, now)]
+			activityLog: [
+				activity(
+					'list.create',
+					{ listStatus, assignee: assignee?.username ?? null, source: input.source ?? 'list', ...(goalId ? { goalId } : {}), ...(waits ? { waitsFor: owner!.username } : {}) },
+					actor,
+					now
+				)
+			]
 		});
 	} catch (err: any) {
 		if (err?.code === 11000 && routine) throw new ListError('DUPLICATE_ROUTINE', 'That routine item already exists.');
 		throw err;
 	}
-	await audit(_id, actor, { event: 'list.create', title, listStatus, status: legacy, assignee: assignee?.username ?? null, trackingNumber: trackingNumber ?? null }, 'INSERT');
-	return readItem(_id);
+	await audit(
+		_id,
+		actor,
+		{
+			event: 'list.create',
+			title,
+			listStatus,
+			status: legacy,
+			assignee: assignee?.username ?? null,
+			trackingNumber: trackingNumber ?? null,
+			...(goalId ? { goalId } : {}),
+			...(waits ? { pendingPlacement: owner!.username } : {})
+		},
+		'INSERT'
+	);
+	const item = await readItem(_id);
+	if (waits) item.placed = 'tonight';
+	return item;
 }
 
 /**
@@ -401,9 +533,10 @@ async function runStatusHooks(item: ListItem, from: ListStatus, to: ListStatus, 
 /**
  * "Done, next…" (hub PRD 14 B, decision D5): finish an item and roll it into a
  * follow-up. The old item goes to Done; the new one gets the same owner, source
- * reference, project and tags, lands at the bottom of that person's list (or in
- * holding when the old item had no owner, or its owner is no longer active) and
- * carries a `follows` link to the old one. The old item shows the reverse as
+ * reference, project, tags and goal, takes the old item's place in that person's
+ * list (PRD 23 R7: your own work continues at once; it used to go to the bottom),
+ * or goes to holding when the old item had no owner or its owner is no longer
+ * active, and carries a `follows` link to the old one. The old item shows the reverse as
  * "Followed By".
  *
  * The old item is closed first, so a failure in between leaves nothing to undo
@@ -450,7 +583,16 @@ export async function finishWithFollowUp(
 			sourceRef: task.sourceRef ?? undefined,
 			links: [{ taskId: id, type: 'follows' }]
 		},
-		actor
+		actor,
+		{
+			followUp: {
+				personRank: typeof task.personRank === 'number' ? task.personRank : 0,
+				listPriority: typeof task.listPriority === 'number' ? task.listPriority : null,
+				rankedAt: task.rankedAt ?? null,
+				goalId: await openGoalId(task.goalId),
+				goalOrder: typeof task.goalOrder === 'number' ? task.goalOrder : null
+			}
+		}
 	);
 	const followedBy = { taskId: created.id, trackingNumber: created.trackingNumber, title: created.title };
 	await KanbanTask.updateOne({ _id: id }, { $push: { activityLog: activity('list.update', { followedBy }, actor, new Date()) } });
@@ -458,12 +600,24 @@ export async function finishWithFollowUp(
 	return { done, next: created };
 }
 
+/** The goal id when that goal is still open, else null: a follow-up never lands under a closed goal. */
+async function openGoalId(goalId: unknown): Promise<string | null> {
+	if (typeof goalId !== 'string' || !goalId) return null;
+	const goal: any = await Goal.findById(goalId).select('status').lean();
+	return goal?.status === 'open' ? goalId : null;
+}
+
 /**
  * Give an item to a person (`userId`), or to nobody (`null` → holding).
  * `userId === actor._id` is a take. A holding or closed item lands On list; a
  * Doing or Waiting item keeps its status. The new owner gets it at the bottom.
+ *
+ * PRD 23 R11: only a manager gives work to another person during the day.
+ * Anyone else is refused with WAITS_FOR_NIGHT and the item is marked for that
+ * person instead (`plannedFor` + `pendingPlacement`); the night's plan places it.
+ * Taking an item yourself and sending one to holding are always allowed.
  */
-export async function assignItem(taskId: string, userId: string | null, actor: Actor, opts: { given?: ListItem[] } = {}): Promise<ListItem> {
+export async function assignItem(taskId: string, userId: string | null, actor: Actor, opts: { given?: ListItem[]; manager?: boolean } = {}): Promise<ListItem> {
 	requireActor(actor);
 	await connectDB();
 	const task = await getTask(taskId, true);
@@ -477,9 +631,20 @@ export async function assignItem(taskId: string, userId: string | null, actor: A
 	const sameOwner = (next?._id ?? null) === prevId;
 	if (sameOwner && from === to) return readItem(taskId);
 
+	if (next && !sameOwner && next._id !== actor._id && actor._id !== 'system' && !isSystemWork(task) && !(opts.manager ?? (await actorIsManager(actor)))) {
+		const details = { to: next.username, from: task.assignee?.username ?? null, kind: 'waits' };
+		await KanbanTask.updateOne(
+			{ _id: task._id },
+			{ $set: { plannedFor: next, pendingPlacement: { by: actor.username, at: now } }, $push: { activityLog: activity('list.waits', details, actor, now) } }
+		);
+		await audit(String(task._id), actor, { event: 'list.waits', ...details });
+		throw new ListError('WAITS_FOR_NIGHT', `${next.username} gets this with tonight's plan. Only a manager puts work on someone else's list during the day.`);
+	}
+
 	const change = planStatusChange(task, to, now);
 	const $set = change.$set;
 	const $unset = change.$unset;
+	if (task.pendingPlacement) $unset.pendingPlacement = ''; // placed (or sent to holding) on purpose: nothing left to wait for
 	if (next) {
 		$set.assignee = next;
 		if (!sameOwner || from === 'done' || from === 'dropped') {
@@ -662,7 +827,7 @@ export async function reorderList(userId: string, orderedTaskIds: string[], acto
 // ---------------------------------------------------------------------------
 
 const LIST_FIELDS =
-	'trackingNumber title description status listStatus assignee project tags dueDate workMode workArea onListSince completedDate statusChangedAt personRank listPriority priorityReason managerPinned routine source sourceRef waitingOn waitingReason blockedReason deliverables updatedAt createdAt rankedAt rankedBy handOrderedOn pinnedBy pinnedAt reviewerId review archived dor.deliverable estimateDays effortDays itemType';
+	'goalId goalOrder plannedFor horizon laterReviewedAt pendingPlacement trackingNumber title description status listStatus assignee project tags dueDate workMode workArea onListSince completedDate statusChangedAt personRank listPriority priorityReason managerPinned routine source sourceRef waitingOn waitingReason blockedReason deliverables updatedAt createdAt rankedAt rankedBy handOrderedOn pinnedBy pinnedAt reviewerId review archived dor.deliverable estimateDays effortDays itemType';
 /** How many of an item's latest comments are read to find a manager note (R26). */
 const NOTE_COMMENTS = 5;
 
@@ -909,7 +1074,7 @@ export async function giveItems(
 	const given: ListItem[] = [];
 	for (const id of ids) {
 		try {
-			let item = await assignItem(id, to._id, actor, { given });
+			let item = await assignItem(id, to._id, actor, { given, manager: opts.manager });
 			if (opts.pin) item = await updateItem(id, { managerPinned: true }, actor, { manager: true });
 			if (opts.note?.trim()) item = await addManagerNote(id, opts.note, actor);
 			items.push(item);
