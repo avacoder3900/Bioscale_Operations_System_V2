@@ -18,8 +18,11 @@
 	import { page } from '$app/stores';
 	import RobotArmCameraPanel from '$lib/components/RobotArmCameraPanel.svelte';
 	import RobotArmConnectionPanel from '$lib/components/RobotArmConnectionPanel.svelte';
+	import SetPicker from '$lib/components/robot-arm/SetPicker.svelte';
 	import { armTextStyle } from '$lib/robot-arm/text-sizes';
 	import type { CameraStatus, ArmPreflight, ArmThermal } from '$lib/server/robot-arm-client';
+	import type { RunnerArmLink } from '$lib/server/step-program/arm-link';
+	import { onMount } from 'svelte';
 
 	interface Props {
 		children: Snippet;
@@ -31,11 +34,15 @@
 				baseUrl: string | null;
 				/** ISO timestamp of the most recent successful reach, from the connection log. */
 				lastConnected: string | null;
+				/** During a step run: the runner's cable link to the arm (null: no active run). */
+				runnerLink: RunnerArmLink | null;
 			};
 			cameras: CameraStatus[];
 			camerasError: string | null;
 			/** Pi heat / throttle state at load (null: unreachable or route not installed). */
 			thermal: ArmThermal | null;
+			/** The Set picker: every active Set and the one this browser picked. */
+			setPicker: { sets: { _id: string; name: string }[]; setId: string | null };
 		};
 	}
 
@@ -65,8 +72,41 @@
 	];
 	const maintenanceHref = `${BASE}/maintenance`;
 
+	// During a step run the arm status shown is the runner's cable link, the link the run
+	// uses (2026-12-09). The page's own internet reach to the Pi (data.arm.reachable) still
+	// gates the controls and the camera, but a blip there no longer reads as "Arm Unreachable".
+	let polledLink = $state<{ link: RunnerArmLink | null } | null>(null);
+	const cableLink = $derived(polledLink ? polledLink.link : data.arm.runnerLink);
+	const cableUp = $derived(cableLink?.up === true);
+	const cableDown = $derived(cableLink?.up === false);
+	const cableRobot = $derived(cableLink?.robotName?.match(/[A-Z]\d{2}$/)?.[0] ?? cableLink?.deviceId?.match(/ot2-([a-z]\d{2})-/i)?.[1]?.toUpperCase() ?? 'the OT-2');
+	onMount(() => {
+		let stopped = false;
+		const poll = async () => {
+			try {
+				const res = await fetch('/api/robot-arm/arm-link', { credentials: 'same-origin', cache: 'no-store' });
+				if (res.ok && !stopped) polledLink = { link: ((await res.json()) as { link: RunnerArmLink | null }).link };
+			} catch {
+				/* keep the last answer */
+			}
+		};
+		const t = setInterval(poll, 5000);
+		return () => {
+			stopped = true;
+			clearInterval(t);
+		};
+	});
+
 	let currentPath = $derived($page.url.pathname);
 	let maintActive = $derived(currentPath.startsWith(maintenanceHref));
+	// The Set picker on Teach, Calibrate and Maintenance (2026-12-10). Run and Calibrate › Stage
+	// pick the Set from their own robot menu, so it is not shown there.
+	let showSetPicker = $derived(
+		data.setPicker.sets.length > 0 &&
+			(currentPath.startsWith(`${BASE}/teach`) ||
+				currentPath.startsWith(maintenanceHref) ||
+				(currentPath.startsWith(`${BASE}/calibrate`) && !currentPath.startsWith(`${BASE}/calibrate/stage`)))
+	);
 
 	// dry_run.ok is always true — dry-run vs live is a config choice, not a
 	// fault — so the state worth showing is `value`.
@@ -80,7 +120,7 @@
 		tiny: '12px', // A custom labware definition isn't on this robot — re-upload the protocol bundled with its labware (the Opentrons app does this automatically; the cloud import does not).,
 		//   Cable / Wi-Fi ‹rtt› ms, Queue
 		small: '13px', // Unknown error, DRY RUN, Arm Unreachable
-		body: '16px', // ‹displayStatus›, ‹visibleError›, Why it failed, Cart Mfg, ‹label›, Maintenance, Status,
+		body: '16px', // ‹Set name› / No Set Chosen, • ‹name›, ‹error› (Set picker on Teach, Calibrate, Maintenance; ARM STATUS has its own size), ‹displayStatus›, ‹visibleError›, Why it failed, Cart Mfg, ‹label›, Maintenance, Status,
 		//   Cannot reach the robot-arm Pi: ‹error›
 		label: '16px', // ▶ Resume / Play, ⏸ Pause, ■ Stop, Robot Arm
 		title: '18px' // not used anywhere now
@@ -141,7 +181,25 @@
 		{/each}
 		<span class="grow"></span>
 		<span class="flex items-center gap-2 text-[length:var(--arm-text-small)]">
-			{#if data.arm.reachable}
+			{#if cableLink}
+				<span class="flex items-center gap-1.5" title="Step run in progress: the arm link shown is the runner's cable link on {cableRobot}">
+					{#if cableUp}
+						<span class="h-2 w-2 rounded-full bg-green-500"></span>
+						<span class="text-green-400">Arm Connected · Cable{#if cableLink.rttMs != null} · {Math.round(cableLink.rttMs)} ms{/if}</span>
+					{:else if cableDown}
+						<span class="h-2 w-2 rounded-full bg-red-500"></span>
+						<span class="text-red-400">Arm Cable Link Down</span>
+					{:else}
+						<span class="h-2 w-2 rounded-full bg-gray-400"></span>
+						<span style="color: var(--color-tron-text-secondary)">Arm Link Unknown</span>
+					{/if}
+				</span>
+				{#if data.arm.reachable && dryRun === true}
+					<span class="rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-px text-amber-300">
+						DRY RUN
+					</span>
+				{/if}
+			{:else if data.arm.reachable}
 				{#if dryRun === true}
 					<span class="rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-px text-amber-300">
 						DRY RUN
@@ -195,7 +253,18 @@
 		</button>
 	</div>
 
-	{#if !data.arm.reachable && data.arm.error}
+	{#if cableDown}
+		<div class="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-[length:var(--arm-text-body)]">
+			<p class="text-red-300">The step runner on {cableRobot} lost its cable link to the arm.</p>
+		</div>
+	{:else if cableUp && !data.arm.reachable}
+		<div class="rounded-lg border border-[var(--color-tron-border)] bg-[var(--color-tron-bg-tertiary)] px-3 py-1.5 text-[length:var(--arm-text-body)]">
+			<p style="color: var(--color-tron-text-secondary)">
+				The run is fine: the arm is connected to {cableRobot} by cable. This page's internet view of the arm is down,
+				so the camera and arm buttons here wait until it is back. No action needed.
+			</p>
+		</div>
+	{:else if !cableLink && !data.arm.reachable && data.arm.error}
 		<div class="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-[length:var(--arm-text-body)]">
 			<p class="text-red-300">Cannot reach the robot-arm Pi: {data.arm.error}</p>
 		</div>
@@ -203,16 +272,21 @@
 
 	<!--
 		Status card and camera are a right rail on wide screens so they are
-		co-visible with the controls. Below 1280px they stack above the tab
-		content. Never a modal.
+		co-visible with the controls. Below 1280px (xl) they stack above the tab
+		content. Never a modal. The rail is its own panel with a solid
+		background (like the Cart Mfg icon bar), so page content can never
+		show through it (2026-12-10).
 	-->
 	<div class="grid grid-cols-1 gap-3 {statusVisible ? 'xl:grid-cols-[minmax(0,1fr)_380px]' : ''}">
 		<div class="min-w-0 xl:order-1">
+			{#if showSetPicker}
+				<div class="mb-2"><SetPicker sets={data.setPicker.sets} setId={data.setPicker.setId} /></div>
+			{/if}
 			{@render children()}
 		</div>
 		{#if statusVisible}
-			<div class="xl:order-2">
-			<div class="space-y-4 xl:sticky xl:top-4">
+			<div class="relative z-10 min-w-0 xl:order-2">
+			<div class="tron-grid-bg space-y-4 rounded-lg border border-[var(--color-tron-border)] p-2 xl:sticky xl:top-4">
 				<RobotArmConnectionPanel
 					preflight={data.arm.preflight}
 					preflightError={data.arm.error}
@@ -220,11 +294,14 @@
 					lastConnected={data.arm.lastConnected}
 					armReachable={data.arm.reachable}
 					thermal={data.thermal}
+					{cableLink}
+					setPicker={data.setPicker}
 				/>
 				<RobotArmCameraPanel
 					cameras={data.cameras}
 					camerasError={data.camerasError}
 					armReachable={data.arm.reachable}
+					cableUp={cableUp}
 				/>
 			</div>
 			</div>

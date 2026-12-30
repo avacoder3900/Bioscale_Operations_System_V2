@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import { requireAgentApiKey } from '$lib/server/api-auth';
 import { connectDB, StandingTarget, AuditLog, generateId } from '$lib/server/db';
 import { standingStatus } from '$lib/server/kanban/standing';
+import { requireHuman } from '$lib/server/machine-actor';
 import type { RequestHandler } from './$types';
 
 /**
@@ -20,11 +21,14 @@ export const GET: RequestHandler = async ({ request, url }) => {
 	return json({ success: true, data: { targets, partsReorder } });
 };
 
-export const POST: RequestHandler = async ({ request }) => {
-	requireAgentApiKey(request);
+export const POST: RequestHandler = async ({ request, locals }) => {
+	// PRD 01 R5: human-only at the route. The actor is the signed-in person, never a body field.
+	const gate = await requireHuman({ request, locals }, 'kanban_set_standing_target');
+	if (!gate.ok) return gate.response;
 	await connectDB();
 	const body = await request.json();
-	const { targetId, actor, ...fields } = body;
+	const { targetId, actor: _ignored, ...fields } = body;
+	const actor = gate.user.username;
 
 	if (!actor?.trim()) return json({ success: false, error: 'actor (username) is required' }, { status: 400 });
 

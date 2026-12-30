@@ -23,25 +23,37 @@ import {
 } from '$lib/step-program/cart-check';
 import { STEP_RUNNER_USER, auditQuiet, isActive } from './common';
 import { bucketRefusal, bucketRefusedBarcodes, cartScanProblem } from './cart-effects';
+import { REAGENT_ELIGIBLE_STATUSES, onReagentRun, reagentCartProblem, reagentRepeatReason } from './reagent-effects';
 
 /** What a Pi decision is re-checked as when its event arrives after the run ended in BIMS (Live gets a 409 and holds). */
 export const RUN_ENDED_REASON = 'Run Ended In BIMS';
 
 type RunDoc = Record<string, any>;
 
-const recordsCartsOf = (run: RunDoc): boolean => run.fluid === 'wax' && !run.scanPresenceOnly;
+const recordsCartsOf = (run: RunDoc): boolean => (run.fluid === 'wax' || run.fluid === 'reagent') && !run.scanPresenceOnly;
 
 /**
  * Every cartridge at 'backing' now that attachCart would take, by barcode
  * (sorted, capped). A backed cart whose open bucket pass is past backing is left
  * out: attachCart refuses it, so the Pi must ask live (and gets the skip).
- * Dry / presence-only runs need none.
+ * Presence-only runs need none.
  */
 export async function buildCartSnapshot(run: RunDoc, now = new Date()): Promise<CartSnapshot> {
 	const recordsCarts = recordsCartsOf(run);
 	let eligible: string[] = [];
 	let complete = true;
-	if (recordsCarts) {
+	if (recordsCarts && run.fluid === 'reagent') {
+		// A reagent run (2026-12-10): every cart at the wax stage, the carts reagentCartProblem passes.
+		await connectDB();
+		const rows = (await CartridgeRecord.find({ status: { $in: [...REAGENT_ELIGIBLE_STATUSES] } })
+			.select('_id')
+			.sort({ _id: 1 })
+			.limit(CART_SNAPSHOT_CAP + 1)
+			.lean()) as { _id: unknown }[];
+		complete = rows.length <= CART_SNAPSHOT_CAP;
+		eligible = rows.map((r) => String(r._id)).filter((b) => b && b.length <= 200).slice(0, CART_SNAPSHOT_CAP);
+		eligible.sort();
+	} else if (recordsCarts) {
 		await connectDB();
 		const rows = (await CartridgeRecord.find({ status: 'backing' })
 			.select('_id')
@@ -54,7 +66,8 @@ export async function buildCartSnapshot(run: RunDoc, now = new Date()): Promise<
 		eligible = backed.filter((b) => !refused.has(b)).slice(0, CART_SNAPSHOT_CAP);
 		eligible.sort();
 	}
-	return { schema: CART_SNAPSHOT_SCHEMA, takenAt: now.toISOString(), recordsCarts, testMode: !!run.testMode, eligible, complete };
+	// Test Mode is gone (2026-12-10); testMode stays on the wire as false, the runner's shape check needs it.
+	return { schema: CART_SNAPSHOT_SCHEMA, takenAt: now.toISOString(), recordsCarts, testMode: false, eligible, complete };
 }
 
 /**
@@ -70,12 +83,21 @@ export async function liveCartVerdict(run: RunDoc, i: number, barcodeRaw: string
 	const barcode = typeof barcodeRaw === 'string' ? barcodeRaw.trim().slice(0, 200) : '';
 	if (!barcode) return { decision: 'skip', reason: NO_BARCODE_REASON };
 	if (!recordsCartsOf(run)) return { decision: 'fill', reason: null };
+	if (run.fluid === 'reagent') {
+		// Already on this run: the cart that put it there (a retried batch) fills, a later cart is the repeat skip.
+		if (run.reagentRunId && (await onReagentRun(String(run.reagentRunId), barcode))) {
+			const earlier = (run.cartOutcomes ?? []).some((c: RunDoc, j: number) => j < i && (c?.barcode ?? '') === barcode && c?.decision === 'fill');
+			return earlier ? { decision: 'skip', reason: reagentRepeatReason(barcode) } : { decision: 'fill', reason: null };
+		}
+		const problem = await reagentCartProblem(barcode);
+		return problem ? { decision: 'skip', reason: problem } : { decision: 'fill', reason: null };
+	}
 	const rec = (await CartridgeRecord.findById(barcode).select('_id status waxFilling.runId').lean()) as RunDoc | null;
 	if (rec && rec.status === 'wax_filling' && run.waxRunId && String(rec.waxFilling?.runId ?? '') === String(run.waxRunId)) {
 		const earlier = (run.cartOutcomes ?? []).some((c: RunDoc, j: number) => j < i && (c?.barcode ?? '') === barcode && c?.decision === 'fill');
 		return earlier ? { decision: 'skip', reason: repeatReason(barcode) } : { decision: 'fill', reason: null };
 	}
-	const problem = await cartScanProblem(barcode, !!run.testMode);
+	const problem = await cartScanProblem(barcode);
 	if (problem) return { decision: 'skip', reason: problem };
 	const refusal = rec ? await bucketRefusal(barcode) : null;
 	return refusal ? { decision: 'skip', reason: refusal } : { decision: 'fill', reason: null };

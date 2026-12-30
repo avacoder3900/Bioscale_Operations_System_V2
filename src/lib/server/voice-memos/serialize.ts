@@ -22,7 +22,7 @@ export function memoSummary(m: any) {
 		recordedAt: m.recordedAt,
 		transcript: truncated ? transcript.slice(0, LIST_TRANSCRIPT_CHARS) + '…' : transcript,
 		transcriptTruncated: truncated,
-		wordCount: transcript.trim() ? transcript.trim().split(/\s+/).length : 0,
+		wordCount: typeof m.wordCount === 'number' ? m.wordCount : transcript.trim() ? transcript.trim().split(/\s+/).length : 0,
 		processed: !!m.processed,
 		processedAt: m.processedAt ?? null,
 		digestIds: m.digestIds ?? [],

@@ -4,6 +4,7 @@
  */
 
 import { connectDB, OpentronsRunRecord, OpentronsRobot, OpentronProtocol, generateId } from '$lib/server/db';
+import { onFloor } from './floor-writes';
 import { robotGet, robotPost } from './proxy';
 
 interface CreateRunParams {
@@ -122,6 +123,13 @@ export async function sendRunAction(
 	const statusMap: Record<string, string> = {
 		play: 'running', pause: 'paused', stop: 'stopped',
 	};
+	// Floor Write API wave 3 (2026-12-11): on the floor the status is opentron.runRecordStatus, a record of
+	// the action the robot already took (queued offline); off the floor, as before.
+	if (onFloor()) {
+		const { floorRecord } = await import('$lib/server/floor/motion-writes');
+		await floorRecord('opentron.runRecordStatus', { target: { id: String(record._id) }, data: { status: statusMap[actionType] } });
+		return { success: true };
+	}
 	await OpentronsRunRecord.updateOne(
 		{ _id: runRecordId },
 		{ $set: { status: statusMap[actionType] } }

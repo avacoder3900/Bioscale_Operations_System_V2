@@ -4,15 +4,10 @@
  * plus a parts reorder sweep driven straight off PartDefinition.minimumOrderQty
  * (no per-part targets needed).
  *
- * KB2-13 (Jacob 2026-08-03): system-spawned supply cards are auto-shaped
- * (sizeClass/classOfService/dor.deliverable — or the linked template's shape)
- * and AUTO-COMMITTED straight to the bottom of the ready queue. This is a
- * deliberate, scoped exception to the KB2-02 human-only-replenishment rule:
- * the human decision was made once, when the target was configured. Supply
- * cards bypass the ready cap, the chore allocation ceiling, and the pull
- * window (transition.ts) — a stock dip must never be blocked by queue policy.
- * Human-created work still goes through replenishment. Per-target opt-out:
- * autoCommit:false restores exact KB2-10 behavior (captured option).
+ * Hub PRD 05 (2026-12-29): there is no board to commit to. A spawned supply
+ * item is a list item in holding, tagged `supply`, created through the list
+ * service; someone takes it from there. The idempotency rule is unchanged: one
+ * open item per target or part, found by `sourceRef`.
  *
  * Chemistry inventory (decision 3): 'reagent_stock' computes from the shared
  * research-v2 ReagentInventory collection (item-level docs, status
@@ -28,11 +23,9 @@ import {
 	KanbanTemplate,
 	CartridgeRecord,
 	PartDefinition,
-	ReagentInventory,
-	generateId
+	ReagentInventory
 } from '$lib/server/db';
-import { createKanbanItem, transitionTask } from './transition.js';
-import { renumberReady, checkMinOrderPoint } from './queue.js';
+import { createListItem } from '$lib/server/list/service';
 
 const SUPPLY_ACTOR = 'system:supply';
 
@@ -73,124 +66,77 @@ export async function computeActual(target: any): Promise<number | null> {
 }
 
 /**
- * KB2-13 auto-commit: shape the freshly spawned card (DoR-complete without a
- * processing ceremony), then commit it to the BOTTOM of the global ready
- * queue as 'system:supply'. Deliberately no ready-cap / chore-allocation
- * check (decision 2) — supply cards are exempt from queue-entry policy.
+ * Hub PRD 05 §6.3: a supply item is a list item, created through the list
+ * service — in holding (nobody's yet), tagged `supply`. There is no ready
+ * queue to commit it to and no sizing; `autoCommit`, `spawnSizeClass` and a
+ * template's size/class are no longer read. What "done" looks like is kept as
+ * the final output (`dor.deliverable`), which is not list state.
  */
-async function shapeAndCommit(opts: {
-	taskId: string;
-	shape: {
-		itemType?: string;
-		sizeClass: string;
-		classOfService: string;
-		dorDeliverable: string;
-		dorHandoffBrief?: string;
-		tags?: string[];
-	};
-	autoCommit: boolean;
-}): Promise<void> {
-	const $set: Record<string, unknown> = {
-		sizeClass: opts.shape.sizeClass,
-		classOfService: opts.shape.classOfService,
-		'dor.deliverable': opts.shape.dorDeliverable
-	};
-	if (opts.shape.itemType) $set.itemType = opts.shape.itemType;
-	if (opts.shape.dorHandoffBrief) $set['dor.handoffBrief'] = opts.shape.dorHandoffBrief;
-	if (opts.shape.tags?.length) $set.tags = opts.shape.tags;
-	await KanbanTask.updateOne({ _id: opts.taskId }, { $set });
-
-	if (!opts.autoCommit) return; // KB2-10 behavior: stays captured, human commits.
-
-	await transitionTask({
-		taskId: opts.taskId,
-		to: 'ready',
-		actor: { username: SUPPLY_ACTOR, via: 'system' },
-		allowTierCrossing: true
-	});
-	// Bottom of the global ready rank order (commit order); there is no pull
-	// window, so position never blocks anyone from pulling it.
-	const last: any = await KanbanTask.findOne({ status: 'ready', archived: false, _id: { $ne: opts.taskId } })
-		.sort({ rank: -1 })
-		.select('rank')
-		.lean();
-	await KanbanTask.updateOne(
-		{ _id: opts.taskId },
+async function spawnSupplyItem(opts: {
+	title: string;
+	description: string;
+	itemType?: string;
+	source: string;
+	sourceRef: string;
+	tags?: string[];
+	deliverable: string;
+	handoffBrief?: string;
+	actorUsername?: string;
+}): Promise<string> {
+	const item = await createListItem(
 		{
-			$set: {
-				rank: (last?.rank ?? 0) + 1,
-				replenishment: { eventId: generateId(), promotedBy: SUPPLY_ACTOR, promotedAt: new Date() }
-			}
-		}
+			title: opts.title.slice(0, 200),
+			description: opts.description,
+			assigneeId: null,
+			tags: [...new Set(['supply', ...(opts.tags ?? [])])],
+			workMode: 'hands_on',
+			source: opts.source,
+			sourceRef: opts.sourceRef
+		},
+		{ _id: 'system', username: opts.actorUsername?.trim() || SUPPLY_ACTOR }
 	);
-	await renumberReady();
-	await checkMinOrderPoint();
+	const $set: Record<string, unknown> = { 'dor.deliverable': opts.deliverable };
+	if (opts.itemType && opts.itemType !== 'deliverable') $set.itemType = opts.itemType;
+	if (opts.handoffBrief) $set['dor.handoffBrief'] = opts.handoffBrief;
+	await KanbanTask.updateOne({ _id: item.id }, { $set });
+	return item.id;
 }
 
-/** Spawn (and auto-commit) the build card for one below-reorder-point standing target. */
+/** Spawn the build item for one below-reorder-point standing target. */
 async function spawnStandingBuild(t: any, actual: number, actorUsername?: string): Promise<string> {
 	const tpl: any = t.templateId ? await KanbanTemplate.findById(t.templateId).lean() : null;
-
-	const created: any = await createKanbanItem({
+	return spawnSupplyItem({
 		title: `Build ${t.batchSize} × ${t.name}`,
 		description: `Standing supply target "${t.name}" dropped to ${actual} (reorder point ${t.reorderPoint}, target ${t.target}). Suggested batch: ${t.batchSize}.`,
-		actor: { username: actorUsername ?? SUPPLY_ACTOR, via: 'system' },
-		itemType: (tpl?.itemType ?? t.spawnItemType ?? 'deliverable') as any,
-		origin: 'planned',
+		itemType: tpl?.itemType ?? t.spawnItemType ?? 'deliverable',
 		source: 'standing-target',
 		sourceRef: `standing:${t._id}`,
-		tags: tpl?.tags ?? []
+		tags: tpl?.tags ?? [],
+		deliverable: tpl?.dor?.deliverable ?? `${t.name} at or above ${t.target} (currently ${actual}); verify: recount`,
+		handoffBrief: tpl?.dor?.handoffBrief,
+		actorUsername
 	});
-
-	await shapeAndCommit({
-		taskId: created._id,
-		shape: tpl
-			? {
-					sizeClass: tpl.sizeClass,
-					classOfService: tpl.classOfService ?? 'standard',
-					dorDeliverable: tpl.dor?.deliverable ?? `${t.name} at or above ${t.target} (currently ${actual}); verify: recount`,
-					dorHandoffBrief: tpl.dor?.handoffBrief
-				}
-			: {
-					sizeClass: t.spawnSizeClass ?? 'short',
-					classOfService: (t.spawnItemType ?? 'deliverable') === 'chore' ? 'chore' : 'standard',
-					dorDeliverable: `${t.name} at or above ${t.target} (currently ${actual}); verify: recount`
-				},
-		autoCommit: t.autoCommit !== false
-	});
-	return created._id;
 }
 
-/** Spawn (and auto-commit) the reorder chore card for one below-minimum part. */
+/** Spawn the reorder item for one below-minimum part. */
 async function spawnPartReorder(part: any): Promise<string> {
-	const created: any = await createKanbanItem({
+	return spawnSupplyItem({
 		title: `Order ${part.minimumOrderQty} × ${part.partNumber} ${part.name ?? ''}`.trim(),
 		description: `Part ${part.partNumber} (${part.name ?? 'unnamed'}) is at ${part.inventoryCount} on hand — at/below minimum order quantity ${part.minimumOrderQty}. Reorder batch: ${part.minimumOrderQty}${part.supplier ? ` from ${part.supplier}` : ''}.`,
-		actor: { username: SUPPLY_ACTOR, via: 'system' },
 		itemType: 'chore',
-		origin: 'planned',
 		source: 'part-reorder',
-		sourceRef: `part-reorder:${part._id}`
+		sourceRef: `part-reorder:${part._id}`,
+		deliverable: `Order placed for ${part.minimumOrderQty} × ${part.partNumber}; stock back above ${part.minimumOrderQty} (currently ${part.inventoryCount}); verify: PO recorded + receipt transaction logged`
 	});
-	await shapeAndCommit({
-		taskId: created._id,
-		shape: {
-			sizeClass: 'short',
-			classOfService: 'chore',
-			dorDeliverable: `Order placed for ${part.minimumOrderQty} × ${part.partNumber}; stock back above ${part.minimumOrderQty} (currently ${part.inventoryCount}); verify: PO recorded + receipt transaction logged`
-		},
-		autoCommit: true // parts reorders have no per-part config — always autopilot (decision 4)
-	});
-	return created._id;
 }
 
 /**
  * Thermoseal restock (BUCKET-SYSTEM_PLAN v2 §3.4). Thermoseal is one
  * roll-counted part (THERMOSEAL_PART) consumed by length against an open roll;
  * the inventory count moves only when a roll is pulled. The floor is "always ≥ minRolls rolls on the shelf": when a pull
- * leaves fewer, one auto-committed restock card is spawned (idempotent on
- * sourceRef thermoseal-restock:<partId>) and the card body carries the lead
- * time warning. Returns the open card id (existing or new).
+ * leaves fewer, one restock item is spawned in holding (idempotent on
+ * sourceRef thermoseal-restock:<partId>) and its body carries the lead
+ * time warning. Returns the open item id (existing or new).
  */
 export async function ensureThermosealRestockCard(input: {
 	partId: string;
@@ -211,27 +157,16 @@ export async function ensureThermosealRestockCard(input: {
 	const lead = input.leadTimeDays && input.leadTimeDays > 0
 		? `Supplier lead time is ${input.leadTimeDays} day${input.leadTimeDays === 1 ? '' : 's'} — order today so the shelf is never empty.`
 		: 'Lead time applies — no lead time is recorded on the part; order today so the shelf is never empty.';
-	const created: any = await createKanbanItem({
+	const taskId = await spawnSupplyItem({
 		title: `Restock thermoseal ${input.partNumber} — ${input.rollsOnHand} roll${input.rollsOnHand === 1 ? '' : 's'} on hand (min ${input.minRolls})`,
 		description: `Thermoseal ${input.partNumber}${input.name ? ` (${input.name})` : ''} is at ${input.rollsOnHand} roll${input.rollsOnHand === 1 ? '' : 's'} in inventory — below the ${input.minRolls}-roll floor (BUCKET-SYSTEM_PLAN v2 §3.4). ${lead} Order at least ${orderQty} roll${orderQty === 1 ? '' : 's'}${input.supplier ? ` from ${input.supplier}` : ''}.`,
-		actor: { username: SUPPLY_ACTOR, via: 'system' },
 		itemType: 'chore',
-		origin: 'planned',
 		source: 'thermoseal-restock',
 		sourceRef,
-		tags: ['thermoseal', 'restock']
+		tags: ['thermoseal', 'restock'],
+		deliverable: `PO placed for ≥ ${orderQty} × ${input.partNumber}; rolls received and ${input.partNumber} inventory back to ≥ ${input.minRolls} (currently ${input.rollsOnHand}); verify: receipt transaction logged`
 	});
-	await shapeAndCommit({
-		taskId: created._id,
-		shape: {
-			sizeClass: 'short',
-			classOfService: 'expedite',
-			dorDeliverable: `PO placed for ≥ ${orderQty} × ${input.partNumber}; rolls received and ${input.partNumber} inventory back to ≥ ${input.minRolls} (currently ${input.rollsOnHand}); verify: receipt transaction logged`,
-			tags: ['thermoseal', 'restock']
-		},
-		autoCommit: true
-	});
-	return { taskId: created._id, created: true };
+	return { taskId, created: true };
 }
 
 async function openSupplyCardId(sourceRef: string): Promise<string | null> {

@@ -10,7 +10,7 @@
  *   live rule (runnerCheckCart)                 Pi rule here
  *   ─────────────────────────────────────────   ──────────────────────────────────────
  *   empty read → skip "No Barcode Read"         same, no snapshot needed      (no-barcode)
- *   dry / presence-only → fill any barcode      same, from the snapshot      (presence-only)
+ *   presence-only → fill any barcode            same, from the snapshot      (presence-only)
  *   cart at backing → fill (attachCart)         barcode in snapshot.eligible  (eligible)
  *     (a backed cart whose open bucket pass       left out of eligible by BIMS,
  *     is past backing: attachCart refuses →       so it asks live

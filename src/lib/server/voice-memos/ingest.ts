@@ -13,18 +13,25 @@
  * - Deleted in Voicenotes → flagged, never removed. The memo is a record.
  * - A memo belongs to the KEY that first delivered it (deliveredBy); another key
  *   cannot rewrite it.
- * - The speaker is the person named by the initials in the title ("EOD GV"),
- *   else the key's owner. Retitling a note with different initials moves it to
- *   that person; removing the initials leaves it where it is.
+ * - The speaker is the person named by the initials in the title ("EOD GV",
+ *   "JQ spike …"), else the key's owner. Retitling a note with different
+ *   initials moves it to that person; removing the initials leaves it where it is.
+ * - Hub PRD 06: nothing is dropped. A note that matches no kind is stored as
+ *   `unsorted`. Every stored note gets an `effects` record; spike / meeting /
+ *   eod start `pending` and effects.ts runs them once.
  */
 import { VoiceMemo, AuditLog, generateId } from '$lib/server/db';
-import { classify, type AllowlistConfig, type ParsedVoicenote } from './parse';
+import { countWords, type AllowlistConfig, type ParsedVoicenote } from './parse';
+import { classifyNote, initialsCandidates, type InitialsResolver, type NoteKind } from './grammar';
+
+/** The shared Voicenotes account's webhook key belongs to this service user. */
+export const SERVICE_USERNAME = 'voicenotes';
+const hasEffects = (kind: NoteKind | string) => kind === 'spike' || kind === 'meeting' || kind === 'eod';
 
 export type IngestOutcome =
 	| 'created'
 	| 'updated'
 	| 'unchanged'
-	| 'dropped'
 	| 'flagged-deleted'
 	| 'ignored'
 	| 'invalid'
@@ -46,12 +53,17 @@ export async function ingestVoicenote(opts: {
 	deliveredBy?: string;
 	/** Set when the speaker was resolved from initials in the title ("EOD GV" → "GV"). */
 	initials?: string | null;
+	/** Maps title initials to a person. Without it only the key's owner (or `initials`) can be the speaker. */
+	resolve?: InitialsResolver;
 	now?: Date;
-}): Promise<{ outcome: IngestOutcome; memoId?: string }> {
-	const { parsed, speaker, raw, allowlist } = opts;
+}): Promise<{ outcome: IngestOutcome; memoId?: string; effectsQueued?: boolean }> {
+	const { parsed, raw, allowlist } = opts;
+	const keyOwner = opts.speaker;
+	let speaker = opts.speaker;
+	let initials = opts.initials ?? null;
+	const resolve: InitialsResolver = opts.resolve ?? (() => null);
 	const now = opts.now ?? new Date();
 	const deliveredBy = opts.deliveredBy ?? speaker.username;
-	const initials = opts.initials ?? null;
 	const changedBy = `voicenotes-webhook:${deliveredBy}`;
 
 	if (parsed.action === 'other') return { outcome: 'ignored' };
@@ -93,6 +105,14 @@ export async function ingestVoicenote(opts: {
 			tags: parsed.tags.length ? parsed.tags : (existing.tags ?? [])
 		};
 		const transcriptChanged = next.transcript !== (existing.transcript ?? '');
+		// Re-derive kind and people from the new content (R14).
+		const cls = classifyNote(next, allowlist, resolve);
+		if (!initials && cls.speaker) {
+			speaker = cls.speaker;
+			initials = cls.initials;
+		}
+		const durationSet =
+			parsed.durationSec !== null && parsed.durationSec !== (existing.durationSec ?? null) ? { durationSec: parsed.durationSec } : {};
 		// Only initials move a memo: an edit that drops them leaves the speaker alone.
 		const speakerChanged = !!initials && existing.speaker?.username !== speaker.username;
 		const changed =
@@ -102,22 +122,43 @@ export async function ingestVoicenote(opts: {
 			!sameTags(next.tags, existing.tags ?? []);
 
 		if (!changed) {
-			await VoiceMemo.updateOne({ _id: existing._id }, { $set: { lastEventAt: now, lastEvent: parsed.event } });
+			await VoiceMemo.updateOne({ _id: existing._id }, { $set: { ...durationSet, lastEventAt: now, lastEvent: parsed.event } });
 			return { outcome: 'unchanged', memoId: existing._id };
 		}
 
-		// Re-derive kind from the new content; if it no longer matches the
-		// allowlist the memo is still kept (it is a record) under its old kind.
-		const cls = classify({ ...parsed, ...next }, allowlist);
 		const set: Record<string, unknown> = {
 			...next,
+			...durationSet,
+			ambiguousInitials: cls.speaker ? null : (resolve.ambiguous?.(initialsCandidates(next)) ?? null),
+			wordCount: countWords(next.transcript),
 			raw,
 			audioUrl: parsed.audioUrl ?? existing.audioUrl ?? null,
 			lastEventAt: now,
 			lastEvent: parsed.event
 		};
-		if (cls) Object.assign(set, { kind: cls.kind, experimentRef: cls.experimentRef, matchedBy: cls.matchedBy });
-		if (speakerChanged) Object.assign(set, { speaker, initials, speakerSource: 'initials' });
+		// A kind a person set by re-filing stays; an edit that now matches nothing keeps a real kind too.
+		const keepKind = existing.matchedBy === 'refiled' || (cls.kind === 'unsorted' && existing.kind && existing.kind !== 'unsorted');
+		const kind: string = keepKind ? existing.kind : cls.kind;
+		if (!keepKind) {
+			Object.assign(set, {
+				kind,
+				experimentRef: cls.experimentRef,
+				matchedBy: cls.matchedBy,
+				restTitle: cls.restTitle,
+				ownerHint: cls.ownerHint,
+				ownerHintHolding: cls.ownerHintHolding
+			});
+		}
+		if (speakerChanged) Object.assign(set, { speaker, initials, speakerSource: 'initials', needsPerson: false });
+		// Effects run once (R24). After they ran, an edit only marks the memo stale.
+		let effectsQueued = false;
+		if (existing.effects?.status === 'ok') {
+			set.staleAfterEffects = true;
+		} else if (kind !== existing.kind) {
+			set['effects.status'] = hasEffects(kind) ? 'pending' : 'skipped';
+			set['effects.kind'] = kind;
+			effectsQueued = hasEffects(kind);
+		}
 		if (transcriptChanged && existing.processed) Object.assign(set, { processed: false, processedAt: null, processedBy: null });
 
 		await VoiceMemo.updateOne(
@@ -158,12 +199,17 @@ export async function ingestVoicenote(opts: {
 			changedAt: now,
 			changedBy
 		});
-		return { outcome: 'updated', memoId: existing._id };
+		return { outcome: 'updated', memoId: existing._id, effectsQueued };
 	}
 
 	// ---- created / updated, new memo -------------------------------------------
-	const cls = classify(parsed, allowlist);
-	if (!cls) return { outcome: 'dropped' };
+	const cls = classifyNote(parsed, allowlist, resolve);
+	if (!initials && cls.speaker) {
+		speaker = cls.speaker;
+		initials = cls.initials;
+	}
+	const needsPerson = !initials && keyOwner.username === SERVICE_USERNAME;
+	const transcript = parsed.transcript ?? '';
 
 	const memoId = generateId();
 	try {
@@ -180,7 +226,18 @@ export async function ingestVoicenote(opts: {
 			experimentRef: cls.experimentRef,
 			matchedBy: cls.matchedBy,
 			title: parsed.title,
-			transcript: parsed.transcript ?? '',
+			transcript,
+			wordCount: countWords(transcript),
+			durationSec: parsed.durationSec ?? null,
+			restTitle: cls.restTitle,
+			ownerHint: cls.ownerHint,
+			ownerHintHolding: cls.ownerHintHolding,
+			needsPerson,
+			ambiguousInitials: cls.speaker ? null : (resolve.ambiguous?.(initialsCandidates(parsed)) ?? null),
+			createdTaskIds: [],
+			tasksCreated: 0,
+			effects: { status: hasEffects(cls.kind) ? 'pending' : 'skipped', kind: cls.kind, attempts: 0 },
+			staleAfterEffects: false,
 			audioUrl: parsed.audioUrl,
 			recordedAt: parsed.recordedAt ?? parsed.eventAt ?? now,
 			receivedAt: now,
@@ -212,5 +269,5 @@ export async function ingestVoicenote(opts: {
 		changedAt: now,
 		changedBy
 	});
-	return { outcome: 'created', memoId };
+	return { outcome: 'created', memoId, effectsQueued: hasEffects(cls.kind) };
 }

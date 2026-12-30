@@ -34,20 +34,41 @@ const CONNECT_OPTS: mongoose.ConnectOptions = {
 	maxIdleTimeMS: 60000
 };
 
-// Register once at module load (not per-connect) to avoid a listener leak.
-// If the connection drops or errors, clear the cached promise so the next
-// connectDB() reconnects instead of reusing a dead handle / awaiting a settled
-// promise forever.
+// Connection leak (2026-12-15): Atlas hit its 1,500-connection limit, 1,377 of
+// them from the lab's address and nearly all idle monitoring sockets. Cause:
+// these listeners used to clear the cached promise on 'disconnected' / 'error',
+// so the next request called mongoose.connect() again. On a disconnected
+// connection mongoose builds a NEW MongoClient and drops the old one without
+// closing it; the old client reconnects by itself and keeps its sockets open
+// forever. Every Wi-Fi or Starlink blip on a long-running server (the floor
+// Mac's vite dev) left one more client behind.
+//
+// Now: once connected, never connect again. The driver reconnects the same
+// client by itself and mongoose holds queries until it is back. Only a failed
+// FIRST connect is retried, after closing that failed client.
+// The flag lives on globalThis so a dev-server hot reload of this module
+// cannot forget that the shared mongoose connection already has a client.
+const OPENED = Symbol.for('bims.db.connection-opened');
+const g = globalThis as { [OPENED]?: boolean };
+
 mongoose.connection.on('disconnected', () => {
-	connPromise = null;
+	console.warn('MongoDB disconnected; the driver is reconnecting');
 });
-mongoose.connection.on('error', () => {
+// 'close' only fires on an explicit close (a script's mongoose.disconnect(), or
+// the failed-connect cleanup below): that client is gone, so a later
+// connectDB() opens a new one.
+mongoose.connection.on('close', () => {
+	g[OPENED] = false;
 	connPromise = null;
 });
 
 export async function connectDB(): Promise<typeof mongoose> {
 	// 1 = connected → reuse immediately, no await.
 	if (mongoose.connection.readyState === 1) return mongoose;
+
+	// Connected before: the same client is reconnecting by itself. Calling
+	// connect() again would start a second client and leak the first.
+	if (g[OPENED]) return mongoose;
 
 	// A connect is already in flight (this request or a concurrent one) →
 	// await the same promise rather than starting another.
@@ -61,12 +82,14 @@ export async function connectDB(): Promise<typeof mongoose> {
 	connPromise = mongoose
 		.connect(uri, CONNECT_OPTS)
 		.then((m) => {
+			g[OPENED] = true;
 			console.log('MongoDB connected');
 			return m;
 		})
-		.catch((err) => {
-			// Reset so the NEXT request retries from scratch instead of every
-			// future caller awaiting this one rejected promise.
+		.catch(async (err) => {
+			// Close the failed client, then reset so the NEXT request retries
+			// from scratch instead of every caller awaiting this rejection.
+			await mongoose.connection.close(true).catch(() => {});
 			connPromise = null;
 			throw err;
 		});

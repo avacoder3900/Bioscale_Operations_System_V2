@@ -20,7 +20,9 @@
  */
 import { json, error } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
-import { connectDB, AuditLog, generateId } from '$lib/server/db';
+import { connectDB } from '$lib/server/db';
+// Floor Write API wave 3 (2026-12-11): the audit row is logs.appendAudit on the floor, AuditLog.create off it.
+import { auditRow } from './floor-writes';
 import { getRobot, robotGet, robotPost, robotPatch, robotPut, robotDelete, withRequester } from './proxy';
 
 export const RELAY_METHODS = ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'] as const;
@@ -134,13 +136,11 @@ export async function handleRelay(event: {
 
 	if (isMutating(req.method)) {
 		await connectDB();
-		await AuditLog.create({
-			_id: generateId(),
+		await auditRow({
 			tableName: 'opentrons_robots',
 			recordId: String(robot._id),
 			action: 'robot_relay',
 			newData: { method: req.method, path: req.path, status: r.status, line: 'queue' },
-			changedAt: new Date(),
 			changedBy: locals.user.username
 		});
 	}

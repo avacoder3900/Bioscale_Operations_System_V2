@@ -5,34 +5,29 @@
 // random and change on every restart, so the Pi POSTs its current URL here on
 // change and every few minutes as a heartbeat. robot-arm-client.ts reads it.
 //
-// Auth is the shared ROBOT_ARM_API_KEY, the same secret BIMS already sends to
-// the Pi. The URL must be a *.trycloudflare.com origin: BIMS sends that key to
-// whatever URL is stored here, so nothing else may ever be accepted.
+// Which Pi is calling ($lib/server/arm-pi-auth, Step 5): a Pi signs with its own
+// key and its URL goes to its Set's endpoint row (setKeys: Set 1 keeps 'tunnel',
+// Set N uses 'tunnel:<setId>'). The shared ROBOT_ARM_API_KEY still works, and can
+// only ever be Set 1. The URL must be a *.trycloudflare.com origin: BIMS sends
+// its key to whatever URL is stored here, so nothing else may ever be accepted.
 
 import { json } from '@sveltejs/kit';
-import { timingSafeEqual } from 'node:crypto';
-import { env } from '$env/dynamic/private';
 import { connectDB } from '$lib/server/db/connection';
 import { AuditLog, generateId } from '$lib/server/db';
 import { RobotArmEndpoint } from '$lib/server/db/models';
 import { invalidateTunnelCache } from '$lib/server/robot-arm-client';
 import type { RequestHandler } from './$types';
 import { logChangesFromAudit } from '$lib/server/robot-arm-change-log';
+import { authenticateArmPi } from '$lib/server/arm-pi-auth';
+import { setKeys } from '$lib/server/robot-arm-set';
 
 const TUNNEL_URL_RE = /^https:\/\/[a-z0-9]+(?:-[a-z0-9]+)*\.trycloudflare\.com$/;
 
-function keyMatches(given: string | null): boolean {
-	const expected = env.ROBOT_ARM_API_KEY ?? '';
-	if (!given || !expected) return false;
-	const a = Buffer.from(given);
-	const b = Buffer.from(expected);
-	return a.length === b.length && timingSafeEqual(a, b);
-}
-
 export const POST: RequestHandler = async ({ request }) => {
-	if (!keyMatches(request.headers.get('x-api-key'))) {
-		return json({ error: 'Unauthorized' }, { status: 401 });
-	}
+	const caller = await authenticateArmPi(request);
+	if (!caller.ok) return json({ error: caller.error }, { status: caller.status });
+	// No Set row (before the seed) gives today's ids: 'tunnel' and 'robot-arm-pi'.
+	const { endpointId, deviceEventId } = setKeys(caller.set);
 
 	const body = (await request.json().catch(() => null)) as { url?: unknown } | null;
 	const url = typeof body?.url === 'string' ? body.url.trim().replace(/\/$/, '') : '';
@@ -42,11 +37,11 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	await connectDB();
 	const now = new Date();
-	const previous = (await RobotArmEndpoint.findById('tunnel').lean()) as { url?: string } | null;
+	const previous = (await RobotArmEndpoint.findById(endpointId).lean()) as { url?: string } | null;
 	const changed = previous?.url !== url;
 
 	await RobotArmEndpoint.updateOne(
-		{ _id: 'tunnel' },
+		{ _id: endpointId },
 		{
 			$set: {
 				url,
@@ -62,14 +57,14 @@ export const POST: RequestHandler = async ({ request }) => {
 		const audit = {
 			_id: generateId(),
 			tableName: 'robot_arm_endpoints',
-			recordId: 'tunnel',
+			recordId: endpointId,
 			action: 'UPDATE',
 			oldData: { url: previous?.url ?? null },
 			newData: { url }
 		};
-		await AuditLog.create({ ...audit, changedBy: 'robot-arm-pi' });
+		await AuditLog.create({ ...audit, changedBy: deviceEventId });
 		// A new tunnel address is a network change on the arm Pi (Change Log, 2026-11-06).
-		await logChangesFromAudit(null, audit);
+		await logChangesFromAudit(null, audit, { setId: caller.set?._id ?? null });
 	}
 	invalidateTunnelCache();
 

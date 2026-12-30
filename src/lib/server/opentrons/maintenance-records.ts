@@ -15,7 +15,8 @@
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { resolveLabwareDefinition } from '$lib/server/services/deck-calibration/resolve';
 import { getRackOffset, rackSlotFor, isZero, rackLineOf, type RackLine } from '$lib/server/services/deck-calibration/rack-offsets';
-import { profileForTiprack, recordStudioTipPickup } from './tip-cursor';
+import { indexFromWell, profileForTiprack, recordStudioTipPickup, wellFromIndex } from './tip-cursor';
+import { floorRecordLater, floorWritesOn } from '$lib/server/floor/motion-writes';
 import { pinnedDefinition } from './arm-line-pins';
 import type { MaintenanceRecord, LabwareOffsetArg } from '$lib/opentrons/ot2-protocol';
 
@@ -76,6 +77,7 @@ export async function applyMaintenanceRecord(
 	rec: MaintenanceRecord,
 	line: Line
 ): Promise<Record<string, unknown>> {
+	if (floorWritesOn()) return applyOnFloor(robotId, rec, line);
 	if (rec.event === 'studio_tip_pickup') {
 		// Advance the Studio's per-robot tip cursor so the next pick-up aims past this well.
 		let nextTipWell: string | null = null;
@@ -98,5 +100,24 @@ export async function applyMaintenanceRecord(
 		changedAt: new Date(),
 		changedBy: username
 	});
+	return {};
+}
+
+/**
+ * The floor (Floor Write API, 2026-12-11): the robot half has run, so these are records.
+ * They go up in the background (queued offline) and never fail the verb: the tip cursor
+ * as opentron.studioTipPickup (the next well is the same sum, worked out here too), the
+ * open / close as opentron.maintenanceRecord.
+ */
+function applyOnFloor(robotId: string, rec: MaintenanceRecord, line: Line): Record<string, unknown> {
+	const at = new Date().toISOString();
+	if (rec.event === 'studio_tip_pickup') {
+		const i = indexFromWell(rec.tipWell);
+		floorRecordLater('opentron.studioTipPickup', { target: { id: robotId }, data: { profile: profileForTiprack(rec.tiprackLoadName), well: rec.tipWell, at } });
+		return { nextTipWell: wellFromIndex(i == null ? 0 : (i + 1) % 96) };
+	}
+	const { event, ...rest } = rec;
+	const fields = Object.fromEntries(Object.entries(rest).filter(([, v]) => typeof v === 'string' && v));
+	floorRecordLater('opentron.maintenanceRecord', { target: { id: robotId }, data: { event, ...fields, line, at } });
 	return {};
 }

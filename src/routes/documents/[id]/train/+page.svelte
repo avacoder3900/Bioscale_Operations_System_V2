@@ -7,10 +7,6 @@
 	let { data, form } = $props();
 </script>
 
-<svelte:head>
-	<title>Training | {data.document.documentNumber}</title>
-</svelte:head>
-
 <div class="space-y-6">
 	<!-- Back Button -->
 	<button

@@ -17,7 +17,8 @@ const { requirePermission, pi, audit } = vi.hoisted(() => ({
 }));
 
 vi.mock('$lib/server/permissions', () => ({ requirePermission }));
-vi.mock('$lib/server/robot-arm-client', () => ({ robotArm: pi }));
+vi.mock('$lib/server/robot-arm-client', () => ({ robotArm: pi, armClientFor: () => pi }));
+vi.mock('$lib/server/robot-arm-set', () => ({ selectedRobotArmSet: async () => null }));
 vi.mock('$lib/server/db', () => ({ connectDB: vi.fn(), AuditLog: audit, generateId: () => 'id1' }));
 
 import { GET, POST } from './+server';

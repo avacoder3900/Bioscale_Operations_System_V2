@@ -3,6 +3,8 @@ stop and Safe Stop, the arm link watchdog, BIMS offline, checkCart's offline
 policy, the stamp check, preflight refusals, failures and the live guards."""
 import json
 import os
+import shutil
+import tempfile
 import sys
 import threading
 import time
@@ -16,6 +18,7 @@ for p in (ROOT, HERE):
 
 import fakes  # noqa: E402
 import programs  # noqa: E402
+import robot_state  # noqa: E402
 import tube_model  # noqa: E402
 from harness import Harness  # noqa: E402
 
@@ -176,17 +179,6 @@ class TestWholeRuns(unittest.TestCase):
         self.assertFalse([c for c in cmds if c[2] == 'ot2.end.blowout'])
         self.assertAlmostEqual(h.var('sourceVolume'), p['setup']['sourceVolume'] - 2 * 6.4)
 
-    def test_dry_2cart(self):
-        p = programs.build(carts=2, fluid='dry')
-        self.h = h = Harness(p, barcodes=['C1', 'C2'])
-        self.assertEqual(h.run(), 'completed', h.states())
-        types = h.command_types()
-        for ct in ('aspirate', 'aspirateInPlace', 'dispenseInPlace', 'dispense', 'blowout', 'touchTip', 'prepareToAspirate'):
-            self.assertNotIn(ct, types)
-        # Same moves: the aspirate point is still visited, the holes still dispensed "dry"
-        self.assertEqual(types.count('moveToCoordinates'), 17 + 2 + 2 * 8)
-        self.assertEqual(h.var('holding'), 0.0)
-
     def test_safe_height(self):
         p = programs.build(carts=1, lift_mode='safeHeight')
         self.h = h = Harness(p, barcodes=['C1'])
@@ -335,6 +327,38 @@ class TestControl(unittest.TestCase):
         prog_after = [c[2] for c in h.commands() if c[2].startswith('ot2.c1.fill.b1.h3')]
         self.assertEqual(prog_after, [])
         self.assertEqual(h.robot_fake.deleted, ['mrun-1'])
+
+    def test_reagent_fields_drive_the_run(self):
+        """0.7.0: a clamped tube model, the reagent tracker file, a bottom blow-out and the
+        Safe Stop's 'held' tube resolved to the tube the tip drew from."""
+        p = programs.build(carts=1)
+        tm = dict(p['setup']['tubeModel'], lookup='clamped')
+        p['meta']['fluid'] = 'reagent'
+        p['setup']['tubeModel'] = tm
+        p['setup']['tubeModels'] = [tm]
+        p['setup']['sourceVolumes'] = {'A3': p['setup']['sourceVolume']}
+        p['setup']['tipTracker'] = 'reagent'
+        for st in p['safeStop']:
+            if st['type'] in ('moveToWell', 'blowOut'):
+                st['well'] = 'held'
+            if st['type'] == 'blowOut':
+                st.update(origin='bottom', offset={'x': 0, 'y': 0, 'z': 2.4})
+        self.h = h = Harness(p, barcodes=['C1'])
+        reached, release = h.robot_fake.gate('dispenseInPlace', 2)
+        h.start()
+        self.assertTrue(reached.wait(10))
+        h.executor.handle_control({'seq': 1, 'action': 'stop'})
+        release.set()
+        self.assertEqual(h.wait(), 'stopped')
+        cmds = h.commands()
+        asp = [c for c in cmds if c[2] == 'ot2.start.park1.aspirate'][0][1]
+        self.assertEqual(asp['wellLocation']['offset']['z'], -tube_model.clamped_depth(tm, p['setup']['sourceVolume'], asp['volume']))
+        safe = dict((c[2], c[1]) for c in cmds if c[2] in ('safe.tube', 'safe.blowout'))
+        self.assertEqual(safe['safe.tube']['wellName'], 'A3')
+        self.assertEqual(safe['safe.blowout']['wellName'], 'A3')
+        self.assertEqual(safe['safe.blowout']['wellLocation'], {'origin': 'bottom', 'offset': {'x': 0.0, 'y': 0.0, 'z': 2.4}})
+        self.assertTrue(os.path.exists(os.path.join(h.tmp, 'tip_tracker_reagent_testhost.json')))
+        self.assertFalse(os.path.exists(os.path.join(h.tmp, 'tip_tracker_testhost.json')))
 
     def test_stop_with_no_tip_skips_blowout_and_drop(self):
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
@@ -521,6 +545,57 @@ class TestControl(unittest.TestCase):
         self.assertEqual(h.wait(), 'completed', h.states())
         self.assertEqual(h.var('adjust'), {'x': -1.1, 'y': -1.1})
 
+    # ── 0.6.3 Skip Tip Calibration Error ──
+    def _skip_run(self, skip, probes, last_adjust):
+        d = tempfile.mkdtemp(prefix='steprunner-state-')
+        self.addCleanup(shutil.rmtree, d, True)
+        state = os.path.join(d, 'robot_state.json')
+        if last_adjust is not None:
+            robot_state.save(state, {'clean': False, 'probeAdjust': last_adjust})
+        h = Harness(programs.build(carts=1), barcodes=['C1'], state_path=state)
+        h.serial.probes = probes
+        if skip:
+            h.assignment['skipTipCalError'] = True
+        return h, state
+
+    @staticmethod
+    def _notes(h):
+        return [str(e['detail'].get('text')) for e in h.events('note')]
+
+    @staticmethod
+    def _probe_moves(h):
+        return [(c, p) for (c, p, sid) in h.commands() if sid and sid.endswith('.probe')]
+
+    def test_skip_tip_cal_error_makes_the_real_moves_with_no_tip(self):
+        # A real tip whose switches trip at steps 10/10 gives adjust -1.1/-1.1 (baseline 0, 0).
+        real = self._skip_run(False, [(10, 10)], {'x': -1.1, 'y': -1.1})[0]
+        self.addCleanup(real.cleanup)
+        self.assertEqual(real.run(), 'completed', real.states())
+        self.assertEqual(real.var('adjust'), {'x': -1.1, 'y': -1.1})
+        # No tip at all (the switches never click), the box on: the same moves, no pause, the same adjust.
+        self.h = h = self._skip_run(True, [(None, None)], {'x': -1.1, 'y': -1.1})[0]
+        self.assertEqual(h.run(), 'completed', h.states())
+        self.assertNotIn(('paused', 'No Tip Detected'), h.states())
+        self.assertEqual(h.var('adjust'), {'x': -1.1, 'y': -1.1})
+        self.assertTrue(self._probe_moves(real))
+        self.assertEqual(self._probe_moves(h), self._probe_moves(real))
+        self.assertTrue(any('Switches Stood In At Last Calibration' in n for n in self._notes(h)))
+
+    def test_skip_tip_cal_error_keeps_the_last_real_calibration(self):
+        self.h = h = None
+        h, state = self._skip_run(True, [(None, None)], None)
+        self.h = h
+        self.assertEqual(h.run(), 'completed', h.states())
+        self.assertTrue(any('No Earlier Calibration' in n for n in self._notes(h)))
+        self.assertIsNone(robot_state.load(state).get('probeAdjust'))
+
+    def test_without_the_box_no_tip_still_pauses(self):
+        self.h = h = self._skip_run(False, [(None, None), (10, 10)], {'x': -1.1, 'y': -1.1})[0]
+        h.start()
+        wait_until(lambda: ('paused', 'No Tip Detected') in h.states(), what='no tip pause')
+        h.executor.handle_control({'seq': 1, 'action': 'resume'})
+        self.assertEqual(h.wait(), 'completed', h.states())
+
     def test_try_again_at_while_paused_no_tip(self):
         """0.3.9: paused at No Tip Detected, Try Again At C4: clear the phantom tip, pick up C4, probe again."""
         self.h = h = Harness(programs.build(carts=1), barcodes=['C1'])
@@ -604,6 +679,17 @@ class TestRefusalsAndFailures(unittest.TestCase):
         self.h = h = Harness(programs.build())
         h.executor.assignment['stamp'] = '0' * 64
         self.refused(h, 'Program Stamp Mismatch')
+        self.assertIsNone(h.robot_fake.run_id)
+
+    def test_dry_program_refused_before_any_motion(self):
+        """0.6.8: real fills only. An old dry program fails as Program Refused; nothing moves."""
+        p = programs.build(carts=2)
+        p['meta']['fluid'] = 'dry'
+        for st in prog_walk(p['tracks']['ot2']):
+            if 'draw' in st:
+                st['draw'] = False
+        self.h = h = Harness(p, barcodes=['C1', 'C2'])
+        self.refused(h, 'Program Refused: Dry Runs Are Not Supported')
         self.assertIsNone(h.robot_fake.run_id)
 
     def test_program_tampered_after_stamp(self):
@@ -907,8 +993,8 @@ class TestRefusalsAndFailures(unittest.TestCase):
         self.assertEqual(h.states()[-1][1], 'Dispense More Than Held')
         self.assertNotIn('dispenseInPlace', h.command_types())
 
-    def test_live_guard_ot2_refuses_calibrator_while_arm_plays(self):
-        # A broken program: the first grab waits only for 'homed', so it can overlap the probe.
+    def test_live_guard_ot2_allows_calibrator_while_arm_plays(self):
+        # §14.23: the calibrator is not a collision zone, so the grab may overlap the probe.
         p = programs.build(carts=1)
         p['tracks']['ot2'].insert(1, {'id': 'ot2.homed', 'type': 'signal', 'label': 'Homed', 'name': 'homed'})
         p['tracks']['arm'][0] = {'id': 'arm.wait.homed', 'type': 'waitFor', 'label': 'Wait', 'name': 'homed'}
@@ -919,10 +1005,8 @@ class TestRefusalsAndFailures(unittest.TestCase):
         self.assertTrue(reached.wait(10))
         wait_until(lambda: h.arm_fake.plays, what='the grab to start')
         release.set()
-        self.assertEqual(h.wait(), 'failed')
-        self.assertEqual(h.states()[-1][1], 'Collision Guard: Arm Moving')
-        # The calibrator move was never sent
-        self.assertEqual(h.command_types().count('moveToCoordinates'), 0)
+        self.assertEqual(h.wait(), 'completed')
+        self.assertNotIn('Collision Guard: Arm Moving', [s[1] for s in h.states()])
 
     def test_live_guard_arm_refuses_play_while_ot2_in_stage(self):
         p = programs.build(carts=1)

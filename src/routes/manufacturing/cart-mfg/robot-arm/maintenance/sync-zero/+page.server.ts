@@ -9,14 +9,18 @@
  *
  * Live deltas (current minus saved) are read on every page load so the
  * operator can verify alignment before pressing GO on the control page.
+ *
+ * Per Robot Arm Set (2026-12-10): the picked Set's Pi (its leader and follower).
  */
 import { fail, redirect } from '@sveltejs/kit';
-import { connectDB, AuditLog, generateId } from '$lib/server/db';
+import { connectDB } from '$lib/server/db';
+import { auditRow } from '$lib/server/floor/motion-writes';
 import { requirePermission } from '$lib/server/permissions';
-import { robotArm } from '$lib/server/robot-arm-client';
+import type { ArmClient } from '$lib/server/robot-arm-client';
+import { pickedArm } from '$lib/server/robot-arm-set-picker';
 import type { Actions, PageServerLoad } from './$types';
 
-async function safeCalibration(live: boolean) {
+async function safeCalibration(robotArm: ArmClient, live: boolean) {
 	try {
 		return await robotArm.getCalibration({ live });
 	} catch (err) {
@@ -24,7 +28,7 @@ async function safeCalibration(live: boolean) {
 	}
 }
 
-async function safeJointMap(live: boolean) {
+async function safeJointMap(robotArm: ArmClient, live: boolean) {
 	try {
 		return await robotArm.getJointMap({ live });
 	} catch (err) {
@@ -38,7 +42,7 @@ async function safeJointMap(live: boolean) {
  * unreachable Pi look like an idle one and sent the load down the most
  * expensive path — two live reads that can only ever time out.
  */
-async function safeActive() {
+async function safeActive(robotArm: ArmClient) {
 	try {
 		const res = await robotArm.getActive();
 		return { active: res.active, reachable: true };
@@ -47,11 +51,12 @@ async function safeActive() {
 	}
 }
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
 
-	const { active, reachable } = await safeActive();
+	const robotArm = (await pickedArm(cookies)).arm;
+	const { active, reachable } = await safeActive(robotArm);
 	// Skip live reads if a session is active — bus is single-owner and the
 	// host will return live_error anyway — and also if the host never
 	// answered at all, since a live read would just burn its whole timeout.
@@ -61,23 +66,23 @@ export const load: PageServerLoad = async ({ locals }) => {
 	// Sequential, not Promise.all: both live reads open the same two serial
 	// buses, and the Pi serialises them anyway. Firing them together just
 	// makes one fail with a port-busy error.
-	const calibration = await safeCalibration(live);
-	const jointMap = await safeJointMap(live);
+	const calibration = await safeCalibration(robotArm, live);
+	const jointMap = await safeJointMap(robotArm, live);
 
 	return { active, reachable, calibration, jointMap };
 };
 
 export const actions: Actions = {
-	capture: async ({ locals }) => {
+	capture: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
+		const robotArm = (await pickedArm(cookies)).arm;
 		await connectDB();
 		try {
 			const record = await robotArm.captureCalibration({
 				triggered_by: { _id: locals.user._id, username: locals.user.username }
 			});
-			await AuditLog.create({
-				_id: generateId(),
+			await auditRow({
 				tableName: 'robot_arm_calibration',
 				recordId: 'sync_zero',
 				action: 'robot_arm.calibrate.capture',
@@ -94,14 +99,14 @@ export const actions: Actions = {
 		}
 	},
 
-	clear: async ({ locals }) => {
+	clear: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
+		const robotArm = (await pickedArm(cookies)).arm;
 		await connectDB();
 		try {
 			const res = await robotArm.clearCalibration();
-			await AuditLog.create({
-				_id: generateId(),
+			await auditRow({
 				tableName: 'robot_arm_calibration',
 				recordId: 'sync_zero',
 				action: 'robot_arm.calibrate.clear',
@@ -118,9 +123,10 @@ export const actions: Actions = {
 
 	// --- multi-pose joint map ---
 
-	capturePose: async ({ locals }) => {
+	capturePose: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
+		const robotArm = (await pickedArm(cookies)).arm;
 		await connectDB();
 		try {
 			const map = await robotArm.capturePose({
@@ -131,8 +137,7 @@ export const actions: Actions = {
 			// DROPS unknown paths on create, so a resourceType/userId/details
 			// shape persists as {_id, action, changedAt} — an audit row that
 			// looks written but records nothing.
-			await AuditLog.create({
-				_id: generateId(),
+			await auditRow({
 				tableName: 'robot_arm_calibration',
 				recordId: 'joint_map',
 				action: 'robot_arm.calibrate.capture_pose',
@@ -152,9 +157,10 @@ export const actions: Actions = {
 		}
 	},
 
-	deletePose: async ({ locals, request }) => {
+	deletePose: async ({ locals, request, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
+		const robotArm = (await pickedArm(cookies)).arm;
 		await connectDB();
 
 		const data = await request.formData();
@@ -168,8 +174,7 @@ export const actions: Actions = {
 
 		try {
 			const map = await robotArm.deletePose(index);
-			await AuditLog.create({
-				_id: generateId(),
+			await auditRow({
 				tableName: 'robot_arm_calibration',
 				recordId: 'joint_map',
 				action: 'robot_arm.calibrate.delete_pose',
@@ -187,14 +192,14 @@ export const actions: Actions = {
 		}
 	},
 
-	clearMap: async ({ locals }) => {
+	clearMap: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
+		const robotArm = (await pickedArm(cookies)).arm;
 		await connectDB();
 		try {
 			const res = await robotArm.clearJointMap();
-			await AuditLog.create({
-				_id: generateId(),
+			await auditRow({
 				tableName: 'robot_arm_calibration',
 				recordId: 'joint_map',
 				action: 'robot_arm.calibrate.clear_map',

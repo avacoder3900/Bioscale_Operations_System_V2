@@ -39,8 +39,13 @@ const stepSchema = new Schema(
 const robotArmRecordingCleanupSchema = new Schema(
 	{
 		_id: { type: String, required: true },
+		/** robot_arm_sets _id of the Pi the source recording is on; missing = Set 1 (written before Sets). */
+		setId: { type: String },
 		title: { type: String, default: '' },
 		status: { type: String, enum: ['draft', 'archived'], default: 'draft' },
+		/** Floor Write API (2026-12-11): the floor never deletes; it archives in place (status 'archived' + archivedAt/archivedBy). */
+		archivedAt: { type: Date, default: null },
+		archivedBy: { type: operatorRef, default: null },
 		sourceName: { type: String, required: true },
 		sourceModified: { type: String, default: null },
 		sourceSizeBytes: { type: Number, default: null },
@@ -126,6 +131,9 @@ const robotArmRecordingCleanupSchema = new Schema(
 	},
 	{ timestamps: true, minimize: false }
 );
+
+// Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): the clean-up list. Not built on boot: scripts/ensure-indexes.ts.
+robotArmRecordingCleanupSchema.index({ setId: 1, status: 1, updatedAt: -1 });
 
 export const RobotArmRecordingCleanup =
 	mongoose.models.RobotArmRecordingCleanup ||

@@ -8,22 +8,48 @@
  * on a matching change or a 5 s safety tick (2.5 s polling when no stream).
  */
 import crypto from 'node:crypto';
-import { connectDB, RobotArmMove, StepProgramRun, StepProgramRunner, WaxFillingRun } from '$lib/server/db';
+import { connectDB, ReagentBatchRecord, RobotArmMove, StepProgramRun, StepProgramRunner, WaxFillingRun } from '$lib/server/db';
 import type { RunnerControlAction, RunnerEvent, StepProgram } from '$lib/step-program/types';
 import { STEP_RUNNER_USER, auditQuiet, clampWait, isActive, isTerminal, sleep } from './common';
 import { assignmentPipeline, controlPipeline, waitOnRuns } from './run-watch';
 import { cleanEvents, eventAt, eventRowId, eventToMoveRow } from './events';
 import { AttachError, attachCart, cartScanProblem, recordLateFill } from './cart-effects';
+import { attachReagentCart, onReagentRun, reagentCartProblem, reagentRepeatReason, recordLateReagentFill } from './reagent-effects';
+import { clearManualTip } from '$lib/server/opentrons/tip-cursor';
 import { RUNNER_FRESH_MS, ensureFinalized, endRunInBims, reapStaleQueued, renewRunLease } from './runs';
 import { isRunnerDeviceId, robotIdForRunnerDevice } from './devices';
 import { recordRobotSoftwareVersion, versionFromHealth } from './software-version';
 import { StepProgramError, type RunnerAssignment } from './service';
 import { prefetchMaxAgeOf } from '$lib/step-program/cart-check';
+import { stampMoveRows } from '$lib/server/robot-arm-set';
 import { buildCartSnapshot, cleanBasis, flagDisagreement, liveCartVerdict, recheckOf, type CartRecheck } from './prefetch';
 
 const RUN_STATES = new Set(['preflight', 'running', 'paused', 'stopping', 'completed', 'stopped', 'failed']);
 
 type RunDoc = Record<string, any>;
+
+/**
+ * The record a run's carts and tips go on: the WaxFillingRun, or for a reagent run (2026-12-10)
+ * the ReagentBatchRecord. Accept Any Barcode (scanPresenceOnly) records no cart on either.
+ */
+const isReagentRun = (run: RunDoc): boolean => run.fluid === 'reagent';
+const recordIdOf = (run: RunDoc): string | null => (isReagentRun(run) ? (run.reagentRunId ?? null) : (run.waxRunId ?? null));
+export const recordsCartsOf = (run: RunDoc): boolean => (run.fluid === 'wax' || run.fluid === 'reagent') && !run.scanPresenceOnly;
+
+/** Put a fill on the run's record (attachCart / attachReagentCart). Throws AttachError when it may not be filled. */
+async function attachFor(run: RunDoc, barcode: string): Promise<void> {
+	if (isReagentRun(run)) await attachReagentCart(run as any, String(run.reagentRunId), barcode);
+	else await attachCart(STEP_RUNNER_USER, run as any, String(run.waxRunId), barcode);
+}
+
+/** The run's record goes from Loading to Running when the runner starts. */
+async function markRecordRunning(run: RunDoc, now: Date): Promise<void> {
+	if (isReagentRun(run)) {
+		if (run.reagentRunId) await ReagentBatchRecord.updateOne({ _id: run.reagentRunId, status: 'Loading' }, { $set: { status: 'Running', runStartTime: now } });
+	} else if (run.waxRunId) {
+		await WaxFillingRun.updateOne({ _id: run.waxRunId, status: 'Loading' }, { $set: { status: 'Running', runStartTime: now } });
+	}
+}
 
 function requireDevice(deviceId: string): void {
 	if (!isRunnerDeviceId(deviceId)) throw new StepProgramError(400, 'Unknown Device');
@@ -54,9 +80,10 @@ export async function runnerAssignment(deviceId: string, waitMs: number, signal?
 		deadline,
 		signal,
 		check: async () => {
-			const r = (await StepProgramRun.findOne({ deviceId, status: 'queued' })
+			// floorHeld: null — the floor server hands out the runs it holds (LOCAL-FIRST-1-C Phase 3).
+			const r = (await StepProgramRun.findOne({ deviceId, status: 'queued', floorHeld: null })
 				.sort({ createdAt: 1 })
-				.select('_id programJson stamp tiprackRefilled controlSeq assignedAt fluid scanPresenceOnly testMode')
+				.select('_id programJson stamp tiprackRefilled controlSeq assignedAt fluid scanPresenceOnly skipTipCalError')
 				.lean()) as RunDoc | null;
 			return r ? { value: r } : null;
 		}
@@ -71,6 +98,7 @@ export async function runnerAssignment(deviceId: string, waitMs: number, signal?
 		programJson: String(run.programJson),
 		stamp: String(run.stamp),
 		tiprackRefilled: !!run.tiprackRefilled,
+		skipTipCalError: !!run.skipTipCalError,
 		controlSeq: Number(run.controlSeq) || 0
 	};
 	const snapshot = await snapshotFor(run);
@@ -113,7 +141,6 @@ async function snapshotFor(run: RunDoc) {
 			eligible: snapshot.eligible.length,
 			complete: snapshot.complete,
 			recordsCarts: snapshot.recordsCarts,
-			testMode: snapshot.testMode,
 			maxAgeS
 		});
 		return snapshot;
@@ -176,7 +203,7 @@ async function insertNewRows(rows: Record<string, unknown>[]): Promise<Set<strin
 	const fresh = rows.filter((r) => !existing.has(String(r._id)));
 	if (!fresh.length) return new Set();
 	try {
-		await RobotArmMove.insertMany(fresh, { ordered: false });
+		await RobotArmMove.insertMany(await stampMoveRows(fresh), { ordered: false });
 		return new Set(fresh.map((r) => String(r._id)));
 	} catch (e: any) {
 		const writeErrors: any[] = Array.isArray(e?.writeErrors) ? e.writeErrors : e?.writeErrors ? [e.writeErrors] : [];
@@ -250,7 +277,7 @@ async function applyRunState(run: RunDoc, e: RunnerEvent, now: Date): Promise<vo
 	if (CONTROL_ACK[state]) await ackControls(runId, { action: CONTROL_ACK[state] }, now);
 	const terminal = isTerminal(state);
 	const reason = (typeof e.detail?.reason === 'string' && e.detail.reason) || e.error || null;
-	const set: Record<string, unknown> = { status: state, stateSeq: e.seq };
+	const set: Record<string, unknown> = { status: state, stateSeq: e.seq, pauseReason: state === 'paused' ? (reason ? String(reason).slice(0, 300) : null) : null };
 	if (terminal) {
 		set.endedAt = endedAtOf(run, e, now);
 		if (state !== 'completed') set.error = reason ?? `Run ${state}`;
@@ -260,9 +287,7 @@ async function applyRunState(run: RunDoc, e: RunnerEvent, now: Date): Promise<vo
 	const r = await StepProgramRun.updateOne(filter, { $set: set });
 	if (!(r as { modifiedCount?: number }).modifiedCount) return;
 	run.status = state;
-	if (state === 'running' && run.waxRunId) {
-		await WaxFillingRun.updateOne({ _id: run.waxRunId, status: 'Loading' }, { $set: { status: 'Running', runStartTime: now } });
-	}
+	if (state === 'running') await markRecordRunning(run, now);
 	if (terminal) {
 		await auditQuiet(STEP_RUNNER_USER, 'step_program.run_state', 'step_program_runs', runId, { state, reason, seq: e.seq });
 		await ensureFinalized(runId);
@@ -284,9 +309,12 @@ async function applyCart(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 	if (typeof d.reason === 'string' && d.reason) set[`cartOutcomes.${i}.reason`] = d.reason.slice(0, 500);
 	if (d.outcome === 'filled' || d.outcome === 'skipped') {
 		set[`cartOutcomes.${i}.outcome`] = d.outcome;
-		set[`cartOutcomes.${i}.outcomeAt`] = now;
+		// The event's own time: since runner 0.5.0 the journal lands only at run end, so `now` is the end for every cart.
+		const at = new Date(e.at);
+		set[`cartOutcomes.${i}.outcomeAt`] = Number.isFinite(at.getTime()) ? at : now;
 	}
-	const recordsCarts = run.fluid === 'wax' && !run.scanPresenceOnly;
+	const recordsCarts = recordsCartsOf(run);
+	const recordId = recordIdOf(run);
 	const known = run.cartOutcomes?.[i] ?? {};
 	const fillBarcode = barcode || known.barcode || null;
 	// §14.22 Cart Check Pre-fetched: a decision the Pi made from the snapshot is re-checked
@@ -300,7 +328,7 @@ async function applyCart(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 		const asLive = isActive(run.status) ? run : { ...run, status: 'running' };
 		recheck = recheckOf(d.decision, await liveCartVerdict(asLive, i, String(barcode ?? known.barcode ?? '')), now);
 	}
-	if (d.decision === 'fill' && recordsCarts && fillBarcode && run.waxRunId && !known.attached) {
+	if (d.decision === 'fill' && recordsCarts && fillBarcode && recordId && !known.attached) {
 		if (recheck && !recheck.agrees) {
 			// BIMS would have skipped it (or the run had ended in BIMS): flagged, not recorded. The operator decides.
 			set[`cartOutcomes.${i}.reason`] = `Not Recorded: ${recheck.reason ?? 'Live Check Disagrees'}`.slice(0, 500);
@@ -308,7 +336,7 @@ async function applyCart(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 			// Only while the run is active: after its end effects (a run ended in BIMS whose runner
 			// uploads its journal later) the wax run is closed, and a cart put on it would be stranded at wax_filling.
 			try {
-				await attachCart(STEP_RUNNER_USER, run as any, String(run.waxRunId), String(fillBarcode), !!run.testMode);
+				await attachFor(run, String(fillBarcode));
 				set[`cartOutcomes.${i}.attached`] = true;
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);
@@ -320,7 +348,7 @@ async function applyCart(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> 
 		}
 	}
 	if (recheck) set[`cartOutcomes.${i}.recheck`] = recheck;
-	if (d.outcome === 'filled' && !isActive(run.status) && recordsCarts && run.waxRunId) {
+	if (d.outcome === 'filled' && !isActive(run.status) && recordsCarts && recordId) {
 		await recordLateFilled(run, i, cart, { ...known, ...(barcode ? { barcode } : {}) }, e, set);
 	}
 	if (!Object.keys(set).length) return;
@@ -351,7 +379,9 @@ async function recordLateFilled(run: RunDoc, i: number, cart: number, known: Run
 	const claimed = await StepProgramRun.updateOne({ _id: runId, [`cartOutcomes.${i}.lateRecordedAt`]: null }, { $set: { [`cartOutcomes.${i}.lateRecordedAt`]: new Date() } });
 	if (!(claimed as { modifiedCount?: number }).modifiedCount) return;
 	try {
-		const r = await recordLateFill(STEP_RUNNER_USER, run as any, String(run.waxRunId), barcode, !!run.testMode);
+		const r = isReagentRun(run)
+			? await recordLateReagentFill(STEP_RUNNER_USER, run as any, String(run.reagentRunId), barcode)
+			: await recordLateFill(STEP_RUNNER_USER, run as any, String(run.waxRunId), barcode);
 		set[`cartOutcomes.${i}.attached`] = true;
 		await auditQuiet(STEP_RUNNER_USER, 'step_program.cart_late_recorded', 'step_program_runs', runId, { cart, barcode, seq: e.seq, runStatus: run.status, advanced: r.advanced });
 	} catch (err) {
@@ -365,13 +395,20 @@ async function recordLateFilled(run: RunDoc, i: number, cart: number, known: Run
 	}
 }
 
-/** One tips event: the wax run's after-tip, so the Protocol mode's tip cursor stays right. */
+/** One tips event: the run record's after-tip, so the Protocol mode's tip cursor stays right (the reagent cursor for a reagent run). */
 async function applyTips(run: RunDoc, e: RunnerEvent, now: Date): Promise<void> {
 	const next = Number(e.detail?.nextTipIndex);
-	if (!run.waxRunId || !Number.isInteger(next) || next < 0 || next > 96) return;
+	const recordId = recordIdOf(run);
+	if (!recordId || !Number.isInteger(next) || next < 0 || next > 96) return;
 	const hostname = typeof e.detail?.hostname === 'string' ? e.detail.hostname.slice(0, 64) : null;
-	await WaxFillingRun.updateOne({ _id: run.waxRunId }, { $set: { 'pipetteTipState.after': { nextTipIndex: next, hostname, capturedAt: now } } });
-	await auditQuiet(STEP_RUNNER_USER, 'step_program.tips', 'wax_filling_runs', String(run.waxRunId), { stepProgramRunId: String(run._id), nextTipIndex: next, used: e.detail?.used ?? null });
+	const Model = (isReagentRun(run) ? ReagentBatchRecord : WaxFillingRun) as typeof WaxFillingRun;
+	await Model.updateOne({ _id: recordId }, { $set: { 'pipetteTipState.after': { nextTipIndex: next, hostname, capturedAt: now } } });
+	// A tip was picked up: a hand-set next tip is used now (2026-12-09: kept until this point, so a
+	// run stopped before its first pick-up leaves it set).
+	const rec = (await Model.findById(recordId).select('robot._id').lean()) as { robot?: { _id?: string } } | null;
+	const profile = isReagentRun(run) ? 'reagent' : 'wax';
+	if (rec?.robot?._id) await clearManualTip(String(rec.robot._id), profile).catch((err) => console.warn('[step-program] clearManualTip failed', err instanceof Error ? err.message : err));
+	await auditQuiet(STEP_RUNNER_USER, 'step_program.tips', isReagentRun(run) ? 'reagent_batch_records' : 'wax_filling_runs', String(recordId), { stepProgramRunId: String(run._id), nextTipIndex: next, used: e.detail?.used ?? null });
 }
 
 // ── local (floor helper) controls, runner 0.6.0 ───────────────────────────
@@ -559,7 +596,7 @@ export function cartListHash(eligible: string[]): string {
 
 async function cartRefreshFor(run: RunDoc, piHash: string, now: Date): Promise<CartRefresh | undefined> {
 	const snap = run.cartSnapshot as Record<string, any> | null | undefined;
-	if (!snap || run.fluid !== 'wax' || run.scanPresenceOnly) return undefined;
+	if (!snap || !recordsCartsOf(run)) return undefined;
 	const last = new Date(snap.refreshedAt ?? snap.lastTakenAt ?? snap.takenAt ?? 0).getTime();
 	if (now.getTime() - last < CART_REFRESH_MS) return undefined;
 	// Claim this minute's refresh first, so two heartbeats never both rebuild.
@@ -610,20 +647,20 @@ async function applyHeartbeatRun(run: RunDoc, raw: Record<string, unknown>, now:
 		const at = typeof c.at === 'string' ? new Date(c.at) : null;
 		set[`current.${track}`] = { stepId, label: s(c.label, 200) ?? stepId, at: at && Number.isFinite(at.getTime()) ? at : now };
 	}
+	// Still paused: the reason the runner gives now (a heartbeat may carry it before the event does).
+	if (state === 'paused' && run.status === 'paused' && reason) set.pauseReason = reason;
 	await StepProgramRun.updateOne({ _id: runId }, { $set: set });
 	if (!state || !LIVE_STATES.has(state) || state === run.status) return;
 	const seqOk = seq !== null && Number.isInteger(seq) && seq > 0;
 	const r = await StepProgramRun.updateOne(
 		{ _id: runId, status: { $in: [...LIVE_STATES, 'queued'] }, ...(seqOk ? newerState(seq) : {}) },
-		{ $set: { status: state, ...(seqOk ? { stateSeq: seq } : {}) } }
+		{ $set: { status: state, pauseReason: state === 'paused' ? reason : null, ...(seqOk ? { stateSeq: seq } : {}) } }
 	);
 	if (!(r as { modifiedCount?: number }).modifiedCount) return;
 	run.status = state;
 	// As a run_state event does: the change itself answers the control that asked for it.
 	if (CONTROL_ACK[state]) await ackControls(runId, { action: CONTROL_ACK[state] }, now);
-	if (state === 'running' && run.waxRunId) {
-		await WaxFillingRun.updateOne({ _id: run.waxRunId, status: 'Loading' }, { $set: { status: 'Running', runStartTime: now } });
-	}
+	if (state === 'running') await markRecordRunning(run, now);
 	if (state === 'paused' || state === 'stopping' || state === 'preflight') {
 		await auditQuiet(STEP_RUNNER_USER, 'step_program.run_state', 'step_program_runs', runId, { state, reason, seq, via: 'heartbeat' });
 	}
@@ -668,7 +705,7 @@ export async function runnerHeartbeat(
 	let cartRefresh: CartRefresh | undefined;
 	let control: { runId: string; seq: number; action: RunnerControlAction } | undefined;
 	if (runId) {
-		const run = (await StepProgramRun.findById(runId).select('_id deviceId status cartSnapshot fluid scanPresenceOnly testMode waxRunId stateSeq control').lean()) as RunDoc | null;
+		const run = (await StepProgramRun.findById(runId).select('_id deviceId status cartSnapshot fluid scanPresenceOnly waxRunId reagentRunId stateSeq control').lean()) as RunDoc | null;
 		if (run && run.deviceId === deviceId && isActive(run.status)) {
 			const summary = o(body.run);
 			if (s(summary.runId, 64) === runId) {
@@ -709,7 +746,7 @@ export async function runnerHeartbeat(
 
 /**
  * May cart <cart> be filled? The Protocol mode's rules: an empty read skips;
- * dry / barcode-present-only fills any barcode and records nothing; otherwise
+ * barcode-present-only fills any barcode and records nothing; otherwise
  * cartScanProblem decides, and a fill puts the cart on the wax run right here
  * (as cycleDecide does before it lets the fill go), so a cart the bucket side
  * refuses is skipped instead of filled untracked. The first answer for a cart
@@ -728,7 +765,7 @@ export async function runnerCheckCart(deviceId: string, runId: string, cartRaw: 
 		return { decision: 'skip', reason: 'Barcode Changed Since The First Check' };
 	}
 
-	const recordsCarts = run.fluid === 'wax' && !run.scanPresenceOnly;
+	const recordsCarts = recordsCartsOf(run);
 	let decision: 'fill' | 'skip';
 	let reason: string | null = null;
 	let attached = false;
@@ -738,13 +775,16 @@ export async function runnerCheckCart(deviceId: string, runId: string, cartRaw: 
 	} else if (!recordsCarts) {
 		decision = 'fill';
 	} else {
-		const problem = await cartScanProblem(barcode, !!run.testMode);
+		// A reagent cart already on this run (a later cart, same barcode) is the repeat skip; the wax
+		// cart's own status says so (wax_filling), the reagent cart's does not change until the end.
+		const repeat = isReagentRun(run) && run.reagentRunId && (await onReagentRun(String(run.reagentRunId), barcode)) ? reagentRepeatReason(barcode) : null;
+		const problem = repeat ?? (isReagentRun(run) ? await reagentCartProblem(barcode) : await cartScanProblem(barcode));
 		if (problem) {
 			decision = 'skip';
 			reason = problem;
 		} else {
 			try {
-				await attachCart(STEP_RUNNER_USER, run as any, String(run.waxRunId), barcode, !!run.testMode);
+				await attachFor(run, barcode);
 				decision = 'fill';
 				attached = true;
 			} catch (e) {

@@ -2,7 +2,8 @@ import { json, error } from '@sveltejs/kit';
 import { connectDB, KanbanTask, AuditLog } from '$lib/server/db';
 import { generateId } from '$lib/server/db/utils.js';
 import { requireAgentApiKey } from '$lib/server/api-auth';
-import { transitionTask, TransitionError } from '$lib/server/kanban/transition';
+import { setItemStatus, ListError } from '$lib/server/list/service';
+import { resolveListActor } from '$lib/server/kanban/list-tools';
 import { normalizeTags } from '$lib/server/kanban/tags';
 import type { RequestHandler } from './$types';
 
@@ -30,6 +31,15 @@ export const POST: RequestHandler = async ({ request }) => {
 	if (source.archived) throw error(400, 'Source task is already archived');
 
 	const now = new Date();
+	const actor = await resolveListActor(body.actor);
+	const targetLabel = target.trackingNumber || targetTaskId;
+	try {
+		await setItemStatus(sourceTaskId, 'dropped', actor, { reason: `merged into ${targetLabel}` });
+	} catch (e) {
+		if (e instanceof ListError) throw error(e.status, e.message);
+		throw e;
+	}
+
 
 	// Merge source description/context into target
 	const mergedDescription = [
@@ -56,28 +66,14 @@ export const POST: RequestHandler = async ({ request }) => {
 					reason: reason || 'Duplicate merge'
 				},
 				createdAt: now,
-				createdBy: 'agent'
+				createdBy: actor.username
 			}
 		}
 	});
 
-	// Close the source through the transition service (tier crossing allowed —
-	// a merged Tier 1 option is forced to done). The service records the
-	// transitions[] entry, status_change activity, and its own AuditLog row,
-	// so no manual status/transition writes happen here.
-	try {
-		await transitionTask({
-			taskId: sourceTaskId,
-			to: 'done',
-			actor: { username: 'agent', via: 'agent-api' },
-			reason: `merged into ${targetTaskId}`,
-			allowTierCrossing: true
-		});
-	} catch (e) {
-		if (e instanceof TransitionError) throw error(400, e.message);
-		throw e;
-	}
-
+	// Hub PRD 05 §6.3: the merged-away item is dropped through the list service,
+	// with the reason naming the survivor. The list service writes the
+	// transitions[] entry, the activity entry and its own AuditLog row.
 	// Archive source task (archiving is not a status change)
 	await KanbanTask.findByIdAndUpdate(sourceTaskId, {
 		$set: {
@@ -94,7 +90,7 @@ export const POST: RequestHandler = async ({ request }) => {
 					reason: reason || 'Duplicate merge'
 				},
 				createdAt: now,
-				createdBy: 'agent'
+				createdBy: actor.username
 			}
 		}
 	});
@@ -108,7 +104,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			action: 'UPDATE',
 			newData: { mergedFrom: sourceTaskId, reason: reason || 'Duplicate merge' },
 			changedFields: ['description', 'tags'],
-			changedBy: 'agent',
+			changedBy: actor.username,
 			changedAt: now
 		}),
 		AuditLog.create({
@@ -117,9 +113,9 @@ export const POST: RequestHandler = async ({ request }) => {
 			recordId: sourceTaskId,
 			action: 'UPDATE',
 			oldData: { status: source.status, archived: false },
-			newData: { status: 'done', archived: true, mergedInto: targetTaskId },
+			newData: { listStatus: 'dropped', archived: true, mergedInto: targetTaskId },
 			changedFields: ['status', 'archived'],
-			changedBy: 'agent',
+			changedBy: actor.username,
 			changedAt: now
 		})
 	]);
@@ -130,6 +126,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			targetTaskId,
 			sourceTaskId,
 			sourceArchived: true,
+			sourceListStatus: 'dropped',
 			reason: reason || 'Duplicate merge'
 		}
 	});

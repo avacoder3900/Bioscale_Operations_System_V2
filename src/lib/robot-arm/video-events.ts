@@ -38,6 +38,7 @@ export interface PiStreamSnapshot {
 	res: string;
 	fps_cap: number;
 	kbps_setting?: number | null;
+	ceiling_setting?: number | null;
 	seconds?: number;
 	measured_fps?: number | null;
 	measured_kbps?: number | null;
@@ -61,6 +62,7 @@ export interface PiVideoEvent extends PiState {
 	res?: string;
 	fps_cap?: number;
 	kbps_setting?: number | null;
+	ceiling_setting?: number | null;
 	kbps_ceiling?: number;
 	out_size?: [number, number];
 	camera_controls?: Record<string, number | null>;
@@ -175,10 +177,19 @@ export function durationText(seconds: number | null | undefined): string | null 
 export const bitrateText = (kbps: number | null | undefined): string =>
 	num(kbps) ? `${Math.round((kbps as number) / 100) / 10} Mbit/s` : 'Auto Bitrate';
 
-/** "480p 30 fps 0.5 Mbit/s". */
-export function settingsText(e: { res?: string; fps_cap?: number; kbps_setting?: number | null }): string | null {
+/** "480p 30 fps 0.5 Mbit/s", or "720p 30 fps Auto Bitrate Ceiling 3 Mbit/s" with an Auto Ceiling. */
+export function settingsText(e: {
+	res?: string;
+	fps_cap?: number;
+	kbps_setting?: number | null;
+	ceiling_setting?: number | null;
+}): string | null {
 	if (!e.res) return null;
-	return join(e.res, num(e.fps_cap) !== null ? `${e.fps_cap} fps` : null, bitrateText(e.kbps_setting)).replace(/ {2}/g, ' ');
+	const ceiling = !num(e.kbps_setting) && num(e.ceiling_setting) ? `Ceiling ${bitrateText(e.ceiling_setting)}` : null;
+	return join(e.res, num(e.fps_cap) !== null ? `${e.fps_cap} fps` : null, bitrateText(e.kbps_setting), ceiling).replace(
+		/ {2}/g,
+		' '
+	);
 }
 
 const tempText = (t: unknown) => (num(t) !== null ? `${(t as number).toFixed(1)} °C` : null);

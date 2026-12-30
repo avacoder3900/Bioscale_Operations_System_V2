@@ -20,9 +20,11 @@
  *    Elicitation is deliberately NOT used — only Claude Code CLI supports it;
  *    Desktop, claude.ai and iOS do not (verified 2026-08-03).
  */
+import { error } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';
 import { User } from '$lib/server/db/models';
 import { hasPermission } from '$lib/server/permissions';
+import { hasKeyHeader, identifyAgentKey, INTERNAL_HEADER } from '$lib/server/api-auth';
 
 /** Reserved actor for scheduled jobs — accepted only for cron-authenticated calls. */
 export const SYSTEM_ACTOR = 'system';
@@ -49,7 +51,7 @@ export function humanOnlyMessage(what: string, where: string): string {
 		`${what} is a human-only action — it cannot be performed through an agent or MCP ` +
 		`connection, regardless of who the actor is. A person with admin rights must do it ` +
 		`in the BIMS web app: ${where}. If it should happen, say so and the request can be ` +
-		'raised for them (kanban_propose_changes / create_approval_request), but the ' +
+		'raised for them (create_approval_request), but the ' +
 		'decision itself stays with a human.'
 	);
 }
@@ -133,32 +135,31 @@ export const HUMAN_ONLY_ACTIONS: Record<string, { what: string; where: string }>
 		what: "Approving a 4PL calibration curve as a reagent lot's active curve (research app)",
 		where: 'Research app → Curves → pick the lot and draft, review points and recovery, Approve with a note'
 	},
-	kanban_replenish: {
-		what: 'Committing work (Tier 1 → Board)',
-		where: 'Kanban → Tier 1, select the items and use the commit bar'
-	},
-	kanban_demote: {
-		what: 'Demoting committed work (Board → Tier 1)',
-		where: 'Kanban → the task page, Demote'
-	},
-	kanban_reorder_ready: {
-		what: 'Reordering the committed (ready) queue',
-		where: 'Kanban → Board (order is commit order; there is no priority list on the Board)'
-	},
-	kanban_set_policy: { what: 'Changing kanban policy', where: 'Kanban → Policy' },
-	kanban_set_template: { what: 'Changing workflow templates', where: 'Kanban → Policy → Templates' },
 	kanban_set_standing_target: {
 		what: 'Changing standing supply targets',
-		where: 'Kanban → Policy → Standing targets'
-	},
-	kanban_decide_proposal: {
-		what: 'Deciding a change proposal',
-		where: 'Kanban → the task page, Proposals'
+		where: 'BIMS, signed in (the Policy page was retired with the board; until the routine page has a screen for it, a signed-in call to /api/agent/operations/kanban/standing)'
 	},
 	decide_approval_request: { what: 'Deciding an approval request', where: 'BIMS → Approvals' },
 	document_approve: { what: 'Approving a document', where: 'Documents → the document → Approve' },
 	manufacturing_release: { what: 'Releasing or scrapping a lot', where: 'Manufacturing → QA/QC' },
-	assay_lock: { what: 'Locking or unlocking an assay', where: 'Assays → the assay' }
+	assay_lock: { what: 'Locking or unlocking an assay', where: 'Assays → the assay' },
+	hub_settings_write: {
+		what: 'Changing hub settings (the Spawn off switch)',
+		where: 'List → Sessions, the Spawn switch'
+	},
+	hub_spawn: {
+		what: 'Starting an agent session (Spawn)',
+		where: 'List → the item, Spawn'
+	},
+	hub_stop: {
+		what: 'Stopping an agent session',
+		where: 'List → Sessions → the session, Stop'
+	},
+	newsletter_generate: { what: 'Writing a newsletter draft', where: 'List → Newsletter, Write Draft' },
+	newsletter_edit: { what: 'Editing a newsletter draft', where: 'List → Newsletter → the draft, Edit' },
+	newsletter_publish: { what: 'Publishing a newsletter', where: 'List → Newsletter → the draft, Publish' },
+	plan_finalize: { what: 'Finalizing a draft plan', where: 'List → Plans → the draft, Finalize' },
+	plan_discard: { what: 'Discarding a draft plan', where: 'List → Plans → the draft, Discard' }
 };
 
 /** Throws if `actionId` is admin-gated. Machine callers are never admins. */
@@ -171,6 +172,144 @@ export class HumanOnlyError extends Error {
 	constructor(message: string) {
 		super(message);
 		this.name = 'HumanOnlyError';
+	}
+}
+
+/** What `requireHuman` needs of a SvelteKit event; form actions and routes both have it. */
+export interface HumanGateEvent {
+	locals: { user?: { _id: string; username: string } | null } & Record<string, any>;
+	request: Request;
+	url?: URL;
+}
+
+export interface HumanRefusalBody {
+	success: false;
+	error: string;
+	code: 'HUMAN_ONLY' | 'UNAUTHENTICATED';
+	actionId: string;
+}
+
+export type HumanGate<U = { _id: string; username: string }> =
+	| { ok: true; user: U }
+	| { ok: false; status: 401 | 403; body: HumanRefusalBody; response: Response };
+
+/**
+ * PRD 01 R1 — the human-only check at the route. THIS is the check that counts;
+ * `assertHumanOnly` in the MCP wrapper is only the earlier, friendlier refusal.
+ *
+ * Passes only for a signed-in person (`event.locals.user`, set from the session
+ * cookie by hooks.server.ts). A request that carries key material and no session
+ * is refused with 403 `HUMAN_ONLY` and a `MACHINE_REFUSED` audit row; a request
+ * with neither gets 401. A call that names itself internal (`x-bims-internal`,
+ * the MCP server calling the agent API) is always a machine call, whatever
+ * cookie rode along with it.
+ *
+ * Returns the gate instead of throwing so that a `+server.ts` can answer with the
+ * exact JSON body (`if (!gate.ok) return gate.response`) and a form action can
+ * `error(gate.status, gate.body.error)`.
+ */
+export async function requireHuman<E extends HumanGateEvent>(
+	event: E,
+	actionId: keyof typeof HUMAN_ONLY_ACTIONS | string,
+	opts?: { reportedActor?: string | null; channel?: MachineChannel }
+): Promise<HumanGate<NonNullable<E['locals']['user']>>> {
+	const { request } = event;
+	const claimsInternal = request.headers.has(INTERNAL_HEADER);
+	const user = event.locals?.user;
+	if (user && !claimsInternal) return { ok: true, user: user as NonNullable<E['locals']['user']> };
+
+	const entry = HUMAN_ONLY_ACTIONS[actionId];
+	const refuse = (status: 401 | 403, body: HumanRefusalBody): HumanGate<never> => ({
+		ok: false,
+		status,
+		body,
+		response: new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+	});
+
+	if (!hasKeyHeader(request)) {
+		return refuse(401, {
+			success: false,
+			error: 'Sign in to BIMS to do this.',
+			code: 'UNAUTHENTICATED',
+			actionId
+		});
+	}
+
+	const keyIdentity = identifyAgentKey(request) ?? 'unknown-key';
+	let path = event.url?.pathname;
+	if (!path) {
+		try {
+			path = new URL(request.url).pathname;
+		} catch {
+			path = '';
+		}
+	}
+	await logMachineRefusal({
+		keyIdentity,
+		reportedActor: opts?.reportedActor?.toString().slice(0, 100) || null,
+		channel: opts?.channel ?? (keyIdentity === 'mcp-connector' ? 'mcp' : 'agent-api'),
+		tool: actionId,
+		path,
+		method: request.method,
+		actionId
+	});
+	return refuse(403, {
+		success: false,
+		error: entry
+			? humanOnlyMessage(entry.what, entry.where)
+			: humanOnlyMessage('This', 'the BIMS web app, signed in'),
+		code: 'HUMAN_ONLY',
+		actionId
+	});
+}
+
+/**
+ * Form-action variant of `requireHuman`: returns the signed-in user or throws the
+ * SvelteKit error (401 / 403). Same refusal audit row.
+ */
+export async function requireHumanOrThrow<E extends HumanGateEvent>(
+	event: E,
+	actionId: keyof typeof HUMAN_ONLY_ACTIONS | string
+): Promise<NonNullable<E['locals']['user']>> {
+	const gate = await requireHuman(event, actionId);
+	if (!gate.ok) throw error(gate.status, gate.body.error);
+	return gate.user;
+}
+
+/** PRD 01 §5.3 — the audit row for a refused human-only action. Never throws. */
+export async function logMachineRefusal(entry: {
+	keyIdentity: string;
+	reportedActor: string | null;
+	channel: MachineChannel;
+	tool: string;
+	path: string;
+	method: string;
+	actionId: string;
+}): Promise<void> {
+	try {
+		await connectDB();
+		const { AuditLog } = await import('$lib/server/db/models');
+		const { generateId } = await import('$lib/server/db/utils');
+		await AuditLog.create({
+			_id: generateId(),
+			tableName: 'machine_activity',
+			recordId: entry.tool,
+			action: 'MACHINE_REFUSED',
+			newData: {
+				keyIdentity: entry.keyIdentity,
+				reportedActor: entry.reportedActor,
+				channel: entry.channel,
+				tool: entry.tool,
+				path: entry.path,
+				method: entry.method,
+				reason: 'human_only',
+				actionId: entry.actionId
+			},
+			changedBy: entry.keyIdentity,
+			changedAt: new Date()
+		});
+	} catch (e) {
+		console.error('[PRD-01] machine refusal log failed (ignored):', e instanceof Error ? e.message : e);
 	}
 }
 

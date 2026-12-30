@@ -3,7 +3,7 @@ import { redirect, fail } from '@sveltejs/kit';
 import mongoose from 'mongoose';
 import {
 	connectDB, WaxFillingRun, CartridgeRecord, Consumable, ManufacturingSettings, generateId,
-	Equipment, EquipmentLocation, AuditLog, BackingLot, WaxBatch, ReceivingLot,
+	Equipment, EquipmentLocation, AuditLog, BackingLot,
 	OpentronsRobot, ManualCartridgeRemoval, Ot2BridgeCommand, TipCalibratorFixture
 } from '$lib/server/db';
 import { recordTransaction, resolvePartId } from '$lib/server/services/inventory-transaction';
@@ -18,7 +18,8 @@ import { protectLockedCarts, LOCKED_STATUSES } from '$lib/server/manufacturing/l
 import { getRobot, robotGet, bridgeDeviceIdForRobot } from '$lib/server/opentrons/proxy';
 import { bridgeJobGate } from '$lib/server/opentrons/bridge-token';
 import { requirePermission } from '$lib/server/permissions';
-import { WAX_TUBE_PART_NUMBER, loadWaxWizard } from '$lib/server/manufacturing/wax-wizard';
+import { loadWaxWizard } from '$lib/server/manufacturing/wax-wizard';
+import { computeFillVolumeUl, waxLotRemainingUl } from '$lib/server/manufacturing/wax-lots';
 // OT2-TAILNET-5 §7.1: the run lifecycle's BIMS halves (moved out of this file,
 // unchanged) + the prepare/confirm actions the tailnet line calls.
 import {
@@ -37,14 +38,6 @@ import type { PageServerLoad, Actions } from './$types';
 // Legacy fallback for runs created before fillVolumeUl was computed per run
 // (WAX-FLOW-3: waxPerCartridgeUl × plannedCartridgeCount + waxFillDeadVolumeUl).
 const LEGACY_WAX_FILL_VOLUME_UL = 800;
-
-
-/** 2ml-tube fill volume for a run (WAX-FLOW-3). */
-function computeFillVolumeUl(waxSettings: any, plannedCount: number): number {
-	const perCart = Number(waxSettings?.waxPerCartridgeUl ?? 19.2);
-	const dead = Number(waxSettings?.waxFillDeadVolumeUl ?? 80);
-	return Math.ceil(perCart * Math.max(1, plannedCount) + dead);
-}
 
 /**
  * Verify admin credentials for an override. Looks up the user by username,
@@ -199,20 +192,7 @@ export const actions: Actions = {
 		const fillVolumeUl = computeFillVolumeUl(settingsDoc?.waxFilling, plannedCartridgeCount);
 
 		// Validate remaining volume on whichever source the dropdown row came from
-		const [waxBatch, waxReceiving] = await Promise.all([
-			WaxBatch.findOne({ $or: [{ lotBarcode: waxSourceLot }, { lotNumber: waxSourceLot }] })
-				.select('remainingVolumeUl lotNumber').lean() as any,
-			ReceivingLot.findOne({
-				$or: [{ lotId: waxSourceLot }, { bagBarcode: waxSourceLot }, { lotNumber: waxSourceLot }],
-				'part.partNumber': WAX_TUBE_PART_NUMBER
-			}).select('quantity consumedUl lotNumber lotId').lean() as any
-		]);
-		let remaining: number | null = null;
-		if (waxBatch) {
-			remaining = Number(waxBatch.remainingVolumeUl ?? 0);
-		} else if (waxReceiving) {
-			remaining = Math.max(0, Number(waxReceiving.quantity ?? 0) * 12000 - Number(waxReceiving.consumedUl ?? 0));
-		}
+		const remaining = await waxLotRemainingUl(waxSourceLot);
 		if (remaining === null) return fail(404, { error: `Wax lot "${waxSourceLot}" not found` });
 		if (remaining < fillVolumeUl) {
 			return fail(400, { error: `Wax lot only has ${remaining} μL remaining — this run needs ${fillVolumeUl} μL. Pick another lot.` });

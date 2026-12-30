@@ -14,6 +14,7 @@ export const ARM_TEXT = {
 	'status': {
 		'arm': {
 			'heading': '16px', // ARM STATUS
+			'set': '16px', // ‹Set name› / No Set Chosen, • ‹name›, ‹error› (the Set menu under ARM STATUS)
 			'text': '16px', // ONLINE / NEEDS ATTENTION / UNREACHABLE, Cannot Reach Robot Arm, ‹preflightError›,
 			//   Last Connected ‹lastConnected›, ⚠ ‹diagnosis›, Hide, Arm Reachable, v‹version›,
 			//   Connection Details · ‹service› · Last Connected ‹lastConnected›, ‹baseUrl›, ‹label›,
@@ -76,7 +77,8 @@ export const ARM_TEXT = {
 		},
 		// Pose Editor card
 		'pose-editor': {
-			'title': '14px', // ‹name› / Pose Editor
+			'title': '14px', // ‹name› (a saved pose open)
+			'new-title': '22px', // Make A New Pose (no pose open); larger than 'button'
 			'status-chip': '10px', // LIVE, EDITING VALUES, Unsaved Changes
 			'button': '16px', // Stop Live, Go To Pose, Stop Editing / Edit Values, Live, Save Pose, Save As New
 			'link-button': '12px', // Close, Reset To Saved
@@ -89,7 +91,7 @@ export const ARM_TEXT = {
 			'nudge-button': '16px', // −50, −10, −1, +1, +10, +50, ↺
 			'value-box': '16px', // the number box
 			'readout': '16px', // Arm Now ‹armPos›, ‹marker name› ● ‹refValue›
-			'name-label': '12px', // New Pose Name / Name
+			'name-label': '16px', // New Pose Name / Pose Name (same as 'joint-name')
 			'name-box': '14px' // e.g. Over Tray (box), the text box
 		},
 		// Camera Reference card (under the pose editor when a pose is open)
@@ -144,7 +146,7 @@ export const ARM_TEXT = {
 			'note': '12px' // Drives The Pose Editor
 		},
 		'teleop-record': {
-			'heading': '14px', // Teleop
+			'heading': '14px', // Teleop Controls
 			'import-link': '12px', // Import Recording
 			'hide-button': '12px', // Show / Hide
 			'label': '12px', // Name, Rate (Hz), Duration (s)
@@ -212,16 +214,16 @@ export const ARM_TEXT = {
 		'step-fire': {
 			'heading': '14px', // Step ‹selected›: Fire ‹solenoid›
 			'text': '14px', // No Step Selected
-			'toggle': '12px', // Save To Pi / Delete
+			'toggle': '12px', // Delete
 			'text-small': '12px', // Recording Name
-			'button': '14px' // Save To Pi, Delete Move Set
+			'button': '14px' // Delete Move Set
 		}
 	},
 	// ── Teach → a Sequence ──
 	'sequence': {
 		'header': {
 			'field': '14px', // the text box, ‹name› (‹keyframes›), Auto ‹autoJoinS› (box), the number box, ‹label›, Choose…, ‹name›
-			'button': '14px', // Add, Save Changes / Saved, Stop, Play On The Arm, ◎ Play Verified, Save To Pi, Delete
+			'button': '14px', // Add, Save Changes / Saved, Stop, Play On The Arm, ◎ Play Verified, Delete
 			'text': '12px', // ← Teach, ‹durationS› s · ‹frames› frames · fastest servo ‹maxStepsPerS› steps/s, Name, Notes,
 			//   No Move Sets Yet, Add Move Set, Camera, Recording Name, Saved On The Pi
 			'heading': '16px', // ‹sequence name›
@@ -421,19 +423,11 @@ export const ARM_TEXT = {
 			'text': '10px', // calX, the number box, calY, Approach Z, Probe Z · ‹pip› (‹zCalKey›), Max Tip Adjust (mm)
 			'button': '11px' // Go To Calibrator, From Live ↧, Save → ‹robotName›
 		},
-		'protocol-on-robot': {
-			'heading': '14px', // Protocol On Robot
-			'text': '11px', // No wax-filling protocol on ‹robotName›.,
-			//   ‹protocolName› is the carriage protocol; it reads no stage calibration.,
-			//   ✓ ‹protocolName› reads the first hole, rotation and dispense depth.,
-			//   ✓ reads the per-hole corrections (hole_01…12). / ○ This upload predates per-hole corrections; Apply / Align will not reach the fill.
-			'button': '11px' // Re-Check
-		},
 		'tour-fill-motion': {
 			'heading': '14px', // Tour / Fill Motion
-			'message': '11px', // Paused / Dry Fill‹dryStatus›, Paused
-			'button': '12px', // Resume, Pause, Stop, Play, ▶ Resume, ❚❚ Pause, ■ Stop, Run Through All Holes,
-			//   ▶ Fill Motion (‹selCount› Selected), Dry Fill All Holes
+			'message': '11px', // Paused
+			'button': '12px', // Pause, Stop, Play, ▶ Resume, ❚❚ Pause, ■ Stop, Run Through All Holes,
+			//   ▶ Fill Motion (‹selCount› Selected)
 			'text': '11px' // ‹tourIndex› / ‹tourWells› — ‹tourIndex›, Fill, Protocol Speed, Cap, the number box, mm/s, Dwell, ms
 		},
 		'set-position-selection': {

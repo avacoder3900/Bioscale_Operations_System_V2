@@ -50,6 +50,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+try:  # arm_identity.py next to this file (Step 5): x-arm-device + this Pi's signature. Missing = sent as before.
+    from . import arm_identity as _arm_identity
+except ImportError:
+    try:
+        import arm_identity as _arm_identity  # type: ignore[no-redef]
+    except ImportError:
+        _arm_identity = None
+
+
+def _identity_headers(method: str, url: str, body: bytes) -> dict:
+    """x-arm-device and this Pi's signature for one call to BIMS; {} without arm_identity or ARM_DEVICE_ID."""
+    return _arm_identity.bims_headers(method, url, body) if _arm_identity is not None else {}
+
 ROOT = Path(__file__).resolve().parents[2]
 PENDING = Path(os.environ.get("BIMS_ARM_CHANGES_PENDING", str(Path.home() / ".bims-arm" / "changes-pending.jsonl")))
 STATE = Path(os.environ.get("BIMS_ARM_CHANGES_STATE", str(Path.home() / ".bims-arm" / "changes-state.json")))
@@ -185,10 +198,12 @@ def _post(rows: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
         _log("not configured (BIMS_CHANGES_URL and ROBOT_ARM_API_KEY); rows stay pending")
         return None
     body = json.dumps({"changes": rows, "host": socket.gethostname()}).encode("utf-8")
-    req = urllib.request.Request(url, data=body, method="POST", headers={"content-type": "application/json", **_auth_header()})
     for attempt, delay in enumerate((0.0, *RETRY_DELAYS_S)):
         if delay:
             time.sleep(delay)
+        # Signed per attempt: a retry needs a fresh timestamp and nonce.
+        headers = {"content-type": "application/json", **_auth_header(), **_identity_headers("POST", url, body)}
+        req = urllib.request.Request(url, data=body, method="POST", headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT_S) as res:
                 return json.loads(res.read().decode("utf-8") or "{}")

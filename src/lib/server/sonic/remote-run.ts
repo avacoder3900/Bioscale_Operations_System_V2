@@ -93,7 +93,11 @@ export type StartResult =
  * Start one Sonic run. Checks the unit is idle first; every attempt (started or
  * refused) leaves an AuditLog row and an SPU journal line.
  */
-export async function startSonicRun(spu: ResolvedSpu, note: string | null): Promise<StartResult> {
+export async function startSonicRun(
+	spu: ResolvedSpu,
+	note: string | null,
+	who: { _id: string; username: string } = AGENT_WHO
+): Promise<StartResult> {
 	const record = async (action: string, data: Record<string, unknown>, journal: string) => {
 		try {
 			await AuditLog.create({
@@ -102,10 +106,10 @@ export async function startSonicRun(spu: ResolvedSpu, note: string | null): Prom
 				recordId: spu._id,
 				action,
 				newData: { spuUdi: spu.udi, deviceId: spu.deviceId, arg: SONIC_RUN_ARG, note, ...data },
-				changedBy: AGENT_WHO.username,
+				changedBy: who.username,
 				changedAt: new Date()
 			});
-			await appendSpuJournal(spu._id, journal, AGENT_WHO, { source: 'validation', refLabel: 'Sonic fingerprint' });
+			await appendSpuJournal(spu._id, journal, who, { source: 'validation', refLabel: 'Sonic fingerprint' });
 		} catch {
 			/* record keeping must not hide the outcome from the caller */
 		}

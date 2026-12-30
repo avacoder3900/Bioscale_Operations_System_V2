@@ -1,0 +1,25 @@
+{
+	"note": "Known failures on master when the automated check was introduced (PRD 10 R17). scripts/check-baseline.mjs fails only on failures that are NOT listed here. Shrink this list as things get fixed; never grow it to make a check pass.",
+	"generatedFrom": "origin/master @ 91768cc2, clean export with no .env (as on the CI runner), 2026-12-29. With a local .env the two research-proxy.ts errors can be fewer; fewer is fine.",
+	"typeErrors": {
+		"src/lib/components/ask-bims/AskBimsWidget.svelte::2367": {
+			"count": 1,
+			"example": "This comparison appears to be unintentional because the types '\"comment-open\"' and '\"sending\"' have no overlap."
+		},
+		"src/lib/server/research-proxy.ts::2559": {
+			"count": 2,
+			"example": "(long message omitted)"
+		},
+		"src/lib/server/services/r2.ts::2769": {
+			"count": 1,
+			"example": "No overload matches this call."
+		},
+		"src/routes/assembly/[sessionId]/+page.svelte::7006": {
+			"count": 8,
+			"example": "Parameter 'sp' implicitly has an 'any' type."
+		}
+	},
+	"knownFailingTests": [
+		"src/lib/page-titles.test.ts > page titles names every page"
+	]
+}

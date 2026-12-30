@@ -11,6 +11,9 @@
  *
  * Fire steps (2026-10-28) add `testFire` (pulse one trapdoor solenoid now,
  * no arm motion) and `solenoids` (read-only GPIO status for the card).
+ *
+ * Robot Arm Sets (Step 6, 2026-12-10): every action works on the Set this
+ * browser picked (the `bims_arm_set` cookie): its poses, its arm, its lease.
  */
 import { fail, type RequestEvent } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
@@ -27,6 +30,8 @@ import {
 	AnimateError
 } from '$lib/server/robot-arm-animation';
 import { friendlyName, isFireTarget, solenoidLabel } from '$lib/robot-arm/animation';
+import { armClientFor } from '$lib/server/robot-arm-client';
+import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
 import {
 	calibratePose,
 	checkPose,
@@ -70,11 +75,11 @@ function writer(locals: App.Locals) {
 
 export const sharedAnimateActions = {
 	// A new pose from the sliders (goal pose); without positions, from the arm's encoders.
-	createPose: async ({ request, locals }: Ev) => {
+	createPose: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const d = await request.formData();
 		try {
-			const p = await createPose(who(locals), { name: field(d, 'name'), notes: field(d, 'notes'), positions: positionsField(d) ?? undefined });
+			const p = await createPose(who(locals), { name: field(d, 'name'), notes: field(d, 'notes'), positions: positionsField(d) ?? undefined }, await selectedRobotArmSet(cookies));
 			return { success: `Pose "${friendlyName(p.name)}" saved.`, createdPoseId: p._id };
 		} catch (err) {
 			return failFrom(err);
@@ -82,13 +87,13 @@ export const sharedAnimateActions = {
 	},
 
 	// Save the sliders into an existing pose (it becomes a goal pose).
-	savePosePositions: async ({ request, locals }: Ev) => {
+	savePosePositions: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const d = await request.formData();
 		const id = field(d, 'id');
 		if (!id) return fail(400, { error: 'Pose id missing.' });
 		try {
-			const r = await setPosePositions(who(locals), id, positionsField(d));
+			const r = await setPosePositions(who(locals), id, positionsField(d), await selectedRobotArmSet(cookies));
 			return { success: `Pose "${friendlyName(r.pose.name)}" saved.` };
 		} catch (err) {
 			return failFrom(err);
@@ -96,10 +101,10 @@ export const sharedAnimateActions = {
 	},
 
 	// Torque on: hold route if installed, else plain torque-on (servos return to their last goal).
-	holdArm: async ({ locals }: Ev) => {
+	holdArm: async ({ locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		try {
-			const r = await holdArm(who(locals));
+			const r = await holdArm(who(locals), await selectedRobotArmSet(cookies));
 			return r.held ? { success: 'Torque is on.' } : fail(502, { error: r.error ?? 'Torque is still off.' });
 		} catch (err) {
 			return failFrom(err);
@@ -107,21 +112,21 @@ export const sharedAnimateActions = {
 	},
 
 	// The arm MOVES: a one-pose play from where it is. The page's playback poll takes it from here.
-	goToPose: async ({ request, locals }: Ev) => {
+	goToPose: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const id = field(await request.formData(), 'id');
 		if (!id) return fail(400, { error: 'Pose id missing.' });
 		try {
-			return { play: await goToPose(who(locals), id) };
+			return { play: await goToPose(who(locals), id, await selectedRobotArmSet(cookies)) };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
-	stop: async ({ locals }: Ev) => {
+	stop: async ({ locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		try {
-			return { stop: await stopPlayback(who(locals)) };
+			return { stop: await stopPlayback(who(locals), armClientFor(await selectedRobotArmSet(cookies))) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -129,20 +134,20 @@ export const sharedAnimateActions = {
 
 	// Automatic, after a play / go-to ends on its own: torque back on if the Pi dropped it. Nothing else
 	// (droop correction removed 2026-11-06); the `droop` field older pages send is ignored.
-	settle: async ({ request, locals }: Ev) => {
+	settle: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const d = await request.formData();
 		const runId = field(d, 'runId');
 		if (!runId) return fail(400, { error: 'No run.' });
 		try {
-			return { settle: JSON.parse(JSON.stringify(await afterPlay(who(locals), runId))) };
+			return { settle: JSON.parse(JSON.stringify(await afterPlay(who(locals), runId, {}, await selectedRobotArmSet(cookies)))) };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
 	// With `runId`, the Pi's replay.stop webhook for that run answers first (no Pi round trip).
-	playback: async ({ request, locals }: Ev) => {
+	playback: async ({ request, locals, cookies }: Ev) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:read');
 		let runId: string | null = null;
@@ -152,7 +157,7 @@ export const sharedAnimateActions = {
 			runId = null;
 		}
 		try {
-			return { active: await playbackActive(runId) };
+			return { active: await playbackActive(runId, armClientFor(await selectedRobotArmSet(cookies))) };
 		} catch (err) {
 			return fail(502, { error: (err as Error).message });
 		}
@@ -161,14 +166,14 @@ export const sharedAnimateActions = {
 	// ── fire steps: the cartridge trapdoor solenoids ───────────────────────
 
 	// Pulse one solenoid now. The arm does not move.
-	testFire: async ({ request, locals }: Ev) => {
+	testFire: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const d = await request.formData();
 		const solenoid = field(d, 'solenoid');
 		if (!isFireTarget(solenoid)) return fail(400, { error: 'Pick the bottom solenoid, the top solenoid or the conveyor belt.' });
 		const pulseMs = Number(field(d, 'pulseMs'));
 		try {
-			const r = await testFire(who(locals), solenoid, pulseMs);
+			const r = await testFire(who(locals), solenoid, pulseMs, await selectedRobotArmSet(cookies));
 			return { fired: { solenoid, pulseMs, simulated: r.simulated }, success: `${solenoidLabel(solenoid)} ${solenoid === 'conveyor' ? 'started' : 'fired'} for ${pulseMs} ms${r.simulated ? ' (simulated — the Pi has no GPIO right now)' : ''}.` };
 		} catch (err) {
 			return failFrom(err);
@@ -176,10 +181,10 @@ export const sharedAnimateActions = {
 	},
 
 	// Read-only: pin states, busy, simulated, and whether the Pi's replay can fire steps.
-	solenoids: async ({ locals }: Ev) => {
+	solenoids: async ({ locals, cookies }: Ev) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:read');
-		return { solenoids: await solenoidStatus() };
+		return { solenoids: await solenoidStatus(await selectedRobotArmSet(cookies)) };
 	},
 
 	// ── ARM-09: a pose's camera reference ──────────────────────────────────
@@ -199,7 +204,7 @@ export const sharedAnimateActions = {
 	},
 
 	// The arm must already be ON the pose (Go to pose first). No motion here.
-	calibratePose: async ({ request, locals }: Ev) => {
+	calibratePose: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const d = await request.formData();
 		const poseId = field(d, 'poseId');
@@ -207,7 +212,7 @@ export const sharedAnimateActions = {
 		if (!poseId) return fail(400, { error: 'Pose id missing.' });
 		if (!camera) return fail(400, { error: 'Pick a camera first.' });
 		try {
-			const r = await calibratePose(who(locals), { poseId, cameraName: camera, note: field(d, 'note') });
+			const r = await calibratePose(who(locals), { poseId, cameraName: camera, note: field(d, 'note'), set: await selectedRobotArmSet(cookies) });
 			return { success: `Reference captured for "${friendlyName(r.summary.poseName)}" (${r.summary.armTags} arm tag(s), ${r.summary.fixedTags} fixed).`, warning: r.warnings.length ? r.warnings.join(' ') : null, poseCalibration: JSON.parse(JSON.stringify(r.summary)) };
 		} catch (err) {
 			return failFrom(err);
@@ -215,14 +220,14 @@ export const sharedAnimateActions = {
 	},
 
 	// No motion: residuals against the reference, so the tolerances can be set above the jitter.
-	checkPose: async ({ request, locals }: Ev) => {
+	checkPose: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const d = await request.formData();
 		const poseId = field(d, 'poseId');
 		const camera = field(d, 'camera');
 		if (!poseId || !camera) return fail(400, { error: 'Pose and camera are needed.' });
 		try {
-			return { poseCheck: JSON.parse(JSON.stringify(await checkPose(who(locals), { poseId, cameraName: camera }))) };
+			return { poseCheck: JSON.parse(JSON.stringify(await checkPose(who(locals), { poseId, cameraName: camera, set: await selectedRobotArmSet(cookies) }))) };
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -254,7 +259,7 @@ export const sharedAnimateActions = {
 
 	// ── ARM-09: verified run (the page calls next after every chunk) ───────
 
-	verifiedStart: async ({ request, locals }: Ev) => {
+	verifiedStart: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const d = await request.formData();
 		const kind = field(d, 'kind');
@@ -264,43 +269,43 @@ export const sharedAnimateActions = {
 		if (!id) return fail(400, { error: 'Id missing.' });
 		if (!camera) return fail(400, { error: 'Pick a camera first.' });
 		try {
-			return { run: JSON.parse(JSON.stringify(await startVerifiedRun(who(locals), { kind, id, cameraName: camera }))) };
+			return { run: JSON.parse(JSON.stringify(await startVerifiedRun(who(locals), { kind, id, cameraName: camera, set: await selectedRobotArmSet(cookies) }))) };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
 	// The arm MOVES when the run's cursor is at "play".
-	verifiedNext: async ({ request, locals }: Ev) => {
+	verifiedNext: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const id = field(await request.formData(), 'runId');
 		if (!id) return fail(400, { error: 'No run.' });
 		try {
-			return { run: JSON.parse(JSON.stringify(await verifiedRunNext(who(locals), id))) };
+			return { run: JSON.parse(JSON.stringify(await verifiedRunNext(who(locals), id, await selectedRobotArmSet(cookies)))) };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
-	verifiedStop: async ({ request, locals }: Ev) => {
+	verifiedStop: async ({ request, locals, cookies }: Ev) => {
 		if (!writer(locals)) return fail(401, { error: 'Unauthorized' });
 		const id = field(await request.formData(), 'runId');
 		if (!id) return fail(400, { error: 'No run.' });
 		try {
-			const r = await stopVerifiedRun(who(locals), id);
+			const r = await stopVerifiedRun(who(locals), id, await selectedRobotArmSet(cookies));
 			return { run: JSON.parse(JSON.stringify(r.run)), stop: { torqueOn: r.torqueOn, error: r.error } };
 		} catch (err) {
 			return failFrom(err);
 		}
 	},
 
-	verifiedRun: async ({ request, locals }: Ev) => {
+	verifiedRun: async ({ request, locals, cookies }: Ev) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:read');
 		const id = field(await request.formData(), 'runId');
 		if (!id) return fail(400, { error: 'No run.' });
 		try {
-			return { run: JSON.parse(JSON.stringify(await getVerifiedRun(id, 'all'))) };
+			return { run: JSON.parse(JSON.stringify(await getVerifiedRun(id, 'all', await selectedRobotArmSet(cookies)))) };
 		} catch (err) {
 			return failFrom(err);
 		}

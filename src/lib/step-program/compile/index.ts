@@ -10,6 +10,7 @@
 import type { ResolvedKeyframe } from '$lib/robot-arm/animation';
 import type { CompileOptions, Point3, StepProgram } from '../types';
 import { compileImpl } from './arm-wax-line';
+import { compileReagentImpl } from './arm-reagent-line';
 
 export const COMPILER_VERSION = 'step-compiler/0.1.0';
 
@@ -48,6 +49,31 @@ export interface CompileInputs {
 	sources: Record<string, string>;
 }
 
+/**
+ * The reagent fill's inputs (protocols/Reagent_Filling_GEN7_ArmStage.py). The
+ * reagents and the volume per well are the .py's defaults (all four, 19 µL),
+ * fixed in the compiler.
+ */
+export interface ReagentCompileInputs {
+	robot: { id: string; name: string; slot: string };
+	/** The reagent cart location (ArmWaxFillCalibration.reagent.cartLocation, taught with the p300) and the 12 per-well corrections in lattice order X1 … V7. */
+	cart: { x: number; y: number; z: number; rotationDeg: number; holeOffsets: { dx: number; dy: number; dz: number }[] };
+	scan: Point3;
+	/** dispense_depth (-5 … 3; -2 = 2 mm above the rim). */
+	dispenseDepth: number;
+	/** ArmWaxFillSettings.channels (all false = all three, like the .py). */
+	channels: { c: boolean; b: boolean; a: boolean };
+	/** TipCalibratorFixture (robot row) with the reagent z_cal. */
+	calibrator: { x: number; y: number; zCal: number; maxTipAdjust: number; minTipClearance: number };
+	useTipCalibration: boolean;
+	/** The 200 µL tip rack and the 24-tube rack + this robot's rack offsets. */
+	tiprack: { loadName: string; definition: unknown; offset: Point3 };
+	tuberack: { loadName: string; definition: unknown; offset: Point3 };
+	tip: { firstTipIndex: number; exact: boolean; refilled: boolean };
+	arm: { grab: ArmAnimationInput; withdraw: ArmAnimationInput; fail: ArmAnimationInput | null; rateHz?: number };
+	sources: Record<string, string>;
+}
+
 export interface CompileContext {
 	compiledAt: string;
 	compiledBy: string;
@@ -61,4 +87,13 @@ export function compileArmWaxLine(
 ): StepProgram {
 	// The body lives in ./arm-wax-line.ts (this file is the frozen contract).
 	return compileImpl(inputs, options, ctx, COMPILER_VERSION);
+}
+
+/** The reagent fill (STEP-PROGRAM-1 §14.24), same compiler version line as wax. */
+export function compileArmReagentLine(
+	inputs: ReagentCompileInputs,
+	options: CompileOptions,
+	ctx: CompileContext
+): StepProgram {
+	return compileReagentImpl(inputs, options, ctx, COMPILER_VERSION);
 }

@@ -327,6 +327,8 @@ body { font-family: Arial, sans-serif; }
 		const bagBarcode = form.get('bagBarcode')?.toString();
 		const quantityStr = form.get('quantity')?.toString();
 		const notes = form.get('notes')?.toString() || 'Bulk accession - existing inventory';
+		const vendorLotNumber = form.get('vendorLotNumber')?.toString().trim() || undefined;
+		const poReference = form.get('poReference')?.toString().trim() || undefined;
 
 		if (!partId) return fail(400, { error: 'Part is required' });
 		if (!bagBarcode) return fail(400, { error: 'Bag barcode is required' });
@@ -353,8 +355,15 @@ body { font-family: Arial, sans-serif; }
 			part: { _id: part._id, partNumber: part.partNumber, name: part.name },
 			quantity,
 			operator: { _id: locals.user!._id, username: locals.user!.username },
-			inspectionPathway: 'coc',
-			cocMeetsStandards: true,
+			// Quick scan takes stock in without anyone reviewing a certificate, so it
+			// must not record that one met standards: cocMeetsStandards stays unset
+			// until a person confirms it against an attached CoC. The pathway is the
+			// part's own; supplier comes from the part master so the lot is traceable
+			// to its source even when the operator types nothing.
+			inspectionPathway: part.inspectionPathway === 'ip' ? 'ip' : 'coc',
+			supplier: part.supplier || undefined,
+			vendorLotNumber,
+			poReference,
 			status: 'accepted',
 			notes,
 			bagBarcode,
@@ -424,7 +433,7 @@ body { font-family: Arial, sans-serif; }
 			recordId: lot._id,
 			action: 'CREATE',
 			oldData: null,
-			newData: { lotId: bagBarcode, lotNumber, partNumber: part.partNumber, quantity, status: 'accepted' },
+			newData: { lotId: bagBarcode, lotNumber, partNumber: part.partNumber, quantity, status: 'accepted', supplier: part.supplier ?? null, vendorLotNumber: vendorLotNumber ?? null, poReference: poReference ?? null },
 			changedAt: new Date(),
 			changedBy: locals.user!.username,
 			reason: 'Quick scan accession - bulk inventory'

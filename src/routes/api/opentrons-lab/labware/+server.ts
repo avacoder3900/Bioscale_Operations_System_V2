@@ -11,6 +11,8 @@ import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { requirePermission } from '$lib/server/permissions';
 import { connectDB, LabwareDefinition, AuditLog, generateId } from '$lib/server/db';
+// Floor Write API wave 3 (2026-12-11): on the floor the upload is opentron.saveLabware; off it, as before.
+import { floorWriteHttp, onFloor } from '$lib/server/opentrons/floor-writes';
 
 export const GET: RequestHandler = async ({ locals }) => {
 	if (!locals.user) error(401, 'Not authenticated');
@@ -42,6 +44,16 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	}
 	const displayName = def?.metadata?.displayName ?? loadName;
 	const category = def?.metadata?.displayCategory ?? 'Other';
+
+	if (onFloor()) {
+		// One record by id: the row with this identity, or a new id (the cloud refuses a mismatch).
+		const cur = (await LabwareDefinition.findOne({ namespace, loadName, version }).select('_id').lean()) as { _id: string } | null;
+		await floorWriteHttp('opentron.saveLabware', {
+			target: { id: cur?._id ?? generateId() },
+			data: { namespace, loadName, version, displayName: String(displayName), category: String(category), fileName: file.name, definition: def }
+		});
+		return json({ data: { namespace, loadName, version, displayName } }, { status: 201 });
+	}
 
 	await LabwareDefinition.findOneAndUpdate(
 		{ namespace, loadName, version },
@@ -75,6 +87,9 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
 	const loadName = url.searchParams.get('loadName');
 	const version = Number(url.searchParams.get('version') ?? 1);
 	if (!namespace || !loadName) error(400, 'namespace and loadName are required');
+
+	// The Floor Write API never deletes, and labware has no archive yet: delete from the office BIMS.
+	if (onFloor()) error(409, 'Labware Delete Is Office Only');
 
 	const res = await LabwareDefinition.deleteOne({ namespace, loadName, version });
 	await AuditLog.create({

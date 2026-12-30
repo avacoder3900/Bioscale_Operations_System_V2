@@ -288,7 +288,7 @@ export const notifyThermosealLow = safely(async (payload: {
 					<tr><td style="padding:4px 8px;color:#9ca3af;">Rolls on hand</td><td style="padding:4px 8px;color:#f87171;"><strong>${payload.rollsOnHand}</strong> (minimum ${payload.minRolls})</td></tr>
 					${payload.supplier ? `<tr><td style="padding:4px 8px;color:#9ca3af;">Supplier</td><td style="padding:4px 8px;">${payload.supplier}</td></tr>` : ''}
 					${payload.pulledBy ? `<tr><td style="padding:4px 8px;color:#9ca3af;">Roll pulled by</td><td style="padding:4px 8px;">${payload.pulledBy}</td></tr>` : ''}
-					${payload.kanbanTaskId ? `<tr><td style="padding:4px 8px;color:#9ca3af;">Kanban</td><td style="padding:4px 8px;"><a href="${base}/kanban" style="color:#22d3ee;">Restock card on the board</a></td></tr>` : ''}
+					${payload.kanbanTaskId ? `<tr><td style="padding:4px 8px;color:#9ca3af;">Kanban</td><td style="padding:4px 8px;"><a href="${base}/kanban/task/${payload.kanbanTaskId}" style="color:#22d3ee;">Restock card on the list</a></td></tr>` : ''}
 				</table>
 				<p>${lead}</p>
 			`,

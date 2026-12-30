@@ -28,6 +28,8 @@ export interface ParsedVoicenote {
 	recordedAt: Date | null;
 	eventAt: Date | null;
 	audioUrl: string | null;
+	/** Seconds of audio, when the payload carries one (hub PRD 06 §5.1); else null. */
+	durationSec: number | null;
 }
 
 type Obj = Record<string, unknown>;
@@ -97,6 +99,22 @@ function transcriptOf(v: unknown): string | null {
 	return null;
 }
 
+/** First numeric value among the candidates; above 86 400 it is taken as milliseconds. */
+export function durationOf(...vals: unknown[]): number | null {
+	for (const v of vals) {
+		const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
+		if (!Number.isFinite(n) || n < 0) continue;
+		return Math.round((n > 86_400 ? n / 1000 : n) * 10) / 10;
+	}
+	return null;
+}
+
+/** Words in a transcript: whitespace-separated, 0 when empty. */
+export function countWords(transcript: string | null | undefined): number {
+	const t = (transcript ?? '').trim();
+	return t ? t.split(/\s+/).length : 0;
+}
+
 export function actionOf(event: string): VoicenotesAction {
 	const e = event.toLowerCase();
 	// "creation.summary" etc. are AI creations about a note, not the note itself.
@@ -127,7 +145,15 @@ export function parseVoicenotesPayload(body: unknown): ParsedVoicenote {
 		tags: normalizeTags(data.tags ?? root.tags),
 		recordedAt: firstDate(data.created_at, data.createdAt, data.recorded_at, data.recordedAt, data.date),
 		eventAt: firstDate(root.timestamp, root.created_at, root.sent_at),
-		audioUrl: firstStr(data.audio_url, data.audioUrl, data.recording_url, data.recordingUrl, audio.url, audio.src)
+		audioUrl: firstStr(data.audio_url, data.audioUrl, data.recording_url, data.recordingUrl, audio.url, audio.src),
+		durationSec: durationOf(
+			data.duration,
+			data.duration_seconds,
+			data.durationSeconds,
+			data.length,
+			audio.duration,
+			data.recording_duration
+		)
 	};
 }
 
@@ -159,12 +185,12 @@ export interface Classification {
 	matchedBy: 'tag' | 'title' | 'spoken';
 }
 
-function tagMatches(tag: string, pattern: string): boolean {
+export function tagMatches(tag: string, pattern: string): boolean {
 	return pattern.endsWith('*') ? tag.startsWith(pattern.slice(0, -1)) : tag === pattern;
 }
 
 /** Experiment ref from a tag like exp-ABC123 / exp_358 / exp358. */
-function experimentRefFromTag(tag: string): string | null {
+export function experimentRefFromTag(tag: string): string | null {
 	const m = /^exp(?:eriment)?[-_:]+(.+)$/i.exec(tag) ?? /^exp(?:eriment)?(\d[\w-]*)$/i.exec(tag);
 	return m ? m[1].toUpperCase() : null;
 }
@@ -175,7 +201,7 @@ function experimentRefFromTag(tag: string): string | null {
  * "Experiment 358", "Exp 358-B". Voicenotes auto-titles notes from their first
  * words, so a title match is the common case.
  */
-const EOD_LEAD = /^\W*(?:e\.?\s?o\.?\s?d\b\.?|end[\s-]+of[\s-]+(?:the[\s-]+)?day\b)/i;
+export const EOD_LEAD = /^\W*(?:e\.?\s?o\.?\s?d\b\.?|end[\s-]+of[\s-]+(?:the[\s-]+)?day\b)/i;
 // The ref must contain a digit, so "Experimenting with…" / "Experiment with the beads" never match.
 const EXP_LEAD = /^\W*(?:experiment|exp)\b\.?\s*(?:number\s+|no\.?\s*|#\s*)?([a-z]*\d[a-z0-9-]*)/i;
 
@@ -203,7 +229,7 @@ export function classify(note: ParsedVoicenote, cfg: AllowlistConfig): Classific
 }
 
 // Word-bounded, so "geode" / "Theodore" / "period" never match.
-const EOD_ANYWHERE = /(^|[^a-z0-9])#?(?:e\.?\s?o\.?\s?d|end[\s-]+of[\s-]+(?:the[\s-]+)?day)(?![a-z0-9])/i;
+export const EOD_ANYWHERE = /(^|[^a-z0-9])#?(?:e\.?\s?o\.?\s?d|end[\s-]+of[\s-]+(?:the[\s-]+)?day)(?![a-z0-9])/i;
 
 // ---------------------------------------------------------------------------
 // Speaker initials in the title ("EOD JQ", "End of Day - GV", "AV EOD")

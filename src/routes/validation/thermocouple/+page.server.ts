@@ -1,5 +1,5 @@
 import { requirePermission } from '$lib/server/permissions';
-import { connectDB, ValidationSession, GeneratedBarcode, User } from '$lib/server/db';
+import { connectDB, ValidationSession, GeneratedBarcode, User, Spu } from '$lib/server/db';
 import type { PageServerLoad } from './$types';
 
 /**
@@ -37,6 +37,23 @@ export const load: PageServerLoad = async ({ locals }) => {
 	// it — the old second full-collection query was only needed because the list
 	// itself used to be filtered.
 	const total = sessions.length;
+
+	// View Latest Test Result: the same SPU bubbles as Sonic and Screen (units BIMS can
+	// reach, not retired), each pointing at that unit's newest thermocouple run by run
+	// start time (upload time when the run has none). Matched by SPU id, else by UDI.
+	const spus = (await Spu.find({ status: { $ne: 'retired' }, 'particleLink.particleDeviceId': { $exists: true, $nin: [null, ''] } })
+		.select('_id udi status')
+		.sort({ udi: 1 })
+		.lean()) as any[];
+	const runTime = (s: any) => new Date(s.startedAt ?? s.createdAt ?? 0).getTime();
+	const latestBySpu = new Map<string, any>();
+	for (const s of sessions) {
+		for (const key of [s.spuId ? `id:${s.spuId}` : null, s.spuUdi ? `udi:${s.spuUdi}` : null]) {
+			if (!key) continue;
+			const cur = latestBySpu.get(key);
+			if (!cur || runTime(s) > runTime(cur)) latestBySpu.set(key, s);
+		}
+	}
 	const passed = sessions.filter((s) => s.status === 'completed').length;
 	const failed = sessions.filter((s) => s.status === 'failed').length;
 
@@ -62,6 +79,16 @@ export const load: PageServerLoad = async ({ locals }) => {
 				avgTemp: stats?.average ?? null
 			};
 		}),
-		stats: { total, passed, failed }
+		stats: { total, passed, failed },
+		spus: JSON.parse(
+			JSON.stringify(
+				spus.map((u) => ({
+					id: u._id,
+					udi: u.udi,
+					status: u.status,
+					latestSessionId: (latestBySpu.get(`id:${u._id}`) ?? latestBySpu.get(`udi:${u.udi}`))?._id ?? null
+				}))
+			)
+		) as Array<{ id: string; udi: string; status: string; latestSessionId: string | null }>
 	};
 };

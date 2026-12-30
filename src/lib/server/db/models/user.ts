@@ -93,6 +93,43 @@ const userSchema = new Schema({
 		isDefault: Boolean
 	}],
 
+	// Sign-in hardening (PRD 02 §5.3).
+	passwordChangedAt: Date,
+	mustChangePassword: { type: Boolean, default: undefined }, // set when an admin resets the password
+	passkeys: {
+		type: [{
+			_id: { type: String }, // credential id, base64url
+			publicKey: String, // COSE key, base64url
+			counter: { type: Number, default: 0 },
+			transports: [String],
+			name: String, // user-supplied, ≤ 40 chars
+			createdAt: Date,
+			lastUsedAt: Date
+		}],
+		default: undefined
+	},
+
+	// Hub PRD 14 §5 D2: onboarding goals. The three top fields are the current text;
+	// every save that changes something adds a dated revision.
+	goals: {
+		type: {
+			_id: false,
+			strengths: String,
+			weaknesses: String,
+			growth: String,
+			updatedAt: Date,
+			revisions: [{
+				_id: { type: String, default: () => generateId() },
+				strengths: String,
+				weaknesses: String,
+				growth: String,
+				savedAt: Date,
+				savedBy: String
+			}]
+		},
+		default: undefined
+	},
+
 	deactivatedAt: Date,
 	deactivatedBy: {
 		_id: String,

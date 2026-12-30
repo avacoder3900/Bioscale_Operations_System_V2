@@ -1,4 +1,5 @@
 import { error, fail, redirect } from '@sveltejs/kit';
+import { requireHumanOrThrow } from '$lib/server/machine-actor';
 import { hasPermission, requirePermission } from '$lib/server/permissions';
 import { connectDB, AssayDefinition, TestResult, AuditLog, generateId } from '$lib/server/db';
 import { generateLegacyAssayId } from '$lib/server/assay-legacy-shape';
@@ -105,9 +106,10 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 export const actions: Actions = {
 	// PERM-04 §B: assay lock/unlock is an admin gate (assay:lock). Admins pass via
 	// the gate (granted in PERM-02) or the admin:full+bims wildcard.
-	lock: async ({ params, locals }) => {
+	lock: async ({ request, params, locals }) => {
 		if (!locals.user) redirect(302, '/login');
 		requirePermission(locals.user, 'assay:lock');
+		await requireHumanOrThrow({ request, locals }, 'assay_lock'); // PRD 01 R6: never a key caller
 		await connectDB();
 
 		await AssayDefinition.findOneAndUpdate(
@@ -130,9 +132,10 @@ export const actions: Actions = {
 		return { success: true };
 	},
 
-	unlock: async ({ params, locals }) => {
+	unlock: async ({ request, params, locals }) => {
 		if (!locals.user) redirect(302, '/login');
 		requirePermission(locals.user, 'assay:lock');
+		await requireHumanOrThrow({ request, locals }, 'assay_lock'); // PRD 01 R6: never a key caller
 		await connectDB();
 
 		await AssayDefinition.findByIdAndUpdate(params.assayId, {

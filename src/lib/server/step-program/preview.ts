@@ -5,13 +5,13 @@
  * both go through exactly the same resolver, compiler and checker.
  */
 import { STEP_PROGRAM_SCHEMA, type CheckResult, type CompileOptions, type StepProgram } from '$lib/step-program/types';
-import type { CompileInputs } from '$lib/step-program/compile';
+import type { CompileInputs, ReagentCompileInputs } from '$lib/step-program/compile';
 import { runChecker, runCompiler, stampOf } from './common';
-import { resolveCompileInputs } from './inputs';
+import { resolveCompileInputs, resolveReagentCompileInputs } from './inputs';
 import { StepProgramError } from './service';
 
 export interface CompilePreview {
-	inputs: CompileInputs;
+	inputs: CompileInputs | ReagentCompileInputs;
 	program: StepProgram;
 	programJson: string;
 	/** sha256 hex of programJson. */
@@ -25,7 +25,7 @@ export async function compileWithoutSaving(
 	options: CompileOptions,
 	compiledBy: string
 ): Promise<CompilePreview> {
-	const inputs = await resolveCompileInputs(robot, options);
+	const inputs = options.fluid === 'reagent' ? await resolveReagentCompileInputs(robot, options) : await resolveCompileInputs(robot, options);
 	const now = new Date().toISOString();
 	const program = runCompiler(inputs, options, { compiledAt: now, compiledBy, name });
 	if (program?.schema !== STEP_PROGRAM_SCHEMA) throw new StepProgramError(500, 'Compiler Returned An Unknown Schema');

@@ -35,6 +35,8 @@ const controlSnapshotSchema = new Schema(
 const robotArmCameraPresetSchema = new Schema(
 	{
 		_id: { type: String, required: true },
+		/** robot_arm_sets _id; missing = Set 1 (written before Sets). Camera names are unique within a Set only. */
+		setId: { type: String },
 		cameraName: { type: String, required: true },
 		name: { type: String, required: true, trim: true },
 		/** Lighting / scene the values were taken under. */
@@ -57,6 +59,8 @@ const robotArmCameraPresetSchema = new Schema(
 );
 
 robotArmCameraPresetSchema.index({ cameraName: 1, archivedAt: 1, createdAt: -1 });
+// Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6). Not built on boot: scripts/ensure-indexes.ts.
+robotArmCameraPresetSchema.index({ setId: 1, cameraName: 1, archivedAt: 1, createdAt: -1 });
 
 export const RobotArmCameraPreset =
 	mongoose.models.RobotArmCameraPreset || mongoose.model('RobotArmCameraPreset', robotArmCameraPresetSchema, 'robot_arm_camera_presets');

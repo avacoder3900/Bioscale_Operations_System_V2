@@ -58,8 +58,6 @@
 	}
 </script>
 
-<svelte:head><title>Barcode Scan Positions</title></svelte:head>
-
 <div class="mx-auto max-w-5xl space-y-8 p-4">
 	<div class="flex items-center justify-between">
 		<div>

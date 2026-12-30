@@ -26,7 +26,8 @@
  *   gap         time between one command's end and the next one's start (engine)
  *   other       anything else (comments, loads, light changes)
  *
- * Pure: no I/O. $lib/server/arm-wax-fill-profile reads the robot and caches.
+ * Pure: no I/O. Its reader ($lib/server/arm-wax-fill-profile, the Protocol loop's
+ * Fill Profile) went with the Protocol mode (2026-12-10); the types stay in use.
  */
 
 export interface Ot2CommandSummary {

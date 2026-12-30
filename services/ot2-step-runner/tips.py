@@ -2,6 +2,9 @@
 (spec §7.5): /data/tip_tracker_<hostname>.json = {next_tip_index, hostname},
 read and written with the .py's exact semantics, so the protocol mode never
 reuses a tip the step mode took and the other way round.
+
+0.7.0: kind 'reagent' is Reagent_Filling_GEN7_ArmStage.py's own file,
+/data/tip_tracker_reagent_<hostname>.json (its 200 uL rack), never the wax one.
 """
 import json
 import os
@@ -9,10 +12,11 @@ import socket
 
 
 class TipTracker(object):
-    def __init__(self, total, data_dir='/data', hostname=None, log=None):
+    def __init__(self, total, data_dir='/data', hostname=None, log=None, kind=None):
         self.total = int(total)
         self.hostname = hostname or socket.gethostname()
-        self.path = os.path.join(data_dir, 'tip_tracker_%s.json' % self.hostname)
+        name = ('tip_tracker_%s_%s.json' % (kind, self.hostname)) if kind else ('tip_tracker_%s.json' % self.hostname)
+        self.path = os.path.join(data_dir, name)
         self._log = log or (lambda msg: None)
         self.index = 0
 

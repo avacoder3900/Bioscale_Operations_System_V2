@@ -34,10 +34,12 @@ const cloud = (over: Partial<StepRunView> = {}): StepRunView => ({
 	eventCount: 4,
 	links: { arm: true, bims: true },
 	error: null,
+	pauseReason: null,
 	startedBy: 'alejandro',
 	startedAt: '2026-12-09T09:59:00.000Z',
 	endedAt: null,
 	waxRunId: 'wax1',
+	waxSourceLot: 'WBC-001',
 	...over
 });
 
@@ -112,12 +114,18 @@ describe('mapFloorRun', () => {
 		]);
 		expect(v.control).toEqual({ seq: 1, action: 'pause', acked: true });
 		expect(v.lastEventAt).toBe(new Date(T).toISOString());
-		for (const k of ['_id', 'programName', 'robot', 'carts', 'links', 'startedBy', 'startedAt', 'waxRunId', 'checkDisagreements', 'fluid', 'eventCount'] as const) {
+		for (const k of ['_id', 'programName', 'robot', 'carts', 'links', 'startedBy', 'startedAt', 'waxRunId', 'waxSourceLot', 'checkDisagreements', 'fluid', 'eventCount'] as const) {
 			expect(v[k]).toEqual(cloud()[k]);
 		}
 		expect(v.endedAt).toBeNull();
 		expect(v.error).toBeNull();
 	});
+	it('the pause reason the helper has, only while paused', () => {
+		expect(mapFloorRun(cloud(), floor({}, { reason: 'No Tip Detected' })).pauseReason).toBe('No Tip Detected');
+		expect(mapFloorRun(cloud({ pauseReason: 'No Tip Detected' }), floor({}, { reason: null })).pauseReason).toBe('No Tip Detected');
+		expect(mapFloorRun(cloud({ pauseReason: 'No Tip Detected' }), floor({}, { state: 'running', reason: null })).pauseReason).toBeNull();
+	});
+
 	it('a pending control shows, local or BIMS', () => {
 		const pending = floor({ controls: [{ seq: 2, action: 'retryTip:C4', at: T, by: { username: 'a' }, ackedAt: null }] });
 		expect(mapFloorRun(cloud(), pending).control).toEqual({ seq: 2, action: 'retryTip:C4', acked: false });

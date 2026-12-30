@@ -26,6 +26,7 @@
 		VideoRefused,
 		VideoSocketUnavailable,
 		VideoUnsupported,
+		autoCeilingKbps,
 		playH264Stream,
 		videoSupported,
 		type VideoPlayStats,
@@ -36,11 +37,13 @@
 		cameras: CameraStatus[];
 		camerasError: string | null;
 		armReachable: boolean;
+		/** During a step run: the runner's cable link to the arm is up, so only the camera's internet view is down. */
+		cableUp?: boolean;
 	}
 
 	// Pi heat / Wi-Fi, servo temperatures and Torque moved to the ARM
 	// CONNECTION panel on 2026-10-28; this card is the picture only.
-	let { cameras, camerasError, armReachable }: Props = $props();
+	let { cameras, camerasError, armReachable, cableUp = false }: Props = $props();
 
 	// Deliberately not `as const`: these are compared against and bound to
 	// values that arrive as plain number/string from localStorage and <select>,
@@ -56,9 +59,12 @@
 	const VIDEO_MAX_FAILURES = 3;
 	// While No Video is shown, try again this often on our own.
 	const AUTO_RETRY_MS = 30_000;
-	// Video bitrate in kbit/s; 0 = Auto (constant quality under the Pi's
-	// per-resolution ceiling). A number is the target the Pi encodes at.
-	const BITRATE_OPTIONS: number[] = [0, 200, 350, 500, 1000, 6000];
+	// Video bitrate in kbit/s; 0 = Auto (constant quality under a ceiling that
+	// autoCeilingKbps picks from resolution and fps). A number is the target the Pi encodes at.
+	// Auto, 0.5, 1, 3 Mbit/s, default Auto (Alejandro, 2026-12-09).
+	const BITRATE_OPTIONS: number[] = [0, 500, 1000, 3000];
+	// Saved bitrates from before 2026-12-09 are dropped once so every viewer starts on Auto.
+	const BITRATE_MENU_VERSION = 2;
 	const STORAGE_KEY = 'bims.armCamera.v1';
 	const PROBE_TIMEOUT_MS = 8000;
 
@@ -77,9 +83,9 @@
 	// a one-shot seed captures an empty list on first paint and never recovers.
 	let selected = $state('');
 	let directFps = $state<number>(30);
-	let bitrate = $state<number>(500);
+	let bitrate = $state<number>(0);
 	let size = $state<SizeKey>('M');
-	let resolution = $state<ResolutionKey>('480p');
+	let resolution = $state<ResolutionKey>('720p'); // default 720p (2026-12-18, was 480p); a browser's saved choice still wins
 	let collapsed = $state(false);
 
 	let frameCount = $state(0);
@@ -182,7 +188,13 @@
 			const raw = localStorage.getItem(STORAGE_KEY);
 			if (!raw) return;
 			const saved = JSON.parse(raw);
-			if (typeof saved.bitrate === 'number' && BITRATE_OPTIONS.includes(saved.bitrate)) bitrate = saved.bitrate;
+			if (
+				saved.bitrateMenu === BITRATE_MENU_VERSION &&
+				typeof saved.bitrate === 'number' &&
+				BITRATE_OPTIONS.includes(saved.bitrate)
+			) {
+				bitrate = saved.bitrate;
+			}
 			if (typeof saved.directFps === 'number' && DIRECT_FPS_OPTIONS.includes(saved.directFps)) {
 				directFps = saved.directFps;
 			}
@@ -212,7 +224,8 @@
 	});
 
 	$effect(() => {
-		const snapshot = JSON.stringify({ directFps, bitrate, size, resolution, collapsed, selected });
+		const snapshot = JSON.stringify({ directFps, bitrate, bitrateMenu: BITRATE_MENU_VERSION,
+			size, resolution, collapsed, selected });
 		try {
 			localStorage.setItem(STORAGE_KEY, snapshot);
 		} catch {
@@ -490,6 +503,8 @@
 		const res = resolution;
 		const capFps = directFps;
 		const kbps = bitrate;
+		// Auto's ceiling follows resolution and fps; a change to either restarts the stream anyway.
+		const ceiling = kbps ? null : autoCeilingKbps(res, capFps);
 		if (!haveRoute || !name || !active || videoGaveUp || !videoSupported()) return;
 
 		const controller = new AbortController();
@@ -531,6 +546,7 @@
 					: `${c.origin}/cameras/${encodeURIComponent(name)}/video.h264`) +
 				`?token=${encodeURIComponent(c.token)}&res=${res}&fps=${capFps}` +
 				(kbps ? `&kbps=${kbps}` : '') +
+				(ceiling ? `&ceiling=${ceiling}` : '') +
 				`&view=${viewId}&client=${a.client}` +
 				(a.route ? `&route=${a.route}` : '');
 			try {
@@ -687,7 +703,14 @@
 
 	{#if !collapsed}
 		<div class="px-3 pb-3">
-			{#if !armReachable}
+			{#if !armReachable && cableUp}
+				<div
+					class="rounded border p-3 text-[length:var(--status-camera-text-large,12px)]"
+					style="border-color: var(--color-tron-border); color: var(--color-tron-text-secondary)"
+				>
+					Camera view paused: this page cannot reach the arm over the internet right now. The run is not affected.
+				</div>
+			{:else if !armReachable}
 				<div
 					class="rounded border border-red-500/40 bg-red-500/10 p-3 text-[length:var(--status-camera-text-large,12px)]"
 					style="color: var(--color-tron-text)"

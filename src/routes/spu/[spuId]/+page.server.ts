@@ -9,6 +9,7 @@ import { OPTICAL_CARTRIDGE_FILTER } from '$lib/server/optical-constants';
 import { byId } from '$lib/server/db/native-helpers';
 import { isLegalTransition, LEGAL_TRANSITIONS, normalizeSpuStatus } from '$lib/server/spu-status';
 import { syncServiceFlag } from '$lib/server/service-flag';
+import { openServiceRecord, SpuServiceError } from '$lib/server/services/spu-service';
 import { appendSpuJournal } from '$lib/server/spu-journal';
 import { beginValidationCycle, validationCycleResetFields, runsSinceServicing } from '$lib/server/spu-validation-cycle';
 import { loadAutoVerdicts } from '$lib/server/validation-autograde-load';
@@ -704,43 +705,17 @@ export const actions: Actions = {
 		requirePermission(locals.user, 'spu:write');
 		await connectDB();
 		const form = await request.formData();
-		const issue = form.get('issue')?.toString().trim();
-		const initialTestPlan = form.get('initialTestPlan')?.toString().trim() || '';
-		if (!issue) return fail(400, { error: 'Issue is required' });
-
-		const spu = await Spu.findById(params.spuId).lean() as any;
-		if (!spu) return fail(404, { error: 'SPU not found' });
-		const records: any[] = spu.serviceRecords ?? [];
-		if (records.some((r) => r.status === 'open')) {
-			return fail(400, { error: 'This unit already has an open service record' });
+		try {
+			// Shared with the phone app (hub PRD 15 R14).
+			await openServiceRecord(
+				params.spuId,
+				{ issue: form.get('issue')?.toString(), initialTestPlan: form.get('initialTestPlan')?.toString() },
+				{ _id: locals.user!._id, username: locals.user!.username }
+			);
+		} catch (e) {
+			if (e instanceof SpuServiceError) return fail(e.status, { error: e.message });
+			throw e;
 		}
-
-		const cycle = records.length + 1;
-		const operator = { _id: locals.user!._id, username: locals.user!.username };
-		const now = new Date();
-		const record = {
-			_id: generateId(), cycle, issue, initialTestPlan, fix: null, status: 'open',
-			openedBy: operator, openedAt: now, returnedBy: null, returnedAt: null
-		};
-		const oldStatus = spu.status ?? 'draft';
-
-		// Native write bypasses sacred middleware so finalized/deployed units can be serviced.
-		await (Spu.collection as any).updateOne(byId(params.spuId), {
-			$push: {
-				serviceRecords: record,
-				statusTransitions: { _id: generateId(), from: oldStatus, to: 'servicing', changedBy: operator, changedAt: now, reason: `Service #${cycle}: ${issue}` }
-			},
-			// Entering servicing starts a new validation cycle (0/3).
-			$set: { status: 'servicing', updatedAt: now, ...validationCycleResetFields(now) }
-		});
-
-		await AuditLog.create({
-			_id: generateId(), tableName: 'spus', recordId: params.spuId, action: 'UPDATE',
-			oldData: { status: oldStatus }, newData: { serviceCycle: cycle, issue },
-			reason: `Service #${cycle} opened: ${issue}`,
-			changedBy: locals.user!.username ?? locals.user!._id
-		});
-		await syncServiceFlag(params.spuId);
 		return { success: true, serviceOpened: true };
 	},
 

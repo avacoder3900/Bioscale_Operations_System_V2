@@ -58,6 +58,14 @@ const opentronsScannerPositionSetSchema = new Schema(
 		updatedBy: {
 			_id: String,
 			username: String
+		},
+		// Floor Write API wave 3 (2026-12-11): the floor archives a set in place
+		// (settings.archiveScannerPositionSet) instead of deleting it. Readers skip
+		// archived sets; the archive also renames the title so it can be reused.
+		archivedAt: { type: Date, default: null },
+		archivedBy: {
+			_id: String,
+			username: String
 		}
 	},
 	{ timestamps: true }

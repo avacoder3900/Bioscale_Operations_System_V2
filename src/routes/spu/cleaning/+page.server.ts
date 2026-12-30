@@ -23,6 +23,7 @@ import {
 	type ScheduleLike
 } from '$lib/server/cleaning/recurrence';
 import type { Actions, PageServerLoad } from './$types';
+import { closeRoutineItemFor, reopenRoutineItemFor } from '$lib/server/routine/sync';
 
 /**
  * Audit writer for this route.
@@ -332,6 +333,7 @@ export const actions: Actions = {
 			newData: saved,
 			reason: status === 'skipped' ? 'Cleaning occurrence skipped' : 'Cleaning occurrence signed off'
 		});
+		await closeRoutineItemFor(scheduleId, dueDate, status, { _id: String(user._id), username: user.username }); // hub PRD 12 R21
 
 		return { success: true };
 	},
@@ -362,6 +364,7 @@ export const actions: Actions = {
 			oldData: existing,
 			reason: 'Cleaning sign-off cleared'
 		});
+		await reopenRoutineItemFor(scheduleId, dueDate, { _id: String(event.locals.user!._id), username: event.locals.user!.username }); // hub PRD 12 R22
 
 		return { success: true };
 	},

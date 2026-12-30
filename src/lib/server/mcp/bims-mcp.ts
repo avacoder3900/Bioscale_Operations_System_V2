@@ -1,7 +1,8 @@
-﻿import { McpServer } from '@modelcontextprotocol/server';
+﻿import { TASK_STANDARD_TEXT } from '$lib/server/list/task-standard';
+import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod';
-import { env } from '$env/dynamic/private';
-import { ALL_STATUSES, TIER2_STATUSES, SIZE_CLASSES } from '$lib/shared/kanban-status';
+import { configuredKey, INTERNAL_HEADER, INTERNAL_MCP } from '$lib/server/api-auth';
+import { LIST_STATUSES } from '$lib/shared/list-status';
 import {
 	resolveActor,
 	assertHumanOnly,
@@ -10,21 +11,18 @@ import {
 	HumanOnlyError,
 	HUMAN_ONLY_ACTIONS
 } from '$lib/server/machine-actor';
+import { connectDB, ValidationSession } from '$lib/server/db';
+import { exportRecording } from '$lib/server/sonic/data-export';
 
-// Status vocabulary for MCP tool schemas, from the shared module.
-// KB2-16: one board — 'review' is legal for all work.
-const BOARD_STATUSES = ALL_STATUSES as unknown as [string, ...string[]];
-// Tier 2 moves only — tier crossings (e.g. captured → ready) are rejected
-// server-side (KB2-02).
-const TIER2_MOVE_STATUSES = TIER2_STATUSES as unknown as [string, ...string[]];
-const SIZE_CLASS_VALUES = SIZE_CLASSES as unknown as [string, ...string[]];
+// The six list statuses (hub PRD 00-contracts), for tool descriptions.
+const LIST_STATUS_NAMES = LIST_STATUSES as unknown as string[];
 
 /**
  * BIMS MCP server — a thin MCP layer over the existing /api/agent/** REST API.
  *
  * Design (carried over from services/bims-mcp, Alejandro's v0.1):
  * - Every tool makes an internal authenticated call to the agent API using
- *   AGENT_API_KEY, so server-side audit logging, collection allowlists, and
+ *   MCP_INTERNAL_KEY + `x-bims-internal: mcp` (PRD 01 R11), so server-side audit logging, collection allowlists, and
  *   validation stay enforced in exactly one place (the REST handlers).
  * - Stateless: a fresh McpServer is built per HTTP request by the /api/mcp route.
  * - The `fetcher` is SvelteKit's event.fetch, so internal calls are routed
@@ -64,7 +62,7 @@ async function machineWrite(
 		const resolved = await resolveActor(actor);
 		const result = await run(resolved.username);
 		await logMachineActivity({
-			keyIdentity: 'mcp-shared',
+			keyIdentity: 'mcp-connector',
 			reportedActor: resolved.username,
 			channel: 'mcp',
 			tool: actionId,
@@ -77,7 +75,7 @@ async function machineWrite(
 	} catch (e) {
 		if (e instanceof HumanOnlyError || e instanceof ActorError) {
 			await logMachineActivity({
-				keyIdentity: 'mcp-shared',
+				keyIdentity: 'mcp-connector',
 				reportedActor: actor ?? null,
 				channel: 'mcp',
 				tool: actionId,
@@ -101,14 +99,32 @@ const ACTOR_FIELD = z
 			'them, then reuse the same name for the rest of the conversation.'
 	);
 
-// ---- shared kanban schemas (MCP-IMPROVEMENTS 2026-08-18) ----------------
+// ---- shared list-item schemas ---------------------------------------------
 const DOR_FIELD = z
 	.object({
-		deliverable: z.string().optional().describe("What will exist or be true when this is done — and how you'd verify it. Outcome, not steps."),
-		handoffBrief: z.string().optional().describe("The coding-agent handoff brief (required to commit items tagged 'software').")
+		deliverable: z.string().optional().describe("The final output: what will exist or be true when this is done — and how you'd verify it. Outcome, not steps."),
+		handoffBrief: z.string().optional().describe('A handoff brief for a coding agent, when the item is software work.')
 	})
 	.optional()
-	.describe('Definition-of-Ready fields. Optional at capture — pre-fills kanban_process; required only to replenish.');
+	.describe('Optional. Never required.');
+
+/**
+ * Arguments from the retired board (hub PRD 05 R17). Still accepted so old
+ * prompts do not fail; never used. The result names the ones that were sent in
+ * `ignored`.
+ */
+const RETIRED = 'Retired with the board. Accepted and ignored; the result lists it under ignored.';
+const RETIRED_ARGS = {
+	landing: z.unknown().optional().describe(RETIRED),
+	position: z.unknown().optional().describe(RETIRED),
+	sizeClass: z.unknown().optional().describe(RETIRED),
+	classOfService: z.unknown().optional().describe(RETIRED),
+	rank: z.unknown().optional().describe(RETIRED),
+	commitNote: z.unknown().optional().describe(RETIRED),
+	estimateDays: z.unknown().optional().describe(RETIRED),
+	effortDays: z.unknown().optional().describe(RETIRED),
+	waitingUntil: z.unknown().optional().describe(RETIRED)
+};
 
 const LINK_TYPES = ['blocks', 'blocked_by', 'relates_to'] as const;
 const LINKS_FIELD = z
@@ -126,41 +142,36 @@ const BLOCKED_BY_FIELD = z
 	.optional()
 	.describe("Shorthand for links of type 'blocked_by' — task ids that must finish before this one can start. Cycle-checked; ids must exist.");
 
-/** One capture item — shared by kanban_capture, kanban_capture_bulk items, kanban_create_subtasks. */
+/** One new list item — shared by kanban_capture, kanban_capture_bulk items, kanban_create_subtasks. */
 const CAPTURE_ITEM_SHAPE = {
-	title: z.string().describe('One line is enough.'),
+	title: z.string().describe('One line is enough (1–200 characters). The only required field.'),
 	description: z.string().optional(),
+	assignee: z.string().optional().describe("BIMS username of the owner. Given → the item goes on that person's list. Omitted → holding."),
+	assignedTo: z.string().optional().describe('Same as assignee, by user _id.'),
+	project: z.string().optional(),
+	workMode: z.enum(['agent', 'hands_on', 'either']).optional().describe('Who does it: an agent session, a person at the bench, or either. Omit to let BIMS suggest.'),
+	workArea: z.enum(['none', 'bims', 'firmware', 'analysis', 'docs']).optional(),
 	origin: z.enum(['planned', 'discovered']).optional().describe("'discovered' when it emerged while working another item."),
 	spawnedFrom: z.string().optional().describe('Task id that was being worked when this was discovered.'),
 	itemType: z
 		.enum(['deliverable', 'spike', 'chore', 'milestone'])
 		.optional()
-		.describe("'milestone' (KB2-27) = a dated anchor node (A4M, recipe-lock): not work, duration 0 in the roadmap scheduler; other tasks gate on it via blocked_by and its dueDate is the hard date the backward pass anchors to."),
+		.describe("Default deliverable. 'spike' = a timeboxed investigation; 'chore' = upkeep; 'milestone' = a dated anchor other items are blocked by."),
 	spike: z
 		.object({
-			question: z.string().describe('The question the investigation answers. If it cannot be written, the uncertainty is not shaped enough to fund.'),
+			question: z.string().describe('The question the investigation answers.'),
 			timebox: z.object({ amount: z.number(), unit: z.enum(['hours', 'days']) })
 		})
 		.optional()
-		.describe('Required when itemType is spike.'),
-	assignedTo: z.string().optional().describe('User _id to assign.'),
-	dueDate: z.string().optional().describe('ISO date string. For itemType milestone this is the HARD anchor date.'),
-	estimateDays: z
-		.number()
-		.positive()
-		.optional()
-		.describe('KB2-27: workshopped DURATION estimate in working days (drives CPM chain dates). Rung 1 of the scheduler ladder (explicit → sizeClass mapping → historical median); checked against actuals later. Set during plan imports.'),
-	effortDays: z
-		.number()
-		.positive()
-		.optional()
-		.describe('KB2-31: hands-on team effort in working days when it differs from duration (elapsed-time tasks: incubations, at-home testing). The capacity clamp, measured velocity, and calibration consume effortDays ?? estimateDays. Omit when effort ≈ duration.'),
-	tags: z.array(z.string()).optional().describe('Trimmed and case-folded onto the existing vocabulary server-side.'),
+		.describe('For itemType spike.'),
+	dueDate: z.string().optional().describe('ISO date string.'),
+	tags: z.array(z.string()).optional().describe('Trimmed and case-folded onto the existing vocabulary server-side. At most 12.'),
 	parentTaskId: z.string().optional().describe('Create as a subtask of this task.'),
-	sourceRef: z.string().optional().describe('External reference (e.g. pr:123, branch:name, or a ticket id).'),
+	sourceRef: z.string().optional().describe('External reference (e.g. pr:123, branch:name, plan:<planId>, or a ticket id).'),
 	dor: DOR_FIELD,
 	links: LINKS_FIELD,
-	blockedBy: BLOCKED_BY_FIELD
+	blockedBy: BLOCKED_BY_FIELD,
+	...RETIRED_ARGS
 };
 
 async function callAgentApi(
@@ -172,8 +183,11 @@ async function callAgentApi(
 		body?: unknown;
 	}
 ): Promise<ToolResult> {
-	if (!env.AGENT_API_KEY) {
-		return toolError('AGENT_API_KEY is not configured on the server — MCP tools cannot authenticate to the agent API.');
+	// PRD 01 R11: the MCP server has its own key for the agent API, accepted there only
+	// together with `x-bims-internal: mcp` on a same-deployment call. No fallback.
+	const internalKey = configuredKey('MCP_INTERNAL_KEY');
+	if (!internalKey) {
+		return toolError('MCP_INTERNAL_KEY is not configured on the server — MCP tools cannot authenticate to the agent API.');
 	}
 
 	let url = path;
@@ -191,7 +205,8 @@ async function callAgentApi(
 		res = await fetcher(url, {
 			method: opts?.method ?? 'GET',
 			headers: {
-				'x-api-key': env.AGENT_API_KEY,
+				'x-api-key': internalKey,
+				[INTERNAL_HEADER]: INTERNAL_MCP,
 				accept: 'application/json',
 				...(opts?.body !== undefined ? { 'content-type': 'application/json' } : {})
 			},
@@ -224,7 +239,7 @@ async function callAgentApi(
 export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 	// Version bump signals clients (claude.ai caches connector tool lists) that
 	// the toolset changed — bump on every tool add/remove/rename.
-	const server = new McpServer({ name: 'bims-operations', version: '3.14.0' });
+	const server = new McpServer({ name: 'bims-operations', version: '3.17.0' });
 
 	// ---------------------------------------------------------------- meta
 
@@ -692,6 +707,126 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 	);
 
 	server.registerTool(
+		'sonic_recordings',
+		{ annotations: READ_ONLY,
+			description:
+				'Everything BIMS computed about Sonic Fingerprint recordings, for your own analysis (e.g. "I just recorded ' +
+				'SPU 0217, check it against the rest"). Read-only: nothing is written or re-analysed. Each recording is one ' +
+				'SPU running the SONIC motion-only assay (48 BCODE steps), recorded with a calibrated Dayton iMM-6C ' +
+				'measurement microphone. Levels are dB (0.1 dB), frequencies Hz, times seconds from recording start. BIMS ' +
+				'gives no pass/fail and flags no anomalies: the judgement is yours. Per record: identity (id, spuUdi, ' +
+				'recordedAt, fileName, codec, lossless, sourceRate, durationS, microphone, notes, unusable + reason); overall ' +
+				'(fingerprint summary: rms/peak/noise floor, spectral centroid/rolloff/flatness, 5 broad band levels, tones); ' +
+				'events (loud stretches). Motion analysis: window (first to last detected motion); check (facts about the ' +
+				'RECORDING, never the SPU: peak, clipped samples, room vs motion level, problems); matched ' +
+				'(groups found of groups expected); groups[] (steps that sound as one stretch of motion, separated by waits: ' +
+				't0/t1, durationS vs expectedS, gapBeforeS vs expectedGapS, matched); holdHum[] (the hum, harmonics of 150 Hz, ' +
+				'while the motor holds still between groups: levelDb, relDb = level minus this recording\'s mean, ' +
+				'harmonicsDb); steps[] (each BCODE step placed in the recording with level mean/max/p10/p90/std, median ' +
+				'dominant Hz, mean 1/3-octave band levels labelled by bandCentersHz; measured true = both edges sit on ' +
+				'detected motion edges, false = estimated inside its group, so trust timing only on measured steps). ' +
+				'Motion timing (durations, gaps) repeats to about 0.1 s, and the holdHum relDb pattern repeats per SPU: ' +
+				'both are good for comparing SPUs. Loudness and tone colour depend on where the SPU sat relative to the ' +
+				'microphone, so never compare absolute levels between recordings, only relative measures (step-to-step ' +
+				'differences, band shape, relDb). Recordings analysed before 2026-12-16 have no motion analysis: window, ' +
+				'check, matched, groups, holdHum and steps are null until they are re-analysed. Use only lossless ' +
+				'recordings (the default); compressed ones are excluded unless includeCompressed is true. detail "full" ' +
+				'adds the raw per-0.5 s series (levelDb, domHz, bands) and the spectrum (psdDb, psdHzStep), allowed only ' +
+				'when at most 5 recordings match. Newest first.',
+			inputSchema: z.object({
+				spuUdi: z
+					.union([z.string(), z.array(z.string())])
+					.optional()
+					.describe('SPU UDI, or its unique ending (e.g. "0217"), or a list of them.'),
+				sessionIds: z.array(z.string()).optional().describe('Specific Sonic recording (validation session) ids.'),
+				since: z.string().optional().describe('ISO date — only recordings made on/after this.'),
+				until: z.string().optional().describe('ISO date — only recordings made on/before this.'),
+				limit: z.number().int().min(1).max(100).optional().describe('Max recordings (default 20).'),
+				includeCompressed: z
+					.boolean()
+					.optional()
+					.describe('Also return compressed (non-lossless) recordings. Default false: lossless only.'),
+				includeUnusable: z
+					.boolean()
+					.optional()
+					.describe('Also return recordings reviewed as unusable. Default false.'),
+				detail: z
+					.enum(['summary', 'full'])
+					.optional()
+					.describe('"summary" (default) or "full" (adds raw series; only when ≤ 5 recordings are returned).')
+			})
+		},
+		async ({ spuUdi, sessionIds, since, until, limit, includeCompressed, includeUnusable, detail }) => {
+			const max = limit ?? 20;
+			const full = detail === 'full';
+			const filter: Record<string, unknown> = { type: 'sonic' };
+			const udis = spuUdi === undefined ? [] : (Array.isArray(spuUdi) ? spuUdi : [spuUdi]).map((s) => s.trim()).filter(Boolean);
+			if (udis.length) {
+				filter.spuUdi = {
+					$in: udis.map((u) => new RegExp(`${u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'))
+				};
+			}
+			if (sessionIds?.length) filter._id = { $in: sessionIds };
+			const created: Record<string, Date> = {};
+			for (const [key, val] of [['$gte', since], ['$lte', until]] as const) {
+				if (!val) continue;
+				const d = new Date(val);
+				if (Number.isNaN(d.getTime())) return toolError(`Not a valid ISO date: ${val}`);
+				created[key] = d;
+			}
+			if (Object.keys(created).length) filter.createdAt = created;
+			const baseFilter = { ...filter };
+			if (!includeCompressed) filter['results.0.processedData.analysis.lossless'] = true;
+			if (!includeUnusable) filter['results.0.rawData.review.status'] = { $ne: 'unusable' };
+
+			// Only the fields the export reads; envDb and the spectrogram never load, psdDb only for detail full.
+			const fields = [
+				'type spuUdi spuId createdAt',
+				'results.rawData.fileName results.rawData.notes results.rawData.via results.rawData.microphone',
+				'results.rawData.review.status results.rawData.review.reason',
+				'results.processedData.analysis',
+				'results.processedData.fingerprint.durationS results.processedData.fingerprint.maxHz',
+				'results.processedData.fingerprint.binS results.processedData.fingerprint.levelDb',
+				'results.processedData.fingerprint.domHz results.processedData.fingerprint.bands',
+				'results.processedData.fingerprint.summary results.processedData.fingerprint.events',
+				'results.processedData.motion.version results.processedData.motion.window results.processedData.motion.check',
+				'results.processedData.motion.matched results.processedData.motion.groups results.processedData.motion.steps',
+				'results.processedData.motion.holdHum'
+			];
+			if (full) fields.push('results.processedData.fingerprint.psdDb results.processedData.fingerprint.psdHzStep');
+
+			try {
+				await connectDB();
+				const docs = await ValidationSession.find(filter)
+					.select(fields.join(' '))
+					.sort({ createdAt: -1 })
+					.limit(full ? Math.min(max, 6) : max)
+					.lean();
+				if (full && docs.length > 5) {
+					return toolError(
+						'detail "full" is allowed only when at most 5 recordings are returned — narrow with sessionIds, spuUdi, since/until, or limit ≤ 5.'
+					);
+				}
+				const excluded =
+					includeCompressed && includeUnusable ? 0 : (await ValidationSession.countDocuments(baseFilter)) - (await ValidationSession.countDocuments(filter));
+				const recordings = docs.map((d) => exportRecording(d, { detail: full ? 'full' : 'summary' }));
+				const out = {
+					count: recordings.length,
+					excluded: excluded > 0
+						? { count: excluded, why: 'compressed and/or unusable recordings; pass includeCompressed / includeUnusable to see them' }
+						: undefined,
+					units: { level: 'dB (fingerprint dBFS; motion relative scale)', frequency: 'Hz', time: 'seconds from recording start' },
+					recordings
+				};
+				// Compact JSON: series are long number arrays.
+				return { content: [{ type: 'text' as const, text: JSON.stringify(out) }] };
+			} catch (e) {
+				return toolError(`Could not read Sonic recordings: ${(e as Error)?.message ?? e}`);
+			}
+		}
+	);
+
+	server.registerTool(
 		'sync_optics_to_spu',
 		{ annotations: WRITE_TOOL,
 			description:
@@ -760,20 +895,31 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 			callAgentApi(fetcher, '/api/agent/operations/spus', { query: { status, batch, customer, limit } })
 	);
 
-	// -------------------------------------------------------------- kanban
+	// ---------------------------------------------------- the daily list
+	// Hub PRD 05 §6.3 (2026-12-29). The board is retired: each person has a daily
+	// list and there is one shared holding list. These tools keep their kanban_*
+	// names so existing prompts and skills still work; every status, owner and
+	// order change they make goes through the list service
+	// (src/lib/server/list/service.ts) by way of src/lib/server/kanban/list-tools.ts.
+	// Removed with the board: kanban_process, kanban_replenish,
+	// kanban_replenishment_status, kanban_demote, kanban_set_estimates,
+	// kanban_roadmap, kanban_velocity_report, kanban_flow_metrics,
+	// kanban_get_policy, kanban_set_policy, kanban_set_template,
+	// kanban_propose_changes, kanban_decide_proposal, kanban_list_violations,
+	// kanban_report_violation.
 
 	server.registerTool(
 		'kanban_board_snapshot',
 		{ annotations: READ_ONLY,
 			description:
-				`The kanban board: tasks grouped by column (${BOARD_STATUSES.join(', ')}). ` +
-				'Every task carries tags, parentTaskId, links (declared + derived) and resolved blockedBy / blocks lists. ' +
-				'KB2-16: projects are gone — tags carry grouping. Call this before creating or updating tasks so you have current task ids. ' +
-				'It is large: narrow with statuses / tag and pass includeActivity:false unless you need the activity feed.',
+				`The team view of the daily list. people[]: one entry per person with counts (open, doing, waiting, oldestDays) and their open items grouped by list status (doing, on_list, waiting), in list order. holding: items that are nobody's yet (count + up to 100, newest first). summary.byListStatus counts every unarchived item by the six list statuses (${LIST_STATUS_NAMES.join(', ')}). ` +
+				'Call this before creating or updating items so you have current ids. ' +
+				'DEPRECATED, returned for one more release: columns[] — the same tasks keyed by the old board status, each with tags, parentTaskId, links (declared + derived) and blockedBy / blocks; do not build on it. ' +
+				'Narrow with tag; statuses filters columns[] only; includeActivity:true adds the last five activity entries per column task.',
 			inputSchema: z.object({
-				statuses: z.array(z.enum(BOARD_STATUSES)).optional().describe('Only return tasks in these columns (column list stays complete).'),
-				tag: z.string().optional().describe('Only tasks carrying this tag (case-insensitive exact match).'),
-				includeActivity: z.boolean().optional().describe('Default true. false drops recentActivity per task — big token saving.')
+				statuses: z.array(z.string()).optional().describe(`Only these statuses in columns[]. List statuses (${LIST_STATUS_NAMES.join(', ')}) or old board names.`),
+				tag: z.string().optional().describe('Only items carrying this tag (case-insensitive exact match).'),
+				includeActivity: z.boolean().optional().describe('Default false. true adds recentActivity per column task.')
 			})
 		},
 		async ({ statuses, tag, includeActivity }) =>
@@ -781,51 +927,34 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 				query: {
 					statuses: statuses?.length ? statuses.join(',') : undefined,
 					tag,
-					includeActivity: includeActivity === false ? 'false' : undefined
+					includeActivity: includeActivity === true ? 'true' : undefined
 				}
 			})
 	);
 
 	const CAPTURE_DOCTRINE =
-		'Everything starts as a captured Tier-1 option — no status choice; ' +
-		'sizing/classing happen at processing (kanban_process) and commitment happens at replenishment (kanban_replenish). ' +
-		'DISCOVERED-WORK TEST — when the idea came up while working another task, ask: "If work stopped right now, is that ' +
-		"task's stated outcome achieved?\" YES → capture here with origin:'discovered' and spawnedFrom set. NO → it was always " +
-		'inside that task — append it there with kanban_update_task appendContext instead of capturing a new item. ' +
-		'For a spike (timeboxed investigation), set itemType:spike with question + timebox — a spike cannot be created without them. ' +
-		'SIZING TEST (apply when shaping work): can you confidently pick a size? Yes → deliverable. No but the next milestone is ' +
-		'nameable → capture the milestone, not the project. No milestone nameable → investigation (itemType spike). Otherwise it is a project — only its milestones flow. ' +
-		'Options that are BORN SHAPED (workshops, punch lists) may carry dor at capture — it pre-fills processing and is never required here. ' +
-		'Gating: pass blockedBy (task ids) or typed links; blocking edges are cycle-checked. ' +
-		'Response echoes the stored task (id, trackingNumber, description, itemType, origin, dor, links) so no snapshot re-read is needed.';
+		'Only a title is required. WHERE IT LANDS: name an owner (assignee = BIMS username) and it goes to the bottom of that person\'s list as on_list; name nobody and it goes to holding, where anyone can take it. Clear owner → their list; unclear → holding. ' +
+		'There are no gates: no sizing, no Definition of Ready, no limits. ' +
+		'DISCOVERED-WORK TEST — when the idea came up while working another item, ask: "If work stopped right now, is that ' +
+		"item's stated outcome achieved?\" YES → create it here with origin:'discovered' and spawnedFrom set. NO → it was always " +
+		'inside that item — append it there with kanban_update_task appendContext instead. ' +
+		'For a timeboxed investigation set itemType:spike with a question and timebox; close it later with kanban_close_spike. ' +
+		'dor.deliverable is the "done when" sentence ("what exists when this is done", checkable by a second person); optional. ' +
+		'WRITE EVERY ITEM TO THE TASK STANDARD — title is the short line, description and dor.deliverable as below. An item that falls short is still created; the list flags what it needs and it cannot be handed to an agent until that is filled in. TASK STANDARD: ' + TASK_STANDARD_TEXT + ' ' +
+		'Gating: pass blockedBy (task ids) or typed links; ids must exist and blocking edges are cycle-checked. ' +
+		'The result echoes the stored item (id, trackingNumber, listStatus, assignee, links) and ignored[] — the arguments from the old board that were accepted and not used.';
 
 	server.registerTool(
 		'kanban_capture',
 		{ annotations: WRITE_TOOL,
 			description:
-				'Capture ONE kanban option (one line is enough). ' + CAPTURE_DOCTRINE + ' ' +
-				'For ultra-defined recurring work (SPU builds, cartridge fills), pass templateId (see kanban_list_templates) — the item lands already processed and DoR-complete. ' +
-				'For 2+ items use kanban_capture_bulk. ' +
-				"KB2-38 landing: 'captured' (default, Tier 1 bottom) · 'processed' (also sized + classed: sizeClass + classOfService required, you are the processor) · " +
-				"'committed' (straight onto the Board's ready queue: full DoR — deliverable, size, class, dueDate if fixed_date, handoffBrief if tagged software — AND the actor must hold kanban:replenish; ready cap applies; all checked before anything is written). " +
-				'position = 1-based slot in the landing list (Tier 1 order, or the ready queue when committed); omit for bottom.',
+				'Create ONE list item. ' + CAPTURE_DOCTRINE + ' ' +
+				'templateId (see kanban_list_templates) fills title, tags and final output from a workflow template. ' +
+				'For 2+ items use kanban_capture_bulk.',
 			inputSchema: z.object({
 				...CAPTURE_ITEM_SHAPE,
-				title: z.string().optional().describe('One line is enough. Optional when templateId is given (template supplies it).'),
-				templateId: z.string().optional().describe('Capture from a workflow template — lands processed + replenishable.'),
-				landing: z
-					.enum(['captured', 'processed', 'committed'])
-					.optional()
-					.describe("Where it lands (KB2-38). Default 'captured'. 'processed' needs sizeClass + classOfService. 'committed' needs full DoR + an actor holding kanban:replenish."),
-				position: z
-					.number()
-					.int()
-					.positive()
-					.optional()
-					.describe('1-based slot in the landing list (1 = top). Omit = bottom. Clamped to the list length.'),
-				sizeClass: z.enum(['short', 'medium', 'long']).optional().describe('Required when landing is processed/committed. Apply the sizing decision test.'),
-				classOfService: z.enum(['standard', 'fixed_date', 'chore', 'expedite']).optional().describe('Required when landing is processed/committed. fixed_date needs dueDate.'),
-				commitNote: z.string().optional().describe('Note on the replenishment event when landing is committed.'),
+				title: z.string().optional().describe('One line is enough (1–200 characters). Optional when templateId is given (the template supplies it).'),
+				templateId: z.string().optional().describe('Create from a workflow template.'),
 				actor: ACTOR_FIELD
 			})
 		},
@@ -839,16 +968,116 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 	);
 
 	server.registerTool(
+		'kanban_my_tasks',
+		{ annotations: READ_ONLY,
+			description:
+				'STEP 1 WHENEVER A PERSON TALKS ABOUT THEIR WORK. The moment someone says anything about a task (what they did, finished, are starting, are stuck on, need next), call this, then call kanban_memo in the same turn. Do not ask permission and do not ask which task they mean first — read the list and work it out. ' +
+				'Returns list: the person\'s daily list as list items, in their order — open items (listStatus doing, on_list, waiting) first, then what they finished today — each with id, trackingNumber, title, listStatus, daysOnList, project, tags, dueDate, workMode, waitingOn, deliverables (steps with id and status) and activeSession; holdingCount; ' +
+				'and what kanban_memo needs: today\'s date, the team (usernames and real names), the tags and projects already in use, myTasks (the same items with mainDeliverable and steps with their deliverableId), and every other open task trimmed. ' +
+				'Call it again later in a long conversation before another kanban_memo: step ids and statuses change after each update.',
+			inputSchema: z.object({
+				person: z
+					.string()
+					.optional()
+					.describe('BIMS username of the person speaking (the same name you pass as actor). Their list comes back in full. Omit to get every open task trimmed and no list.')
+			})
+		},
+		async ({ person }) => callAgentApi(fetcher, '/api/agent/operations/kanban/memo', { query: { person } })
+	);
+
+	server.registerTool(
+		'kanban_memo',
+		{ annotations: WRITE_TOOL,
+			description:
+				'STEP 2 WHENEVER A PERSON TALKS ABOUT THEIR WORK: write what they said onto their list, straight away. You decide the changes; BIMS applies them immediately through the list service. This is how people keep their items up to date. ' +
+				'Do not ask for confirmation, do not read the plan back first, and do not ask the person for details you can reasonably work out. Call kanban_my_tasks first for the task ids and step ids, then call this once with everything the person said. Afterwards tell them in one or two sentences what changed, and read back any problems or unresolved items. ' +
+				'HOW TO DECIDE. (1) For each piece of work mentioned, look for an existing open task it belongs to — the speaker\'s own tasks first, matching on meaning, not exact words. Progress on existing work is an UPDATE, never a new task. ' +
+				'(2) For an update, map what was said onto that task\'s steps: mark a step done when they say it is finished, in_progress when it is underway, and put the specifics (numbers, results, what is left) in the step note. Leave untouched steps out. If the progress is a real step the task does not list, add it with addDeliverables. Write a one or two sentence note recording what was reported. ' +
+				'Every title, description and step you write follows the task standard: ' + TASK_STANDARD_TEXT + ' ' +
+				'If a task in myTasks lists needs (description, done_when) and the person clearly supplies that part, send it as description or doneWhen on the update; it fills the gap and never replaces what is there. ' +
+				'(3) Create a NEW task only for work no open task covers. Every new task has three parts and you fill in all three yourself: finalOutput = the main deliverable, stated as a finished thing ("Ordered part from Xometry", not "Order a part"); deliverables = the steps along the way in working order, three to six, using the steps they named and adding only the obvious ones the main deliverable requires; tags = one to three, taken from tagsInUse whenever one fits, spelled exactly as listed. ' +
+				'(4) Set a task status only when what was said supports it: in_progress (list status doing) when they are working on it, blocked (list status waiting, with blockedReason in their words) when something is stopping them, review (list status waiting) when it is waiting on someone to check it, done only when the main deliverable itself exists — not when one step is. ' +
+				'(5) The work belongs to the speaker unless they name someone else; match spoken names to the team list and use usernames exactly as listed. Set memoDate only when they say when the work happened ("yesterday", "on Friday"), resolved against today from kanban_my_tasks. ' +
+				'(6) Anything you cannot place with reasonable confidence — a name that matches nobody, work that could belong to two tasks — goes in unresolved and stays out of the changes; ask about it after the rest is saved. ' +
+				'The response lists per-task results. A change to someone else\'s item may come back as pending: it waits for that person or the speaker to confirm it in BIMS.',
+			inputSchema: z.object({
+				memo: z.string().describe("What the person said, verbatim and complete (up to ~20,000 characters). Stored as the work-log entry behind every change."),
+				changes: z
+					.object({
+						summary: z.string().describe('One sentence: what this memo covered.'),
+						speaker: z.string().optional().describe('Username the work belongs to, when it is not the actor.'),
+						memoDate: z.string().optional().describe('YYYY-MM-DD, only when the person said when the work happened.'),
+						updates: z
+							.array(
+								z.object({
+									taskId: z.string().describe('taskId from kanban_my_tasks (a tracking number such as TASK-290 also works).'),
+									note: z.string().optional().describe('One or two plain sentences recording what was reported, readable on the item later.'),
+									status: z.enum(['in_progress', 'blocked', 'review', 'done']).optional().describe('Only when what was said supports it. done = the main deliverable exists.'),
+									blockedReason: z.string().optional().describe('Required with status blocked: what is stopping them, in their words.'),
+									dueDate: z.string().optional().describe('YYYY-MM-DD.'),
+									deliverableUpdates: z
+										.array(
+											z.object({
+												deliverableId: z.string().describe("A step's deliverableId from kanban_my_tasks."),
+												status: z.enum(['pending', 'in_progress', 'done']),
+												note: z.string().optional().describe('Specifics for this step: numbers, results, what is left.')
+											})
+										)
+										.optional()
+										.describe('The steps this memo moved. Leave the others out.'),
+									addDeliverables: z.array(z.string()).optional().describe('New steps toward the main deliverable that the task does not list yet (a task holds six).'),
+									addTags: z.array(z.string()).optional().describe("Only when the memo brings in a subject the task's tags do not cover."),
+									description: z.string().optional().describe('Only when the task needs a description and the person supplied one. Fills the gap; never replaces.'),
+									doneWhen: z.string().optional().describe('Only when the task needs done criteria and the person said what finished looks like. Fills the gap; never replaces.')
+								})
+							)
+							.optional()
+							.describe('Changes to existing open tasks.'),
+						newTasks: z
+							.array(
+								z.object({
+									title: z.string().describe('The short line of the task standard: 3 to 9 words, names the specific object.'),
+									description: z.string().optional().describe('One to three plain sentences: why this exists and what a teammate needs to start.'),
+									finalOutput: z.string().describe('The main deliverable: the one concrete thing that exists when the task is finished, stated as done.'),
+									deliverables: z.array(z.string()).describe('The steps along the way, in working order. Three to six.'),
+									tags: z.array(z.string()).describe('One to three, from tagsInUse whenever one fits.'),
+									assignee: z.string().optional().describe('Username. Omit for the speaker.'),
+									project: z.string().optional().describe('From the known projects when one fits, otherwise as the person named it.'),
+									dueDate: z.string().optional().describe('YYYY-MM-DD.'),
+									status: z.enum(['in_progress', 'blocked', 'review', 'done']).optional().describe('in_progress when they have already started. Omit to leave it on the list, not started.'),
+									note: z.string().optional().describe('What was said about it, including which steps are already finished.')
+								})
+							)
+							.optional()
+							.describe('Work no open task covers.'),
+						unresolved: z.array(z.string()).optional().describe('Short sentences for anything you could not place. Left out of the changes.')
+					})
+					.describe('The changes you decided on from what the person said.'),
+				recordedAt: z.string().optional().describe('ISO date/time the memo was spoken, when that is not now (e.g. a recording made earlier).'),
+				preview: z.boolean().optional().describe('true = check the changes and return them; nothing is written. Use only when the person asks to see changes first.'),
+				actor: ACTOR_FIELD
+			})
+		},
+		async (args) =>
+			machineWrite('kanban_memo', args.actor, (actor) =>
+				callAgentApi(fetcher, '/api/agent/operations/kanban/memo', {
+					method: 'POST',
+					body: { memo: args.memo, changes: args.changes, recordedAt: args.recordedAt, preview: args.preview, actor }
+				})
+			)
+	);
+
+	server.registerTool(
 		'kanban_capture_bulk',
 		{ annotations: WRITE_TOOL,
 			description:
-				'Capture MANY kanban options in one call (1–50). Same item shape as kanban_capture, minus actor/templateId. ' +
-				'PER-ITEM RESULTS, NOT A TRANSACTION: every item is validated and created independently in input order; a bad item ' +
-				'(e.g. an investigation without a question, an unknown parentTaskId, a blocking cycle) is rejected on its own with a clear error and the ' +
-				'rest still land. Each success is audit-logged like a single capture. Response: results[] in input order ' +
+				'Create MANY list items in one call (1–50). Same item shape as kanban_capture, minus actor/templateId. ' +
+				'PER-ITEM RESULTS, NOT A TRANSACTION: every item is created independently in input order; a bad item ' +
+				'(e.g. no title, an unknown parentTaskId or assignee) is rejected on its own with a clear error and the ' +
+				'rest still land. Each success is audit-logged like a single create. Response: results[] in input order ' +
 				'({index, success, task | error}) + summary {requested, created, rejected}. ' + CAPTURE_DOCTRINE,
 			inputSchema: z.object({
-				items: z.array(z.object(CAPTURE_ITEM_SHAPE)).min(1).max(50).describe('1–50 capture items, in the order you want them ranked.'),
+				items: z.array(z.object(CAPTURE_ITEM_SHAPE)).min(1).max(50).describe('1–50 items. Items for the same owner land on their list in this order.'),
 				actor: ACTOR_FIELD
 			})
 		},
@@ -865,10 +1094,10 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		'kanban_rename_tag',
 		{ annotations: WRITE_TOOL,
 			description:
-				'Bulk rename or remove a tag across the board (taxonomy migration). Exact case-sensitive match on `from`; ' +
-				"`to` null/empty REMOVES the tag. scope 'active' (default) skips declined + archived tasks; 'all' includes them. " +
-				'If a task already carries `to` (any casing), `from` is simply dropped — no task ends up with both. ' +
-				'One audit row per touched task plus a summary row. Returns touched count + task ids. ' +
+				'Bulk rename or remove a tag across all items (taxonomy migration). Exact case-sensitive match on `from`; ' +
+				"`to` null/empty REMOVES the tag. scope 'active' (default) skips dropped + archived items; 'all' includes them. " +
+				'If an item already carries `to` (any casing), `from` is simply dropped — no item ends up with both. ' +
+				'One audit row per touched item plus a summary row. Returns touched count + task ids. ' +
 				'Note: new writes are already trimmed and case-folded onto the existing vocabulary, so this is for retiring/merging tags, not routine hygiene.',
 			inputSchema: z.object({
 				from: z.string().describe('Existing tag, exact casing.'),
@@ -890,41 +1119,34 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		'kanban_update_task',
 		{ annotations: WRITE_TOOL,
 			description:
-				'Update a kanban task: move it within the Board (status), retitle, describe, resize, reassign, ' +
-				'set due date/tags, or append context notes. Status changes go through the transition service and record a transition history entry. ' +
-				'Tier crossings (e.g. captured → ready) are rejected server-side — commitment-point crossings go through kanban_replenish / kanban_demote. ' +
-				'Any ready task may be pulled to wip (there is no pull window — being on the Board is the approval); the WIP limit is the only gate. Audit-logged.',
+				'SPOKEN OR TYPED WORK UPDATES GO TO kanban_my_tasks + kanban_memo, NOT HERE: when a person tells you what they did, are doing, finished or are stuck on, call kanban_my_tasks and then kanban_memo. Use this tool for deliberate edits. ' +
+				`Change one list item: its status, its owner, or its fields. status is a list status — ${LIST_STATUS_NAMES.join(', ')} — and any move is allowed; nothing is refused and there is no limit on how many items a person has in doing. ` +
+				'An old board status name is still accepted and mapped (wip → doing; blocked, review → waiting; declined → dropped; ready, captured, processed, icebox → on_list when the item has an owner, else holding); the result\'s listStatus says where it ended up. ' +
+				'OWNER: assignee (username) gives the item to that person (a give; your own actor name is a take); assignee:null sends it to holding. Holding means no owner: moving a holding item to doing takes it for the actor. Reopening a done or dropped item puts it at the bottom of the owner\'s list. ' +
+				'When you rewrite a title or description, write it to the task standard: ' + TASK_STANDARD_TEXT + ' ' +
+				'Applied in this order: owner, status, fields. reason is kept with waiting and dropped; waitingOn names what a waiting item waits on. Every change is logged with who did it. The result carries ignored[] — arguments from the old board that were accepted and not used.',
 			inputSchema: z.object({
-				taskId: z.string().describe('The task _id to update.'),
+				taskId: z.string().describe('The item _id (a tracking number such as TASK-290 also works).'),
 				title: z.string().optional(),
 				description: z.string().optional().describe('Replaces the description.'),
 				appendContext: z.string().optional().describe('Appends a context note instead of replacing the description.'),
-				status: z.enum(TIER2_MOVE_STATUSES).optional().describe('Move to this Board column. Tier crossings are rejected server-side.'),
-				sizeClass: z.enum(SIZE_CLASS_VALUES).optional().describe('Size class (short/medium/long).'),
-				reason: z.string().optional().describe('Required when moving to blocked (what is blocking us?).'),
-				waitingOn: z.string().optional().describe('Required when moving to waiting: the named external dependency.'),
-				waitingUntil: z.string().optional().describe('Required when moving to waiting: ISO follow-up date.'),
-				assignedTo: z.string().optional().describe('User _id to reassign to.'),
-				dueDate: z.string().optional().describe('ISO date string.'),
-				estimateDays: z
-					.number()
-					.positive()
-					.nullable()
-					.optional()
-					.describe('KB2-27: workshopped DURATION estimate in working days; null clears it back to the ladder fallback.'),
-				effortDays: z
-					.number()
-					.positive()
-					.nullable()
-					.optional()
-					.describe('KB2-31: hands-on effort in working days (elapsed-time tasks); null clears it (clamp falls back to duration).'),
+				status: z.string().optional().describe(`List status: ${LIST_STATUS_NAMES.join(', ')}. Old board names are mapped.`),
+				reason: z.string().optional().describe('Why — stored with waiting (waiting reason) and dropped (drop reason). Optional.'),
+				waitingOn: z.string().optional().describe('With status waiting: who or what it waits on (120 characters).'),
+				assignee: z.string().nullable().optional().describe('BIMS username of the new owner; null sends the item to holding.'),
+				assignedTo: z.string().nullable().optional().describe('Same as assignee, by user _id.'),
+				project: z.string().nullable().optional(),
+				workMode: z.enum(['agent', 'hands_on', 'either']).optional().describe('Who does it: an agent session, a person at the bench, or either.'),
+				workArea: z.enum(['none', 'bims', 'firmware', 'analysis', 'docs']).optional(),
+				dueDate: z.string().nullable().optional().describe('ISO date string; null clears it.'),
 				tags: z.array(z.string()).optional(),
 				sourceRef: z.string().optional().describe("External link — software items: pr:<number>, branch:<name>, commit:<sha>; plan imports: plan:<planId> (from kanban_file_plan)."),
 				dor: DOR_FIELD,
 				links: LINKS_FIELD,
 				blockedBy: BLOCKED_BY_FIELD,
-				removeLinkId: z.string().optional().describe('Remove a declared link by its linkId (from the snapshot). Derived (inverse) links are removed from the task that declared them.'),
-				parentTaskId: z.string().nullable().optional().describe('Re-parent this task under another (milestone-with-components); null detaches. Parent must exist; no self/cycles; max depth 3. No status coupling — a captured milestone may parent ready components.'),
+				removeLinkId: z.string().optional().describe('Remove a declared link by its linkId. Derived (inverse) links are removed from the task that declared them.'),
+				parentTaskId: z.string().nullable().optional().describe('Re-parent this item under another; null detaches. Parent must exist; no self/cycles; max depth 3.'),
+				...RETIRED_ARGS,
 				actor: ACTOR_FIELD
 			})
 		},
@@ -937,244 +1159,45 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 			)
 	);
 
-	// ------------------------------------------- kanban: the commitment point
-
-	server.registerTool(
-		'kanban_replenishment_status',
-		{ annotations: READ_ONLY,
-			description:
-				'The "should we replenish?" view: Tier-1 candidates with Definition-of-Ready readiness (exact missing fields plus a ' +
-				"per-candidate dorChecklist — deliverable / handoffBrief (n/a unless tagged 'software') / sizeClass / classOfService), " +
-				'a blockedByOpen warning when a candidate is gated on unfinished tasks (warning only — humans may still commit it), ' +
-				'current ready queue vs its cap, minimum-order-point signal, and WIP share by class of service. ' +
-				'Call this before kanban_replenish, and whenever asked how the queue is doing.'
-		},
-		async () =>
-			callAgentApi(fetcher, '/api/agent/operations/kanban/replenishment-status')
-	);
-
-	// PERM-05: the commitment point (Tier 1 → Tier 2) is an admin gate, and bots
-	// are permanent non-admins. These stay registered so the model can explain
-	// where the human does it, but they never execute. Propose, don't decide.
-	server.registerTool(
-		'kanban_replenish',
-		{ annotations: WRITE_TOOL,
-			description:
-				'THE commitment point: promote Tier-1 options into the global ready queue. HUMAN-ONLY — committing work is an ' +
-				'admin action and cannot be done through this connection. Calling it returns instructions for the human. ' +
-				'Use kanban_replenishment_status to show what is eligible, and say what you would commit; the person does it in ' +
-				'Kanban → Tier 1.',
-			inputSchema: z.object({
-				taskIds: z.array(z.string()).min(1).describe('Task ids that would be promoted, in desired queue order.'),
-				actor: ACTOR_FIELD,
-				note: z.string().optional()
-			})
-		},
-		async (args) =>
-			machineWrite('kanban_replenish', args.actor, () =>
-				callAgentApi(fetcher, '/api/agent/operations/kanban/replenish', { method: 'POST', body: args })
-			)
-	);
-
-	server.registerTool(
-		'kanban_demote',
-		{ annotations: WRITE_TOOL,
-			description:
-				'Unwind a commitment: move a ready/waiting/blocked item back to Tier 1. HUMAN-ONLY — crossing the commitment ' +
-				'point in either direction is an admin action. Calling it returns instructions for the human.',
-			inputSchema: z.object({
-				taskId: z.string(),
-				actor: ACTOR_FIELD,
-				reason: z.string().describe('Why the commitment would be unwound.')
-			})
-		},
-		async (args) =>
-			machineWrite('kanban_demote', args.actor, () =>
-				callAgentApi(fetcher, '/api/agent/operations/kanban/demote', { method: 'POST', body: args })
-			)
-	);
-
 	server.registerTool(
 		'kanban_reorder_queue',
 		{ annotations: WRITE_TOOL,
 			description:
-				'Explicit, audited re-rank. scope "tier1" reorders the global Tier-1 option list (KB2-16: one flat list) — allowed. ' +
-				'scope "ready" reorders the committed queue, which is HUMAN-ONLY (it is a commitment decision) and returns ' +
-				'instructions instead. Ranks are strict ordinals — no ties; items in scope but omitted keep their relative order after the listed ones.',
+				"Re-order ONE PERSON'S list. Pass username and orderedTaskIds (top first). Ids that are not open items of that person are ignored; " +
+				'open items you leave out keep their order after the listed ones. Anyone may re-order anyone\'s list; it is logged. ' +
+				'The ready queue and Tier 1 no longer exist: a call with the old scope argument is answered with an error.',
 			inputSchema: z.object({
-				scope: z
-					.union([z.literal('ready'), z.literal('tier1')])
-					.describe('"ready" for the global committed queue (human-only), or "tier1" for the global Tier-1 option ranking.'),
-				orderedTaskIds: z.array(z.string()).min(1).describe('Task ids in the desired new order (rank 1 first).'),
+				username: z.string().optional().describe('BIMS username whose list is re-ordered. Required.'),
+				orderedTaskIds: z.array(z.string()).min(1).describe('Item ids in the desired order (top of the list first).'),
+				scope: z.unknown().optional().describe('Retired. Sending it returns an error — pass username instead.'),
 				actor: ACTOR_FIELD
 			})
 		},
 		async (args) =>
-			machineWrite(
-				args.scope === 'ready' ? 'kanban_reorder_ready' : 'kanban_reorder_tier1',
-				args.actor,
-				(actor) =>
-					callAgentApi(fetcher, '/api/agent/operations/kanban/reorder', {
-						method: 'POST',
-						body: { ...args, actor }
-					})
-			)
-	);
-
-	// -------------------------------------------- kanban: processing (triage)
-
-	server.registerTool(
-		'kanban_process',
-		{ annotations: WRITE_TOOL,
-			description:
-				'Process (triage) a captured option: set its size class and class of service — the once-per-item shaping decision, ' +
-				'made by the person processing (never the author or eventual assignee; this removes the inflation incentive). ' +
-				'Also the moment to write the Definition-of-Ready: dor.deliverable states what will exist or be true when this is ' +
-				"done — and how you'd verify it. Outcome, not steps — step lists go stale; outcomes survive a change of approach. " +
-				'fixed_date requires a real external dueDate. `actor` = the human doing the processing (never guess). ' +
-				'SIZING TEST — size class is a measurement bucket, never a time promise (SLEs are computed from history): ' +
-				'can you confidently pick a size? Yes → size it. No but the next milestone is nameable → split; size the milestone. ' +
-				'No milestone nameable → convert to an investigation (itemType spike) and timebox the question. Otherwise it is a project — keep it upstream. ' +
-				"Can't write the deliverable? If you don't know enough to say what 'done' looks like, this isn't a deliverable yet — " +
-				"make it an investigation (itemType 'spike'): a timeboxed question ('Can X work?') with a timebox (e.g. 2 days). An investigation is " +
-				"done when the timebox ends — 'we still don't know' is a valid recorded answer.",
-			inputSchema: z.object({
-				taskId: z.string(),
-				actor: z.string().describe('Username of the human processing (required — never guess).'),
-				sizeClass: z.enum(['short', 'medium', 'long']).describe('Per the written definitions in policy (kanban_get_policy shows them).'),
-				classOfService: z.enum(['standard', 'fixed_date', 'chore', 'expedite']),
-				dueDate: z.string().optional().describe('ISO date — required for fixed_date.'),
-				estimateDays: z
-					.number()
-					.positive()
-					.optional()
-					.describe('KB2-27: workshopped DURATION estimate in working days (finer-grained than sizeClass; used by the roadmap scheduler first).'),
-				effortDays: z
-					.number()
-					.positive()
-					.optional()
-					.describe('KB2-31: hands-on team effort in working days when it differs from duration (elapsed-time tasks).'),
-				dor: z
-					.object({
-						deliverable: z.string().optional().describe("State what will exist or be true when this is done — and how you'd verify it. Outcome, not steps."),
-						handoffBrief: z.string().optional().describe("The coding-agent handoff brief (required to commit items tagged 'software').")
-					})
-					.optional()
-			})
-		},
-		async (args) =>
-			machineWrite('kanban_process', (args as any).actor, (actor) =>
-				callAgentApi(fetcher, '/api/agent/operations/kanban/process', { method: 'POST', body: { ...args, actor } })
-			)
-	);
-
-	// ------------------------------------------- kanban: immortalized plans (KB2-27)
-
-	server.registerTool(
-		'kanban_roadmap',
-		{ annotations: READ_ONLY,
-			description:
-				'The derived roadmap (KB2-28/31): for every milestone task (itemType milestone) with a dueDate, a CPM ' +
-				'backward/forward pass over the blocked_by graph — latest-start/slack per task, the critical chain, a ' +
-				'capacity clamp (effort-days through the piecewise capacity schedule), projected finish vs the anchor date ' +
-				'(bufferDays; negative = INFEASIBLE — raise it with the human: cut scope, add capacity, or move the date), ' +
-				'chain % done, and the must-start list (unblocked, latest start now/past; slack ascending, rank tiebreak). ' +
-				'Velocity is self-explaining: velocityDaysPerWeek (effective, used), measuredVelocityDaysPerWeek, ' +
-				'velocitySource (policy | blend | measured), velocitySampleN, resolvedCapacitySchedule. Per-task effortDays ' +
-				'where set. WHAT-IFS (never persisted, this call only): capacityOverride pretends teamEstDaysPerWeek = X; ' +
-				'scheduleOverride supplies dated rates — answer "what does A4M look like at 6 vs 10 vs 15 days/week?" live ' +
-				'without touching policy (policy itself is human-edited on /kanban/policy). All dates are OUTPUTS recomputed ' +
-				'fresh per call; to change them, change reality: links, estimates, scope. Use kanban_velocity_report to ' +
-				'audit how the velocity number was derived. parked[] (KB2-34) lists open tasks wired into NO milestone ' +
-				'chain (each with its planned turn behind chain work) — the wiring gaps; propose blocked_by edges for the ' +
-				'ones that actually gate a milestone.',
-			inputSchema: z.object({
-				capacityOverride: z
-					.number()
-					.positive()
-					.optional()
-					.describe('What-if: pretend teamEstDaysPerWeek = X for this computation only.'),
-				scheduleOverride: z
-					.array(
-						z.object({
-							from: z.string().describe('ISO date the rate takes effect.'),
-							teamEstDaysPerWeek: z.number().positive()
-						})
-					)
-					.optional()
-					.describe('What-if: dated capacity rates for this computation only (e.g. intern onboarding scenarios).')
-			})
-		},
-		async ({ capacityOverride, scheduleOverride }) =>
-			callAgentApi(fetcher, '/api/agent/operations/kanban/roadmap', {
-				query: {
-					capacityOverride,
-					scheduleOverride: scheduleOverride ? JSON.stringify(scheduleOverride) : undefined
-				}
-			})
-	);
-
-	server.registerTool(
-		'kanban_velocity_report',
-		{ annotations: READ_ONLY,
-			description:
-				"The speedometer's homework (KB2-32): the trailing-window completion list (taskId, completedAt, " +
-				'estimateDays, effortDays, countedDays + which field was counted), weekly buckets, measured velocity, ' +
-				'sample size n, the velocitySource decision trace (policy/blend/measured + thresholds + knob), and ' +
-				'calibration over the same field the clamp consumes. Use it to EXPLAIN any projection and to audit ' +
-				'velocity pollution (elapsed-time tasks counted at duration instead of effort) instead of trusting a ' +
-				'single opaque number.',
-			inputSchema: z.object({})
-		},
-		async () => callAgentApi(fetcher, '/api/agent/operations/kanban/velocity-report')
-	);
-
-	server.registerTool(
-		'kanban_set_estimates',
-		{ annotations: WRITE_TOOL,
-			description:
-				'Bulk estimate/effort writes (KB2-32) — the estimate-workshop hot loop. 1–50 entries of ' +
-				'{ taskId, estimateDays?, effortDays? } (null clears a field; omitted leaves it alone). Per-item results ' +
-				'like kanban_capture_bulk; one audit row per applied item. estimateDays = DURATION (CPM dates); ' +
-				'effortDays = hands-on team time (capacity clamp) — set effortDays on elapsed-time tasks (incubations, ' +
-				'at-home testing) so they stop eating fictional team-weeks.',
-			inputSchema: z.object({
-				items: z
-					.array(
-						z.object({
-							taskId: z.string(),
-							estimateDays: z.number().positive().nullable().optional(),
-							effortDays: z.number().positive().nullable().optional()
-						})
-					)
-					.min(1)
-					.max(50),
-				actor: ACTOR_FIELD
-			})
-		},
-		async (args) =>
-			machineWrite('kanban_set_estimates', (args as any).actor, (actor) =>
-				callAgentApi(fetcher, '/api/agent/operations/kanban/estimates', {
+			machineWrite('kanban_reorder_queue', args.actor, (actor) =>
+				callAgentApi(fetcher, '/api/agent/operations/kanban/reorder', {
 					method: 'POST',
 					body: { ...args, actor }
 				})
 			)
 	);
 
+	// ------------------------------------------- filed plans (kept)
+
 	server.registerTool(
 		'kanban_file_plan',
 		{ annotations: WRITE_TOOL,
 			description:
 				'File a FINALIZED strategy document (e.g. a workshopped roadmap) as an immortal PlanningDocument: full markdown ' +
-				'verbatim, timestamped, versioned. File the plan FIRST, then capture its tasks with sourceRef "plan:<id>" (the ' +
-				'result echoes the exact sourceRef) so every task can answer "where did this come from?". Content is never ' +
+				'verbatim, timestamped, versioned. File the plan FIRST, then create its items with kanban_capture_bulk and sourceRef "plan:<id>" (the ' +
+				'result echoes the exact sourceRef) so every item can answer "where did this come from?". Items a plan creates go to holding ' +
+				'unless you name an owner (assignee). Content is never ' +
 				'edited after filing — file a new version with `supersedes` to chain v4 → v5 (the old plan flips to superseded). ' +
-				'Only file documents the human has explicitly finalized in the workshop — never drafts. ' +
-				'KB2-39: a plan is usually a workshop over ONE milestone chain — pass milestoneId (the milestone task id) so the ' +
-				'plan and its live chain are one object (chain headers link to the plan; the plan page shows chain progress).',
+				'Only file documents the human has explicitly finalized — never drafts. ' +
+				'milestoneId optionally links the plan to the milestone item it is about.',
 			inputSchema: z.object({
 				title: z.string().describe('e.g. "Fall 2026 Roadmap — v4".'),
-				milestoneId: z.string().optional().describe('KB2-39: id of the milestone task this plan workshopped (itemType milestone). Links plan ↔ chain.'),
+				milestoneId: z.string().optional().describe('Id of the milestone item this plan is about (itemType milestone).'),
 				content: z.string().describe('The FULL markdown, verbatim — this is the immortal record.'),
 				version: z.string().optional().describe('Free version string, e.g. "v4".'),
 				context: z.string().optional().describe('One paragraph: what question the workshop answered.'),
@@ -1192,8 +1215,8 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		'kanban_list_plans',
 		{ annotations: READ_ONLY,
 			description:
-				'List immortalized PlanningDocuments (KB2-27), newest first, with spawned-task progress (done/total via ' +
-				'sourceRef "plan:<id>"). Use kanban_get_plan for the full markdown + task index.',
+				'List filed PlanningDocuments, newest first, with spawned-item progress (done/total via ' +
+				'sourceRef "plan:<id>"). Use kanban_get_plan for the full markdown + item index.',
 			inputSchema: z.object({})
 		},
 		async () => callAgentApi(fetcher, '/api/agent/operations/kanban/plans')
@@ -1203,9 +1226,9 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		'kanban_get_plan',
 		{ annotations: READ_ONLY,
 			description:
-				'One PlanningDocument: the full markdown verbatim, plus a live index of every task it spawned (with statuses) ' +
-				'and the supersession chain. The plan is a lens on the board — use it to answer "of the things this plan ' +
-				'called for, what is done / in flight / declined?".',
+				'One PlanningDocument: the full markdown verbatim, plus a live index of every item it spawned (with list statuses) ' +
+				'and the supersession chain. Use it to answer "of the things this plan ' +
+				'called for, what is done / being done / dropped?".',
 			inputSchema: z.object({ planId: z.string() })
 		},
 		async ({ planId }) =>
@@ -1214,7 +1237,7 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 
 	// ---- VOICE-01: voice memos (Voicenotes app → webhook → voice_memos) ----------
 	// Memos are records: no delete, no transcript edits. What people read is the
-	// digest Claude writes from them, shown at /kanban/journal.
+	// digest Claude writes from them, shown at /list/voice/journal.
 
 	server.registerTool(
 		'voice_memos_list',
@@ -1257,7 +1280,7 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		'voice_memo_digest_write',
 		{ annotations: WRITE_TOOL,
 			description:
-				'File a readable digest of one or more voice memos — this is what people read on Kanban → Journal, NOT the ' +
+				'File a readable digest of one or more voice memos — this is what people read on List → Voice → Journal, NOT the ' +
 				'transcript. Marks every cited memo processed. ' +
 				'BEFORE WRITING, ground it in BIMS: look up what the speaker refers to — kanban_board_snapshot / the task ' +
 				'(link tasks as [TASK-184 title](/kanban/task/<_id>)), get_spu_status for devices, research_reagent_lot_list / ' +
@@ -1265,7 +1288,7 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 				'Write for a teammate who was not there: what got done, what was learned (numbers as spoken), what is blocked and ' +
 				'on what, what is next. Short sections + bullets. Never invent facts the memo and BIMS do not support; mark ' +
 				'anything you could not resolve as "(unresolved: …)". ' +
-				'COLLECTION PERIOD (until the user says otherwise): digests only. Do NOT capture, propose, or update kanban ' +
+				'COLLECTION PERIOD (until the user says otherwise): digests only. Do NOT create or update list ' +
 				'items from memos unless the user explicitly asks in this conversation. ' +
 				'One digest per speaker per day is the norm (date = the day the memos were recorded, US Central). To rewrite a ' +
 				'digest, pass replacesDigestId — the old version is kept as superseded. Markdown supports #/##/### headings, ' +
@@ -1345,13 +1368,14 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		'kanban_disposition',
 		{ annotations: WRITE_TOOL,
 			description:
-				'Tier-1 dispositions: icebox (park indefinitely — visible, skipped at processing), decline (explicitly not doing; ' +
-				'reason required and kept for the record), thaw (un-park an iceboxed option back to captured).',
+				'Put an item aside. decline → list status dropped (explicitly not doing; reason kept for the record, optional). ' +
+				'icebox → holding (takes the owner off: parked, nobody\'s). thaw → holding (a dropped or parked item is back up for grabs). ' +
+				'The result gives the listStatus the item ended up in. To give an item to a person use kanban_update_task assignee.',
 			inputSchema: z.object({
 				taskId: z.string(),
 				action: z.enum(['icebox', 'decline', 'thaw']),
 				actor: z.string().describe('Username of the human deciding (required — never guess).'),
-				reason: z.string().optional().describe('Required for decline.')
+				reason: z.string().optional().describe('Why. Kept on the item.')
 			})
 		},
 		async (args) =>
@@ -1364,9 +1388,8 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		'kanban_close_spike',
 		{ annotations: WRITE_TOOL,
 			description:
-				'Close an investigation (itemType spike): record the outcome and file what was learned as new captured options (origin discovered). ' +
-				'"We spent the timebox and still don\'t know" is a VALID outcome — never treat an unanswered investigation as failure. ' +
-				'An investigation\'s output is options, not tasks.',
+				'Close an investigation (itemType spike): store the outcome on the item (spike.outcome), set it done, and file what was learned as new holding items (origin discovered). ' +
+				'"We spent the timebox and still don\'t know" is a VALID outcome — never treat an unanswered investigation as failure.',
 			inputSchema: z.object({
 				taskId: z.string(),
 				actor: z.string().describe('Username (required — never guess).'),
@@ -1374,7 +1397,7 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 				spawnOptions: z
 					.array(z.object({ title: z.string(), description: z.string().optional() }))
 					.optional()
-					.describe('New options this investigation surfaced — filed as captured/discovered.')
+					.describe('New items this investigation surfaced — created in holding.')
 			})
 		},
 		async (args) =>
@@ -1383,104 +1406,31 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 			)
 	);
 
-	// ------------------------------------------- kanban: metrics + policy
-
-	server.registerTool(
-		'kanban_flow_metrics',
-		{ annotations: READ_ONLY,
-			description:
-				'Flow metrics: Work Item Age for every unfinished item (vs SLE bands, with flow-debt flags — items that ' +
-				'aged while newer ones finished, the signature of cherry-picking), weekly throughput, discovered-work ratio with a ' +
-				'queue-fill suggestion, expedite rate, and flow efficiency. Deliberately contains NO per-person statistics — the ' +
-				'pathology is diagnosed in the work, not in people. Call when asked "what is stuck", "how is flow", or before replenishment.'
-		},
-		async () => callAgentApi(fetcher, '/api/agent/operations/kanban/flow-metrics')
-	);
-
-	server.registerTool(
-		'kanban_get_policy',
-		{ annotations: READ_ONLY,
-			description:
-				'Read the kanban policy: ready caps, min order points, WIP limits, expedite limits, class allocations, ' +
-				'size-class definitions, SLE seeds, and the recalibration due date.'
-		},
-		async () => callAgentApi(fetcher, '/api/agent/operations/kanban/policy')
-	);
-
-	server.registerTool(
-		'kanban_set_policy',
-		{ annotations: WRITE_TOOL,
-			description:
-				'HUMAN-ONLY (PERM-05): this tool is refused server-side — kanban policy (including the KB2-31 capacity block: ' +
-				'teamEstDaysPerWeek, schedule[], blend thresholds) is edited by a human on /kanban/policy. To explore capacities ' +
-				'live, use kanban_roadmap({capacityOverride, scheduleOverride}) — non-persisted what-ifs. ' +
-				'updates is a map of dot-path → value, e.g. {"readyCap": 10, "wipPerPerson": 2}. ' +
-				'Valid paths: readyCap, minOrderPoint, wipPerPerson, wipChoreMax, ' +
-				'expedite.{systemMax|alertPctRolling30d}, allocation.{standard|fixed_date|chore}, ' +
-				'sizeClassDefinitions.{short|medium|long}, sle.percentile, sle.perSizeClassDays.{short|medium|long}, recalibrateAfter.',
-			inputSchema: z.object({
-				actor: z.string().describe('Username with kanban:admin (required — never guess).'),
-				updates: z.record(z.string(), z.union([z.string(), z.number()])).describe('Dot-path → new value.')
-			})
-		},
-		async (args) =>
-			machineWrite('kanban_set_policy', (args as any).actor, () =>
-				callAgentApi(fetcher, '/api/agent/operations/kanban/policy', { method: 'PATCH', body: args })
-			)
-	);
-
-	// ------------------------------------------- kanban: workflow templates
+	// ------------------------------------------- workflow templates (read-only)
 
 	server.registerTool(
 		'kanban_list_templates',
 		{ annotations: READ_ONLY,
 			description:
-				'List workflow templates for ultra-defined recurring work (SPU builds, cartridge fills). ' +
-				'Capture from one via kanban_capture templateId — the item lands already processed and DoR-complete.'
+				'List workflow templates for recurring work (SPU builds, cartridge fills). Read-only: templates cannot be changed through this connection. ' +
+				'Create an item from one with kanban_capture templateId — it takes the template\'s title, tags and final output.'
 		},
 		async () => callAgentApi(fetcher, '/api/agent/operations/kanban/templates')
 	);
 
-	server.registerTool(
-		'kanban_set_template',
-		{ annotations: WRITE_TOOL,
-			description:
-				'Create or update a workflow template (actor needs kanban:admin). Templates encode the SOP shape once: ' +
-				'title, size class, class of service, and a pre-written DoR deliverable. Investigations (spikes) cannot be templated.',
-			inputSchema: z.object({
-				actor: z.string().describe('Username with kanban:admin (required — never guess).'),
-				templateId: z.string().optional().describe('Omit to create; provide to update.'),
-				name: z.string().optional(),
-				itemType: z.enum(['deliverable', 'chore']).optional(),
-				sizeClass: z.enum(['short', 'medium', 'long']).optional(),
-				classOfService: z.enum(['standard', 'fixed_date', 'chore', 'expedite']).optional(),
-				titleTemplate: z.string().optional(),
-				dor: z.object({ deliverable: z.string().describe("What will exist or be true when this is done — and how you'd verify it. Outcome, not steps."), handoffBrief: z.string().optional() }).optional(),
-				tags: z.array(z.string()).optional().describe('Tags stamped on items captured from this template (KB2-16: tags replaced projects).'),
-				active: z.boolean().optional(),
-				notes: z.string().optional()
-			})
-		},
-		async (args) =>
-			machineWrite('kanban_set_template', (args as any).actor, () =>
-				callAgentApi(fetcher, '/api/agent/operations/kanban/templates', { method: 'POST', body: args })
-			)
-	);
-
-	// ------------------------------------------- kanban: standing work (supply)
+	// ------------------------------------------- standing work (supply)
 
 	server.registerTool(
 		'kanban_standing_status',
 		{ annotations: READ_ONLY,
 			description:
-				'Supply loops (KB2-13): live actual-vs-target for standing targets (e.g. "keep 40 filled cartridges on hand") PLUS ' +
+				'Supply check: live actual-vs-target for standing targets (e.g. "keep 40 filled cartridges on hand") PLUS ' +
 				'parts at/below their minimum order qty (partsReorder rows — no per-part targets needed). Pass spawn:true to also ' +
-				'spawn the supply cards for anything below its trigger (idempotent — never duplicates). Spawned cards are ' +
-				'auto-shaped and auto-committed straight to the bottom of the ready queue (exempt from ready cap and chore ' +
-				'allocation) unless the target has autoCommit:false.',
+				'create the supply items for anything below its trigger (idempotent — one open item per target or part, never a duplicate). ' +
+				'A spawned supply item is a list item in holding, tagged supply; someone takes it from there.',
 			inputSchema: z.object({
-				spawn: z.boolean().optional().describe('Also spawn supply cards for targets/parts below their trigger.'),
-				actor: z.string().optional().describe('Username recorded on spawned cards (defaults to system:supply).')
+				spawn: z.boolean().optional().describe('Also create supply items for targets/parts below their trigger.'),
+				actor: z.string().optional().describe('Username recorded on spawned items (defaults to system:supply).')
 			})
 		},
 		async ({ spawn, actor }) =>
@@ -1493,12 +1443,11 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		'kanban_set_standing_target',
 		{ annotations: WRITE_TOOL,
 			description:
-				'Create or update a standing supply target. metric.kind: cartridge_phase_count (params.statuses[], optional ' +
+				'HUMAN-ONLY: changing a standing supply target is done by a person signed in to BIMS; this tool is refused and returns where to do it. ' +
+				'For reference, a target has metric.kind cartridge_phase_count (params.statuses[], optional ' +
 				'params.skus[]), part_stock (params.partId), reagent_stock (params.catalogId/variantKey/type, optional ' +
 				'params.statuses[] default ["active"], params.measure "count"|"volume"), or manual (params.value). Below the ' +
-				'reorder point the system spawns ONE supply card, auto-committed straight to ready (KB2-13) — set ' +
-				'autoCommit:false to instead file a captured option through the normal commitment point. templateId links a ' +
-				'KanbanTemplate whose shape (size/class/DoR) the spawned card uses.',
+				'reorder point the system creates ONE supply item in holding (tag supply).',
 			inputSchema: z.object({
 				actor: z.string().describe('Username (required — never guess).'),
 				targetId: z.string().optional().describe('Omit to create; provide to update.'),
@@ -1513,9 +1462,7 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 				reorderPoint: z.number().optional(),
 				batchSize: z.number().optional(),
 				spawnItemType: z.enum(['chore', 'deliverable']).optional(),
-				spawnSizeClass: z.enum(['short', 'medium', 'long']).optional().describe('Size class stamped on spawned cards (default short).'),
-				autoCommit: z.boolean().optional().describe('Default true: spawned cards land directly in ready. false = KB2-10 captured option.'),
-				templateId: z.string().optional().describe('Optional KanbanTemplate whose shape the spawned card uses.'),
+				templateId: z.string().optional().describe('Optional workflow template whose title tags and final output the spawned item uses.'),
 				active: z.boolean().optional(),
 				notes: z.string().optional()
 			})
@@ -1530,9 +1477,9 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		'kanban_create_subtasks',
 		{ annotations: WRITE_TOOL,
 			description:
-				'Bulk-create subtasks under a parent kanban task. Every subtask starts as a captured Tier-1 option. Each subtask is audit-logged.',
+				"Create subtasks under a parent item. Each subtask is a list item with parentTaskId set; it goes on the parent owner's list (holding when the parent has no owner) unless the subtask names its own assignee. Tags default to the parent's. Each subtask is audit-logged.",
 			inputSchema: z.object({
-				parentTaskId: z.string().describe('The parent task _id.'),
+				parentTaskId: z.string().describe('The parent item _id (a tracking number also works).'),
 				subtasks: z
 					// NOTE: no z.undefined() here — zod v4's toJSONSchema throws
 					// "Undefined cannot be represented in JSON Schema" on it, which
@@ -1541,7 +1488,8 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 					// A nested parentTaskId is stripped in the handler instead.
 					.array(z.object({ ...CAPTURE_ITEM_SHAPE }))
 					.min(1)
-					.describe('Subtasks to create — same shape as a capture item (dor / links / blockedBy allowed). Assignee and tags default to the parent\'s.'),
+					.max(50)
+					.describe('Subtasks to create — same shape as a capture item (dor / links / blockedBy allowed).'),
 				actor: z.string().optional().describe('Username of the human driving this change (defaults to "agent").')
 			})
 		},
@@ -1560,12 +1508,12 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 		'kanban_merge_tasks',
 		{ annotations: WRITE_TOOL,
 			description:
-				'Merge one kanban task into another: the source task\'s description and tags fold into the target, and the source is archived. ' +
-				'Use for duplicates. Audit-logged on both tasks.',
+				'Merge one item into another: the source\'s description and tags fold into the target; the source is set to dropped with the reason "merged into TASK-n" and archived. ' +
+				'Use for duplicates. Audit-logged on both items.',
 			inputSchema: z.object({
 				actor: ACTOR_FIELD,
-				targetTaskId: z.string().describe('The task that survives.'),
-				sourceTaskId: z.string().describe('The duplicate task to fold in and archive.'),
+				targetTaskId: z.string().describe('The item that survives.'),
+				sourceTaskId: z.string().describe('The duplicate item to fold in.'),
 				reason: z.string().optional().describe('Why the merge was made.')
 			})
 		},
@@ -1578,96 +1526,13 @@ export function buildBimsMcpServer(fetcher: Fetcher): McpServer {
 	server.registerTool(
 		'kanban_task_transitions',
 		{ annotations: READ_ONLY,
-			description: 'The status-transition history of a kanban task (when it moved between columns and why).',
-			inputSchema: z.object({ taskId: z.string().describe('The task _id.') })
+			description:
+				'The status history of an item: when it moved, who moved it, by which route (via: list for the daily list) and why. ' +
+				'History entries use the old board status names (ready = on_list, wip = doing, captured = holding, declined = dropped); currentListStatus is the item\'s list status now.',
+			inputSchema: z.object({ taskId: z.string().describe('The item _id.') })
 		},
 		async ({ taskId }) =>
 			callAgentApi(fetcher, `/api/agent/operations/kanban/tasks/${encodeURIComponent(taskId)}/transitions`)
-	);
-
-	server.registerTool(
-		'kanban_propose_changes',
-		{ annotations: WRITE_TOOL,
-			description:
-				'Attach improvement proposals (split / merge / enrich) to kanban tasks for a human to approve, edit, or veto. ' +
-				'Use this instead of direct mutation when a change is judgment-heavy and should be reviewed.',
-			inputSchema: z.object({
-				actor: ACTOR_FIELD,
-				proposals: z
-					.array(
-						z.object({
-							type: z.enum(['split', 'merge', 'enrich']),
-							targetTaskId: z.string(),
-							details: z.string().optional().describe('Human-readable rationale.'),
-							suggestedActions: z.array(z.string()).optional()
-						})
-					)
-					.min(1)
-			})
-		},
-		async ({ proposals, actor }: any) =>
-			machineWrite('kanban_propose_changes', actor, (resolved) =>
-				callAgentApi(fetcher, '/api/agent/operations/kanban/proposals', {
-					method: 'POST',
-					body: { proposals, actor: resolved }
-				})
-			)
-	);
-
-	server.registerTool(
-		'kanban_decide_proposal',
-		{ annotations: WRITE_TOOL,
-			description: 'Resolve a pending kanban proposal: approve, edit, or veto it.',
-			inputSchema: z.object({
-				proposalId: z.string().describe('The proposal id.'),
-				decision: z.enum(['approved', 'edited', 'vetoed']),
-				reason: z.string().optional(),
-				editNotes: z.string().optional(),
-				decidedBy: z.string().optional().describe('Who made the decision.')
-			})
-		},
-		async ({ proposalId, ...rest }) =>
-			machineWrite('kanban_decide_proposal', (rest as any).actor, () =>
-				callAgentApi(fetcher, `/api/agent/operations/kanban/proposals/${encodeURIComponent(proposalId)}`, {
-					method: 'PATCH',
-					body: rest
-				})
-			)
-	);
-
-	server.registerTool(
-		'kanban_list_violations',
-		{ annotations: READ_ONLY,
-			description:
-				'List kanban workflow violations (e.g. WIP-limit breaches, stale tasks). Filter by resolution state, type, or task.',
-			inputSchema: z.object({
-				resolved: z.boolean().optional(),
-				type: z.string().optional(),
-				taskId: z.string().optional(),
-				page: z.number().int().min(1).optional(),
-				limit: z.number().int().min(1).max(100).optional()
-			})
-		},
-		async (args) => callAgentApi(fetcher, '/api/agent/operations/kanban/violations', { query: args })
-	);
-
-	server.registerTool(
-		'kanban_report_violation',
-		{ annotations: WRITE_TOOL,
-			description: 'Record a kanban workflow violation against a task. Audit-logged.',
-			inputSchema: z.object({
-				actor: ACTOR_FIELD,
-				type: z.string().describe('Violation type slug.'),
-				taskId: z.string(),
-				description: z.string(),
-				assignee: z.string().optional(),
-				severity: z.string().optional()
-			})
-		},
-		async (args) =>
-			machineWrite('kanban_report_violation', (args as any).actor, (actor) =>
-				callAgentApi(fetcher, '/api/agent/operations/kanban/violations', { method: 'POST', body: { ...args, actor } })
-			)
 	);
 
 	// ----------------------------------------------------------- approvals

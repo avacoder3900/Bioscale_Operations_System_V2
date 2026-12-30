@@ -74,6 +74,8 @@ const servoReadingSchema = new Schema(
 const robotArmPoseCalibrationSchema = new Schema(
 	{
 		_id: { type: String, required: true },
+		/** robot_arm_sets _id; missing = Set 1 (written before Sets). */
+		setId: { type: String },
 		poseId: { type: String, required: true },
 		/** The pose's name at capture, so history reads true after a rename. */
 		poseName: { type: String, required: true },
@@ -107,6 +109,9 @@ const robotArmPoseCalibrationSchema = new Schema(
 		captureDriftSteps: { type: Number, default: null },
 		supersededAt: { type: Date, default: null },
 		supersededBy: { type: String, default: null },
+		/** Floor Write API (2026-12-11): the floor never deletes; it archives in place (archivedAt/archivedBy). */
+		archivedAt: { type: Date, default: null },
+		archivedBy: { type: operatorRef, default: null },
 		/** The most recent check without motion (Check now) or verified-run step against this reference. */
 		lastCheck: {
 			at: Date,
@@ -126,6 +131,8 @@ const robotArmPoseCalibrationSchema = new Schema(
 
 robotArmPoseCalibrationSchema.index({ poseId: 1, status: 1 });
 robotArmPoseCalibrationSchema.index({ cameraName: 1, status: 1 });
+// Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6). Not built on boot: scripts/ensure-indexes.ts.
+robotArmPoseCalibrationSchema.index({ setId: 1, cameraName: 1, status: 1 });
 
 export const RobotArmPoseCalibration =
 	mongoose.models.RobotArmPoseCalibration || mongoose.model('RobotArmPoseCalibration', robotArmPoseCalibrationSchema, 'robot_arm_pose_calibrations');

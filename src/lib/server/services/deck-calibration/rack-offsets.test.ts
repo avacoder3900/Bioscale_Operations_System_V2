@@ -56,6 +56,7 @@ import {
 	saveRackOffset,
 	revertRackOffset,
 	getRackOffset,
+	findRackOffset,
 	listRackOffsets
 } from './rack-offsets';
 
@@ -178,5 +179,24 @@ describe('robot-arm line vs normal line (2026-11-19)', () => {
 		expect(r.after).toEqual({ x: 2, y: 0, z: 0 });
 		expect(store.audits.map((a) => a.tableName)).toEqual(['arm_line_labware_offsets', 'arm_line_labware_offsets', 'arm_line_labware_offsets']);
 		await expect(revertRackOffset({ robotId: B07, loadName: TUBE, user })).rejects.toThrow(/nothing to revert/);
+	});
+});
+
+describe('findRackOffset (2026-12-10: a lookup that tells "never taught" from 0)', () => {
+	const TUBE24 = 'custom_2ml_24_tube_rack';
+	it('returns null when this line has no row, and the row (even a zero one) when it has', async () => {
+		expect(await findRackOffset(B07, TUBE24, 'arm')).toBeNull();
+		expect(await findRackOffset(B07, TUBE24, 'standard')).toBeNull();
+		await saveRackOffset({ robotId: B07, loadName: TUBE24, vector: { x: 0, y: 0, z: 0 }, user });
+		const std = await findRackOffset(B07, TUBE24, 'standard');
+		expect(std?.vector).toEqual({ x: 0, y: 0, z: 0 });
+		expect(std?.slotName).toBe('10');
+		// The normal line's row is not the arm line's.
+		expect(await findRackOffset(B07, TUBE24, 'arm')).toBeNull();
+		// Another robot's row is not this robot's.
+		expect(await findRackOffset(R04, TUBE24, 'standard')).toBeNull();
+	});
+	it('returns null for a load name that is not a slot 10/11 rack', async () => {
+		expect(await findRackOffset(B07, 'some_plate', 'arm')).toBeNull();
 	});
 });

@@ -27,8 +27,8 @@ interface Env {
 const CORS_HEADERS = {
 	'Access-Control-Allow-Origin': '*',
 	'Access-Control-Allow-Methods': 'GET, HEAD, PUT, DELETE, OPTIONS',
-	'Access-Control-Allow-Headers': 'Content-Type, X-Upload-Secret, X-Upload-Token, X-Upload-Expires, X-Upload-Max',
-	'Access-Control-Expose-Headers': 'Content-Length, Content-Type',
+	'Access-Control-Allow-Headers': 'Content-Type, Range, X-Upload-Secret, X-Upload-Token, X-Upload-Expires, X-Upload-Max',
+	'Access-Control-Expose-Headers': 'Content-Length, Content-Type, Content-Range, Accept-Ranges',
 	'Access-Control-Max-Age': '86400',
 };
 
@@ -141,20 +141,31 @@ export default {
 			});
 		}
 
-		// GET /file/:key — read from R2
+		// GET /file/:key — read from R2. Honours `Range: bytes=…` (206 + Content-Range), so
+		// BIMS can serve large sonic recordings to the audio player a piece at a time.
 		if (request.method === 'GET' && path.startsWith('/file/')) {
 			const key = decodeURIComponent(path.slice('/file/'.length));
-			const object = await env.BUCKET.get(key);
+			const wantsRange = /^bytes=\d*-\d*$/.test((request.headers.get('Range') ?? '').trim());
+			const object = await env.BUCKET.get(key, wantsRange ? { range: request.headers } : undefined);
 			if (!object) {
 				return new Response('Not found', { status: 404, headers: CORS_HEADERS });
 			}
-			return new Response(object.body, {
-				headers: {
-					...CORS_HEADERS,
-					'Content-Type': object.httpMetadata?.contentType || 'application/octet-stream',
-					'Cache-Control': 'public, max-age=31536000'
-				}
-			});
+			const headers: Record<string, string> = {
+				...CORS_HEADERS,
+				'Content-Type': object.httpMetadata?.contentType || 'application/octet-stream',
+				'Cache-Control': 'public, max-age=31536000',
+				'Accept-Ranges': 'bytes'
+			};
+			const r = object.range as { offset?: number; length?: number; suffix?: number } | undefined;
+			if (wantsRange && r) {
+				const length = r.suffix != null ? Math.min(r.suffix, object.size) : (r.length ?? object.size - (r.offset ?? 0));
+				const offset = r.suffix != null ? object.size - length : (r.offset ?? 0);
+				headers['Content-Range'] = `bytes ${offset}-${offset + length - 1}/${object.size}`;
+				headers['Content-Length'] = String(length);
+				return new Response(object.body, { status: 206, headers });
+			}
+			headers['Content-Length'] = String(object.size);
+			return new Response(object.body, { headers });
 		}
 
 		// DELETE /file/:key — delete from R2

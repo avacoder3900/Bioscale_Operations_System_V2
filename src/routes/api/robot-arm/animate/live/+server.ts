@@ -13,11 +13,14 @@
  *
  * Refused (409) while a session owns the arm, torque is off, a servo is too
  * hot, or a goal is far from the arm; the arm MOVES on POST. Session auth +
- * manufacturing permissions, like /torque.
+ * manufacturing permissions, like /torque. The arm is the picked Robot Arm
+ * Set's (the `bims_arm_set` cookie, as on the Teach page).
  */
 import { json } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
 import { AnimateError, liveMove, playbackActive, readArm } from '$lib/server/robot-arm-animation';
+import { armClientFor } from '$lib/server/robot-arm-client';
+import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
 import type { RequestHandler } from './$types';
 
 const noStore = { headers: { 'Cache-Control': 'no-store' } };
@@ -28,26 +31,27 @@ function failure(err: unknown) {
 	return json({ error: e?.message ?? String(err) }, { status, ...noStore });
 }
 
-export const GET: RequestHandler = async ({ locals }) => {
+export const GET: RequestHandler = async ({ locals, cookies }) => {
 	if (!locals.user) return json({ error: 'Unauthorized' }, { status: 401 });
 	requirePermission(locals.user, 'manufacturing:read');
 	try {
-		const active = await playbackActive();
+		const set = await selectedRobotArmSet(cookies);
+		const active = await playbackActive(null, armClientFor(set));
 		if (active) return json({ active, positions: null, temps: null, torqueOn: null }, noStore);
-		const arm = await readArm();
+		const arm = await readArm(set);
 		return json({ active: null, positions: arm.positions, temps: arm.temps, torqueOn: arm.torqueOn }, noStore);
 	} catch (err) {
 		return failure(err);
 	}
 };
 
-export const POST: RequestHandler = async ({ locals, request }) => {
+export const POST: RequestHandler = async ({ locals, request, cookies }) => {
 	if (!locals.user) return json({ error: 'Unauthorized' }, { status: 401 });
 	requirePermission(locals.user, 'manufacturing:write');
 	const body = (await request.json().catch(() => null)) as { goals?: unknown } | null;
 	if (!body) return json({ error: 'Body must be JSON { goals: { servoId: position } }.' }, { status: 400, ...noStore });
 	try {
-		return json(await liveMove({ goals: body.goals }), noStore);
+		return json(await liveMove({ goals: body.goals }, await selectedRobotArmSet(cookies)), noStore);
 	} catch (err) {
 		return failure(err);
 	}

@@ -7,31 +7,27 @@
  * (Ot2MoveSync.cursor), writing one robot_arm_moves row per command that has
  * ended. Row ids are the run id + the command's index, so a read repeated
  * after a timeout never doubles a row. Bounded by a time budget: whatever is
- * left is read next time. Callers: the Movement Log page on load and the
- * wax-fill loop when its OT-2 run ends.
- *
- * recordArmLoopStep() writes the arm's measured side: one row per loop play
- * (Grab, Withdraw, Fail), from the play request to the arrival check.
+ * left is read next time. Caller: the Movement Log page on load.
  *
  * Neither throws: a missing log row must never fail a run or a page.
  */
 import { connectDB } from './db/connection';
+import { floorEnabled } from './floor/config';
 import { Ot2MoveSync, RobotArmMove } from './db/models';
+import { stampMoveRows } from './robot-arm-set';
 import { getRobot, robotGet } from './opentrons/proxy';
-import { armLinkStatus, robotSlot } from './ot2-arm-link';
+import { armLinkStatus, linkSetFor, robotSlot } from './ot2-arm-link';
 import { runHistoryRows, type SentAction } from '$lib/robot-arm/run-history';
 import {
 	commandTiming,
 	isRunEnded,
 	onPiClock,
 	keptParams,
-	loopStepLine,
 	ot2CommandError,
 	ot2CommandCancelled,
 	ot2CommandLine,
 	pickLoggable,
 	runNames,
-	type LoopStep,
 	type Ot2RowDraft,
 	type Ot2RunNames
 } from '$lib/robot-arm/ot2-move-log';
@@ -115,7 +111,13 @@ export function ot2Docs(robotRef: { _id: string; name: string }, runId: string, 
 export async function insertOt2Docs(docs: unknown[]): Promise<number> {
 	if (!docs.length) return 0;
 	try {
-		await RobotArmMove.insertMany(docs, { ordered: false });
+		// On the floor with a logged-in user behind it: the Floor Write API (logs.appendMove, batched, queued offline).
+		if (floorEnabled()) {
+			const sent = await (await import('./floor/log-writer')).floorAppendMoves(await stampMoveRows(docs as Record<string, unknown>[]));
+			if (sent !== null) return sent;
+		}
+		// Each row by its own robot (OT-2 rows), else the default Set (GPIO and video rows).
+		await RobotArmMove.insertMany(await stampMoveRows(docs as Record<string, unknown>[]), { ordered: false });
 		return docs.length;
 	} catch (e: any) {
 		if (e?.code !== 11000 && !e?.writeErrors?.every?.((w: any) => (w.code ?? w.err?.code) === 11000)) throw e;
@@ -126,7 +128,7 @@ export async function insertOt2Docs(docs: unknown[]): Promise<number> {
 /** The robot's clock offset the arm Pi measured over the cable, when the Pi's link is to THIS robot. */
 async function piClockOffset(robot: any): Promise<number | null> {
 	try {
-		const { status } = await armLinkStatus();
+		const { status } = await armLinkStatus({}, await linkSetFor(robot?._id));
 		const off = (status as any)?.clock?.offset_ms;
 		return status && robotSlot(status.robot?.name) === robotSlot(robot?.name) && Number.isFinite(off) ? Number(off) : null;
 	} catch {
@@ -138,7 +140,8 @@ async function piClockOffset(robot: any): Promise<number | null> {
 let sentSinceCache: Date | null = null;
 async function sentLoggedSince(): Promise<Date | null> {
 	if (sentSinceCache) return sentSinceCache;
-	const first = (await RobotArmMove.findOne({ kind: 'run_action_sent' }).sort({ at: 1 }).select('at').lean()) as any;
+	// Only OT-2 rows are Run Action Sent (recordOt2Action); the device lets the { device, kind, at } index answer.
+	const first = (await RobotArmMove.findOne({ device: 'ot2', kind: 'run_action_sent' }).sort({ at: 1 }).select('at').lean()) as any;
 	if (first?.at) sentSinceCache = new Date(first.at);
 	return sentSinceCache;
 }
@@ -158,10 +161,20 @@ async function logRunHistory(robotRef: { _id: string; name: string }, runId: str
 	}
 }
 
-async function syncRun(robot: any, runId: string, deadline: number): Promise<{ logged: number; pending: boolean }> {
+/**
+ * The robot's GET /runs gives each run whole, the same as GET /runs/:id
+ * (checked on B14 2026-12-10: same keys, same values), so a run read from that
+ * list is not asked for again: one bridge hop (0.6-3 s) saved per open run.
+ */
+export function runFromList(listed: unknown): Record<string, unknown> | null {
+	const r = listed && typeof listed === 'object' ? (listed as Record<string, unknown>) : null;
+	return r && typeof r.id === 'string' && typeof r.status === 'string' && Array.isArray(r.actions) ? r : null;
+}
+
+async function syncRun(robot: any, runId: string, deadline: number, listed: unknown = null): Promise<{ logged: number; pending: boolean }> {
 	const state = ((await Ot2MoveSync.findById(runId).lean()) as any) ?? null;
 	if (state?.done) return { logged: 0, pending: false };
-	const run = (await readJson(robot, `/runs/${runId}`, deadline))?.data ?? {};
+	const run: any = runFromList(listed) ?? (await readJson(robot, `/runs/${runId}`, deadline))?.data ?? {};
 	const runStatus = run.status ? String(run.status) : null;
 	const names = runNames(run);
 	const proto = state?.protocolName ?? (await protocolName(robot, run.protocolId, deadline));
@@ -175,12 +188,15 @@ async function syncRun(robot: any, runId: string, deadline: number): Promise<{ l
 	let logged = history.logged;
 	let blocked = false;
 	let total = Number.POSITIVE_INFINITY;
-	const save = (done: boolean) =>
-		Ot2MoveSync.updateOne(
-			{ _id: runId },
-			{ $set: { robot: robotRef, cursor, done, runStatus, protocolName: proto, runCreatedAt: run.createdAt ? new Date(run.createdAt) : null, syncedAt: new Date() } },
-			{ upsert: true }
-		);
+	const save = async (done: boolean) => {
+		const fields = { robot: robotRef, cursor, done, runStatus, protocolName: proto, runCreatedAt: run.createdAt ? new Date(run.createdAt) : null, syncedAt: new Date() };
+		// On the floor with a logged-in user behind it: the Floor Write API (logs.appendOt2Sync, queued offline).
+		if (floorEnabled()) {
+			const f = await import('./floor/log-writer');
+			if (await f.floorLog('logs.appendOt2Sync', { target: { id: runId }, data: f.wire({ ...fields, protocolName: fields.protocolName ?? null }) })) return;
+		}
+		await Ot2MoveSync.updateOne({ _id: runId }, { $set: fields }, { upsert: true });
+	};
 	try {
 		while (cursor < total && !blocked) {
 			const page = await readJson(robot, `/runs/${runId}/commands?cursor=${cursor}&pageLength=${PAGE}`, deadline);
@@ -225,11 +241,13 @@ export async function syncRobotRecord(robot: any, deadline: number, runId?: stri
 	try {
 		await connectDB();
 		let runIds: string[];
+		const listed = new Map<string, unknown>();
 		if (runId) runIds = [runId];
 		else {
 			const list: any[] = (await readJson(robot, '/runs', deadline))?.data ?? [];
 			const since = Date.now() - RECENT_DAYS * 86_400_000;
 			const recent = list.filter((r) => r?.id && (!r.createdAt || new Date(r.createdAt).getTime() >= since));
+			for (const r of recent) listed.set(String(r.id), r);
 			const done = new Set(
 				((await Ot2MoveSync.find({ _id: { $in: recent.map((r) => String(r.id)) }, done: true }).select('_id').lean()) as any[]).map((d) => String(d._id))
 			);
@@ -240,7 +258,7 @@ export async function syncRobotRecord(robot: any, deadline: number, runId?: stri
 				.map((r) => String(r.id));
 		}
 		for (const id of runIds) {
-			const r = await syncRun(robot, id, deadline);
+			const r = await syncRun(robot, id, deadline, listed.get(id) ?? null);
 			logged += r.logged;
 			pending ||= r.pending;
 		}
@@ -249,41 +267,5 @@ export async function syncRobotRecord(robot: any, deadline: number, runId?: stri
 		if (e instanceof OutOfTime) return { robot: robot?.name ?? null, logged, pending: true, error: null };
 		console.warn('[ot2-move-log] sync failed:', e instanceof Error ? e.message : e);
 		return { robot: robot?.name ?? null, logged, pending: true, error: e instanceof Error ? e.message : String(e) };
-	}
-}
-
-/** One measured arm loop step: the play was sent at `startedAt`, the arrival check passed now. */
-export async function recordArmLoopStep(o: {
-	step: LoopStep;
-	loopId: string;
-	cart: number;
-	startedAt: Date | string | null | undefined;
-	plannedS: number | null | undefined;
-	animation: string | null | undefined;
-	user: { _id: string; username: string } | null;
-}): Promise<void> {
-	if (process.env.VITEST || !o.startedAt) return;
-	const at = new Date(o.startedAt);
-	if (!Number.isFinite(at.getTime())) return;
-	const endAt = new Date();
-	try {
-		await connectDB();
-		await RobotArmMove.create({
-			device: 'arm',
-			at,
-			endAt,
-			durationMs: Math.max(0, endAt.getTime() - at.getTime()),
-			kind: 'loop_step',
-			what: o.step,
-			line: loopStepLine(o.step, o.cart, o.plannedS ?? null, o.animation ?? null),
-			ok: true,
-			error: null,
-			from: 'Run',
-			movedBy: o.user ? { _id: o.user._id, username: o.user.username } : null,
-			loopId: o.loopId,
-			cart: o.cart
-		});
-	} catch (err) {
-		console.warn('[arm-move-log] loop step write failed:', err instanceof Error ? err.message : err);
 	}
 }

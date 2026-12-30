@@ -18,12 +18,13 @@ holds (raw YUYV, no JPEG round trip).
 Routes (mounted with the same view access as snapshot.jpg: ?token=, x-api-key
 or the arm_view cookie):
 
-  GET /cameras/{name}/video.h264?res=480p|720p|1080p&fps=1..30[&kbps=200..8000]
-      Without kbps ("Auto"): constant quality (CRF) under a per-resolution
-      ceiling, so a still scene costs little. With kbps: that bitrate is the
-      target and the ceiling, chosen by the operator in BIMS.
+  GET /cameras/{name}/video.h264?res=480p|720p|1080p&fps=1..30[&kbps=200..8000][&ceiling=500..8000]
+      Without kbps ("Auto"): constant quality (CRF) under a ceiling, so a still
+      scene costs little. The ceiling is the operator's Auto Ceiling from BIMS
+      (?ceiling=, kbit/s), else a per-resolution default. With kbps: that
+      bitrate is the target and the ceiling, chosen by the operator in BIMS.
       Annex-B H.264 byte stream: an access-unit delimiter before every frame,
-      SPS/PPS before every keyframe, a keyframe every 2 s. Constrained Baseline
+      SPS/PPS before every keyframe, a keyframe every 4 s. One slice per frame. Constrained Baseline
       (no B-frames), so any browser decoder takes it with no reordering delay.
       CORS open (Access-Control-Allow-Origin: *): the browser reads it with
       fetch() + WebCodecs, and the credential is in the query, never a cookie.
@@ -91,7 +92,20 @@ def _env_float(key: str, default: float) -> float:
 MAX_STREAMS = int(_env_float("VIDEO_MAX_STREAMS", 3))
 REFUSE_C = _env_float("VIDEO_REFUSE_C", 82.0)
 STOP_C = _env_float("VIDEO_STOP_C", 84.0)
-THREADS = int(_env_float("VIDEO_X264_THREADS", 2))
+# One encoder thread, one slice per frame (2026-12-09). With -tune zerolatency
+# x264 used sliced threads: every frame was 2 halves, each with its own share
+# of the bits. Moving the camera at 1 Mbit/s 720p, each half ran out of bits
+# part-way and x264 repeated the previous picture for the rest (rows identical
+# to the previous frame, top slice 1-4 KB, bottom 130-500 bytes): the operator
+# saw the lower part of the picture lag behind as a tear. One slice gives rate
+# control the whole frame. More threads would be frame threads (+1 frame delay).
+THREADS = int(_env_float("VIDEO_X264_THREADS", 1))
+# VBV buffer in seconds of the rate (2026-12-09, was 1): lets a burst of motion
+# borrow the bits a still moment did not use instead of skipping rows.
+VBV_SECONDS = _env_float("VIDEO_VBV_SECONDS", 2.0)
+# Seconds between keyframes (2026-12-09, was 2): a 720p keyframe is up to 64 KB,
+# half a second of a 1 Mbit/s budget, and the frames after it paid for it.
+KEYFRAME_S = _env_float("VIDEO_KEYFRAME_S", 4.0)
 # Pipe into ffmpeg (2026-12-04): a 1080p YUYV frame is 4 MB, and through the
 # default 64 KB pipe it went over in ~64 hand-offs (feeder + ffmpeg woke ~700-800
 # times a second at 30 fps). 1 MiB = /proc/sys/fs/pipe-max-size on arm-pi.
@@ -114,7 +128,9 @@ RESOLUTIONS = {"480p": 480, "720p": 720, "1080p": 1080}
 # public route measured ~4.5 Mbit/s, so 1080p30 stays under it. A still scene
 # encodes far below these; they only bite while the arm moves.
 MAX_KBPS = {"480p": 900, "720p": 1800, "1080p": 3500}
-CRF = 25
+# Auto's quality target: lower is sharper, ~6 steps doubles the bits.
+# 20 = High (Alejandro, 2026-12-09; was 25).
+CRF = int(_env_float("VIDEO_CRF", 20))
 
 _TEMP = Path("/sys/class/thermal/thermal_zone0/temp")
 
@@ -234,12 +250,14 @@ def _camera_exposure(worker: Any) -> Optional[dict]:
 
 class _Stream:
     def __init__(self, camera: str, res: str, fps: int, worker: Any, kbps: Optional[int] = None,
-                 view: Optional[str] = None, client: Optional[str] = None, route: Optional[str] = None) -> None:
+                 view: Optional[str] = None, client: Optional[str] = None, route: Optional[str] = None,
+                 ceiling: Optional[int] = None) -> None:
         self.sid = _vlog.BOOT_ID + "-" + os.urandom(3).hex()
         self.camera = camera
         self.res = res
         self.fps = fps
-        self.kbps = kbps  # None = Auto (CRF under MAX_KBPS)
+        self.kbps = kbps  # None = Auto (CRF under the ceiling)
+        self.ceiling = ceiling  # Auto Ceiling from BIMS (kbit/s); None = MAX_KBPS default
         self.view = view
         self.client = client
         self.route = route
@@ -291,10 +309,15 @@ class _Stream:
         self.out_size = [out_w, out_h]
         if self.kbps:
             kbps = self.kbps
-            rate = ["-b:v", f"{kbps}k", "-maxrate", f"{kbps}k", "-bufsize", f"{kbps}k"]
+            buf = round(kbps * VBV_SECONDS)
+            rate = ["-b:v", f"{kbps}k", "-maxrate", f"{kbps}k", "-bufsize", f"{buf}k"]
         else:
-            kbps = max(200, round(MAX_KBPS[self.res] * max(self.fps, 10) / 30))
-            rate = ["-crf", str(CRF), "-maxrate", f"{kbps}k", "-bufsize", f"{kbps}k"]
+            if self.ceiling:
+                kbps = self.ceiling
+            else:
+                kbps = max(200, round(MAX_KBPS[self.res] * max(self.fps, 10) / 30))
+            buf = round(kbps * VBV_SECONDS)
+            rate = ["-crf", str(CRF), "-maxrate", f"{kbps}k", "-bufsize", f"{buf}k"]
         self.kbps_ceiling = kbps
         info = _ffmpeg()
         # _shrink = (macropixel width, height, interpolation) the feeder resizes to, or None.
@@ -314,8 +337,8 @@ class _Stream:
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
             "-profile:v", "baseline", "-threads", str(THREADS),
             *rate,
-            "-g", str(self.fps * 2), "-keyint_min", str(self.fps),
-            "-x264-params", "aud=1:repeat-headers=1",
+            "-g", str(max(1, round(self.fps * KEYFRAME_S))), "-keyint_min", str(self.fps),
+            "-x264-params", "aud=1:repeat-headers=1:sliced-threads=0:slices=1",
             info["fps_flag"], "passthrough" if info["fps_flag"] == "-fps_mode" else "0",
             "-flush_packets", "1", "-f", "h264", "pipe:1",
         ]
@@ -452,7 +475,7 @@ class _Stream:
         """For the 60 s heat samples: this stream right now."""
         fps, kbps = self._rates()
         return {
-            "sid": self.sid, "res": self.res, "fps_cap": self.fps, "kbps_setting": self.kbps,
+            "sid": self.sid, "res": self.res, "fps_cap": self.fps, "kbps_setting": self.kbps, "ceiling_setting": self.ceiling,
             "seconds": round(time.monotonic() - self._t0), "measured_fps": fps, "measured_kbps": kbps,
             "encoder_cpu_pct": self._cpu.read([self.pid]) if self.pid else None,
             "write_wait_s": round(self.write_wait_s, 1),
@@ -464,7 +487,7 @@ class _Stream:
         _vlog.record(
             "stream_start", sid=self.sid, view=self.view, client=self.client, route=self.route,
             transport=getattr(self, "transport", "http"),
-            camera=self.camera, res=self.res, fps_cap=self.fps, kbps_setting=self.kbps,
+            camera=self.camera, res=self.res, fps_cap=self.fps, kbps_setting=self.kbps, ceiling_setting=self.ceiling,
             kbps_ceiling=getattr(self, "kbps_ceiling", None), out_size=self.out_size,
             camera_controls=_camera_exposure(self.worker),
             **_vlog.pi_state([s.pid for s in _open() if s.pid], open_n, meters=False),
@@ -484,7 +507,7 @@ class _Stream:
         _vlog.record(
             "stream_end", sid=self.sid, view=self.view, client=self.client, route=self.route,
             transport=getattr(self, "transport", "http"),
-            camera=self.camera, res=self.res, fps_cap=self.fps, kbps_setting=self.kbps,
+            camera=self.camera, res=self.res, fps_cap=self.fps, kbps_setting=self.kbps, ceiling_setting=self.ceiling,
             reason=self.ended or "viewer_closed", reason_detail=self.ended_detail or END_TITLES["viewer_closed"],
             seconds=round(secs, 1), frames=self.frames_in, bytes=self.bytes_out,
             avg_fps=round(self.frames_in / secs, 1) if secs > 0 else None,
@@ -636,7 +659,7 @@ class _Refused(Exception):
 
 async def _open_stream(
     name: str, res: str, fps: int, kbps: Optional[int], view: Optional[str], client: Optional[str],
-    route: Optional[str], transport: str, hold_pass: Optional[str] = None,
+    route: Optional[str], transport: str, hold_pass: Optional[str] = None, ceiling: Optional[int] = None,
 ) -> tuple[_Stream, Callable[[], None]]:
     """Checks, registers and starts one stream; raises _Refused. Shared by the
     HTTP and WebSocket routes, so both refuse and log the same way."""
@@ -667,7 +690,7 @@ async def _open_stream(
             )
         _next_id += 1
         sid = _next_id
-        stream = _Stream(name, res, fps, worker, kbps, view, client, route)
+        stream = _Stream(name, res, fps, worker, kbps, view, client, route, ceiling)
         stream.transport = transport
         _streams[sid] = stream
 
@@ -695,16 +718,17 @@ async def video_stream(
     res: str = Query("720p"),
     fps: int = Query(15, ge=1, le=60),
     kbps: Optional[int] = Query(None, ge=200, le=8000),
+    ceiling: Optional[int] = Query(None, ge=500, le=8000),
     view: Optional[str] = Query(None, max_length=40),
     client: Optional[str] = Query(None, max_length=40),
     route: Optional[str] = Query(None, max_length=40),
     hold_pass: Optional[str] = Query(None, max_length=64),
 ):
     view, client, route = _clean_id(view), _clean_id(client), _clean_id(route)
-    settings = {"camera": name, "res": res, "fps_cap": fps, "kbps_setting": kbps, "view": view, "client": client,
+    settings = {"camera": name, "res": res, "fps_cap": fps, "kbps_setting": kbps, "ceiling_setting": ceiling, "view": view, "client": client,
                 "route": route, "transport": "http"}
     try:
-        stream, forget = await _open_stream(name, res, fps, kbps, view, client, route, "http", hold_pass)
+        stream, forget = await _open_stream(name, res, fps, kbps, view, client, route, "http", hold_pass, ceiling)
     except _Refused as r:
         return _refuse(r.status, r.message, r.reason, **settings)
 
@@ -731,6 +755,7 @@ async def video_ws(
     res: str = Query("720p"),
     fps: int = Query(15, ge=1, le=60),
     kbps: Optional[int] = Query(None, ge=200, le=8000),
+    ceiling: Optional[int] = Query(None, ge=500, le=8000),
     view: Optional[str] = Query(None, max_length=40),
     client: Optional[str] = Query(None, max_length=40),
     route: Optional[str] = Query(None, max_length=40),
@@ -744,11 +769,11 @@ async def video_ws(
     messages on as they are sent (30 messages/s from the first second).
     A refusal is one text message {"error", "status"} and a close."""
     view, client, route = _clean_id(view), _clean_id(client), _clean_id(route)
-    settings = {"camera": name, "res": res, "fps_cap": fps, "kbps_setting": kbps, "view": view, "client": client,
+    settings = {"camera": name, "res": res, "fps_cap": fps, "kbps_setting": kbps, "ceiling_setting": ceiling, "view": view, "client": client,
                 "route": route, "transport": "ws"}
     await sock.accept()
     try:
-        stream, forget = await _open_stream(name, res, fps, kbps, view, client, route, "ws", hold_pass)
+        stream, forget = await _open_stream(name, res, fps, kbps, view, client, route, "ws", hold_pass, ceiling)
     except _Refused as r:
         _vlog.refused("stream_refused", r.reason, detail=r.message, status=r.status, **settings)
         try:

@@ -25,7 +25,7 @@
 	let known = $state(false);
 	let busy = $state(false);
 	let note = $state<string | null>(null);
-	let noteKind = $state<'ok' | 'warn' | 'error'>('ok');
+	let noteKind = $state<'ok' | 'error'>('ok');
 	/** Torque went off with nobody pressing Off here: the arm may be limp. */
 	let wentOff = $state(false);
 	/** Set by Off: the next OFF reading is expected, not an alarm. */
@@ -85,7 +85,7 @@
 	async function set(enable: boolean) {
 		if (busy) return;
 		const ok = enable
-			? confirm('Turn torque ON? The arm holds where it is (or, without the Pi hold route, moves to its last commanded position).')
+			? confirm('Turn torque ON? The arm holds where it is.')
 			: confirm('Turn torque OFF? The arm will go LIMP and sag. Are you supporting it?');
 		if (!ok) return;
 		busy = true;
@@ -101,13 +101,8 @@
 				else wentOff = false;
 				torqueOn = typeof body.torqueOn === 'boolean' ? body.torqueOn : enable;
 				known = true;
-				if (body.warning) {
-					note = body.warning;
-					noteKind = 'warn';
-				} else {
-					note = enable ? 'Torque On' : 'Torque Off';
-					noteKind = 'ok';
-				}
+				note = enable ? 'Torque On' : 'Torque Off';
+				noteKind = 'ok';
 			}
 		} catch (e) {
 			note = `Torque ${enable ? 'on' : 'off'} failed: ${e instanceof Error ? e.message : String(e)}`;
@@ -148,6 +143,6 @@
 	</button>
 	<button type="button" onclick={refresh} disabled={!armReachable || busy} class="underline disabled:opacity-40" title="Re-read the servos">Refresh</button>
 	{#if note}
-		<span class="basis-full" style="color: {noteKind === 'error' ? '#fca5a5' : noteKind === 'warn' ? '#fbbf24' : '#4ade80'}">{note}</span>
+		<span class="basis-full" style="color: {noteKind === 'error' ? '#fca5a5' : '#4ade80'}">{note}</span>
 	{/if}
 </div>

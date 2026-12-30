@@ -68,7 +68,9 @@ APP = SERVER / "app.py"
 KNOWN_BEFORE = {"barcode.py": {"74ca4d259bac97bcdffc3da233a30cfb"}}
 # The live arm-pi files read on 2026-12-09 (copies in tests_local/fixtures/live_pi_2026-12-09/).
 KNOWN_LIVE_APP = {"23e0677b9cc6d0f0e165f1b5481f489a"}
-KNOWN_BIMS_CLIENT = {"89c5e3673fe796f2a1b7c903e129df1f"}
+# The live 2026-12-09 copy, and the repo's signed copy (src/server/bims_client.py, 2026-12-11):
+# both make the same POST body; the signed one adds this Pi's identity headers.
+KNOWN_BIMS_CLIENT = {"89c5e3673fe796f2a1b7c903e129df1f", "a3fe8725fca6954f3ac3db471b2033c2"}
 GUARDED = ("barcode.py",)
 OWN_FILES = ("outbox.py",)
 
@@ -156,7 +158,7 @@ def main() -> int:
                 print(f"[bims_client.py] BLOCKED: md5 {h_bc} is not the 2026-12-09 copy the held POST copies; diff it, then --force")
                 blocked = True
         else:
-            print("[bims_client.py] = known 2026-12-09 version (not edited)")
+            print("[bims_client.py] = known version (not edited)")
     if "def require_api_key" not in app_src:
         print("app.py has no require_api_key; refusing to expose /system/storage unauthenticated")
         return 2

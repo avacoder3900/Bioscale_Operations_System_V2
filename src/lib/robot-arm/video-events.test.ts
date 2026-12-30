@@ -21,6 +21,12 @@ describe('text', () => {
 		expect(durationText(3720)).toBe('1 h 2 min');
 		expect(settingsText({ res: '480p', fps_cap: 30, kbps_setting: 500 })).toBe('480p 30 fps 0.5 Mbit/s');
 		expect(settingsText({ res: '720p', fps_cap: 15, kbps_setting: null })).toBe('720p 15 fps Auto Bitrate');
+		expect(settingsText({ res: '720p', fps_cap: 30, kbps_setting: null, ceiling_setting: 3000 })).toBe(
+			'720p 30 fps Auto Bitrate Ceiling 3 Mbit/s'
+		);
+		expect(settingsText({ res: '720p', fps_cap: 30, kbps_setting: 1000, ceiling_setting: 3000 })).toBe(
+			'720p 30 fps 1 Mbit/s'
+		);
 	});
 });
 

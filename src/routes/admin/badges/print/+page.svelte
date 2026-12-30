@@ -8,8 +8,6 @@
 	const revokedCount = $derived(data.badges.filter(b => b.status === 'revoked').length);
 </script>
 
-<svelte:head><title>Print {data.badges.length} badges</title></svelte:head>
-
 <div class="space-y-4">
 	<div class="no-print flex flex-wrap items-center justify-between gap-2">
 		<div>

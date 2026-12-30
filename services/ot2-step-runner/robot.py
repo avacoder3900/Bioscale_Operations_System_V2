@@ -5,6 +5,7 @@ Every request carries `opentrons-version: *`. Commands go to
 POST /maintenance_runs/{id}/commands {data:{commandType, params, intent:'setup'}};
 the robot answers 201 even for a failed command, so data.status is read.
 """
+import logging
 import time
 
 from http_util import LinkError, error_text, urllib_http
@@ -12,6 +13,22 @@ from http_util import LinkError, error_text, urllib_http
 TERMINAL_RUN = ('succeeded', 'failed', 'stopped')
 CMD_DONE = ('succeeded', 'failed')
 COMMAND_TIMEOUT_MS = 120000
+log = logging.getLogger('ot2-step-runner')
+# A command status read is only a read: one that gets no answer is asked again
+# until the robot has been silent this long (0.6.2; B07 2026-12-09: the robot
+# server answered nothing for ~10 s while the SD card was backed up, and a single
+# 10 s timeout failed the run). 0.6.5: 120 s, the same as a command's own limit
+# (B07 2026-12-09 21:47: the system log stalled 34 s on the SD card and the robot
+# server, which writes every line to it, froze with it, then answered again).
+READ_SILENT_LIMIT_S = 120.0
+READ_RETRY_PAUSE_S = 0.5
+# Status polls (0.6.7). Every GET costs the robot server an access-log line and SQL log lines in
+# journald, and B07's SD card stalls under that load (2026-12-09/10). A command the robot goes idle
+# after (a flush) is read every 50 ms for its first second, so a short command is seen as soon as
+# before, then every 100 ms. A command with others queued behind it (the lookahead window) is read
+# every 100 ms, then 200 ms after 0.5 s: the queue keeps the robot moving while it is seen.
+POLL_FLUSH = (0.05, 1.0, 0.1)    # (interval, for the first s, then interval)
+POLL_QUEUED = (0.1, 0.5, 0.2)
 
 
 class RobotError(RuntimeError):
@@ -59,6 +76,7 @@ class Robot(object):
         self._sleep = sleep or time.sleep
         self._clock = clock or time.time
         self.run_id = None
+        self.read_retries = 0
 
     # ── raw ──────────────────────────────────────────────────────────────
     def _req(self, method, path, body=None, timeout=10.0):
@@ -200,19 +218,33 @@ class Robot(object):
         return cmd
 
     def get_command(self, command_id):
-        r = self._req('GET', '/maintenance_runs/%s/commands/%s' % (self.run_id, command_id))
+        path = '/maintenance_runs/%s/commands/%s' % (self.run_id, command_id)
+        first = self._clock()
+        while True:
+            try:
+                r = self._req('GET', path)
+                break
+            except LinkError:
+                if self._clock() - first >= READ_SILENT_LIMIT_S:
+                    raise
+                self.read_retries += 1
+                log.warning('robot slow to answer a command read (%.1f s so far), asking again', self._clock() - first)
+                self._sleep(READ_RETRY_PAUSE_S)
         if not r.ok:
             if _run_gone(r):
                 raise RunGone('getCommand', error_text(r, 'robot returned %d' % r.status), r.status, _error_id(r))
             raise RobotError(error_text(r, 'Robot returned %d reading a command' % r.status))
         return (r.json or {}).get('data') or {}
 
-    def wait_command(self, cmd, poll_s=0.05):
-        """Poll until the command settles; returns the final command object."""
+    def wait_command(self, cmd, poll=POLL_FLUSH):
+        """Poll until the command settles; returns the final command object.
+        poll: (interval, fast for this many s, then interval), timed from the start of the wait."""
+        fast_s, fast_for_s, slow_s = poll
+        start = self._clock()
         while cmd.get('status') not in CMD_DONE:
             if not cmd.get('id'):
                 raise RobotError('Robot command has no id')
-            self._sleep(poll_s)
+            self._sleep(fast_s if self._clock() - start < fast_for_s else slow_s)
             client = cmd.get(CLIENT_KEY)
             cmd = dict(self.get_command(cmd['id']))
             if client:
@@ -275,4 +307,4 @@ def _iso(s):
     return datetime.fromisoformat(s).timestamp()
 
 
-__all__ = ['Robot', 'RobotError', 'CommandFailed', 'RunGone', 'LinkError', 'duration_ms']
+__all__ = ['Robot', 'RobotError', 'CommandFailed', 'RunGone', 'LinkError', 'duration_ms', 'POLL_FLUSH', 'POLL_QUEUED']

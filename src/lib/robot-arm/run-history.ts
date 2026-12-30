@@ -15,8 +15,6 @@
  * An action younger than SETTLE_MS is `deferred`: the caller keeps the run open for the next sync.
  */
 
-export const RUN_HISTORY_KINDS = ['run_action', 'run_action_sent', 'run_error'] as const;
-
 /** How far apart a robot action and BIMS's send may be (the queue can hold a send for a while). */
 export const MATCH_BEFORE_MS = 120_000;
 /** Clock slack: a robot action may read slightly before the send that caused it. */

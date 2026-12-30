@@ -92,10 +92,6 @@
 	}
 </script>
 
-<svelte:head>
-	<title>Device Crashes — Fleet Overview</title>
-</svelte:head>
-
 <div class="p-6 max-w-7xl mx-auto">
 	<!-- Header -->
 	<div class="mb-8">

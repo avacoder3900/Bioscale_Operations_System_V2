@@ -23,8 +23,10 @@
 import { error, json } from '@sveltejs/kit';
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
-import { robotArm, type CameraControlsResponse } from '$lib/server/robot-arm-client';
+import type { CameraControlsResponse } from '$lib/server/robot-arm-client';
+import { pickedArm } from '$lib/server/robot-arm-set-picker';
 import { logArmChange } from '$lib/server/robot-arm-change-log';
+import { floorAuditRow, onFloor } from '$lib/server/floor/api-write';
 import type { RequestHandler } from './$types';
 // Body parsing lives in ./body.ts: SvelteKit only allows request handlers
 // (and `_`-prefixed names) as exports from a +server.ts, and the production
@@ -35,13 +37,15 @@ function notInstalled(msg: string): boolean {
 	return /robot-arm 404/.test(msg);
 }
 
-export const GET: RequestHandler = async ({ locals, params }) => {
+export const GET: RequestHandler = async ({ locals, params, cookies }) => {
 	if (!locals.user) error(401, 'Not authenticated');
 	requirePermission(locals.user, 'manufacturing:read');
 	const name = params.name;
 	if (!name) error(400, 'Camera name required');
 	const headers = { 'Cache-Control': 'no-store' };
 	try {
+		// The camera of the Robot Arm Set picked on the Robot Arm pages.
+		const robotArm = (await pickedArm(cookies)).arm;
 		const r = await robotArm.getCameraControls(name);
 		return json({ ...r, installed: true }, { headers });
 	} catch (err) {
@@ -58,7 +62,7 @@ export const GET: RequestHandler = async ({ locals, params }) => {
 	}
 };
 
-export const POST: RequestHandler = async ({ locals, params, request }) => {
+export const POST: RequestHandler = async ({ locals, params, request, cookies }) => {
 	if (!locals.user) error(401, 'Not authenticated');
 	requirePermission(locals.user, 'manufacturing:write');
 	const name = params.name;
@@ -68,6 +72,7 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
 
 	let r: CameraControlsResponse;
 	try {
+		const robotArm = (await pickedArm(cookies)).arm;
 		r = body.reset ? await robotArm.resetCameraControls(name, body.persist) : await robotArm.setCameraControls(name, body.set!, body.persist);
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
@@ -80,7 +85,8 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
 
 	try {
 		await connectDB();
-		await AuditLog.create({
+		// The floor (Floor Write API, 2026-12-11): logs.appendAudit, queued while offline.
+		await (onFloor() ? floorAuditRow : AuditLog.create.bind(AuditLog))({
 			_id: generateId(),
 			tableName: 'robot_arm_camera_controls',
 			recordId: name,

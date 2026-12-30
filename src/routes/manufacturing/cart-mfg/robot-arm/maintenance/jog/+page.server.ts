@@ -1,29 +1,25 @@
 /**
- * Robot Arm — Cartesian Jog page.
+ * Robot Arm — Jog page.
  *
- * Reads current end-effector pose (mm) + joint state on load, and exposes
- * actions that map directly onto the FastAPI server's /jog/cartesian,
- * /torque, /jog/reload-calibration endpoints.
+ * Per-joint single-step jog (/servos/{id}/jog) and torque on/off (/torque).
+ * load() reports whether a session is running so the buttons can be disabled.
  *
- * Pose is also returned in load() so the page can render immediately;
- * actions return the post-jog pose so the UI can update without a polling
- * loop.
+ * Per Robot Arm Set (2026-12-10): the picked Set's arm, and a jog holds that
+ * Set's motion lease while it moves, so it never runs under another BIMS
+ * mover (Return Home, Play, a Step Program run).
  */
 import { fail, redirect } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';
 import { requirePermission } from '$lib/server/permissions';
-import { robotArm } from '$lib/server/robot-arm-client';
+import type { ArmClient } from '$lib/server/robot-arm-client';
+import { pickedArm } from '$lib/server/robot-arm-set-picker';
+import { ArmMotionBusy, claimArmMotion, releaseArmMotion } from '$lib/server/robot-arm-motion';
 import type { Actions, PageServerLoad } from './$types';
 
-async function safePose() {
-	try {
-		return { pose: await robotArm.getPose(), error: null };
-	} catch (err) {
-		return { pose: null, error: (err as Error).message };
-	}
-}
+/** The jog lease: one jog request, released as soon as the Pi answers. */
+const JOG_LEASE_MS = 15_000;
 
-async function safeActive() {
+async function safeActive(robotArm: ArmClient) {
 	try {
 		return (await robotArm.getActive()).active;
 	} catch {
@@ -32,11 +28,11 @@ async function safeActive() {
 }
 
 /**
- * Identifier the 2s pose poll invalidates. Without it the poll has to use
- * invalidateAll(), which re-runs the arm +layout.server.ts too — so watching
- * the pose drift would also re-request the camera list and the preflight from
- * the Pi every two seconds, forever, on the one tab where the operator is most
- * likely to be actively moving the arm.
+ * Identifier the 2s session poll invalidates. Without it the poll has to use
+ * invalidateAll(), which re-runs the arm +layout.server.ts too — so it would
+ * also re-request the camera list and the preflight from the Pi every two
+ * seconds, forever, on the one tab where the operator is most likely to be
+ * actively moving the arm.
  */
 // NOT exported. SvelteKit validates the export surface of +page.server.ts and
 // rejects anything outside {load, actions, prerender, csr, ssr, trailingSlash,
@@ -45,53 +41,23 @@ async function safeActive() {
 // only shows up in a real build. Exporting it would buy nothing anyway: a
 // +page.server.ts module cannot be imported into client code, so the .svelte
 // side has to repeat the literal regardless.
-const ARM_POSE_DEP = 'arm:pose';
+const ARM_ACTIVE_DEP = 'arm:active';
 
-export const load: PageServerLoad = async ({ locals, depends }) => {
+export const load: PageServerLoad = async ({ locals, depends, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
 	await connectDB();
 
-	depends(ARM_POSE_DEP);
+	depends(ARM_ACTIVE_DEP);
 
-	const [poseResult, active] = await Promise.all([safePose(), safeActive()]);
-	return { pose: poseResult.pose, poseError: poseResult.error, active };
+	return { active: await safeActive((await pickedArm(cookies)).arm) };
 };
 
 export const actions: Actions = {
-	jog: async ({ request, locals }) => {
+	torqueOn: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
-		const data = await request.formData();
-		const dx = parseFloat(data.get('dx_mm')?.toString() ?? '0');
-		const dy = parseFloat(data.get('dy_mm')?.toString() ?? '0');
-		const dz = parseFloat(data.get('dz_mm')?.toString() ?? '0');
-		const cap = data.get('max_step_delta')?.toString();
-		try {
-			const result = await robotArm.jogCartesian({
-				dx_mm: dx,
-				dy_mm: dy,
-				dz_mm: dz,
-				...(cap ? { max_step_delta: parseInt(cap, 10) } : {})
-			});
-			const anyClamped = Object.values(result.clamped).some((n) => n > 0);
-			const msg = anyClamped
-				? `jogged (clamped at safe per-joint cap on ${Object.entries(result.clamped)
-						.filter(([, n]) => n > 0)
-						.map(([sid]) => `J${sid}`)
-						.join(', ')})`
-				: 'jogged';
-			return { success: msg, pose: result.before, after: result.after_target, result };
-		} catch (err) {
-			const msg = (err as Error).message;
-			const status = msg.includes('robot-arm 409') ? 409 : 502;
-			return fail(status, { error: msg });
-		}
-	},
-
-	torqueOn: async ({ locals }) => {
-		if (!locals.user) return fail(401, { error: 'Unauthorized' });
-		requirePermission(locals.user, 'manufacturing:write');
+		const { arm: robotArm } = await pickedArm(cookies);
 		try {
 			await robotArm.setTorque(true);
 			return { success: 'torque enabled' };
@@ -100,9 +66,10 @@ export const actions: Actions = {
 		}
 	},
 
-	torqueOff: async ({ locals }) => {
+	torqueOff: async ({ locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
+		const { arm: robotArm } = await pickedArm(cookies);
 		try {
 			await robotArm.setTorque(false);
 			return { success: 'torque disabled (arm will sag under gravity)' };
@@ -111,7 +78,7 @@ export const actions: Actions = {
 		}
 	},
 
-	jogJoint: async ({ request, locals }) => {
+	jogJoint: async ({ request, locals, cookies }) => {
 		if (!locals.user) return fail(401, { error: 'Unauthorized' });
 		requirePermission(locals.user, 'manufacturing:write');
 		const data = await request.formData();
@@ -123,6 +90,15 @@ export const actions: Actions = {
 		if (!Number.isFinite(delta) || delta === 0) {
 			return fail(400, { error: 'delta_steps must be a non-zero integer' });
 		}
+		const { set, arm: robotArm } = await pickedArm(cookies);
+		const owner = `jog:${crypto.randomUUID()}`;
+		const lease = set ? { set } : {};
+		try {
+			await claimArmMotion({ owner, label: 'Jog', username: locals.user.username, ttlMs: JOG_LEASE_MS, ...lease });
+		} catch (err) {
+			if (err instanceof ArmMotionBusy) return fail(409, { error: err.message });
+			return fail(502, { error: (err as Error).message });
+		}
 		try {
 			const r = await robotArm.jogJoint(sid, delta);
 			return { success: `J${sid} ${delta > 0 ? '+' : ''}${delta} → ${r.goal}` };
@@ -130,28 +106,8 @@ export const actions: Actions = {
 			const msg = (err as Error).message;
 			const status = msg.includes('robot-arm 409') ? 409 : 502;
 			return fail(status, { error: msg });
-		}
-	},
-
-	reloadCalibration: async ({ locals }) => {
-		if (!locals.user) return fail(401, { error: 'Unauthorized' });
-		requirePermission(locals.user, 'manufacturing:write');
-		try {
-			const result = await robotArm.reloadJogCalibration();
-			return { success: `calibration reloaded from ${result.calibration_source}` };
-		} catch (err) {
-			return fail(502, { error: (err as Error).message });
-		}
-	},
-
-	resetBacklash: async ({ locals }) => {
-		if (!locals.user) return fail(401, { error: 'Unauthorized' });
-		requirePermission(locals.user, 'manufacturing:write');
-		try {
-			await robotArm.resetBacklash();
-			return { success: 'backlash state cleared (next jog treated as first move)' };
-		} catch (err) {
-			return fail(502, { error: (err as Error).message });
+		} finally {
+			await releaseArmMotion(owner, 0, set ?? undefined);
 		}
 	}
 };

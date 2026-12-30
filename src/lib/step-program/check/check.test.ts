@@ -56,7 +56,7 @@ describe('checkProgram: passing programs', () => {
 	const cases: [string, Partial<VectorProgramOptions>][] = [
 		['3 carts wax chainGrab, all rows', {}],
 		['2 carts wax no chainGrab, row V', { carts: 2, chainGrab: false, channels: { c: false, b: false, a: true } }],
-		['2 carts dry arm-chute', { carts: 2, fluid: 'dry', scanSource: 'arm-chute' }],
+		['2 carts wax arm-chute', { carts: 2, scanSource: 'arm-chute' }],
 		['4 carts safe height', { carts: 4, liftMode: 'safeHeight' }],
 		['1 cart no final home', { carts: 1, finalHome: false }],
 		['24 carts, row V', { carts: 24, channels: { c: false, b: false, a: true } }]
@@ -79,7 +79,6 @@ describe('checkProgram: passing programs', () => {
 		expect(r.summary.plannedSeconds.arm).toBeGreaterThan(30);
 		expect(r.summary.steps.ot2).toBeGreaterThan(50);
 		expect(r.summary.steps.arm).toBeGreaterThan(10);
-		expect(checkProgram(base({ fluid: 'dry' }), CTX).summary.waxNeededUl).toBe(0);
 	});
 });
 
@@ -255,10 +254,10 @@ describe('motion', () => {
 		delete q.safeTravelMinY;
 		expectError(q, 'safe-height', 'ot2.c1.scan.lift', /needs a Y floor/);
 	});
-	it('safe-height: a safe lift while the arm may move', () => {
-		const p = base();
+	it('safe-height: a safe lift while the arm may move is allowed (§14.23)', () => {
+		const p = base({ liftMode: 'safeHeight' });
 		get(p, 'ot2.c1.fill.b3.lift', 'lift').toZ = 140; // the withdraw follows filled:1 right after this lift
-		expectError(p, 'safe-height', undefined, /arm may move/);
+		expect(checkProgram(p, CTX).errors.filter((e) => /arm may move/.test(e.message))).toEqual([]);
 	});
 	it('speed', () => {
 		const p = base();
@@ -377,13 +376,13 @@ describe('collision', () => {
 		remove(p, 'arm.c1.fill.wait-filled');
 		expectError(p, 'collision.arm-vs-stage', 'arm.c1.fill.withdraw-grab', /low at the (scan|stage)/);
 	});
-	it('collision.arm-vs-stage: the first grab before the probe is done', () => {
+	it('collision.arm-vs-stage: the calibrator is not guarded (§14.23), so a grab during the probe passes', () => {
 		const p = base();
 		get(p, 'arm.start.wait-calibrated', 'waitFor').name = 'early';
 		insertAfter(p, 'ot2.start.pick', { id: 'ot2.early', label: 'Signal', type: 'signal', name: 'early' });
-		expectError(p, 'collision.arm-vs-stage', 'arm.start.grab', /calibrator/);
+		expect(checkProgram(p, CTX).errors.filter((e) => e.rule === 'collision.arm-vs-stage')).toEqual([]);
 	});
-	it('collision.arm-vs-stage: the OT-2 waits low in a hole while the arm plays the signal it waits for', () => {
+	it('collision.arm-vs-stage: the OT-2 may wait low in a stage hole while the arm plays (§14.23)', () => {
 		const p = base();
 		// filled:1 sent with the tip still down in X2, then the OT-2 waits there for the withdraw
 		remove(p, 'ot2.c1.fill.filled');
@@ -394,14 +393,20 @@ describe('collision', () => {
 			{ id: 'ot2.c1.wait.withdrawn', label: 'Wait', type: 'waitFor', name: 'withdrawn:1' }
 		);
 		insertAfter(p, 'arm.c1.fill.withdraw-grab', { id: 'arm.c1.withdrawn', label: 'Signal', type: 'signal', name: 'withdrawn:1' });
-		expectError(p, 'collision.arm-vs-stage', 'arm.c1.fill.withdraw-grab', /ot2\.c1\.wait\.withdrawn/);
+		// §14.23: low in a hole at the stage is not a collision zone any more
+		expect(checkProgram(p, CTX).errors.filter((e) => e.rule === 'collision.arm-vs-stage')).toEqual([]);
 	});
-	it('collision.arm-vs-stage: the OT-2 track ends low over the stage', () => {
+	it('collision.arm-vs-stage: the OT-2 track may end low over the stage, not over the scan (§14.23)', () => {
 		const p = base({ carts: 1 });
 		const arrive = get(p, 'ot2.c1.fill.b1.h1.arrive', 'move');
 		const end = p.tracks.ot2.findIndex((s) => s.id === 'ot2.end.done');
 		p.tracks.ot2.splice(end, 0, { id: 'ot2.end.lift3', label: 'Lift', type: 'lift' }, { ...arrive, id: 'ot2.end.low', applyAdjust: false });
-		expectError(p, 'collision.arm-vs-stage', null, /end low at the stage/);
+		expect(checkProgram(p, CTX).errors.filter((e) => e.rule === 'collision.arm-vs-stage')).toEqual([]);
+		const q = base({ carts: 1 });
+		const scan = get(q, 'ot2.c1.scan.move', 'move');
+		const qend = q.tracks.ot2.findIndex((s) => s.id === 'ot2.end.done');
+		q.tracks.ot2.splice(qend, 0, { id: 'ot2.end.lift3', label: 'Lift', type: 'lift' }, { ...scan, id: 'ot2.end.low' });
+		expectError(q, 'collision.arm-vs-stage', null, /end low at the scan/);
 	});
 	it('collision.arm-vs-stage: the scan zone is protected like the stage (§14.10)', () => {
 		const p = base();
@@ -442,6 +447,29 @@ describe('safe-stop and runner', () => {
 		p.runner = { lookahead: 0, armLinkLostMs: 100, armPiUrl: 'https://x' };
 		const r = expectError(p, 'runner');
 		expect(r.errors.filter((e) => e.rule === 'runner')).toHaveLength(3);
+	});
+	it('reagent fields: the held tube only in the Safe Stop, a bottom blow-out, a clamped model', () => {
+		const p = base();
+		for (const s of p.safeStop) {
+			if (s.type === 'moveToWell' || s.type === 'blowOut') s.well = 'held';
+			if (s.type === 'blowOut') Object.assign(s, { origin: 'bottom', offset: { x: 0, y: 0, z: 2.4 } });
+		}
+		expect(checkProgram(p, CTX).errors).toEqual([]);
+		const q = base();
+		get(q, 'ot2.end.tube', 'moveToWell').well = 'held';
+		expectError(q, 'structure.labware', 'ot2.end.tube', /only in the Safe Stop/);
+		// A clamped model carries the .py's own rim / bottom, not the rack's: no mismatch.
+		const c = base();
+		Object.assign(c.setup.tubeModel, { lookup: 'clamped', rimZ: c.setup.tubeModel.rimZ + 2 });
+		expect(checkProgram(c, CTX).errors.filter((e) => /does not match the rack/.test(e.message))).toEqual([]);
+	});
+	it('reagent fields: a dispense names a tube that is not one; a tube list without volumes', () => {
+		const p = base();
+		get(p, 'ot2.c1.fill.b1.h1.dispense', 'dispense').source = 'D9';
+		expectError(p, 'liquid.where', 'ot2.c1.fill.b1.h1.dispense', /not a tube/);
+		const q = base();
+		q.setup.tubeModels = [q.setup.tubeModel];
+		expectError(q, 'structure.values', null, /no starting volume/);
 	});
 	it('a malformed program is refused, not thrown', () => {
 		const p = base();

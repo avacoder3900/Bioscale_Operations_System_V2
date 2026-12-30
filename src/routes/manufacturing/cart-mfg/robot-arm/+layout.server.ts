@@ -24,6 +24,10 @@
  * — it would rewrite three load functions inside the tightest timeout budget
  * in the codebase.
  *
+ * Robot Arm Sets (2026-12-10): every read here is of the Set picked on the
+ * page (SET_COOKIE), the default Set when none is picked. The Set list for the
+ * Set picker on Teach, Calibrate and Maintenance is cached 5 min (listRobotArmSets).
+ *
  * Failures are soft. An unreachable Pi must still render the tab strip and
  * the Runs tab, which reads Mongo and does not need the arm at all.
  */
@@ -31,24 +35,35 @@ import { redirect } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection';
 import { DeviceEvent } from '$lib/server/db';
 import { requirePermission } from '$lib/server/permissions';
+import { listRobotArmSets, selectedRobotArmSet, setKeys } from '$lib/server/robot-arm-set';
+import { floorCached, setCacheKey, floorCloudDown } from '$lib/server/floor/page-gate';
+import { setMenu } from '$lib/server/robot-arm-set-picker';
 import {
-	robotArm,
-	currentArmRoute,
+	armClientFor,
 	type ArmPreflight,
 	type ArmThermal,
 	type CameraStatus
 } from '$lib/server/robot-arm-client';
+import { getRunnerArmLink } from '$lib/server/step-program/arm-link';
 import type { LayoutServerLoad } from './$types';
 
-export const load: LayoutServerLoad = async ({ locals }) => {
+export const load: LayoutServerLoad = async ({ locals, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
+	// LOCAL-FIRST-1-C Phase 3: on the floor the Set reads are kept, so the tabs open with the internet down.
+	const [set, sets] = await floorCached(setCacheKey('arm-sets', cookies), () => Promise.all([selectedRobotArmSet(cookies), listRobotArmSets()]));
+	const cloudDown = await floorCloudDown();
+	const robotArm = armClientFor(set ?? undefined);
 
-	const [preflightResult, camerasResult, thermalResult] = await Promise.allSettled([
+	// runnerLink: during a step run, the arm link that matters is the runner's cable link
+	// (one small findOne, soft); the page polls /api/robot-arm/arm-link to keep it fresh.
+	const [preflightResult, camerasResult, thermalResult, runnerLinkResult] = await Promise.allSettled([
 		robotArm.preflight({ timeoutMs: 3000 }),
 		robotArm.listCameras(),
-		robotArm.getThermal({ timeoutMs: 3000 })
+		robotArm.getThermal({ timeoutMs: 3000 }),
+		cloudDown ? Promise.resolve(null) : getRunnerArmLink(set?.opentron?.robotId)
 	]);
+	const runnerLink = runnerLinkResult.status === 'fulfilled' ? runnerLinkResult.value : null;
 
 	const preflight: ArmPreflight | null =
 		preflightResult.status === 'fulfilled' ? preflightResult.value : null;
@@ -89,11 +104,11 @@ export const load: LayoutServerLoad = async ({ locals }) => {
 	let lastConnected: string | null = null;
 	if (preflight !== null) {
 		lastConnected = new Date().toISOString();
-	} else {
+	} else if (!cloudDown) {
 		try {
 			await connectDB();
 			const row = await DeviceEvent.findOne({
-				deviceId: 'robot-arm-pi',
+				deviceId: setKeys(set).deviceEventId,
 				eventType: 'robot_arm.connection',
 				success: true
 			})
@@ -113,11 +128,13 @@ export const load: LayoutServerLoad = async ({ locals }) => {
 			error: armError,
 			// Operator-facing diagnostic text, no key in it: the single most useful
 			// string when the arm is misconfigured.
-			baseUrl: currentArmRoute(),
-			lastConnected
+			baseUrl: robotArm.currentRoute(),
+			lastConnected,
+			runnerLink
 		},
 		cameras,
 		camerasError,
-		thermal
+		thermal,
+		setPicker: setMenu(sets, set)
 	};
 };

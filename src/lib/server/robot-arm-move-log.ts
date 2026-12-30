@@ -31,11 +31,19 @@ import {
 import { ot2ActionOf } from '$lib/robot-arm/ot2-move-log';
 import type { ArrivalReport, PoseSaveReport, ServoRegisterState, ServoTrace } from '$lib/robot-arm/arrival';
 import { generateId } from './db/utils';
-import { groupKindQuery, moveGroup } from '$lib/robot-arm/move-types';
+import { setStamp, type RobotArmSetLike } from './robot-arm-set';
+import { andFilter, setMoveFilter } from './robot-arm-set-logs';
+import { buildMoveQuery, legacyMoveSelection, type MoveSelection } from '$lib/robot-arm/move-types';
+import { floorEnabled } from './floor/config';
 
 interface ArmActor {
 	user: { _id: string; username: string } | null;
 	from: string | null;
+	/**
+	 * The request's session id (SHA-256 hex of the cookie token, locals.session._id), for the
+	 * floor's Floor Write API calls (floor/motion-writes.ts). Never the token itself.
+	 */
+	sessionId?: string | null;
 	/** The recording a Play inside withPlayRecording() is starting. */
 	play?: { title: string; jsonl: string } | null;
 }
@@ -50,11 +58,38 @@ export function withArmActor<T>(actor: ArmActor, fn: () => T): T {
 /** Start a Play with the JSONL it plays on hand, so its Movement Log row keeps every frame. */
 export function withPlayRecording<T>(play: { title: string; jsonl: string }, fn: () => T): T {
 	const cur = actorStore.getStore();
-	return actorStore.run({ user: cur?.user ?? null, from: cur?.from ?? null, play }, fn);
+	return actorStore.run({ user: cur?.user ?? null, from: cur?.from ?? null, sessionId: cur?.sessionId ?? null, play }, fn);
 }
 
 /** The user and page of the request being handled, when there is one. */
 export const currentArmActor = (): ArmActor | null => actorStore.getStore() ?? null;
+
+/**
+ * One Movement Log row. On the floor with a logged-in user behind it, it goes up
+ * through the Floor Write API (logs.appendMove, queued offline); otherwise it is
+ * written as always. Returns the row's id.
+ */
+export async function writeArmMoveRow(doc: Record<string, unknown>): Promise<{ _id: string }> {
+	if (floorEnabled()) {
+		const _id = typeof doc._id === 'string' && doc._id ? doc._id : generateId();
+		const sent = await (await import('./floor/log-writer')).floorAppendMoves([{ ...doc, _id }]);
+		if (sent !== null) return { _id };
+	}
+	const row = (await RobotArmMove.create(doc)) as { _id: unknown };
+	return { _id: String(row._id) };
+}
+
+/**
+ * The floor's half of an AuditLog row of a robot control action (Stop, torque,
+ * conveyor and solenoid fires): on the floor with a logged-in user behind it, the
+ * row goes up as logs.appendAudit (queued offline) and this answers true; the
+ * caller then writes nothing. False (off the floor, or no session): the caller
+ * writes AuditLog as always.
+ */
+export async function floorArmAudit(doc: { tableName: string; recordId: string; action: string; oldData?: unknown; newData?: Record<string, unknown> }): Promise<boolean> {
+	if (!floorEnabled()) return false;
+	return !!(await (await import('./floor/log-writer')).floorAudit(doc));
+}
 
 export interface ArmMoveRow {
 	_id: string;
@@ -110,7 +145,9 @@ export async function recordArmMove(
 	startedAt: number,
 	id: string = generateId(),
 	/** A play's frames when they did not come through withPlayRecording (a Pi recording read back). */
-	given: PlayFrames | null = null
+	given: PlayFrames | null = null,
+	/** The Robot Arm Set whose Pi was called; missing or null stamps the default Set. */
+	setId: string | null = null
 ): Promise<ArmMoveEntry | null> {
 	const e = describeArmMove(method, path, body, response);
 	// Unit tests drive mocked Pi calls; they must never write to the shared DB.
@@ -121,8 +158,10 @@ export async function recordArmMove(
 	const frames = e.kind === 'play' ? (play ? playFramesFromJsonl(play.jsonl) : given) : null;
 	try {
 		await connectDB();
-		await RobotArmMove.create({
+		const stamp = setId ? { setId } : await setStamp();
+		await writeArmMoveRow({
 			_id: id,
+			...stamp,
 			at: new Date(startedAt),
 			...e,
 			line: frames ? `${moveLine(e)}  ${frames.t.length} Frames` : moveLine(e),
@@ -153,13 +192,16 @@ export async function recordArmReading(o: {
 	goal?: number | null;
 	settledMs?: number | null;
 	note?: string | null;
+	/** The Robot Arm Set whose Pi was read; missing or null stamps the default Set. */
+	setId?: string | null;
 }): Promise<void> {
 	if (process.env.VITEST) return;
 	const actor = actorStore.getStore();
 	const title = o.phase === 'before' ? 'Before' : 'After';
 	try {
 		await connectDB();
-		await RobotArmMove.create({
+		await writeArmMoveRow({
+			...(o.setId ? { setId: o.setId } : await setStamp()),
 			device: 'arm',
 			at: new Date(o.at),
 			kind: o.phase === 'before' ? 'reading_before' : 'reading_after',
@@ -203,7 +245,8 @@ export async function recordOt2Action(o: {
 	const user = actor?.user ?? o.user ?? null;
 	try {
 		await connectDB();
-		await RobotArmMove.create({
+		await writeArmMoveRow({
+			...(await setStamp(o.robot._id ? String(o.robot._id) : null)),
 			device: 'ot2',
 			at: new Date(o.at),
 			endAt: new Date(o.at + o.durationMs),
@@ -229,27 +272,22 @@ export async function recordOt2Action(o: {
 
 export interface ArmMoveFilter {
 	sinceMinutes?: number | null;
+	/** Devices, type groups and servos picked (2026-12-10, $lib/robot-arm/move-types); wins over the single ones below. */
+	selection?: MoveSelection | null;
 	servo?: number | null;
 	device?: 'arm' | 'ot2' | 'link' | 'gpio' | 'video' | null;
 	/** A Movement Log type group id ("ot2:liquid"); picks its device too. */
 	group?: string | null;
 	/** One exact kind ("aspirate"); wins over the group. */
 	kind?: string | null;
+	/** One Robot Arm Set's rows (robot-arm-set-logs); left out or null = every row. */
+	set?: RobotArmSetLike | null;
 }
 
 function moveQuery(o: ArmMoveFilter): Record<string, unknown> {
-	const q: Record<string, unknown> = {};
-	const g = moveGroup(o.group);
-	const device = o.servo ? 'arm' : (g?.device ?? o.device ?? null);
-	// Rows from before 2026-11-06 carry no device: they are the arm's. A servo means the arm.
-	if (device === 'ot2' || device === 'link' || device === 'gpio' || device === 'video') q.device = device;
-	else if (device === 'arm') q.device = { $nin: ['ot2', 'link', 'gpio', 'video'] };
-	if (o.kind) q.kind = o.kind;
-	else if (g) q.kind = groupKindQuery(g);
-	if (o.sinceMinutes && o.sinceMinutes > 0) q.at = { $gte: new Date(Date.now() - o.sinceMinutes * 60_000) };
+	const sel = o.selection ?? legacyMoveSelection({ device: o.device, group: o.group, servo: o.servo });
 	// Conveyor Belt and Trapdoor Solenoid rows drive no servo, so a servo filter leaves them out.
-	if (o.servo) q.$or = [{ servo: o.servo }, { [`goals.${o.servo}`]: { $exists: true } }, { servo: null, goals: null, kind: { $nin: [...FIRE_KINDS] } }];
-	return q;
+	return andFilter(buildMoveQuery(sel, { sinceMinutes: o.sinceMinutes, kind: o.kind, fireKinds: FIRE_KINDS }), setMoveFilter(o.set));
 }
 
 /**
@@ -298,10 +336,12 @@ export async function countArmMoves(o: ArmMoveFilter = {}): Promise<number> {
 	return RobotArmMove.countDocuments(moveQuery(o));
 }
 
-/** Every kind in the log per device, for the type filter. */
-export async function listMoveKinds(): Promise<{ device: 'arm' | 'ot2' | 'link' | 'gpio' | 'video'; kind: string; count: number }[]> {
+/** Every kind in the log per device, for the type filter; of one Robot Arm Set when `set` is given. */
+export async function listMoveKinds(set?: RobotArmSetLike | null): Promise<{ device: 'arm' | 'ot2' | 'link' | 'gpio' | 'video'; kind: string; count: number }[]> {
 	await connectDB();
+	const match = setMoveFilter(set);
 	const rows: { _id: { device: string; kind: string }; count: number }[] = await RobotArmMove.aggregate([
+		...(Object.keys(match).length ? [{ $match: match }] : []),
 		{ $group: { _id: { device: { $cond: [{ $in: ['$device', ['ot2', 'link', 'gpio', 'video']] }, '$device', 'arm'] }, kind: '$kind' }, count: { $sum: 1 } } }
 	]);
 	return rows.map((r) => ({ device: r._id.device as 'arm' | 'ot2' | 'link' | 'gpio' | 'video', kind: r._id.kind, count: r.count }));

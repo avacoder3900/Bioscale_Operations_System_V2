@@ -52,7 +52,7 @@ CAL = {'x': 125.181, 'y': 173.247, 'z': 34.491}
 
 
 class Builder(object):
-    def __init__(self, carts=1, fluid='wax', chain=False, lift_mode='home', scan_source='ot2-scanner', extras=False,
+    def __init__(self, carts=1, chain=False, lift_mode='home', scan_source='ot2-scanner', extras=False,
                  lookahead=1, offline='pause', probe=True, retry=True, gate=1.6, remainder=11.5, safe_z=125.0, safe_min_y=0.0,
                  delays=None, prefetch=None, start_home=True, final_home=True, touch=None):
         self.n = carts
@@ -61,8 +61,6 @@ class Builder(object):
         self.final_home = final_home
         self.touch = dict(touch or {})   # touchTip {'radius', 'speed'}
         self.prefetch = prefetch
-        self.wax = fluid == 'wax'
-        self.fluid = fluid
         self.chain = chain
         self.lift_mode = lift_mode
         self.scan_source = scan_source
@@ -101,8 +99,6 @@ class Builder(object):
         return {'id': self.sid('%s.delay.%s' % (base, key)), 'type': 'delay', 'label': 'Delay', 'seconds': self.delays[key]}
 
     def settle(self, base):
-        if not self.wax:
-            return []
         return [self.tube_top(base + '.settle.top', -2.3), self.delay(base + '.settle', 'settle'),
                 {'id': self.sid(base + '.settle.touch'), 'type': 'touchTip', 'label': 'Touch Tip', 'labware': 'tuberack',
                  'well': 'A3', 'vOffset': -2.3, **self.touch},
@@ -112,9 +108,8 @@ class Builder(object):
 
     def aspirate(self, base):
         out = [{'id': self.sid(base + '.aspirate'), 'type': 'aspirate', 'label': 'Aspirate', 'volume': self.av,
-                'flowRate': 7.56, 'well': 'A3', 'depth': 'tubeModel', 'draw': self.wax}]
-        if self.wax:
-            out.append(self.delay(base, 'afterAspirate'))
+                'flowRate': 7.56, 'well': 'A3', 'depth': 'tubeModel', 'draw': True}]
+        out.append(self.delay(base, 'afterAspirate'))
         return out + self.settle(base)
 
     def park(self, base):
@@ -145,12 +140,11 @@ class Builder(object):
             out.append({'id': self.sid(h + '.down'), 'type': 'move', 'label': 'Down %s' % name,
                         'to': {'x': x, 'y': y, 'z': z + 1.0}, 'applyAdjust': True, 'direct': True, 'zone': 'stage'})
             out.append({'id': self.sid(h + '.dispense'), 'type': 'dispense', 'label': 'Dispense %s' % name,
-                        'volume': self.gate, 'flowRate': 2.457, 'draw': self.wax, 'hole': name, 'cart': i})
+                        'volume': self.gate, 'flowRate': 2.457, 'draw': True, 'hole': name, 'cart': i})
         out.append(self.lift(base + '.b1.end', arm_clear=True))
         out.append({'id': self.sid(base + '.filled'), 'type': 'signal', 'label': 'Filled', 'name': 'filled:%d' % i})
-        if self.wax:
-            out.append({'id': self.sid(base + '.b1.blowout'), 'type': 'blowOut', 'label': 'Blow Out', 'labware': 'tuberack',
-                        'well': 'A3', 'flowRate': 7.56, 'draw': True})
+        out.append({'id': self.sid(base + '.b1.blowout'), 'type': 'blowOut', 'label': 'Blow Out', 'labware': 'tuberack',
+                    'well': 'A3', 'flowRate': 7.56, 'draw': True})
         out.append({'id': self.sid(base + '.outcome'), 'type': 'cartOutcome', 'label': 'Filled', 'cart': i, 'outcome': 'filled'})
         out += self.park_for('ot2.c%d.next' % i, i + 1, clear_of=i)
         return out
@@ -184,9 +178,8 @@ class Builder(object):
                       {'id': self.sid(c + '.if'), 'type': 'ifDecision', 'label': 'Fill Or Skip', 'cart': i,
                        'fill': self.fill(i), 'skip': self.skip(i)}]
         steps += [self.lift('ot2.end.lift1'), self.tube_top('ot2.end.tube')]
-        if self.wax:
-            steps.append({'id': self.sid('ot2.end.blowout'), 'type': 'blowOut', 'label': 'Blow Out', 'labware': 'tuberack',
-                          'well': 'A3', 'flowRate': 7.56, 'draw': True})
+        steps.append({'id': self.sid('ot2.end.blowout'), 'type': 'blowOut', 'label': 'Blow Out', 'labware': 'tuberack',
+                      'well': 'A3', 'flowRate': 7.56, 'draw': True})
         steps += [self.lift('ot2.end.lift2'), {'id': self.sid('ot2.end.drop'), 'type': 'dropTip', 'label': 'Drop Tip'}]
         if self.final_home:
             steps.append({'id': self.sid('ot2.end.home'), 'type': 'home', 'label': 'Home'})
@@ -237,14 +230,14 @@ class Builder(object):
                 {'id': 'safe.tube', 'type': 'moveToWell', 'label': 'Tube Top', 'labware': 'tuberack', 'well': 'A3',
                  'origin': 'top', 'offset': {'x': 0, 'y': 0, 'z': 0}},
                 {'id': 'safe.blowout', 'type': 'blowOut', 'label': 'Blow Out', 'labware': 'tuberack', 'well': 'A3',
-                 'flowRate': 7.56, 'draw': self.wax},
+                 'flowRate': 7.56, 'draw': True},
                 {'id': 'safe.lift2', 'type': 'lift', 'label': 'Lift'},
                 {'id': 'safe.drop', 'type': 'dropTip', 'label': 'Drop Tip'},
                 {'id': 'safe.home', 'type': 'home', 'label': 'Home'}]
         bottom = 0.0 + TUBE_OFFSET['z'] + 5.0
         return {
             'schema': SCHEMA,
-            'meta': {'name': 'Test Line', 'kind': 'arm-wax-line', 'fluid': self.fluid, 'carts': self.n,
+            'meta': {'name': 'Test Line', 'kind': 'arm-wax-line', 'fluid': 'wax', 'carts': self.n,
                      'compiledAt': '2026-12-04T12:00:00.000Z', 'compiledBy': 'test', 'compilerVersion': 'test', 'inputs': {}},
             'robot': {'id': 'robot-b14', 'name': 'B14', 'slot': 'b14'},
             'setup': {

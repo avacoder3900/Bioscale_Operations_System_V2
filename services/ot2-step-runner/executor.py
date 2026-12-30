@@ -27,11 +27,11 @@ from arm import ArmError, ArmNotReady
 from bims import BimsError
 from http_util import LinkError
 from journal import now_iso as journal_now
-from probe import ProbeRejected, calibrate_tip
-from robot import CLIENT_KEY, CommandFailed, RobotError, RunGone, duration_ms
+from probe import ProbeRejected, StandInSwitch, calibrate_tip, stand_in_hits
+from robot import CLIENT_KEY, CMD_DONE, POLL_QUEUED, CommandFailed, RobotError, RunGone, duration_ms
 from stallwatch import WATCH
 
-RUNNER_VERSION = 'ot2-step-runner/0.6.0'  # includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
+RUNNER_VERSION = 'ot2-step-runner/0.7.0'  # 0.7.0: reagent programs (meta.fluid reagent, Reagent_Filling_GEN7_ArmStage.py): a tube model per tube with the .py's clamped lookup, the tube ledger per tube (a dispense's `source`), blow-out origin/offset (reagent: tube bottom + 2.4), the Safe Stop's 'held' tube (the one the tip last drew from), probe geometry per program (the p300 tip's start points), the reagent tip tracker file, and each pipette's own last probe adjust (Skip Tip Calibration Error never stands in at another pipette's). 0.6.8: real fills only; a dry program (fluid dry, or a step with draw false) is refused before any motion, and the dry branches are gone. 0.6.7: the lookahead is a sliding window (wait for the oldest queued command, not the whole batch: no robot idle gap between batches); command status reads every 50 ms for the first 1 s then 100 ms at a flush, every 100 ms then 200 ms with commands queued behind (fewer robot-server log lines on the SD card). 0.6.6: the run journal is written by a background thread (journal.py): an SD card stall never holds a track. 0.6.5: a silent robot is asked again for up to 120 s (was 30). 0.6.4: the collision guard covers only the scan zone (§14.23); the stage and calibrator are open to arm plays. 0.6.3: Skip Tip Calibration Error (assignment skipTipCalError): the probe's switches are stood in for at the last real calibration. 0.6.2: a command status read that gets no answer is asked again for up to 30 s (robot.py). 0.6.1: Stop halts the OT-2 mid-move (halt.py, GPIO 18), then a full home and the Safe Stop; heartbeat carries floorLink (Mac Helper Off). Includes 0.4.2: the step-run marker carries 'until' (bridge 1.7.2+ pauses its polls while fresh)
 
 # 0.5.0 pre-run storage check (preflight, before any motion). The journal is written all
 # run long and uploaded at the end, so it must fit on the Pi even if the internet is down
@@ -253,11 +253,12 @@ class Control(object):
 
 class Executor(object):
     def __init__(self, assignment, robot, arm, journal, bims=None, scanner=None, calibrator=None, tracker_factory=None,
-                 watchdog_factory=None, log=None, config=None, state_path=None):
+                 watchdog_factory=None, log=None, config=None, state_path=None, halt_line=None):
         """assignment: the RunnerAssignment dict. arm: ArmClient whose on_call
         this executor sets. tracker_factory(total) -> TipTracker.
         config: {'delay_scale', 'control_poll', 'wait_poll_s'} (tests).
-        state_path: the robot-state file (robot_state.py); None = always home and clear."""
+        state_path: the robot-state file (robot_state.py); None = always home and clear.
+        halt_line: halt.HaltLine (0.6.1): an operator Stop pulls the OT-2's halt line; None = Safe Stop."""
         self.assignment = assignment
         self.run_id = str(assignment.get('runId'))
         self.robot = robot
@@ -309,7 +310,13 @@ class Executor(object):
         # cartOutcome filled, blowOut and dropTip.
         self.loaded = 0.0
         self.source_volume = 0.0
+        # 0.7.0: the ledger's source per tube well (wax: the one tube) and the tube the
+        # tip last drew from (the Safe Stop's 'held' well).
+        self.sources = {}
+        self.models = {}
+        self.held_well = None
         self.adjust = None
+        self.adjust_stood_in = False  # 0.6.3: Skip Tip Calibration Error stood in for the switches
         self.pending = []
         # True inside probeTip: every move waits until done (no lookahead),
         # because each calibrator read must follow the 0.1 mm step it checks.
@@ -327,6 +334,9 @@ class Executor(object):
         self._filled_barcodes = set()
         # 0.3.12 Home only when needed (robot_state.py).
         self.state_path = state_path
+        # 0.6.1 Stop halts the OT-2 at once (halt.py); a full home and the Safe Stop follow.
+        self.halt_line = halt_line
+        self.halted = False
         self.last_state = None         # the state file as setup read it
         self.home_skipped = False      # setup skipped the full home and the tip clear
         self._probe_rechecked = False  # the first probe after a skipped home was compared
@@ -520,6 +530,7 @@ class Executor(object):
                 self._emit_run_state(self.state, self.control.reason)
         elif action == 'stop':
             if self.control.stop():
+                self._halt_robot()
                 self._emit_run_state('stopping', 'Operator Stop')
             else:
                 self._emit_run_state(self.state, self.control.reason)
@@ -535,6 +546,29 @@ class Executor(object):
         else:
             # An action this runner does not know: answered with the current state, so it is not left pending.
             self._emit_run_state(self.state, self.control.reason)
+
+    def _halt_robot(self):
+        """0.6.1: an operator Stop halts the OT-2 mid-move (halt.py). Only while our maintenance
+        run exists (before it, nothing of ours moves the robot). A halt that cannot be pulsed
+        leaves the run to the Safe Stop, as before 0.6.1."""
+        if self.halt_line is None or not self.robot_run_id or self.halted:
+            return False
+        try:
+            ms = self.halt_line.pulse()
+        except Exception as e:
+            self.note('runner', None, 'Robot Not Halted: %s' % e)
+            return False
+        self.halted = True
+        self.emit('runner', None, 'note', True, {'text': 'Robot Halted: Operator Stop', 'haltMs': ms})
+        return True
+
+    def _home_after_halt(self):
+        """0.6.1: after a halt the OT-2 knows no position and refuses every move until a full
+        home (Z first, then X/Y and the plungers; a plunger homes up, so wax stays in the tip)."""
+        if not self.robot_run_id:
+            return
+        self.note('runner', 'safe.rehome', 'Homing After Halt')
+        self.send('safe.rehome', 'home', {}, {'x': 0.0, 'y': 0.0, 'z': float('inf')}, track='runner')
 
     def _handle_retry(self, well):
         """0.3.9 Try Again At <well> (the operator saw the pick-up miss). Taken from a pick-up
@@ -640,24 +674,32 @@ class Executor(object):
             self.setup()
         except SetupStopped:
             pass  # handled just below, as a Stop before any program step
-        except Refused as e:
-            self._teardown_robot_run()
-            self._close_calibrator()
-            return self._finish('failed', str(e))
         except Exception as e:
-            self._teardown_robot_run()
-            self._close_calibrator()
-            return self._finish('failed', 'Setup Failed: %s' % e)
+            if not self.halted:
+                self._teardown_robot_run()
+                self._close_calibrator()
+                return self._finish('failed', str(e) if isinstance(e, Refused) else 'Setup Failed: %s' % e)
+            # 0.6.1: the command the halt cut short failed; that is the Stop, handled just below.
 
         if self.control.stop_requested:
             # Stopped during preflight / setup: no program step ran. Setup's own moves
             # (the tip clear's homes and eject, the arm to its start pose) leave the
             # robot high with the tip ejected or never reach the stage, so no Safe Stop.
             self._done.set()
+            error = None
+            if self.halted and not self.control.aborted:
+                # 0.6.1: halted during setup: no program step ran, so only a full home (the position
+                # is lost); the next run's tip clear takes any tip left on.
+                try:
+                    self._home_after_halt()
+                except Exception as e:
+                    error = 'Home After Halt Failed: %s' % self._reason(e)
             self._teardown_robot_run()
             self._close_calibrator()
             if self.control.aborted:
                 return self._finish('failed', self.control.failure or ABORT_REASON)
+            if error:
+                return self._finish('failed', self.control.stop_reason or 'Operator Stop', error)
             return self._finish('stopped', self.control.stop_reason or 'Operator Stop')
 
         if self.watchdog_factory is not None:
@@ -688,6 +730,10 @@ class Executor(object):
                 end_state, reason = 'failed', self.control.failure or ABORT_REASON
                 self.note('runner', None, 'Safe Stop Skipped: Ended By Recover')
             else:
+                if self.halted:
+                    # 0.6.1: Stop halted the robot; the command it cut short failed because of the Stop,
+                    # not the run. The Safe Stop follows, after a full home (the position is lost).
+                    end_state, reason = 'stopped', self.control.stop_reason or 'Operator Stop'
                 try:
                     self.safe_stop()
                 except SafeStopFailed as e:
@@ -729,7 +775,7 @@ class Executor(object):
         try:
             current = self.robot.current_maintenance_run()
             if current == self.robot_run_id:
-                self.robot.delete_maintenance_run(self.robot_run_id)
+                self._delete_robot_run()
         except Exception as e:
             self.note('runner', None, 'Maintenance Run Not Deleted: %s' % e)
             self.robot_run_id = None
@@ -737,6 +783,21 @@ class Executor(object):
         self.robot_run_id = None
         # The journal's record that no maintenance run of ours is left (journal.recover reads it).
         self.emit('runner', None, 'note', True, {'text': 'Maintenance Run Deleted', 'robotRunId': None})
+
+    def _delete_robot_run(self):
+        """0.6.1: after a halt the robot may still be failing the cut-short and queued commands
+        (refused as not idle): retried for up to halt_delete_wait_s."""
+        wait_s = float(self.config.get('halt_delete_wait_s', 20.0)) if self.halted else 0.0
+        poll_s = float(self.config.get('halt_delete_poll_s', 0.5))
+        t0 = time.monotonic()
+        while True:
+            try:
+                self.robot.delete_maintenance_run(self.robot_run_id)
+                return
+            except Exception:
+                if time.monotonic() - t0 >= wait_s:
+                    raise
+                time.sleep(poll_s)
 
     # ── preflight (§7.1.4) ───────────────────────────────────────────────
     def _cart_count(self):
@@ -931,11 +992,16 @@ class Executor(object):
         total = len(self.tip_wells)
         if 0 < int(setup.get('tipsInRack') or 0) <= total:
             total = int(setup['tipsInRack'])
-        self.tracker = self.tracker_factory(total)
+        kind = setup.get('tipTracker')
+        # 0.7.0: the reagent .py's own tracker file (tips.py kind), never the wax one.
+        self.tracker = self.tracker_factory(total, kind) if kind else self.tracker_factory(total)
         refilled = bool(self.assignment.get('tiprackRefilled', setup.get('tiprackRefilled')))
         start = self.tracker.start(refilled, setup.get('firstTipIndex'), bool(setup.get('tipIndexExact')))
         self.set_var('runner', None, 'tipIndex', start)
         self.source_volume = float(setup['sourceVolume'])
+        self.sources = prog.source_volumes(p)
+        self.models = prog.tube_models(p)
+        self.held_well = None
         self.set_var('runner', None, 'sourceVolume', self.source_volume)
         self.set_var('runner', None, 'holding', 0.0)
 
@@ -985,8 +1051,13 @@ class Executor(object):
         clean = end_state == 'completed' and self.tip_dropped and not self.has_tip
         state = {'runId': self.run_id, 'startedAt': self.started_at, 'endedAt': journal_now(), 'endState': end_state,
                  'reason': reason, 'clean': bool(clean), 'tipDropped': bool(self.tip_dropped and not self.has_tip),
-                 'position': self.end_position if clean else None, 'probeAdjust': self.adjust,
+                 'position': self.end_position if clean else None,
+                 # A stood-in calibration is not a reading: the last real one is kept.
+                 'probeAdjust': (self.last_state or {}).get('probeAdjust') if self.adjust_stood_in else self.adjust,
                  'pipette': {'name': pip.get('name'), 'mount': pip.get('mount')}}
+        # 0.7.0: each pipette's last real adjust, so a p300 run never stands in at the p20's.
+        state['probeAdjusts'] = robot_state.probe_adjusts_after(self.last_state, pip.get('name'),
+                                                                None if self.adjust_stood_in else self.adjust)
         if not robot_state.save(self.state_path, state):
             self._log('robot state not written: %s' % self.state_path)
 
@@ -1130,6 +1201,8 @@ class Executor(object):
         except RunStopped:
             pass
         except Exception as e:
+            if self.halted and track == 'ot2':
+                return  # 0.6.1: the command the halt cut short (the finally below still settles the queue)
             reason = self._reason(e, track)
             self._log('%s track failed: %s' % (track, reason))
             self.control.fail(reason)
@@ -1139,7 +1212,8 @@ class Executor(object):
                 try:
                     self.flush('ot2', None)
                 except Exception as e:
-                    self.control.fail(self._reason(e))
+                    if not self.halted:
+                        self.control.fail(self._reason(e))
 
     def _reason(self, e, track=None):
         if isinstance(e, (RunFailed, ArmError, ProbeRejected, tube_model.TubeModelError)):
@@ -1204,11 +1278,11 @@ class Executor(object):
             raise RunFailed('Tip State Mismatch: Tip Already On')
         if t == 'dropTip' and not self.has_tip:
             raise RunFailed('Tip State Mismatch: No Tip To Drop')
-        if t == 'aspirate' and step.get('draw'):
+        if t == 'aspirate':
             after = self.holding + float(step['volume'])
             if after > float(setup['maxPerAspiration']) + EPS or after > float(setup['tipCapacity']) + EPS:
                 raise RunFailed('Tip Over Capacity')
-        if t in ('dispense', 'dispenseToWell') and step.get('draw'):
+        if t in ('dispense', 'dispenseToWell'):
             if float(step['volume']) > self.holding + EPS:
                 raise RunFailed('Dispense More Than Held')
         # 0.3.12: no per-step GET current_run; a robot answer that our run is gone or not
@@ -1244,7 +1318,7 @@ class Executor(object):
         return deck.in_arm_zone(self.program['zones'], self.program['liftedZ'], point)
 
     def _claim_ot2(self, target):
-        """Before an OT-2 command: refuse to enter / leave the stage or calibrator
+        """Before an OT-2 command: refuse to enter / leave a guarded zone (the scan)
         low while an arm play runs; then mark the target in flight."""
         with self._live:
             # 0.3.12: with lookahead the move starts from the last queued target, not self.pos.
@@ -1299,9 +1373,34 @@ class Executor(object):
                     self.inflight.pop()
             raise
         self.pending.append((cmd, command_type, params, step_id, target))
-        if len(self.pending) >= la:
-            self.flush(track, step_id)
+        # 0.6.7: a sliding window. With la queued, wait for the oldest only, so the robot always
+        # has the next la-1 commands to run while this runner reads, records and sends: no gap
+        # between batches (before: wait for all la, then send the next, the robot idle meanwhile).
+        # At most la commands outstanding, as before.
+        while len(self.pending) >= la:
+            self._settle_oldest(track)
         return cmd
+
+    def _settle_oldest(self, track):
+        """0.6.7: wait for the oldest queued command and record it. A failed one settles the
+        rest of the queue first (flush), then raises, exactly as a failure in a flush did."""
+        cmd, ct, params, sid, target = self.pending[0]
+        try:
+            final = cmd if cmd.get('status') in CMD_DONE else self.robot.wait_command(cmd, POLL_QUEUED)
+        except RunGone as e:
+            self.pending = []
+            self._taken_over(e)
+        if final.get('status') == 'failed':
+            self.pending[0] = (final, ct, params, sid, target)
+            self.flush(track, sid)
+            self.robot.check(final, ct)   # flush raised already; never returns past here
+        self.pending.pop(0)
+        with WATCH.expect('Record Robot Reply %s' % ct, 1.0):
+            self._emit_command(track, sid, final, ct, params)
+            self._arrived(final, target, keep_inflight=True)
+        with self._live:
+            if self.inflight:
+                self.inflight.pop(0)
 
     def flush(self, track, step_id):
         """Wait until every queued command has settled (lookahead > 1)."""
@@ -1491,56 +1590,54 @@ class Executor(object):
         elif t == 'dropTip':
             self._drop_tip(sid)
         elif t == 'park':
-            below = tube_model.park_depth(setup['tubeModel'], self.source_volume, self.loaded, float(step['remainder']))
+            below = tube_model.park_depth(self._model(step['well']), self._source(step['well']), self.loaded, float(step['remainder']))
             self._move_to_well(sid, 'tuberack', step['well'], 'top', {'x': 0.0, 'y': 0.0, 'z': -below})
         elif t == 'aspirate':
             vol = float(step['volume'])
             if step['depth'] == 'tubeModel':
-                below = tube_model.aspirate_depth(setup['tubeModel'], self.source_volume, vol)
+                below = tube_model.aspirate_depth(self._model(step['well']), self._source(step['well']), vol)
             else:
                 below = float(step['depth']['belowTop'])
             at = {'x': 0.0, 'y': 0.0, 'z': -below}
-            if step['draw']:
-                # The engine's own aspirate at the well location, exactly what the
-                # protocol sends: the engine prepares the plunger itself (spec §14.2).
-                params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
-                          'wellLocation': {'origin': 'top', 'offset': dict(at)},
-                          'volume': vol, 'flowRate': float(step['flowRate'])}
-                self.send(sid, 'aspirate', params, self._well_target('tuberack', step['well'], 'top', at))
-                self.holding += vol
-                self.set_var('ot2', sid, 'holding', self.holding)
-            else:
-                # Dry: the move to the same location, nothing drawn.
-                self._move_to_well(sid, 'tuberack', step['well'], 'top', at)
+            # The engine's own aspirate at the well location, exactly what the
+            # protocol sends: the engine prepares the plunger itself (spec §14.2).
+            params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
+                      'wellLocation': {'origin': 'top', 'offset': dict(at)},
+                      'volume': vol, 'flowRate': float(step['flowRate'])}
+            self.send(sid, 'aspirate', params, self._well_target('tuberack', step['well'], 'top', at))
+            self.holding += vol
+            self.set_var('ot2', sid, 'holding', self.holding)
             self.loaded = vol
+            self.held_well = step['well']
         elif t == 'dispense':
             vol = float(step['volume'])
-            if step['draw']:
-                self.send(sid, 'dispenseInPlace', {'pipetteId': pid(), 'volume': vol, 'flowRate': float(step['flowRate'])}, None)
-                self.holding = max(0.0, self.holding - vol)
-                self.set_var('ot2', sid, 'holding', self.holding)
-            # The ledger: the .py's source_volume drops by every cart dispense, wax or dry (its depth model reads it).
+            self.send(sid, 'dispenseInPlace', {'pipetteId': pid(), 'volume': vol, 'flowRate': float(step['flowRate'])}, None)
+            self.holding = max(0.0, self.holding - vol)
+            self.set_var('ot2', sid, 'holding', self.holding)
+            # The ledger: the .py's source_volume drops by every cart dispense (its depth model reads it).
+            # 0.7.0: the tube it came from (`source`, else the one tube) drops; the variable is the total.
+            src = step.get('source') or setup['tubeModel']['well']
+            self.sources[src] = self.sources.get(src, 0.0) - vol
             self.source_volume -= vol
             self.set_var('ot2', sid, 'sourceVolume', self.source_volume)
         elif t == 'dispenseToWell':
-            if step['draw']:
-                o = step['offset']
-                params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
-                          'wellLocation': {'origin': step.get('origin', 'top'),
-                                           'offset': {'x': float(o['x']), 'y': float(o['y']), 'z': float(o['z'])}},
-                          'volume': float(step['volume']), 'flowRate': float(step['flowRate'])}
-                self.send(sid, 'dispense', params, self._well_target('tuberack', step['well'], 'top', o))
-                self.holding = max(0.0, self.holding - float(step['volume']))
-                self.set_var('ot2', sid, 'holding', self.holding)
+            o = step['offset']
+            params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
+                      'wellLocation': {'origin': step.get('origin', 'top'),
+                                       'offset': {'x': float(o['x']), 'y': float(o['y']), 'z': float(o['z'])}},
+                      'volume': float(step['volume']), 'flowRate': float(step['flowRate'])}
+            self.send(sid, 'dispense', params, self._well_target('tuberack', step['well'], 'top', o))
+            self.holding = max(0.0, self.holding - float(step['volume']))
+            self.set_var('ot2', sid, 'holding', self.holding)
         elif t == 'blowOut':
-            if step['draw'] and self.holding <= EPS:
+            if self.holding <= EPS:
                 # The .py's `if holding` (spec §14.5): nothing to blow out.
                 self.note('ot2', sid, 'Blow Out Skipped: Tip Empty')
-            elif step['draw']:
-                params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': step['well'],
-                          'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0}},
-                          'flowRate': float(step['flowRate'])}
-                self.send(sid, 'blowout', params, self._well_target('tuberack', step['well'], 'top', {'x': 0, 'y': 0, 'z': 0}))
+            else:
+                well, origin, off = self._blowout_at(step)
+                params = {'pipetteId': pid(), 'labwareId': self.ids['tuberack'], 'wellName': well,
+                          'wellLocation': {'origin': origin, 'offset': off}, 'flowRate': float(step['flowRate'])}
+                self.send(sid, 'blowout', params, self._well_target('tuberack', well, origin, off))
                 self.holding = 0.0
                 self.set_var('ot2', sid, 'holding', 0.0)
             # The ledger's holding is cleared by every blowOut step, sent or not.
@@ -1559,6 +1656,29 @@ class Executor(object):
             self._check_cart(step)
         else:
             raise RunFailed('Unknown OT-2 Step %s' % t)
+
+    # ── tubes (0.7.0) ────────────────────────────────────────────────────
+    def _model(self, well):
+        """The tube model of `well` (reagent: one per tube; wax: the one tube)."""
+        m = self.models.get(well)
+        if m is None:
+            raise RunFailed('No Tube Model For %s' % well)
+        return m
+
+    def _source(self, well):
+        return float(self.sources.get(well, 0.0))
+
+    def _tube_well(self, well):
+        """'held' (Safe Stop) = the tube the tip last drew from, else the first tube."""
+        if well == prog.HELD_WELL:
+            return self.held_well or self.program['setup']['tubeModel']['well']
+        return well
+
+    def _blowout_at(self, step):
+        """(well, origin, offset) of a blowOut step: omitted origin / offset = the tube top (wax)."""
+        o = step.get('offset') or {}
+        off = {'x': float(o.get('x', 0.0)), 'y': float(o.get('y', 0.0)), 'z': float(o.get('z', 0.0))}
+        return self._tube_well(step['well']), step.get('origin') or 'top', off
 
     # ── probe ────────────────────────────────────────────────────────────
     def _probe(self, step):
@@ -1579,6 +1699,8 @@ class Executor(object):
 
             def move(self, x, y, z, direct, speed):
                 ex._move_to(sid, x, y, z, direct, speed)
+                if stand_in is not None:
+                    stand_in.at(x, y)
 
             def pause(self, reason):
                 ex.flush('ot2', sid)
@@ -1601,7 +1723,17 @@ class Executor(object):
             def comment(self, text):
                 ex.note('ot2', sid, text)
 
-        ser = self.calibrator.ser if (self.calibrator is not None and step.get('enabled')) else None
+        stand_in = None
+        if step.get('enabled') and self.assignment.get('skipTipCalError'):
+            # 0.6.3 Skip Tip Calibration Error: the same moves, the switches stood in for at the last real calibration.
+            last = robot_state.last_probe_adjust(self.last_state, self.program['setup']['pipette'].get('name'))
+            hx, hy = stand_in_hits(self.baseline or (0.0, 0.0), last)
+            cal = step['calibrator']
+            stand_in = StandInSwitch(float(cal['x']), float(cal['y']), hx, hy, step.get('geometry'))
+            self.adjust_stood_in = True
+            self.note('ot2', sid, 'Skip Tip Calibration Error: Switches Stood In At %s' % (
+                'Last Calibration x=%s, y=%s' % (last.get('x'), last.get('y')) if isinstance(last, dict) else 'Adjust Nearest 0 (No Earlier Calibration)'))
+        ser = stand_in if stand_in is not None else (self.calibrator.ser if (self.calibrator is not None and step.get('enabled')) else None)
         self.flush('ot2', sid)
         self._sync_only = True
         try:
@@ -1623,7 +1755,7 @@ class Executor(object):
         if not self.home_skipped or self._probe_rechecked or not step.get('enabled'):
             return
         self._probe_rechecked = True
-        off = robot_state.probe_off_mm(self.adjust, self.last_state)
+        off = robot_state.probe_off_mm(self.adjust, self.last_state, self.program['setup']['pipette'].get('name'))
         if off is None or off <= robot_state.PROBE_TOL_MM:
             return
         sid = step['id']
@@ -1648,7 +1780,7 @@ class Executor(object):
     # ── Cart Check Pre-fetched: kept fresh on the heartbeat (0.3.1) ──────────
     def carts_hash(self):
         """The sha1 of the Pi's fillable-cart list, sent on the heartbeat; None when
-        there is no list to keep fresh (Live, dry or barcode-present-only runs)."""
+        there is no list to keep fresh (Live or barcode-present-only runs)."""
         with self._snapshot_lock:
             snap = self.cart_snapshot
             if not snap or not snap.get('recordsCarts') or self._snapshot_eligible is None:
@@ -1848,16 +1980,22 @@ class Executor(object):
     # ── Safe Stop (§7.3) ─────────────────────────────────────────────────
     def _default_safe_stop(self):
         tm = self.program['setup']['tubeModel']
-        flow = None
+        last = None
         for s in prog.walk(self.program['tracks']['ot2']):
             if s['type'] == 'blowOut':
-                flow = s['flowRate']
+                last = s
+        # 0.7.0: several tubes -> the one the tip drew from ('held'), blown out where the program blows out.
+        well = prog.HELD_WELL if self.program['setup'].get('tubeModels') else tm['well']
         steps = [{'id': 'safe.lift1', 'type': 'lift', 'label': 'Lift'},
-                 {'id': 'safe.tube', 'type': 'moveToWell', 'label': 'Tube Top', 'labware': 'tuberack', 'well': tm['well'],
+                 {'id': 'safe.tube', 'type': 'moveToWell', 'label': 'Tube Top', 'labware': 'tuberack', 'well': well,
                   'origin': 'top', 'offset': {'x': 0, 'y': 0, 'z': 0}}]
-        if flow is not None:
-            steps.append({'id': 'safe.blowout', 'type': 'blowOut', 'label': 'Blow Out', 'labware': 'tuberack',
-                          'well': tm['well'], 'flowRate': flow, 'draw': True})
+        if last is not None:
+            bo = {'id': 'safe.blowout', 'type': 'blowOut', 'label': 'Blow Out', 'labware': 'tuberack',
+                  'well': well, 'flowRate': last['flowRate'], 'draw': True}
+            for k in ('origin', 'offset'):
+                if last.get(k) is not None:
+                    bo[k] = last[k]
+            steps.append(bo)
         steps += [{'id': 'safe.lift2', 'type': 'lift', 'label': 'Lift'},
                   {'id': 'safe.drop', 'type': 'dropTip', 'label': 'Drop Tip'},
                   {'id': 'safe.home', 'type': 'home', 'label': 'Home'}]
@@ -1871,7 +2009,9 @@ class Executor(object):
         try:
             self.flush('runner', None)
         except Exception as e:
-            raise SafeStopFailed(self._reason(e))
+            if not self.halted:
+                raise SafeStopFailed(self._reason(e))
+            # 0.6.1: queued commands the halt failed
         try:
             current = self.robot.current_maintenance_run()
         except Exception as e:
@@ -1880,10 +2020,14 @@ class Executor(object):
             self.robot_run_id = None
             raise SafeStopFailed('Robot Taken Over')
         steps = self.program.get('safeStop') or self._default_safe_stop()
-        wax = self.program['meta'].get('fluid') == 'wax'
         self._emit_run_state('stopping', 'Safe Stop')
         with self._live:
             self.arm_busy = False
+        if self.halted:
+            try:
+                self._home_after_halt()
+            except Exception as e:
+                raise SafeStopFailed('Home After Halt: %s' % self._reason(e))
         for s in steps:
             t = s['type']
             sid = s['id']
@@ -1895,12 +2039,13 @@ class Executor(object):
                 if t == 'lift':
                     self.lift(sid, None, track='runner')
                 elif t == 'moveToWell':
-                    self._move_to_well(sid, s['labware'], s['well'], s['origin'], s['offset'], s.get('speed'), track='runner')
+                    well = self._tube_well(s['well']) if s['labware'] == 'tuberack' else s['well']
+                    self._move_to_well(sid, s['labware'], well, s['origin'], s['offset'], s.get('speed'), track='runner')
                 elif t == 'blowOut':
-                    if wax and self.holding > EPS and self.has_tip and s.get('draw', True):
-                        params = {'pipetteId': self._pid(), 'labwareId': self.ids['tuberack'], 'wellName': s['well'],
-                                  'wellLocation': {'origin': 'top', 'offset': {'x': 0.0, 'y': 0.0, 'z': 0.0}},
-                                  'flowRate': float(s['flowRate'])}
+                    if self.holding > EPS and self.has_tip:
+                        well, origin, off = self._blowout_at(s)
+                        params = {'pipetteId': self._pid(), 'labwareId': self.ids['tuberack'], 'wellName': well,
+                                  'wellLocation': {'origin': origin, 'offset': off}, 'flowRate': float(s['flowRate'])}
                         self.send(sid, 'blowout', params, None, track='runner')
                         self.holding = 0.0
                 elif t == 'dropTip':

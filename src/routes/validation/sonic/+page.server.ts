@@ -3,13 +3,11 @@ import { requirePermission } from '$lib/server/permissions';
 import { connectDB, Spu, ValidationSession, User, AuditLog, generateId } from '$lib/server/db';
 import { mbOf, persistRecording, recordingKey, recordingUrl, storeRecording } from '$lib/server/sonic/recording-store';
 import { DIRECT_MAX_BYTES, directUploadEnabled, headWorkerObject, mintDirectUploadToken } from '$lib/server/sonic-direct';
-import {
-	ASSAY_LABELS, SONIC_ASSAYS, analyzeSession, referenceFilter, scoreSession, setAssay, setReference, type SonicAssay
-} from '$lib/server/sonic/analyze';
-import { MIN_REFERENCES } from '$lib/server/sonic/constants';
-import { ensureMongoCopy } from '$lib/server/sonic/archive';
-import { markUnusable, resetStepPlacement, runWindowAnalysis, saveStepPlacement, verifyWindow } from '$lib/server/sonic/review';
-import { addIgnoreRule, ignoreAnomaly, removeIgnoreRule, restoreAnomaly } from '$lib/server/sonic/ignore';
+import { analyzeSession } from '$lib/server/sonic/analyze';
+import { markUnusable } from '$lib/server/sonic/review';
+import type { MotionAnalysis } from '$lib/sonic-motion';
+import { defaultMicrophone } from '$lib/server/sonic/microphone';
+import { resolveSpuToken, sonicRunState, startSonicRun } from '$lib/server/sonic/remote-run';
 import type { Actions, PageServerLoad } from './$types';
 
 /**
@@ -31,9 +29,9 @@ import type { Actions, PageServerLoad } from './$types';
  * the next "it didn't log" is answerable from the database.
  *
  * Analysis (VALIDATION-08, $lib/server/sonic): after a recording is stored the
- * page calls `analyze`, which decodes it on the server and stores a fingerprint
- * on the session; `setReference` / `setAssay` / `score` manage the hand-picked
- * reference set and the advisory verdict. Compare lives at ./compare.
+ * page calls `analyze`, which decodes it on the server, applies the microphone
+ * calibration, stores a fingerprint and the motion analysis (processedData.motion,
+ * 2026-12-16: no anomaly check, step placement editor or test window). Compare lives at ./compare.
  */
 const AUDIO_EXT = ['wav', 'm4a', 'mp3', 'aac', 'ogg', 'webm', 'flac', 'caf', 'mp4'];
 /** Vercel's serverless request-body cap. Bigger bodies never reach this file. */
@@ -44,17 +42,6 @@ type Who = { _id: string; username: string };
 function isAudio(fileName: string, mimeType: string): boolean {
 	const ext = (fileName.split('.').pop() ?? '').toLowerCase();
 	return AUDIO_EXT.includes(ext) || mimeType.startsWith('audio/');
-}
-
-function assayOf(v: FormDataEntryValue | null): SonicAssay {
-	const s = (v?.toString() ?? '').trim().toUpperCase();
-	return (SONIC_ASSAYS as readonly string[]).includes(s) ? (s as SonicAssay) : 'SONIC';
-}
-
-/** Strict parse for setAssay: an unknown value must not silently become SONIC. */
-function strictAssayOf(v: FormDataEntryValue | null): SonicAssay | null {
-	const s = (v?.toString() ?? '').trim().toUpperCase();
-	return (SONIC_ASSAYS as readonly string[]).includes(s) ? (s as SonicAssay) : null;
 }
 
 function whoOf(locals: App.Locals): Who {
@@ -79,22 +66,32 @@ async function logFailedAttempt(who: Who, stage: string, reason: string, details
 	}
 }
 
+/** The list's one-line view of processedData.motion. */
+function motionSummary(m: Partial<MotionAnalysis> | null | undefined): { matched: number; of: number; problems: string[] } | null {
+	if (!m?.matched) return null;
+	return { matched: m.matched.groups, of: m.matched.of, problems: [...(m.check?.problems ?? [])] };
+}
+
 export const load: PageServerLoad = async ({ locals }) => {
 	requirePermission(locals.user, 'spu:read');
 	await connectDB();
 
-	const spus = (await Spu.find({ status: { $ne: 'retired' } })
+	// Only units BIMS can reach (a Particle device linked), as on Screen and Bench (2026-12-16).
+	const spus = (await Spu.find({ status: { $ne: 'retired' }, 'particleLink.particleDeviceId': { $exists: true, $nin: [null, ''] } })
 		.select('_id udi status')
 		.sort({ udi: 1 })
 		.lean()) as any[];
 
-	// The fingerprint (~100–250 KB each) stays in the database; the list only needs its status.
+	// The fingerprint (~100–250 KB each) and the motion detail stay in the database; the list only needs their status.
 	// This page is the SONIC test only (2026-10-05): SONIC recordings, plus older
 	// ones whose assay was never set (they can be set to SONIC from the list).
 	const sessions = (await ValidationSession.find({ type: 'sonic', 'results.0.rawData.assay': { $in: ['SONIC', null] } })
-		.select('-results.processedData.fingerprint -results.processedData.windowAnalysis.steps -results.processedData.windowAnalysis.alignment.warp')
+		.select(
+			'-results.processedData.fingerprint -results.processedData.windowAnalysis -results.processedData.motion.segments -results.processedData.motion.groups -results.processedData.motion.steps -results.processedData.motion.holdHum'
+		)
 		.sort({ createdAt: -1 })
-		.limit(100)
+		// Every recording, so each unit's bubble lists all of its recordings (2026-12-16; ~145 then).
+		.limit(500)
 		.lean()) as any[];
 	const userIds = [...new Set(sessions.map((s) => s.userId).filter(Boolean))];
 	const users = userIds.length ? ((await User.find({ _id: { $in: userIds } }, { username: 1 }).lean()) as any[]) : [];
@@ -105,7 +102,6 @@ export const load: PageServerLoad = async ({ locals }) => {
 			const r = (s.results ?? [])[0]?.rawData ?? {};
 			const p = (s.results ?? [])[0]?.processedData ?? {};
 			const a = p?.analysis ?? null;
-			const v = p?.verdict ?? null;
 			let url: string | null = null;
 			try {
 				url = r.r2Key ? await recordingUrl(r.r2Key) : null;
@@ -129,33 +125,12 @@ export const load: PageServerLoad = async ({ locals }) => {
 						? { state: 'error' as const, error: String(a.error) }
 						: { state: 'done' as const, durationS: (a.durationS ?? null) as number | null }
 					: { state: 'pending' as const },
-			reference: !!p?.reference?.on,
-				verdict: v ? { passed: v.passedSections as number, total: v.totalSections as number, at: v.at ? new Date(v.at).toISOString() : null } : null,
-				mongoCopy: r.mongoCopy ? { ok: true as const } : r.mongoCopyError ? { ok: false as const, error: String(r.mongoCopyError.error ?? 'failed') } : null,
-				review: r.review ? { status: r.review.status as 'verified' | 'unusable', reason: (r.review.reason ?? null) as string | null } : null,
-				anomalies: p?.windowAnalysis?.summary
-					? {
-							total: p.windowAnalysis.summary.total as number,
-							ignored: (p.windowAnalysis.summary.ignored ?? 0) as number,
-							high: (p.windowAnalysis.summary.bySeverity?.high ?? 0) as number,
-							medium: (p.windowAnalysis.summary.bySeverity?.medium ?? 0) as number
-						}
-					: null
+				// null = analyzed before codecs were recorded, or not analyzed yet.
+				lossless: (a && !a.error ? (a.lossless ?? null) : null) as boolean | null,
+				unusable: r.review?.status === 'unusable' ? { reason: (r.review.reason ?? null) as string | null } : null,
+				// null = analyzed before the motion analysis existed (2026-12-16): Re-Analyze adds it.
+				motion: motionSummary(p?.motion)
 			};
-		})
-	);
-
-	// Reference-set size per assay, for the "n/3 references" hints. Counted the way the
-	// verdict counts them (loadFingerprints): a reference whose re-analysis failed has no
-	// fingerprint and does not score, so it must not count here either.
-	const refCounts: Record<string, number> = {};
-	await Promise.all(
-		SONIC_ASSAYS.map(async (k) => {
-			refCounts[k] = await ValidationSession.countDocuments({
-				type: 'sonic',
-				'results.0.processedData.fingerprint': { $type: 'object' },
-				...referenceFilter(k)
-			});
 		})
 	);
 
@@ -164,17 +139,40 @@ export const load: PageServerLoad = async ({ locals }) => {
 		spus: spus.map((s) => ({ id: s._id, udi: s.udi, status: s.status })),
 		recent,
 		directUpload,
-		maxBytes: directUpload ? DIRECT_MAX_BYTES : PROXY_MAX_BYTES,
+		// Anything over the proxy cap goes up in 4 MB parts (validation/sonic/parts), up to 80 MB.
+		maxBytes: DIRECT_MAX_BYTES,
 		// Files up to this size always take the proxied path, even with direct
 		// upload on — it only needs the Worker's long-standing /upload route.
 		proxyMaxBytes: PROXY_MAX_BYTES,
-		assays: SONIC_ASSAYS.map((k) => ({ key: k, label: ASSAY_LABELS[k] })),
-		refCounts,
-		minReferences: MIN_REFERENCES
+		microphone: await (async () => {
+			const m = await defaultMicrophone();
+			return m ? { label: `${m.brand} ${m.model} ${m.serial}`, calibrated: m.curve.points.length > 0 } : null;
+		})()
 	};
 };
 
 export const actions: Actions = {
+	/** The unit's device state (0 = idle), so the page only offers Start Sonic Test on an idle unit. */
+	unitState: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:read');
+		await connectDB();
+		const spuId = (await request.formData()).get('spuId')?.toString() ?? '';
+		if (!spuId) return fail(400, { error: 'Pick the unit' });
+		return { state: await sonicRunState(await resolveSpuToken(spuId)) };
+	},
+
+	/** Start the SONIC test on a unit without the SONIC barcode cartridge (run_screen, see sonic/remote-run). */
+	startRun: async ({ request, locals }) => {
+		requirePermission(locals.user, 'spu:write');
+		await connectDB();
+		const spuId = (await request.formData()).get('spuId')?.toString() ?? '';
+		if (!spuId) return fail(400, { error: 'Pick the unit to start' });
+		const spu = await resolveSpuToken(spuId);
+		const r = await startSonicRun(spu, 'started from the Sonic Fingerprint page', whoOf(locals));
+		if (!r.queued) return fail(409, { error: `${r.spuUdi}: Sonic test not started, ${r.error}` });
+		return { started: true, spuUdi: r.spuUdi };
+	},
+
 	/** Proxied path: the file rides the multipart POST through this function (≤ 4.5 MB). */
 	upload: async ({ request, locals }) => {
 		requirePermission(locals.user, 'spu:write');
@@ -219,10 +217,8 @@ export const actions: Actions = {
 			who,
 			now
 		);
-		// Second copy in MongoDB (GridFS). Never fails the upload: R2 already has it,
-		// and a failed copy is recorded on the session with a Retry button.
-		const copy = await ensureMongoCopy(saved.sessionId, who, bytes);
-		return { ...saved, mongoCopied: copy.ok, mongoCopyError: copy.ok ? null : copy.error };
+		// R2 is the only cloud copy (2026-12-10): recordings are kept on the recording laptop, not in MongoDB.
+		return saved;
 	},
 
 	/** Direct path, step 1: validate and hand the browser a one-key, short-lived Worker token. */
@@ -303,94 +299,25 @@ export const actions: Actions = {
 			who,
 			new Date()
 		);
-		// The bytes went browser → R2 directly, so the MongoDB copy reads them back from R2.
-		const copy = await ensureMongoCopy(saved.sessionId, who);
-		return { ...saved, mongoCopied: copy.ok, mongoCopyError: copy.ok ? null : copy.error };
+		return saved;
 	},
 
-	/** VALIDATION-08: decode the stored recording on the server and store its fingerprint; then score if possible. */
+	/** Decode on the server, apply the microphone calibration, store the fingerprint and the motion analysis. */
 	analyze: async ({ request, locals }) => {
 		requirePermission(locals.user, 'spu:write');
 		await connectDB();
 		const sessionId = (await request.formData()).get('sessionId')?.toString() ?? '';
 		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		const who = whoOf(locals);
 		try {
-			const r = await analyzeSession(sessionId, who);
+			const r = await analyzeSession(sessionId, whoOf(locals));
 			if (!r.ok) return fail(422, { error: `Could not analyze: ${r.error}`, analyzedId: sessionId });
+			return { analyzed: true, analyzedId: sessionId };
 		} catch (err) {
 			return fail(500, { error: err instanceof Error ? err.message : String(err), analyzedId: sessionId });
 		}
-		// The fingerprint is stored and audited at this point; a scoring failure must not
-		// report the analysis itself as failed.
-		try {
-			const v = await scoreSession(sessionId, who);
-			return { analyzed: true, analyzedId: sessionId, verdictStatus: v.status as string, referenceCount: v.referenceCount };
-		} catch (err) {
-			console.warn(`[sonic] auto-score of ${sessionId} failed: ${err instanceof Error ? err.message : String(err)}`);
-			return {
-				analyzed: true,
-				analyzedId: sessionId,
-				verdictStatus: 'error' as string,
-				referenceCount: 0,
-				scoreError: err instanceof Error ? err.message : String(err)
-			};
-		}
 	},
 
-	/** Re-score against today's reference set (stores a new advisory verdict + journal line). */
-	score: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const sessionId = (await request.formData()).get('sessionId')?.toString() ?? '';
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		let v: Awaited<ReturnType<typeof scoreSession>>;
-		try {
-			v = await scoreSession(sessionId, whoOf(locals));
-		} catch (err) {
-			return fail(422, { error: err instanceof Error ? err.message : String(err) });
-		}
-		if (v.status === 'insufficient') {
-			return fail(400, { error: `Need at least ${MIN_REFERENCES} reference recordings of this assay (have ${v.referenceCount}).` });
-		}
-		if (v.status === 'no-assay') return fail(400, { error: 'Set the assay of this recording first.' });
-		if (v.status === 'not-analyzed') return fail(400, { error: 'Analyze the recording first.' });
-		return { scored: true, passed: v.passed, total: v.total };
-	},
-
-	setReference: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const sessionId = form.get('sessionId')?.toString() ?? '';
-		const on = form.get('on')?.toString() === '1';
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		try {
-			await setReference(sessionId, on, whoOf(locals));
-			return { referenceSet: on };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** Step 5: save the operator's trimmed window, then run the step-6 analysis on it. */
-	verify: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const sessionId = form.get('sessionId')?.toString() ?? '';
-		const startS = Number(form.get('startS')?.toString() ?? '');
-		const endS = Number(form.get('endS')?.toString() ?? '');
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		try {
-			const wa = await verifyWindow(sessionId, startS, endS, whoOf(locals));
-			return { verified: true, anomalies: wa.summary.total };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** Step 5 alternative: the recording can't be used — re-record. */
+	/** The recording can't be used — re-record. */
 	markUnusable: async ({ request, locals }) => {
 		requirePermission(locals.user, 'spu:write');
 		await connectDB();
@@ -401,168 +328,6 @@ export const actions: Actions = {
 		try {
 			await markUnusable(sessionId, reason, whoOf(locals));
 			return { unusable: true };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** Step 6 again on the stored window (e.g. after more references were added). */
-	runWindow: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const sessionId = form.get('sessionId')?.toString() ?? '';
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		try {
-			// quiet=1: bulk re-analysis — no unit-journal line.
-			const wa = await runWindowAnalysis(sessionId, whoOf(locals), { journal: form.get('quiet')?.toString() !== '1' });
-			return { reanalyzedWindow: true, anomalies: wa.summary.total };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** Step placement reviewed by a person: save the landmark times (confirmed) and re-analyze. */
-	saveSteps: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const sessionId = form.get('sessionId')?.toString() ?? '';
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		let landmarks: any[];
-		try {
-			landmarks = JSON.parse(form.get('landmarks')?.toString() ?? '[]');
-			if (!Array.isArray(landmarks)) throw new Error('not a list');
-		} catch {
-			return fail(400, { error: 'Landmark times were not readable' });
-		}
-		try {
-			const wa = await saveStepPlacement(sessionId, landmarks, whoOf(locals));
-			return { stepsSaved: true, anomalies: wa.summary.total };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** Back to the analysis' estimated step placement. */
-	resetSteps: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const sessionId = (await request.formData()).get('sessionId')?.toString() ?? '';
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		try {
-			const wa = await resetStepPlacement(sessionId, whoOf(locals));
-			return { stepsReset: true, anomalies: wa.summary.total };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** Ignore one anomaly on one recording (a reason is required); it stays listed but leaves the counts. */
-	ignoreAnomaly: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const sessionId = form.get('sessionId')?.toString() ?? '';
-		const anomalyId = form.get('anomalyId')?.toString() ?? '';
-		if (!sessionId || !anomalyId) return fail(400, { error: 'Missing recording or anomaly' });
-		try {
-			const summary = await ignoreAnomaly(sessionId, anomalyId, form.get('reason')?.toString() ?? '', whoOf(locals));
-			return { ignored: true, anomalies: summary?.total ?? null };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** Undo a person's ignore on one recording. */
-	restoreAnomaly: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const sessionId = form.get('sessionId')?.toString() ?? '';
-		const ignoreId = form.get('ignoreId')?.toString() ?? '';
-		if (!sessionId || !ignoreId) return fail(400, { error: 'Missing recording or entry' });
-		try {
-			const summary = await restoreAnomaly(sessionId, ignoreId, whoOf(locals));
-			return { restored: true, anomalies: summary?.total ?? null };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** A rule that ignores anomalies like this on every SONIC recording (name + reason required). */
-	addIgnoreRule: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const g = (k: string) => form.get(k)?.toString() ?? '';
-		const n = (k: string) => (g(k).trim() === '' ? null : Number(g(k)));
-		try {
-			const r = await addIgnoreRule(
-				{ name: g('name'), reason: g('reason'), kind: g('kind') || null, stepFrom: n('stepFrom'), stepTo: n('stepTo'), fMinHz: n('fMinHz'), fMaxHz: n('fMaxHz') },
-				whoOf(locals)
-			);
-			return { ruleAdded: r.id, recordings: r.recordings };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	removeIgnoreRule: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const ruleId = (await request.formData()).get('ruleId')?.toString() ?? '';
-		if (!ruleId) return fail(400, { error: 'Missing rule' });
-		try {
-			const r = await removeIgnoreRule(ruleId, whoOf(locals));
-			return { ruleRemoved: true, recordings: r.recordings };
-		} catch (err) {
-			return fail(400, { error: err instanceof Error ? err.message : String(err) });
-		}
-	},
-
-	/** Make (or retry) the MongoDB copy of one recording. */
-	archive: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const sessionId = (await request.formData()).get('sessionId')?.toString() ?? '';
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		const r = await ensureMongoCopy(sessionId, whoOf(locals));
-		if (!r.ok) return fail(502, { error: `MongoDB copy failed: ${r.error}` });
-		return { archived: true, created: r.created };
-	},
-
-	/** Backfill: copy every sonic recording that has no MongoDB copy yet. */
-	archiveMissing: async ({ locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const who = whoOf(locals);
-		const missing = (await ValidationSession.find({ type: 'sonic', 'results.0.rawData.r2Key': { $exists: true }, 'results.0.rawData.mongoCopy': { $exists: false } })
-			.select('_id')
-			.limit(50)
-			.lean()) as any[];
-		let copied = 0;
-		const failed: string[] = [];
-		for (const m of missing) {
-			const r = await ensureMongoCopy(m._id, who);
-			if (r.ok) copied++;
-			else failed.push(`${m._id}: ${r.error}`);
-		}
-		if (failed.length) return fail(502, { error: `Copied ${copied}; ${failed.length} failed — ${failed.slice(0, 3).join('; ')}` });
-		return { archivedMissing: copied };
-	},
-
-	setAssay: async ({ request, locals }) => {
-		requirePermission(locals.user, 'spu:write');
-		await connectDB();
-		const form = await request.formData();
-		const sessionId = form.get('sessionId')?.toString() ?? '';
-		if (!sessionId) return fail(400, { error: 'Missing recording' });
-		const assay = strictAssayOf(form.get('assay'));
-		if (assay !== 'SONIC') return fail(400, { error: 'This page is for the SONIC test only' });
-		try {
-			await setAssay(sessionId, assay, whoOf(locals));
-			return { assaySet: true };
 		} catch (err) {
 			return fail(400, { error: err instanceof Error ? err.message : String(err) });
 		}

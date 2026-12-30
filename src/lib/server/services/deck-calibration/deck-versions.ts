@@ -26,6 +26,7 @@ import {
 } from '$lib/server/db';
 import { resolveLabwareDefinition, isDeckLoadName } from './resolve';
 import { definitionHash } from './definition-hash';
+import { floorWrite, onFloor } from '$lib/server/floor/api-write';
 
 export { definitionHash };
 
@@ -62,6 +63,36 @@ export async function publishDeckVersion(input: PublishInput): Promise<PublishRe
 	const latest = (await DeckVersion.findOne({ deckLoadName })
 		.sort({ version: -1 })
 		.lean()) as any;
+
+	// The floor (Floor Write API wave 3): settings.publishDeckVersion freezes the stored
+	// definition in the cloud; the floor only names the deck and the newest version it read.
+	if (onFloor()) {
+		if (latest && latest.definitionHash === currentHash && !input.force) {
+			return {
+				published: false,
+				version: latest.version,
+				previousVersion: latest.version,
+				definitionHash: currentHash,
+				wellCount: Object.keys(doc.definition?.wells ?? {}).length,
+				detail: 'already published as v' + latest.version + ' — geometry unchanged'
+			};
+		}
+		const editsSincePrevious = latest?.publishedAt
+			? await DeckCalibrationEdit.countDocuments({ deckLoadName, createdAt: { $gt: latest.publishedAt } })
+			: await DeckCalibrationEdit.countDocuments({ deckLoadName });
+		const r = await floorWrite<PublishResult & { id?: string }>('settings.publishDeckVersion', {
+			target: { id: String(doc._id) },
+			data: {
+				deckLoadName,
+				latestVersionId: latest?._id ? String(latest._id) : null,
+				editsSincePrevious,
+				...(input.note ? { note: String(input.note).slice(0, 500) } : {}),
+				...(input.force ? { force: true } : {})
+			}
+		});
+		if (!r) throw new Error('Publish not confirmed');
+		return r;
+	}
 
 	if (latest && latest.definitionHash === currentHash && !input.force) {
 		return {
@@ -181,6 +212,20 @@ export async function rollbackDeckVersion(input: RollbackInput): Promise<Publish
 
 	const { doc } = await resolveLabwareDefinition(deckLoadName, { strict: true });
 	const latest = (await DeckVersion.findOne({ deckLoadName }).sort({ version: -1 }).lean()) as any;
+	// The floor (Floor Write API wave 3): settings.rollbackDeckVersion copies the old snapshot forward in the cloud.
+	if (onFloor()) {
+		const r = await floorWrite<PublishResult>('settings.rollbackDeckVersion', {
+			target: { id: String(doc._id) },
+			data: {
+				deckLoadName,
+				sourceVersionId: String(source._id),
+				latestVersionId: latest?._id ? String(latest._id) : null,
+				...(input.note ? { note: String(input.note).slice(0, 500) } : {})
+			}
+		});
+		if (!r) throw new Error('Rollback not confirmed');
+		return r;
+	}
 	const nextVersion = Math.max(Number(latest?.version ?? 0), Number(doc.version ?? 0)) + 1;
 
 	const definition = { ...source.definition, version: nextVersion };
@@ -265,6 +310,8 @@ export async function listDeckVersions(deckLoadName: string, limit = 50) {
  */
 export async function markUnpublished(loadName: string): Promise<void> {
 	if (!isDeckLoadName(loadName)) return;
+	// The floor's edits set the flag inside settings.applyDeckEdits; this is never reached there.
+	if (onFloor()) return;
 	await connectDB();
 	await LabwareDefinition.updateOne({ loadName }, { $set: { hasUnpublishedEdits: true } });
 }

@@ -537,13 +537,8 @@
 			{/if}
 
 			<details class="{card} text-[length:var(--moveset-step-fire-text)]" style={cardStyle}>
-				<summary class="cursor-pointer text-[length:var(--moveset-step-fire-toggle)]" style={muted}>Save To Pi / Delete</summary>
+				<summary class="cursor-pointer text-[length:var(--moveset-step-fire-toggle)]" style={muted}>Delete</summary>
 				<div class="mt-3 flex flex-wrap items-end gap-2">
-					<form method="POST" action="?/saveToPi" use:enhance class="flex flex-wrap items-end gap-2">
-						<label class="block text-[length:var(--moveset-step-fire-text-small)]" style={muted}>Recording Name<input name="recordingName" required maxlength="100" value={friendlyName(moveSet.name)} class="{input} mt-1 block w-56" style={inputStyle} /></label>
-						<button type="submit" class="rounded px-3 py-1.5 text-[length:var(--moveset-step-fire-button)] font-semibold disabled:opacity-40" style={cyan} disabled={dirty || !kfs.length}>Save To Pi</button>
-					</form>
-					<span class="grow"></span>
 					<!-- Plain POST to Teach's action: the result (and any poses kept) shows on Teach. -->
 					<form method="POST" action="/manufacturing/cart-mfg/robot-arm/teach?/archiveMoveSet" onsubmit={confirmArchive}>
 						<input type="hidden" name="id" value={moveSet._id} /><input type="hidden" name="poses" value="0" />

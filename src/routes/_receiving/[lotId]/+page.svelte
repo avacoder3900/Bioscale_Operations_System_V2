@@ -52,10 +52,6 @@
 	});
 </script>
 
-<svelte:head>
-	<title>Lot {lot.lotNumber ?? lot.lotId} | Receiving | Bioscale</title>
-</svelte:head>
-
 <div class="mx-auto max-w-5xl p-6">
 	<!-- Header -->
 	<div class="mb-6">

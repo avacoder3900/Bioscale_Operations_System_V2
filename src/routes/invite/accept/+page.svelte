@@ -6,10 +6,6 @@
 	let submitting = $state(false);
 </script>
 
-<svelte:head>
-	<title>Accept Invite | Bioscale</title>
-</svelte:head>
-
 <div class="flex min-h-screen items-center justify-center" style="background: var(--color-tron-bg-primary)">
 	<div class="w-full max-w-md rounded border border-[var(--color-tron-border)] p-8" style="background: var(--color-tron-bg-secondary)">
 		<div class="mb-6 text-center">

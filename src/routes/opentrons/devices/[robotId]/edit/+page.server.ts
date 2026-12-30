@@ -3,6 +3,8 @@ import { connectDB, OpentronsRobot, AuditLog, generateId } from '$lib/server/db'
 import { requirePermission } from '$lib/server/permissions';
 import { isValidDirectUrl, resolveRobotConnection, tailnetAllowedHere } from '$lib/server/opentrons/connection';
 import type { Actions, PageServerLoad } from './$types';
+// Floor Write API wave 3 (2026-12-11): on the floor the save is opentron.updateRobot (it stamps and audits a line change).
+import { floorWrite, FloorWriteError, onFloor } from '$lib/server/floor/api-write';
 
 export const load: PageServerLoad = async ({ params, locals }) => {
 	if (!locals.user) redirect(302, '/login');
@@ -94,6 +96,19 @@ export const actions: Actions = {
 
 		const robot = (await OpentronsRobot.findById(params.robotId).lean()) as any;
 		if (!robot) return fail(404, { error: 'Robot not found' });
+
+		if (onFloor()) {
+			// Only the robot record's own fields: Mongo drops the others off the floor too (strict schema).
+			const keep = ['name', 'ip', 'port', 'robotSide', 'robotModel', 'robotSerial', 'isActive', 'firmwareVersion', 'apiVersion'];
+			const set = Object.fromEntries(keep.map((k) => [k, update[k]]));
+			try {
+				await floorWrite('opentron.updateRobot', { target: { id: params.robotId }, data: { set, connection: { mode: connectionMode, directUrl, tailnetHostname } } });
+			} catch (e) {
+				if (e instanceof FloorWriteError) return fail(e.status >= 400 && e.status < 600 ? e.status : 503, { error: e.message });
+				throw e;
+			}
+			redirect(303, `/opentrons/devices/${params.robotId}`);
+		}
 
 		const before = {
 			mode: robot.connection?.mode ?? 'queue',

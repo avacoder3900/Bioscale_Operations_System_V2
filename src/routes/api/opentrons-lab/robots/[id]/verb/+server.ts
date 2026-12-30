@@ -13,7 +13,9 @@
 import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { requirePermission } from '$lib/server/permissions';
-import { connectDB, AuditLog, generateId } from '$lib/server/db';
+import { connectDB } from '$lib/server/db';
+// Floor Write API wave 3 (2026-12-11): the audit row is logs.appendAudit on the floor, AuditLog.create off it.
+import { auditRow } from '$lib/server/opentrons/floor-writes';
 import { getRobot } from '$lib/server/opentrons/proxy';
 import { verbResponse } from '$lib/server/opentrons/transport';
 import { LIFECYCLE_VERBS, READ_ONLY_VERBS, type Ot2Verb } from '$lib/opentrons/ot2-protocol';
@@ -48,8 +50,7 @@ export const POST: RequestHandler = async ({ params, locals, request, url }) => 
 	// are recorded by their page's confirm step.)
 	if (verb === 'mx.command') {
 		await connectDB();
-		await AuditLog.create({
-			_id: generateId(),
+		await auditRow({
 			tableName: 'opentrons_robots',
 			recordId: String(robot._id),
 			action: 'robot_verb',
@@ -60,7 +61,6 @@ export const POST: RequestHandler = async ({ params, locals, request, url }) => 
 				status: res.status,
 				line: 'queue'
 			},
-			changedAt: new Date(),
 			changedBy: locals.user.username
 		});
 	}

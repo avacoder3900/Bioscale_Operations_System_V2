@@ -60,7 +60,9 @@ class Harness(object):
         with open(os.path.join(self.tmp, 'bridge.env'), 'w') as f:
             f.write('BRIDGE_TOKEN_SECRET = "bridge-secret"\nBRIDGE_DEVICE_ID=ot2-b14-bridge\nBRIDGE_ROBOT_ID=robot-b14\n')
         if tracker is not None:
-            with open(os.path.join(self.tmp, 'tip_tracker_testhost.json'), 'w') as f:
+            kind = ((program or {}).get('setup') or {}).get('tipTracker')
+            name = ('tip_tracker_%s_testhost.json' % kind) if kind else 'tip_tracker_testhost.json'
+            with open(os.path.join(self.tmp, name), 'w') as f:
                 f.write('{"next_tip_index": %d, "hostname": "testhost"}' % tracker)
         self.serial = fakes.FakeSerial(baseline=baseline, probes=probes or [(12, 15)], baseline_ok=baseline_ok)
         self.robot_fake.on_move = self.serial.moved
@@ -82,7 +84,7 @@ class Harness(object):
             self.assignment, self.robot, self.arm, self.journal, bims=self.bims,
             scanner=BridgeScanner(os.path.join(self.tmp, 'bridge.env'), http=self.router),
             calibrator=self.calibrator,
-            tracker_factory=lambda total: TipTracker(total, data_dir=self.tmp, hostname='testhost'),
+            tracker_factory=lambda total, kind=None: TipTracker(total, data_dir=self.tmp, hostname='testhost', kind=kind),
             watchdog_factory=lambda *a: self.watchdog_factory(*a) if self.watchdog_factory else None,
             config=cfg, state_path=state_path)
         self.result = None

@@ -19,10 +19,19 @@
  *      eases between the poses and the operator can keep adjusting. The
  *      poses are goal poses (the recording's commanded goals), the same as
  *      poses set with Teach's sliders. The draft is not changed either.
+ *
+ * Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): a draft carries the Set of the Pi
+ * its source recording is on, and the list shows the Set's drafts (Set 1 also
+ * those from before Sets). Every call takes the Set (left out = the default
+ * Set): a draft is opened, edited, saved and archived only from its own Set,
+ * its arm buttons and Save To Pi go to that Set's Pi, and Send To Animate
+ * makes poses and a move set in that Set's Teach library (2026-12-11).
  */
 import { connectDB, AuditLog, generateId } from '$lib/server/db';
 import { RobotArmMoveSet, RobotArmPose, RobotArmRecordingCleanup } from '$lib/server/db/models';
-import { robotArm, type RecordingSidecar, type ServoState } from '$lib/server/robot-arm-client';
+import { armClientFor, type RecordingSidecar, type ServoState } from '$lib/server/robot-arm-client';
+import { setDataFilterFor, setDataStampFor, type SetArg } from '$lib/server/robot-arm-set-data';
+import { teachScope } from '$lib/server/robot-arm-teach-scope';
 import { parseRecording, recordingToSteps, DEFAULT_PAUSE_S } from '$lib/robot-arm/recording-steps';
 import {
 	ANIMATE_NAME_MAX,
@@ -39,6 +48,8 @@ import {
 } from '$lib/robot-arm/recording-cleanup';
 import { DEFAULT_RATE_HZ, cleanKeyframes, type Keyframe } from '$lib/robot-arm/animation';
 import { archiveToR2, ArchiveError } from '$lib/server/robot-arm-archive';
+import { floorAudit, floorWrite, onFloor } from '$lib/server/floor/api-write';
+import { createRecord, updateRecord } from '$lib/server/floor/record-writes';
 import { seriesFromFrames, type OverlayOptions } from '$lib/robot-arm/recording-overlay';
 import {
 	SMOOTHING_OFF,
@@ -78,6 +89,7 @@ async function audit(user: User, action: string, recordId: string, details: Reco
 }
 
 async function auditRow(user: User, tableName: string, action: string, recordId: string, details: Record<string, unknown>) {
+	if (onFloor()) return floorAudit({ tableName, recordId, action, details: { ...details, userId: user._id } });
 	await AuditLog.create({
 		_id: generateId(),
 		tableName,
@@ -118,11 +130,11 @@ export interface SourceRecording {
 }
 
 /** Read a recording off the Pi. Throws a CleanupError the operator can read. */
-export async function readSourceRecording(name: string): Promise<SourceRecording> {
+export async function readSourceRecording(name: string, set?: SetArg): Promise<SourceRecording> {
 	if (!name) throw new CleanupError('Pick a recording.');
 	let exported;
 	try {
-		exported = await robotArm.exportRecording(name);
+		exported = await armClientFor(set).exportRecording(name);
 	} catch (err) {
 		throw new CleanupError(`Could not read "${name}" from the Pi: ${(err as Error).message}`, 502);
 	}
@@ -155,11 +167,11 @@ export interface CleanupOverlayInfo extends OverlayOptions {
 /** Split a Pi recording into a new draft. Returns the draft id. */
 export async function createCleanup(
 	user: User,
-	o: { sourceName: string; thresholdSteps: unknown; pauseS?: unknown; smooth?: boolean }
+	o: { sourceName: string; thresholdSteps: unknown; pauseS?: unknown; smooth?: boolean; set?: SetArg }
 ): Promise<string> {
 	const split = cleanSplit(o.thresholdSteps, o.pauseS ?? DEFAULT_PAUSE_S);
-	const source = await readSourceRecording(o.sourceName);
-	return insertCleanup(user, { source, split, smoothing: o.smooth ? validateSmoothOptions({}) : SMOOTHING_OFF });
+	const source = await readSourceRecording(o.sourceName, o.set);
+	return insertCleanup(user, { source, split, smoothing: o.smooth ? validateSmoothOptions({}) : SMOOTHING_OFF, set: o.set });
 }
 
 /**
@@ -176,19 +188,23 @@ export async function insertCleanup(
 		title?: string;
 		/** Smoothing to start with; without it Save to Pi writes the steps as straight lines. */
 		smoothing?: SmoothOptions;
+		/** The Set whose Pi holds the source; left out = the default Set. */
+		set?: SetArg;
 	}
 ): Promise<string> {
 	const { source, split } = o;
 	const result = recordingToSteps(framesFromRaw(source.rawT, source.rawGoal), split);
 	const draft = draftFromSteps(result);
 
-	const pi = await robotArm.listRecordings().catch(() => null);
+	const pi = await armClientFor(o.set).listRecordings().catch(() => null);
 	const meta = pi?.recordings.find((r) => r.name === source.name) ?? null;
 
 	await connectDB();
 	const id = generateId();
-	await RobotArmRecordingCleanup.create({
+	// On the floor: records.createCleanup (Floor Write API, 2026-12-11). A long recording can pass its 64 KB body limit.
+	await createRecord('records.createCleanup', RobotArmRecordingCleanup, {
 		_id: id,
+		...(await setDataStampFor(o.set)),
 		title: (o.title ?? source.name).replace(/\.jsonl$/i, ''),
 		sourceName: source.name,
 		sourceModified: meta?.modified ?? null,
@@ -227,10 +243,11 @@ export interface CleanupListRow {
 	updatedBy: User | null;
 }
 
-export async function listCleanups(): Promise<CleanupListRow[]> {
+export async function listCleanups(set?: SetArg): Promise<CleanupListRow[]> {
 	await connectDB();
+	const inSet = await setDataFilterFor(set);
 	const rows = (await RobotArmRecordingCleanup.aggregate([
-		{ $match: { status: 'draft' } },
+		{ $match: { status: 'draft', ...inSet } },
 		{ $sort: { updatedAt: -1 } },
 		{ $limit: 100 },
 		{
@@ -275,9 +292,9 @@ export interface CleanupDoc extends CleanDraft {
 	followerMax: number[] | null;
 }
 
-export async function getCleanup(id: string): Promise<CleanupDoc | null> {
+export async function getCleanup(id: string, set?: SetArg): Promise<CleanupDoc | null> {
 	await connectDB();
-	const doc = (await RobotArmRecordingCleanup.findOne({ _id: id, status: 'draft' }).lean()) as Record<string, any> | null;
+	const doc = (await RobotArmRecordingCleanup.findOne({ _id: id, status: 'draft', ...(await setDataFilterFor(set)) }).lean()) as Record<string, any> | null;
 	if (!doc) return null;
 	const madeSets: { moveSetId: string }[] = doc.moveSets ?? [];
 	const stillInTeach = new Set<string>(
@@ -327,7 +344,7 @@ export async function getCleanup(id: string): Promise<CleanupDoc | null> {
 }
 
 /** Save the operator's edits. `payload` is the editor's JSON ({title, start, steps}). */
-export async function saveCleanup(user: User, id: string, payload: string): Promise<CleanDraft> {
+export async function saveCleanup(user: User, id: string, payload: string, set?: SetArg): Promise<CleanDraft> {
 	let parsed: { title?: unknown; start?: unknown; steps?: unknown; smoothing?: unknown };
 	try {
 		parsed = JSON.parse(payload);
@@ -350,18 +367,20 @@ export async function saveCleanup(user: User, id: string, payload: string): Prom
 		}
 	}
 	await connectDB();
-	const res = await RobotArmRecordingCleanup.updateOne(
-		{ _id: id, status: 'draft' },
-		{
-			$set: {
-				start: draft.start,
-				steps: draft.steps,
-				...(title !== undefined ? { title } : {}),
-				...(smoothing ? { smoothing } : {}),
-				updatedBy: opRef(user)
-			}
-		}
-	);
+	const fields = {
+		start: draft.start,
+		steps: draft.steps,
+		...(title !== undefined ? { title } : {}),
+		...(smoothing ? { smoothing } : {}),
+		updatedBy: opRef(user)
+	};
+	let res: { matchedCount: number };
+	if (onFloor()) {
+		// The cloud takes one record by id: check it is this Set's draft first.
+		const draftThere = await RobotArmRecordingCleanup.exists({ _id: id, status: 'draft', ...(await setDataFilterFor(set)) });
+		if (draftThere) await updateRecord('records.updateCleanup', RobotArmRecordingCleanup, id, { set: fields });
+		res = { matchedCount: draftThere ? 1 : 0 };
+	} else res = await RobotArmRecordingCleanup.updateOne({ _id: id, status: 'draft', ...(await setDataFilterFor(set)) }, { $set: fields });
 	if (!res.matchedCount) throw new CleanupError('This clean-up no longer exists.', 404);
 	await audit(user, 'robot_arm.cleanup.save', id, {
 		steps: draft.steps.length,
@@ -372,27 +391,24 @@ export async function saveCleanup(user: User, id: string, payload: string): Prom
 }
 
 /** Throw away the edits and split the raw recording again with new settings. */
-export async function resplitCleanup(user: User, id: string, o: { thresholdSteps: unknown; pauseS: unknown }) {
+export async function resplitCleanup(user: User, id: string, o: { thresholdSteps: unknown; pauseS: unknown }, set?: SetArg) {
 	const split = cleanSplit(o.thresholdSteps, o.pauseS);
 	await connectDB();
-	const doc = (await RobotArmRecordingCleanup.findOne({ _id: id, status: 'draft' }).select('rawT rawGoal').lean()) as {
+	const doc = (await RobotArmRecordingCleanup.findOne({ _id: id, status: 'draft', ...(await setDataFilterFor(set)) }).select('rawT rawGoal').lean()) as {
 		rawT: number[];
 		rawGoal: number[][];
 	} | null;
 	if (!doc) throw new CleanupError('This clean-up no longer exists.', 404);
 	const draft = draftFromSteps(recordingToSteps(framesFromRaw(doc.rawT, doc.rawGoal), split));
-	await RobotArmRecordingCleanup.updateOne(
-		{ _id: id },
-		{ $set: { ...split, start: draft.start, steps: draft.steps, updatedBy: opRef(user) } }
-	);
+	await updateRecord('records.updateCleanup', RobotArmRecordingCleanup, id, { set: { ...split, start: draft.start, steps: draft.steps, updatedBy: opRef(user) } });
 	await audit(user, 'robot_arm.cleanup.resplit', id, { ...split, steps: draft.steps.length });
 	return draft.steps.length;
 }
 
 /** Archive = move to the R2 trash for 30 days (robot-arm-archive), then gone. */
-export async function archiveCleanup(user: User, id: string) {
+export async function archiveCleanup(user: User, id: string, set?: SetArg) {
 	await connectDB();
-	const doc = (await RobotArmRecordingCleanup.findOne({ _id: id, status: 'draft' }).select('title sourceName').lean()) as any;
+	const doc = (await RobotArmRecordingCleanup.findOne({ _id: id, status: 'draft', ...(await setDataFilterFor(set)) }).select('title sourceName').lean()) as any;
 	if (!doc) throw new CleanupError('This clean-up no longer exists.', 404);
 	try {
 		// A clean-up has a title, not a name; without this the trash would list it by id.
@@ -404,10 +420,10 @@ export async function archiveCleanup(user: User, id: string) {
 	await audit(user, 'robot_arm.cleanup.archive', id, {});
 }
 
-async function requireIdle() {
+async function requireIdle(set?: SetArg) {
 	let active;
 	try {
-		active = (await robotArm.getActive()).active;
+		active = (await armClientFor(set).getActive()).active;
 	} catch (err) {
 		throw new CleanupError(`Cannot reach the arm: ${(err as Error).message}`, 502);
 	}
@@ -422,16 +438,16 @@ function servoMessage(err: unknown): string {
 	return msg;
 }
 
-/** Follower positions, servo id → steps. Read-only. */
-export async function readArm(): Promise<{ positions: Record<string, number>; servos: ServoState[] }> {
-	await requireIdle();
-	return readServos();
+/** Follower positions, servo id → steps. Read-only. `set`: whose arm (left out = the default Set). */
+export async function readArm(set?: SetArg): Promise<{ positions: Record<string, number>; servos: ServoState[] }> {
+	await requireIdle(set);
+	return readServos(set);
 }
 
-async function readServos(): Promise<{ positions: Record<string, number>; servos: ServoState[] }> {
+async function readServos(set?: SetArg): Promise<{ positions: Record<string, number>; servos: ServoState[] }> {
 	let servos: ServoState[];
 	try {
-		servos = await robotArm.listServos();
+		servos = await armClientFor(set).listServos();
 	} catch (err) {
 		throw new CleanupError(`Could not read the follower: ${servoMessage(err)}`, 502);
 	}
@@ -454,7 +470,7 @@ export interface MoveResult {
  * outside a session). Servos in id order, gripper last, each in ≤300-step
  * jogs, then one correction pass for anything still off.
  */
-export async function moveArm(user: User, id: string, label: string, targets: Record<string, number>): Promise<MoveResult> {
+export async function moveArm(user: User, id: string, label: string, targets: Record<string, number>, set?: SetArg): Promise<MoveResult> {
 	const want: [number, number][] = [];
 	for (const [k, v] of Object.entries(targets)) {
 		const sid = Number(k);
@@ -466,7 +482,8 @@ export async function moveArm(user: User, id: string, label: string, targets: Re
 	if (!want.length) throw new CleanupError('Nothing to move.');
 	want.sort((a, b) => a[0] - b[0]);
 
-	const { positions: before } = await readArm();
+	const arm = armClientFor(set);
+	const { positions: before } = await readArm(set);
 	for (const [sid, target] of want) {
 		const now = before[String(sid)];
 		if (now === undefined) throw new CleanupError(`Servo ${sid} did not answer.`, 502);
@@ -488,7 +505,7 @@ export async function moveArm(user: User, id: string, label: string, targets: Re
 			while (Math.abs(remaining) > MOVE_DEADBAND) {
 				const chunk = Math.max(-JOG_CHUNK, Math.min(JOG_CHUNK, remaining));
 				try {
-					await robotArm.jogJoint(sid, chunk);
+					await arm.jogJoint(sid, chunk);
 				} catch (err) {
 					throw new CleanupError(`Servo ${sid} jog failed after ${jogs} jogs: ${(err as Error).message}`, 502);
 				}
@@ -502,11 +519,11 @@ export async function moveArm(user: User, id: string, label: string, targets: Re
 	// Jogs add to the *present* position, which lags a just-written goal, so
 	// chunked moves can fall short. One correction pass from a fresh read.
 	await new Promise((r) => setTimeout(r, 600));
-	let { positions: after } = await readServos();
+	let { positions: after } = await readServos(set);
 	if (want.some(([sid, t]) => Math.abs(t - after[String(sid)]) > MOVE_DEADBAND + 3)) {
 		await jogToward(after);
 		await new Promise((r) => setTimeout(r, 600));
-		after = (await readServos()).positions;
+		after = (await readServos(set)).positions;
 	}
 
 	const residual: Record<string, number> = {};
@@ -521,11 +538,11 @@ export async function moveArm(user: User, id: string, label: string, targets: Re
  * steps as straight lines. `replace` re-saves over a name this clean-up saved
  * before (the old file is deleted first); any other existing name is refused.
  */
-export async function saveToPi(user: User, id: string, rawName: string, o: { replace?: boolean } = {}) {
+export async function saveToPi(user: User, id: string, rawName: string, o: { replace?: boolean; set?: SetArg } = {}) {
 	const name = cleanRecordingName(rawName);
 	if (!name) throw new CleanupError('Name: letters, numbers, spaces, - _ . only (max 100).');
 	await connectDB();
-	const doc = (await RobotArmRecordingCleanup.findOne({ _id: id, status: 'draft' }).lean()) as Record<string, any> | null;
+	const doc = (await RobotArmRecordingCleanup.findOne({ _id: id, status: 'draft', ...(await setDataFilterFor(o.set)) }).lean()) as Record<string, any> | null;
 	if (!doc) throw new CleanupError('This clean-up no longer exists.', 404);
 	const draft = validateDraft({ start: doc.start, steps: doc.steps });
 	const smoothing = validateSmoothOptions(doc.smoothing ?? undefined, SMOOTHING_OFF);
@@ -573,14 +590,14 @@ export async function saveToPi(user: User, id: string, rawName: string, o: { rep
 	};
 	if (o.replace) {
 		try {
-			await robotArm.deleteRecording(fileName);
+			await armClientFor(o.set).deleteRecording(fileName);
 		} catch (err) {
 			const msg = (err as Error).message ?? '';
 			if (!msg.includes('robot-arm 404')) throw new CleanupError(`Could not replace "${fileName}" on the Pi: ${msg}`, 502);
 		}
 	}
 	try {
-		await robotArm.restoreRecording({ name, jsonl: out.jsonl, meta });
+		await armClientFor(o.set).restoreRecording({ name, jsonl: out.jsonl, meta });
 	} catch (err) {
 		const msg = (err as Error).message ?? '';
 		if (msg.includes('robot-arm 409')) {
@@ -607,7 +624,7 @@ export async function saveToPi(user: User, id: string, rawName: string, o: { rep
 		smoothing: smoothing.enabled ? smoothing : null,
 		replaced: !!o.replace
 	};
-	await RobotArmRecordingCleanup.updateOne({ _id: id }, { $push: { savedAs: entry } });
+	await updateRecord('records.updateCleanup', RobotArmRecordingCleanup, id, { push: { savedAs: { each: [entry] } } });
 	await audit(user, 'robot_arm.cleanup.save_to_pi', id, {
 		name: fileName,
 		sourceName: doc.sourceName,
@@ -643,9 +660,9 @@ export interface SendToAnimateResult {
  * The keyframes go through Teach's own cleanKeyframes, so what is stored is
  * what Teach would have saved itself.
  */
-export async function sendToAnimate(user: User, id: string, o: { name: unknown; easing: unknown }): Promise<SendToAnimateResult> {
+export async function sendToAnimate(user: User, id: string, o: { name: unknown; easing: unknown; set?: SetArg }): Promise<SendToAnimateResult> {
 	await connectDB();
-	const doc = (await RobotArmRecordingCleanup.findOne({ _id: id, status: 'draft' }).lean()) as Record<string, any> | null;
+	const doc = (await RobotArmRecordingCleanup.findOne({ _id: id, status: 'draft', ...(await setDataFilterFor(o.set)) }).lean()) as Record<string, any> | null;
 	if (!doc) throw new CleanupError('This clean-up no longer exists.', 404);
 	const draft = validateDraft({ start: doc.start, steps: doc.steps });
 	if (!draft.steps.length) throw new CleanupError('There are no steps to animate.');
@@ -659,14 +676,17 @@ export async function sendToAnimate(user: User, id: string, o: { name: unknown; 
 	const name = (String(o.name ?? '').trim() || fallback).slice(0, ANIMATE_NAME_MAX);
 	if (!name) throw new CleanupError('Give the move set a name.');
 
-	// Teach refuses a second live pose with the same name (case-insensitive); suffix clashes.
-	const live = (await RobotArmPose.find({ archivedAt: null }).select('name').lean()) as { name: string }[];
+	// The poses and the move set go in the Set's own Teach library (Set 1 also sees those from before Sets).
+	const scope = await teachScope(o.set);
+	// Teach refuses a second live pose with the same name (case-insensitive) in a Set; suffix clashes.
+	const live = (await RobotArmPose.find({ archivedAt: null, ...scope.filter }).select('name').lean()) as { name: string }[];
 	const taken = new Set(live.map((p) => String(p.name).toLowerCase()));
 
 	const now = new Date();
 	const source = String(doc.sourceName);
 	const poseDocs = anim.poses.map((p) => ({
 		_id: generateId(),
+		...scope.stamp,
 		name: uniqueName(`${name} · ${p.label}`, taken),
 		positions: p.positions,
 		basis: 'goal' as const,
@@ -682,7 +702,10 @@ export async function sendToAnimate(user: User, id: string, o: { name: unknown; 
 	} catch (err) {
 		throw new CleanupError(`Teach would not accept these steps: ${(err as Error).message}`);
 	}
-	await RobotArmPose.insertMany(poseDocs);
+	// The floor (Floor Write API, 2026-12-11): one call per record, settings.createPose each, then the move set and the link.
+	if (onFloor()) {
+		for (const { _id: pid, archivedAt: _a, ...rest } of poseDocs) await floorWrite('settings.createPose', { data: { id: pid, doc: rest } });
+	} else await RobotArmPose.insertMany(poseDocs);
 	const moveSetId = generateId();
 	const notes = [
 		`From clean-up "${source}" (${draft.steps.length} steps). Each step's time and pause became the move into its pose and the hold; adjust them, the easing and the pose values here.`,
@@ -691,8 +714,9 @@ export async function sendToAnimate(user: User, id: string, o: { name: unknown; 
 		.filter(Boolean)
 		.join(' ')
 		.slice(0, 500);
-	await RobotArmMoveSet.create({
+	await createRecord('settings.createMoveSet', RobotArmMoveSet, {
 		_id: moveSetId,
+		...scope.stamp,
 		name,
 		notes,
 		keyframes,
@@ -700,13 +724,10 @@ export async function sendToAnimate(user: User, id: string, o: { name: unknown; 
 		createdBy: opRef(user),
 		updatedBy: opRef(user)
 	});
-	await RobotArmRecordingCleanup.updateOne(
-		{ _id: id },
-		{
-			$push: { moveSets: { moveSetId, name, at: now, by: opRef(user), poses: poseDocs.length, keyframes: keyframes.length } },
-			$set: { updatedBy: opRef(user) }
-		}
-	);
+	await updateRecord('records.updateCleanup', RobotArmRecordingCleanup, id, {
+		push: { moveSets: { each: [{ moveSetId, name, at: now, by: opRef(user), poses: poseDocs.length, keyframes: keyframes.length }] } },
+		set: { updatedBy: opRef(user) }
+	});
 	const details = { cleanupId: id, sourceName: source, moveSetId, name, poses: poseDocs.length, keyframes: keyframes.length, folded: anim.folded };
 	await auditRow(user, 'robot_arm_poses', 'robot_arm.animate.pose_save_from_cleanup', moveSetId, {
 		...details,

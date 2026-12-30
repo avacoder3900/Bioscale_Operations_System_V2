@@ -264,27 +264,8 @@ export function lastPose<T extends { fire?: FireSpec }>(kfs: T[]): T | null {
 
 // ── jog ──────────────────────────────────────────────────────────────────
 
-/** The Pi takes one jog of at most this many steps; longer moves are chunked. */
-export const JOG_CHUNK_STEPS = 300;
 /** One jog request (one button press or typed value) moves one servo at most this far. */
 export const MAX_JOG_STEPS = 1000;
-
-/**
- * Split a jog into the ≤`chunk`-step pieces the Pi accepts, same sign, in
- * order; the last piece carries the remainder. Zero → no pieces.
- */
-export function jogChunks(delta: number, chunk = JOG_CHUNK_STEPS): number[] {
-	const d = Math.trunc(delta);
-	if (!Number.isFinite(d) || d === 0) return [];
-	const out: number[] = [];
-	let remaining = d;
-	while (remaining !== 0) {
-		const piece = Math.max(-chunk, Math.min(chunk, remaining));
-		out.push(piece);
-		remaining -= piece;
-	}
-	return out;
-}
 
 export interface Keyframe {
 	poseId: string;
@@ -1004,32 +985,6 @@ export function bulkPoseMessage(verb: string, done: number, skipped: PoseSkip[])
 export const DEG_PER_STEP = 360 / (ENCODER_MAX + 1);
 
 /**
- * The range a servo's slider covers: every value the arm has been seen at for
- * that servo (saved poses, the arm now), padded either side, inside the
- * encoder. A full 0–4095 slider is too coarse to pose with; this keeps the
- * travel the arm actually uses under the operator's thumb. At least `minSpan` wide.
- */
-export function sliderRange(values: number[], pad = 400, minSpan = 1200): { min: number; max: number } {
-	const v = values.filter((x) => Number.isFinite(x));
-	if (!v.length) return { min: 0, max: ENCODER_MAX };
-	let min = Math.min(...v) - pad;
-	let max = Math.max(...v) + pad;
-	if (max - min < minSpan) {
-		const mid = (min + max) / 2;
-		min = mid - minSpan / 2;
-		max = mid + minSpan / 2;
-	}
-	min = Math.max(0, min);
-	max = Math.min(ENCODER_MAX, max);
-	// Clamped against an end and now too narrow: widen toward the other end.
-	if (max - min < minSpan) {
-		if (min === 0) max = Math.min(ENCODER_MAX, minSpan);
-		else min = Math.max(0, ENCODER_MAX - minSpan);
-	}
-	return { min: Math.round(min), max: Math.round(max) };
-}
-
-/**
  * Per-servo caps for the pose editor and the word for each direction
  * (servo 1..6 at index 0..5). Measured by moving the arm by hand, 2026-12-04:
  *  1 Base        741–3288 seen → capped 800–3250. Lower = Left.
@@ -1064,18 +1019,6 @@ export function clampToJointLimits(s: number, current: number, next: number): nu
 	const lo = Math.min(lim.min, current);
 	const hi = Math.max(lim.max, current);
 	return Math.round(Math.max(lo, Math.min(hi, next)));
-}
-
-/** Evenly spaced, round axis ticks between min and max (inclusive ends). */
-export function axisTicks(min: number, max: number, target = 6): number[] {
-	const span = max - min;
-	if (span <= 0) return [min];
-	const raw = span / target;
-	const mag = 10 ** Math.floor(Math.log10(raw));
-	const step = [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= raw) ?? 10 * mag;
-	const out: number[] = [];
-	for (let v = Math.ceil(min / step) * step; v <= max; v += step) out.push(v);
-	return out;
 }
 
 /**

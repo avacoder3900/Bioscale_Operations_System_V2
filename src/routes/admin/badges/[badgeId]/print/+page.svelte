@@ -7,8 +7,6 @@
 	let { data }: Props = $props();
 </script>
 
-<svelte:head><title>Badge — {data.badge.displayName}</title></svelte:head>
-
 <div class="space-y-4">
 	<div class="no-print flex flex-wrap items-center justify-between gap-2">
 		<div>

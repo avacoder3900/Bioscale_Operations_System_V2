@@ -16,7 +16,7 @@ held_ms?, run_id?, loop_id?, note?, driven? (boot and unknown rows: what the
 pin is driven to)}. Sources:
     bims-pulse    a REST pulse (/gpio/pulse, /gpio/sequence, /conveyor/pulse)
     replay-fire   a replay's or /fires/play's fire timer (run_id = the Pi's run)
-    loop-driver   a replay fire while the wax-fill loop driver runs (loop_id)
+    loop-driver   a replay fire while the wax-fill loop driver ran (loop_id); the driver is gone (2026-12-10), old rows keep it
     all-off       e-stop, /conveyor/stop, /conveyor/off
     shutdown      service exit
     boot          the pin as found when the service started (read, not written)
@@ -98,16 +98,6 @@ def source(name: str, **meta) -> Iterator[None]:
         _ctx.reset(tok)
 
 
-def _loop_id() -> Optional[str]:
-    try:
-        from src.server.loop_driver import DRIVER  # type: ignore
-
-        st = DRIVER.state
-        return st.get("loop_id") if st.get("running") else None
-    except Exception:
-        return None
-
-
 def _infer() -> dict:
     """Where a write came from when the caller did not say: the thread it runs on."""
     ctx = _ctx.get()
@@ -115,11 +105,7 @@ def _infer() -> dict:
         return dict(ctx)
     th = threading.current_thread()
     if th.name == "replay-fire":
-        meta: dict = {"source": "replay-fire", "run_id": getattr(th, "run_id", None)}
-        loop_id = _loop_id()
-        if loop_id:
-            meta.update(source="loop-driver", loop_id=loop_id)
-        return meta
+        return {"source": "replay-fire", "run_id": getattr(th, "run_id", None)}
     return {"source": "unknown", "note": f"thread {th.name}"}
 
 

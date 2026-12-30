@@ -135,10 +135,6 @@
 	const selectedStep = $derived(data.steps.find((s) => s.id === selectedStepId));
 </script>
 
-<svelte:head>
-	<title>Configure Fields | {data.workInstruction.documentNumber}</title>
-</svelte:head>
-
 <div class="space-y-6">
 	<!-- Header -->
 	<div class="flex items-start justify-between">

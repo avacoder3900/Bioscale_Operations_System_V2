@@ -154,6 +154,7 @@ export function mapFloorRun(cloud: StepRunView, floor: FloorRunResponse | null):
 		control,
 		lastEventAt,
 		error: cloud.error ?? (status === 'failed' && s.reason ? String(s.reason) : null),
+		pauseReason: status === 'paused' ? (s.reason ? String(s.reason) : cloud.pauseReason) : null,
 		endedAt: cloud.endedAt ?? (ended ? heard : null)
 	};
 }

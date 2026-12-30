@@ -20,7 +20,16 @@ async function runArchive(request: Request) {
 
 	const cutoff = new Date(Date.now() - MIN_AGE_MS);
 	const result = await KanbanTask.updateMany(
-		{ status: 'done', archived: false, statusChangedAt: { $lte: cutoff } },
+		// Hub PRD 05 R22: done AND dropped items leave the lists after 24 h. A document
+		// the list has not touched yet (no listStatus) is matched on its legacy status.
+		{
+			$or: [
+				{ listStatus: { $in: ['done', 'dropped'] } },
+				{ listStatus: { $exists: false }, status: { $in: ['done', 'declined'] } }
+			],
+			archived: false,
+			statusChangedAt: { $lte: cutoff }
+		},
 		{ $set: { archived: true, archivedAt: new Date() } }
 	);
 

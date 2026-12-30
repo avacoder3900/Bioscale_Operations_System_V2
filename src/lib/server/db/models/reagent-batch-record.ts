@@ -100,6 +100,9 @@ const reagentBatchRecordSchema = new Schema({
 		]
 	},
 	abortReason: String, abortPhotoUrl: String,
+	// A robot-arm Step Program reagent run (2026-12-10): its step run. Written with strict off before
+	// 2026-12-11; declared since for the Floor Write API's checked updates.
+	armReagentFill: { stepProgramRunId: String, experimental: Boolean },
 
 	cartridgesFilled: [{
 		_id: false,

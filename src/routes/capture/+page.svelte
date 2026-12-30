@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
+	import CvStationTailscaleBanner from '$lib/components/CvStationTailscaleBanner.svelte';
 	import { stationLockUrl, watchStationLock, checkStationLock } from '$lib/station-device';
 	import StationCameraSettings from '$lib/components/capture/StationCameraSettings.svelte';
 	import CvStationRestart from '$lib/components/CvStationRestart.svelte';
@@ -1233,6 +1234,7 @@
 <svelte:window onkeydown={onGlobalKeydown} />
 
 <div class="min-h-screen bg-[var(--color-tron-bg-primary)] p-4 sm:p-6">
+	<CvStationTailscaleBanner warnings={data.tailscaleWarnings} />
 	<div class="mx-auto max-w-6xl space-y-4">
 		<header class="flex items-center justify-between">
 			<div>

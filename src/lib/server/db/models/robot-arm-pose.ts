@@ -14,6 +14,8 @@ const operatorRef = new Schema({ _id: { type: String }, username: { type: String
 const robotArmPoseSchema = new Schema(
 	{
 		_id: { type: String, required: true },
+		/** Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6). Missing = written before Step 6, belongs to Set 1. */
+		setId: { type: String, default: undefined },
 		name: { type: String, required: true, trim: true },
 		/** Encoder steps, servo ids 1..6 at index 0..5. */
 		positions: { type: [Number], required: true },
@@ -38,11 +40,14 @@ const robotArmPoseSchema = new Schema(
 			end: { poseId: String, target: { type: [Number], default: undefined } },
 			settledAt: { type: Date, default: null }
 		},
-		archivedAt: { type: Date, default: null }
+		archivedAt: { type: Date, default: null },
+		/** Floor Write API (2026-12-11): who archived it. The floor archives in place (archivedAt/archivedBy) instead of deleting. */
+		archivedBy: { type: operatorRef, default: null }
 	},
 	{ timestamps: true }
 );
 
 robotArmPoseSchema.index({ archivedAt: 1, name: 1 });
+robotArmPoseSchema.index({ setId: 1, archivedAt: 1, name: 1 });
 
 export const RobotArmPose = mongoose.models.RobotArmPose || mongoose.model('RobotArmPose', robotArmPoseSchema, 'robot_arm_poses');

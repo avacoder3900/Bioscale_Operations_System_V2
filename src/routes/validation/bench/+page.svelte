@@ -1,4 +1,5 @@
 <script lang="ts">
+	import UnitPicker from '$lib/components/validation/UnitPicker.svelte';
 	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 
@@ -234,14 +235,9 @@
 		class="tron-card space-y-4 p-6"
 	>
 		<div class="grid gap-4 md:grid-cols-2">
-			<div>
-				<label for="bench-spu" class="tron-label">Unit</label>
-				<select id="bench-spu" name="spuId" bind:value={spuId} class="tron-select w-full" style="min-height: 44px;" required>
-					<option value="" disabled>Choose a unit…</option>
-					{#each data.spus as s (s.id)}
-						<option value={s.id}>{s.udi} — {s.status}</option>
-					{/each}
-				</select>
+			<div class="md:col-span-2">
+				<span class="tron-label">Unit</span>
+				<UnitPicker id="bench-spu" name="spuId" bind:value={spuId} units={data.spus.map((s) => ({ id: s.id, udi: s.udi, status: s.status, detail: s.status }))} />
 			</div>
 			<div>
 				<span class="tron-label">Read</span>

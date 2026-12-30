@@ -15,7 +15,7 @@ export function tinyProgram(): StepProgram {
 			maxPerAspiration: 20,
 			tipCapacity: 21,
 			firstTipIndex: 5,
-			tipIndexExact: false,
+			tipIndexExact: true,
 			tiprackRefilled: false,
 			tipsInRack: 96,
 			sourceVolume: 200,

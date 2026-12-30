@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Wire src/server/ot2_link.py (the direct arm-pi <-> OT-2 link over the USB-B
-cable: /ot2/link, /ot2/api/{path}, /ot2/run/{id}/pause|wait, /ot2/loop/*)
+cable: /ot2/link, /ot2/api/{path}, /ot2/calls, /ot2/stream, /ot2/step-run)
 into the robot-arm service's app.py on the Pi.
 
 Copy ot2_link.py next to app.py first (with step_run.py, 2026-12-08; without
@@ -17,8 +17,8 @@ Two idempotent edits to src/server/app.py, like the conveyor installer:
   2. At the end of the module: `pi_ot2_link.require_api_key = require_api_key`
      and `app.include_router(pi_ot2_link.router)`. The router is included
      WITHOUT a blanket dependency on purpose: every route declares its own
-     (the key, or the key-or-the-robot-itself for the two the protocol calls
-     over the cable). Refuses if `require_api_key` does not exist.
+     (the key, or the key-or-the-robot-itself for the bridge daemon's scanner
+     routes over the cable). Refuses if `require_api_key` does not exist.
 
 ot2_link.py needs httpx, which app.py already imports. It touches nothing
 in app.py and never uses the servo bus.

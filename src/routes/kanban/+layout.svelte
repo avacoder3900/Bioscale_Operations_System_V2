@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import GridBackground from '$lib/components/ui/GridBackground.svelte';
-	import KanbanNav from '$lib/components/kanban/KanbanNav.svelte';
+	import ListTabs from '$lib/components/list/ListTabs.svelte';
 
 	interface Props {
 		children: Snippet;
@@ -11,8 +11,8 @@
 	}
 
 	let { children, data }: Props = $props();
-	// KB2-15: the old secondary header nav (Analytics | Projects | Archive) is
-	// gone — every destination lives on the single KanbanNav row below.
+	// PRD 05: the board is retired. The pages still under /kanban (task detail,
+	// Plans, Journal, EOD check-in, Archive) carry the list header.
 </script>
 
 <GridBackground>
@@ -40,7 +40,7 @@
 							</svg>
 						</div>
 						<div>
-							<h1 class="tron-text-primary tron-heading text-xl font-bold">Kanban Board</h1>
+							<h1 class="tron-text-primary tron-heading text-xl font-bold">List</h1>
 							<p class="tron-text-muted text-xs">Task Management</p>
 						</div>
 					</div>
@@ -50,7 +50,7 @@
 
 		<!-- Main Content -->
 		<main class="mx-auto max-w-[90rem] px-4 py-8 sm:px-6 lg:px-8">
-			<KanbanNav />
+			<div class="mb-6"><ListTabs /></div>
 			{@render children()}
 		</main>
 	</div>

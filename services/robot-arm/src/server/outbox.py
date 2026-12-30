@@ -57,6 +57,14 @@ try:  # copy step_run.py next to this file (ot2_link's installer does). Missing 
 except ImportError:  # loaded on its own (tests) or step_run.py not installed
     _step_run = None
 
+try:  # arm_identity.py next to this file (Step 5): x-arm-device + this Pi's signature, added at send time.
+    from . import arm_identity as _arm_identity
+except ImportError:
+    try:
+        import arm_identity as _arm_identity  # type: ignore[no-redef]
+    except ImportError:
+        _arm_identity = None
+
 OUTBOX_DIR = Path(os.environ.get("BIMS_OUTBOX_DIR", str(Path.home() / ".bims-arm" / "outbox")))
 DEFAULT_WEBHOOK_URL = "http://localhost:5177/api/robot-arm/webhook"  # app.py's default
 RETRY_STATUSES = (401, 403, 408, 429)  # auth or throttling: may clear up, never park
@@ -260,8 +268,12 @@ class Outbox:
         if not url or not key:
             self.last_error = f"{e.get('kind')}: {'no URL' if not url else e.get('key_env') + ' not set'}"
             return "retry"
+        method = e.get("method") or "POST"
+        payload = json.dumps(e["body"]).encode()
         headers = {"content-type": "application/json", e.get("key_header") or "x-api-key": key}
-        status, resp, err = self.sender(e.get("method") or "POST", url, headers, json.dumps(e["body"]).encode())
+        if _arm_identity is not None:  # signed now, not when held: the timestamp must be fresh
+            headers.update(_arm_identity.bims_headers(method, url, payload, env=self.env))
+        status, resp, err = self.sender(method, url, headers, payload)
         self.last_status = status
         if status is not None and 200 <= status < 300:
             if e.get("kind") == "chute_scans":

@@ -7,6 +7,7 @@ import {
 	SIZE_CLASSES,
 	ORIGINS
 } from '../../../shared/kanban-status.js';
+import { LIST_STATUSES } from '../../../shared/list-status.js';
 
 const operatorRef = { _id: String, username: String };
 
@@ -42,6 +43,29 @@ const kanbanTaskSchema = new Schema({
 	spawnedFrom: String, // task that was in wip when this option was captured (provenance, ≠ parentTaskId)
 	// KB2-16: the project subdoc and board discriminator are gone — tags carry both jobs.
 	assignee: operatorRef,
+	// KBV2 (Kanban v2 people board, test/kanban-v2): the work stream this task
+	// belongs to, in the owner's words ("optical bench", "deck calibration").
+	// Free text on purpose — voice memos name projects loosely; tags keep their
+	// KB2-16 job. The task's FINAL OUTPUT is dor.deliverable (same meaning).
+	project: String,
+	// KBV2: the 3–4 checkpoints on the way to the final output. Voice memos
+	// update these one memo at a time (src/lib/server/kanban/memo.ts).
+	deliverables: [{
+		_id: { type: String, default: () => generateId() },
+		title: { type: String, required: true },
+		status: { type: String, enum: ['pending', 'in_progress', 'done'], default: 'pending' },
+		note: String, // latest progress note
+		updatedAt: Date,
+		updatedBy: String, // username
+		memoId: String // memo that last touched it, if any
+	}],
+	// KBV2: order inside the assignee's column on the people board. Personal
+	// arrangement only — NOT the ready-queue rank, which stays `rank`.
+	personRank: { type: Number, default: 0 },
+	// KBV2: the voice memo that last changed this task, and when it was applied.
+	// The people board highlights the tasks its latest memo touched.
+	lastMemoId: String,
+	lastMemoAt: Date,
 	dueDate: Date,
 	tags: [String],
 	source: String,
@@ -88,10 +112,12 @@ const kanbanTaskSchema = new Schema({
 	//   blocks     — this task must finish before `taskId` can start
 	//   blocked_by — `taskId` must finish before this one can start
 	//   relates_to — soft association, no scheduling meaning
+	//   follows    — this task is the follow-up of `taskId` (hub PRD 14 B); the
+	//                reverse reads "Followed By" on the finished task
 	links: [{
 		_id: { type: String, default: () => generateId() },
 		taskId: { type: String, required: true },
-		type: { type: String, enum: ['blocks', 'blocked_by', 'relates_to'], default: 'relates_to' },
+		type: { type: String, enum: ['blocks', 'blocked_by', 'relates_to', 'follows'], default: 'relates_to' },
 		note: String,
 		createdAt: { type: Date, default: Date.now },
 		createdBy: String // username
@@ -116,6 +142,26 @@ const kanbanTaskSchema = new Schema({
 		decidedBy: String, editNotes: String, vetoReason: String, batchId: String,
 		createdAt: Date, decidedAt: Date
 	}],
+	// Hub daily list (hub PRD 00-contracts). All optional so old documents stay
+	// valid. src/lib/server/list/service.ts is the only writer; it dual-writes
+	// the legacy `status` above (LEGACY_STATUS_FOR) without the transition gates.
+	listStatus: { type: String, enum: LIST_STATUSES },
+	onListSince: Date, // when it landed on the current assignee's list (reset on reassignment)
+	workMode: { type: String, enum: ['agent', 'hands_on', 'either'], default: 'either' },
+	workArea: { type: String, enum: ['none', 'bims', 'firmware', 'analysis', 'docs'], default: 'none' },
+	routine: { kind: { type: String, enum: ['cleaning', 'pm', 'supply'] }, scheduleId: String, occurrenceDate: String }, // 'YYYY-MM-DD'
+	listPriority: Number, // 0–100 from the morning ranking pass; null = unranked
+	priorityReason: String, // one sentence, shown on the item
+	managerPinned: { type: Boolean, default: false }, // a manager put it at the top; ranking never moves it down
+	// Hub PRD 13 (morning ranking, pairing, review). All optional.
+	rankedAt: Date, // when listPriority was last written
+	rankedBy: String, // 'ai:<model>', 'rule' or a username
+	handOrderedOn: String, // lab day 'YYYY-MM-DD' the list was last re-ordered by hand
+	pinnedBy: String,
+	pinnedAt: Date,
+	reviewerId: String, // who should review agent work on this item
+	// Present only on review items (one per agent session). Never write review: null.
+	review: { type: new Schema({ ofTaskId: String, sessionId: String, reviewerId: String }, { _id: false }), default: undefined },
 	archived: { type: Boolean, default: false },
 	archivedAt: Date,
 	createdBy: String
@@ -124,6 +170,7 @@ const kanbanTaskSchema = new Schema({
 kanbanTaskSchema.index({ status: 1, rank: 1 });
 kanbanTaskSchema.index({ 'assignee._id': 1, status: 1 });
 kanbanTaskSchema.index({ tags: 1 });
+kanbanTaskSchema.index({ 'assignee._id': 1, personRank: 1 });
 kanbanTaskSchema.index({ archived: 1, archivedAt: -1 });
 kanbanTaskSchema.index({ parentTaskId: 1 });
 // Sparse+unique: legacy tasks with no number stay legal, new ones can't collide.
@@ -136,5 +183,18 @@ kanbanTaskSchema.index({ spawnedFrom: 1 });
 kanbanTaskSchema.index({ updatedAt: -1 });
 // archive cron + status-scoped time reads
 kanbanTaskSchema.index({ status: 1, archived: 1, statusChangedAt: 1 });
+
+// Hub daily list: one person's list in order; one routine item per schedule occurrence.
+kanbanTaskSchema.index({ listStatus: 1, 'assignee._id': 1, personRank: 1 });
+kanbanTaskSchema.index(
+	{ 'routine.scheduleId': 1, 'routine.occurrenceDate': 1 },
+	{ unique: true, partialFilterExpression: { 'routine.scheduleId': { $exists: true } } }
+);
+// Hub PRD 13: one review item per agent session; review items of an original item.
+kanbanTaskSchema.index(
+	{ 'review.sessionId': 1 },
+	{ unique: true, partialFilterExpression: { 'review.sessionId': { $exists: true } } }
+);
+kanbanTaskSchema.index({ 'review.ofTaskId': 1 }, { sparse: true });
 
 export const KanbanTask = mongoose.models.KanbanTask || mongoose.model('KanbanTask', kanbanTaskSchema, 'kanban_tasks');

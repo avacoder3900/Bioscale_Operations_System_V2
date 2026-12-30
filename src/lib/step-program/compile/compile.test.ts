@@ -1,7 +1,7 @@
 /**
  * Unit tests of the Step Program compiler (STEP-PROGRAM-1 §6) on synthetic
  * inputs: batching, hole order with channels, safe-height lifts, the chained
- * grab, Dry fluid, the signals, ids and recording names.
+ * grab, wax only, the signals, ids and recording names.
  */
 import { describe, expect, it } from 'vitest';
 import { compileArmWaxLine, COMPILER_VERSION, type CompileInputs } from './index';
@@ -135,22 +135,20 @@ describe('every compiled program passes the safety check with zero errors', () =
 		{ c: false, b: false, a: false } // all three
 	];
 	for (const carts of [1, 2, 3, 24]) {
-		for (const fluid of ['wax', 'dry'] as const) {
-			for (const chainGrab of [true, false]) {
-				it(`${carts} carts, ${fluid}, chainGrab ${chainGrab ? 'on' : 'off'}`, () => {
-					compile({}, { carts, fluid, chainGrab });
-				});
-			}
+		for (const chainGrab of [true, false]) {
+			it(`${carts} carts, wax, chainGrab ${chainGrab ? 'on' : 'off'}`, () => {
+				compile({}, { carts, chainGrab });
+			});
 		}
 		it(`${carts} carts, safe height`, () => {
 			compile({}, { carts, liftMode: 'safeHeight', safeTravelZ: 140 });
-			compile({}, { carts, liftMode: 'safeHeight', safeTravelZ: 140, fluid: 'dry', chainGrab: false });
+			compile({}, { carts, liftMode: 'safeHeight', safeTravelZ: 140, chainGrab: false });
 		});
 	}
 	channelSets.forEach((channels) => {
-		it(`channels ${JSON.stringify(channels)}, wax and dry`, () => {
+		it(`channels ${JSON.stringify(channels)}`, () => {
 			compile({ channels, gateVolumes: { g1: 1.8, g2: 2.2, g3: 2.2, g4: 2.2 } }, { carts: 2 });
-			compile({ channels, gateVolumes: { g1: 3, g2: 3, g3: 3, g4: 3 } }, { carts: 2, fluid: 'dry', chainGrab: false });
+			compile({ channels, gateVolumes: { g1: 3, g2: 3, g3: 3, g4: 3 } }, { carts: 2, chainGrab: false });
 		});
 	});
 	it('arm-chute scanner, no final home, tip calibration off', () => {
@@ -310,15 +308,11 @@ describe('compileArmWaxLine', () => {
 		}
 	});
 
-	it('§14.6: the fill branch lifts from the scan position before the first settle (wax); dry needs no extra lift', () => {
+	it('§14.6: the fill branch lifts from the scan position before the first settle', () => {
 		const fill = (p: StepProgram) => (p.tracks.ot2.find((s) => s.id === 'ot2.c1.decide') as IfDecisionStep).fill;
 		expect(fill(compile()).slice(0, 2).map((s) => [s.id, s.type])).toEqual([
 			['ot2.c1.fill.b1.settle.lift', 'lift'],
 			['ot2.c1.fill.b1.settle.top', 'moveToWell']
-		]);
-		expect(fill(compile({}, { fluid: 'dry' })).slice(0, 2).map((s) => [s.id, s.type])).toEqual([
-			['ot2.c1.fill.b1.h9.lift', 'lift'],
-			['ot2.c1.fill.b1.h9.arrive', 'move']
 		]);
 	});
 
@@ -366,17 +360,9 @@ describe('compileArmWaxLine', () => {
 		expect(() => compile({}, { touchTipRadius: 0.05 })).toThrow('Touch Tip Radius Must Be 0.1 To 1');
 	});
 
-	it('Dry fluid: the same moves, draw:false everywhere, no settle ritual, delays or blow-outs (the .py wax=False)', () => {
-		const p = compile({}, { fluid: 'dry' });
-		const steps = all(p);
-		for (const s of steps) if ('draw' in s) expect(s.draw, s.id).toBe(false);
-		expect(steps.filter((s) => s.type === 'blowOut' || s.type === 'dispenseToWell' || s.type === 'touchTip')).toEqual([]);
-		expect(steps.filter((s) => s.type === 'delay').every((s) => s.id.endsWith('delay-arriveSettle'))).toBe(true);
-		// The aspirate points and every hole are still visited.
-		const wet = compile();
-		const moves = (q: StepProgram) => flat(q.tracks.ot2).filter((s) => s.type === 'move' || s.type === 'aspirate' || s.type === 'park').map((s) => s.id);
-		expect(moves(p)).toEqual(moves(wet));
-		expect(p.setup.pipette.name).toBe('p20_single_gen2');
+	it('real fills only: every liquid step draws, and a dry fluid is refused', () => {
+		for (const s of all(compile())) if ('draw' in s) expect(s.draw, s.id).toBe(true);
+		expect(() => compile({}, { fluid: 'dry' as unknown as 'wax' })).toThrow('Fluid Must Be Wax');
 	});
 
 	it('delays: defaults per §6.5, overridden by key, each its own step with the key in its id', () => {
@@ -399,7 +385,7 @@ describe('compileArmWaxLine', () => {
 			expect(lifts(compile()).every((l) => l.toZ === undefined)).toBe(true);
 		});
 
-		it('only lifts no arm play can overlap get toZ; the rest stay a full home', () => {
+		it('every lift gets toZ except the first (position unknown) and the Safe Stop (§14.23)', () => {
 			const p = compile({}, { liftMode: 'safeHeight', safeTravelZ: 140 });
 			const raised = lifts(p).filter((l) => l.toZ !== undefined);
 			const full = lifts(p).filter((l) => l.toZ === undefined);
@@ -407,23 +393,18 @@ describe('compileArmWaxLine', () => {
 			expect(raised.map((l) => l.id)).toContain('ot2.c2.scan.lift');
 			expect(raised.map((l) => l.id)).toContain('ot2.c2.fill.b1.h9.lift');
 			expect(raised.map((l) => l.id)).toContain('ot2.c2.skip.park.lift');
-			// Concurrent with the grab, the withdraw or the last play, or followed by 'filled':
-			expect(full.map((l) => l.id).sort()).toEqual(
-				// ot2.start.lift: no home before it (2026-12-08), so the position is unknown and it lifts to Z home.
-				['ot2.start.lift', 'ot2.start.park.lift', 'ot2.c1.fill.b1.lift', 'ot2.c1.fill.park.lift', 'ot2.c2.fill.b1.lift', 'ot2.c2.fill.park.lift', 'ot2.c3.fill.b1.lift', 'ot2.c3.fill.park.lift', 'ot2.end.lift', 'ot2.end.lift-drop'].sort()
-			);
+			for (const id of ['ot2.start.park.lift', 'ot2.c1.fill.b1.lift', 'ot2.c1.fill.park.lift', 'ot2.end.lift', 'ot2.end.lift-drop']) {
+				expect(raised.map((l) => l.id)).toContain(id);
+			}
+			// ot2.start.lift: no home before it (2026-12-08), so the position is unknown and it lifts to Z home.
+			expect(full.map((l) => l.id)).toEqual(['ot2.start.lift']);
 			expect(p.safeStop.filter((s) => s.type === 'lift').every((l) => (l as LiftStep).toZ === undefined)).toBe(true);
 		});
 
-		it('every lift between a waitFor onStage:i and the next arm signal stays inside the arm-quiet window', () => {
+		it('the compiled Safe Height program passes the check (Safe Height lifts may overlap arm plays, §14.23)', () => {
 			const p = compile({}, { liftMode: 'safeHeight', safeTravelZ: 140 });
 			for (const d of [{ 1: 'fill', 2: 'skip', 3: 'fill' }, { 1: 'skip', 2: 'fill', 3: 'skip' }] as Record<number, 'fill' | 'skip'>[]) {
-				let quiet = true; // before 'calibrated' the arm waits
-				for (const s of path(p.tracks.ot2, d)) {
-					if (s.type === 'signal' && (s.name === 'calibrated' || s.name.startsWith('filled:') || s.name.startsWith('clear:'))) quiet = false;
-					if (s.type === 'waitFor' && s.name.startsWith('onStage:')) quiet = true;
-					if (s.type === 'lift' && s.toZ !== undefined) expect(quiet, s.id).toBe(true);
-				}
+				expect(path(p.tracks.ot2, d).filter((s) => s.type === 'lift' && s.toZ === undefined).map((s) => s.id)).toEqual(['ot2.start.lift']);
 			}
 		});
 

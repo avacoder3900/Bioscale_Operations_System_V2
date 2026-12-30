@@ -68,7 +68,24 @@ import {
 import { isHardenedRobot } from '$lib/server/services/deck-calibration/rollout';
 import { nextStudioTipWell } from '$lib/server/opentrons/tip-cursor';
 import { DeckVersion } from '$lib/server/db';
+import { floorAuditRow, floorWrite, FloorWriteError, onFloor } from '$lib/server/floor/api-write';
+import { createRecord, updateRecord } from '$lib/server/floor/record-writes';
+import { floorRecordId } from '$lib/server/services/deck-calibration/scanner-sets-floor';
 import type { PageServerLoad, Actions } from './$types';
+
+/**
+ * One AuditLog row. On the floor (Floor Write API wave 3, 2026-12-11) logs.appendAudit
+ * as the signed-in user; elsewhere AuditLog.create as before.
+ */
+async function audit(row: { tableName: string; recordId: string; action: string; newData?: Record<string, unknown>; changedAt: Date; changedBy?: string }): Promise<void> {
+	if (onFloor()) return floorAuditRow(row);
+	await AuditLog.create({ _id: generateId(), ...row });
+}
+
+/** A refused or unsent floor write, as the page's action answer. */
+function floorFail(e: unknown) {
+	return fail(e instanceof FloorWriteError ? e.status : 500, { error: e instanceof Error ? e.message : 'Not Saved' });
+}
 
 const DECK_RE = /(gen4deck|cartridge_deck)/i;
 // The two tube racks + two tip racks used by the wax/reagent protocols (slots 10/11).
@@ -445,6 +462,21 @@ export const actions: Actions = {
 		const byRun = new Map<string, string[]>();
 		for (const e of entries) (byRun.get(e.runId) ?? byRun.set(e.runId, []).get(e.runId)!).push(e.issueId);
 		let touched = 0;
+		// The floor: one settings.resolveWellIssues per run (the stamp and its audit row in one call).
+		if (onFloor()) {
+			try {
+				for (const [runId, ids] of byRun) {
+					const r = await floorWrite<{ touched: number }>('settings.resolveWellIssues', {
+						target: { id: runId },
+						data: { issueIds: ids, reopen, ...(note ? { note } : {}), deckLoadName, robotId }
+					});
+					touched += r?.touched ?? 0;
+				}
+			} catch (e) {
+				return floorFail(e);
+			}
+			return { success: true, action: 'resolveWellIssues', touched, reopen };
+		}
 		for (const [runId, ids] of byRun) {
 			const res = await ReagentBatchRecord.updateOne(
 				{ _id: runId },
@@ -759,9 +791,17 @@ export const actions: Actions = {
 				}
 			};
 		}
-		await TipCalibratorFixture.updateOne(selector, update, { upsert: true });
+		if (onFloor()) {
+			// The floor: the same one-record write through settings.update/createTipCalibratorFixture.
+			try {
+				if (prev) await updateRecord('settings.updateTipCalibratorFixture', TipCalibratorFixture, String(prev._id), { set: update.$set, ...(update.$push ? { push: { history: { each: update.$push.history.$each, position: 0, slice: CAL_HISTORY_MAX } } } : {}) });
+				else await createRecord('settings.createTipCalibratorFixture', TipCalibratorFixture, { _id: floorRecordId(), ...update.$set, history: [] });
+			} catch (e) {
+				return floorFail(e);
+			}
+		} else await TipCalibratorFixture.updateOne(selector, update, { upsert: true });
 
-		await AuditLog.create({ _id: generateId(), tableName: 'tip_calibrator_fixtures', recordId: deckKey ?? deckLoadName, action: 'save_calibrator', newData: { x, y, z, zCalWax, zCalReagent, source, note, deckLoadName, deckKey, robotId }, changedAt: new Date(), changedBy: locals.user?.username });
+		await audit({ tableName: 'tip_calibrator_fixtures', recordId: deckKey ?? deckLoadName, action: 'save_calibrator', newData: { x, y, z, zCalWax, zCalReagent, source, note, deckLoadName, deckKey, robotId }, changedAt: new Date(), changedBy: locals.user?.username });
 
 		const saved = (await TipCalibratorFixture.findOne(selector).lean()) as any;
 		// inheritedFromGlobal is false by construction: the upsert just gave this
@@ -809,7 +849,17 @@ export const actions: Actions = {
 
 		const restored = toCalHistoryEntry(entry); // fills any gaps with the defaults
 		const capturedBy = { _id: locals.user._id, username: locals.user.username };
-		await TipCalibratorFixture.updateOne(
+		if (onFloor()) {
+			// The floor: settings.updateTipCalibratorFixture on the row found above.
+			try {
+				await updateRecord('settings.updateTipCalibratorFixture', TipCalibratorFixture, String(prev._id), {
+					set: { position: restored.position, zCalWax: restored.zCalWax, zCalReagent: restored.zCalReagent, capturedBy, capturedAt: new Date() },
+					push: { history: { each: [{ ...toPrevSnapshot(prev), source: 'revert', note: `Replaced by revert to history #${historyIndex + 1}` }], position: 0, slice: CAL_HISTORY_MAX } }
+				});
+			} catch (e) {
+				return floorFail(e);
+			}
+		} else await TipCalibratorFixture.updateOne(
 			selectorR,
 			{
 				$set: {
@@ -829,7 +879,7 @@ export const actions: Actions = {
 			}
 		);
 
-		await AuditLog.create({ _id: generateId(), tableName: 'tip_calibrator_fixtures', recordId: robotId, action: 'revert_calibrator', newData: { historyIndex, ...restored.position, zCalWax: restored.zCalWax, zCalReagent: restored.zCalReagent }, changedAt: new Date(), changedBy: locals.user?.username });
+		await audit({ tableName: 'tip_calibrator_fixtures', recordId: robotId, action: 'revert_calibrator', newData: { historyIndex, ...restored.position, zCalWax: restored.zCalWax, zCalReagent: restored.zCalReagent }, changedAt: new Date(), changedBy: locals.user?.username });
 
 		const saved = (await TipCalibratorFixture.findOne(selectorR).lean()) as any;
 		// Revert only ever runs against a robot's own row (it 404s above otherwise),
@@ -1138,6 +1188,30 @@ async function recordSyncUpload(
 	publishedVersions: { deckLoadName: string; version: number }[],
 	username: string
 ) {
+	// The floor (Floor Write API wave 3): settings.recordDeckSync makes both changes in one call.
+	if (onFloor()) {
+		const deckVersionIds: string[] = [];
+		for (const pv of publishedVersions) {
+			const v = (await DeckVersion.findOne({ deckLoadName: pv.deckLoadName, version: pv.version }).select('_id').lean()) as any;
+			if (v?._id) deckVersionIds.push(String(v._id));
+		}
+		await floorWrite('settings.recordDeckSync', {
+			target: { id: robotId },
+			data: {
+				processType: pt,
+				fileName: fileName.slice(0, 255),
+				uploaded: {
+					opentronsProtocolId: uploaded.opentronsProtocolId,
+					analysisStatus: uploaded.analysisStatus,
+					parametersSchema: uploaded.parametersSchema ?? null,
+					labwareDefinitions: uploaded.labwareDefinitions ?? null,
+					pipettesRequired: uploaded.pipettesRequired ?? null
+				},
+				deckVersionIds
+			}
+		});
+		return;
+	}
 	await OpentronsRobot.updateOne({ _id: robotId }, { $pull: { protocols: { protocolType: pt } } });
 	await OpentronsRobot.updateOne(
 		{ _id: robotId },
@@ -1173,8 +1247,7 @@ async function recordSyncUpload(
 }
 
 async function auditSync(robotId: string, which: string, results: SyncResult[], username: string, line: 'queue' | 'tailnet') {
-	await AuditLog.create({
-		_id: generateId(),
+	await audit({
 		tableName: 'opentrons_robots',
 		recordId: robotId,
 		action: 'deck_calibration_sync',

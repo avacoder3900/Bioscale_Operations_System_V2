@@ -17,8 +17,7 @@
  * for a minute, on the arm wax-fill line) can no longer stall the end of a
  * play; the poll runs every half second near the end and sends the run id,
  * which lets the server answer from the Pi's own `replay.stop` webhook
- * without a Pi round trip. A loop play (`{ loop: true }`) is one the robot-arm
- * wax-fill line drives; the loop checks the arm's arrival itself.
+ * without a Pi round trip.
  */
 import { deserialize } from '$app/forms';
 
@@ -53,7 +52,6 @@ export class Playback {
 	/** Called once a play has ended and the after-play step is done (or after Stop). */
 	onend: (() => void) | null = null;
 	private timer: ReturnType<typeof setInterval> | null = null;
-	private loopPlay = false;
 
 	readonly elapsedS = $derived(this.running ? Math.max(0, (this.now - this.startedAt) / 1000) : 0);
 
@@ -67,16 +65,14 @@ export class Playback {
 
 	/**
 	 * Start: `action` is the page's play action (playMoveSet / playSequence / play).
-	 * `loop: true` marks a robot-arm wax-fill loop play.
 	 */
-	async play(action: string, fields: Record<string, string>, title: string, opts: { loop?: boolean } = {}) {
+	async play(action: string, fields: Record<string, string>, title: string) {
 		if (this.busy || this.running) return;
 		this.busy = true;
 		this.error = null;
 		this.outcome = null;
 		this.settled = null;
 		this.warnings = [];
-		this.loopPlay = !!opts.loop;
 		try {
 			const r = await this.action(action, fields);
 			if (r.type === 'failure') {

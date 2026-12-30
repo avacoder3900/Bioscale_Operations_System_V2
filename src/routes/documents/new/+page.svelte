@@ -8,10 +8,6 @@
 	const categories = ['SOP', 'Work Instruction', 'Form', 'Policy', 'Specification'];
 </script>
 
-<svelte:head>
-	<title>New Document | Document Control</title>
-</svelte:head>
-
 <div class="page-container">
 	<header class="page-header">
 		<a href="/documents" class="back-link">&larr; Back to Documents</a>

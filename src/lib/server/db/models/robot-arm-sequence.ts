@@ -22,6 +22,8 @@ const itemSchema = new Schema(
 const robotArmSequenceSchema = new Schema(
 	{
 		_id: { type: String, required: true },
+		/** Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6). Missing = written before Step 6, belongs to Set 1. */
+		setId: { type: String, default: undefined },
 		name: { type: String, required: true, trim: true },
 		notes: { type: String, default: null },
 		items: { type: [itemSchema], default: [] },
@@ -40,11 +42,14 @@ const robotArmSequenceSchema = new Schema(
 			type: [new Schema({ name: String, at: Date, by: operatorRef, frames: Number, durationS: Number }, { _id: false })],
 			default: []
 		},
-		archivedAt: { type: Date, default: null }
+		archivedAt: { type: Date, default: null },
+		/** Floor Write API (2026-12-11): who archived it. The floor archives in place (archivedAt/archivedBy) instead of deleting. */
+		archivedBy: { type: operatorRef, default: null }
 	},
 	{ timestamps: true, minimize: false }
 );
 
 robotArmSequenceSchema.index({ archivedAt: 1, name: 1 });
+robotArmSequenceSchema.index({ setId: 1, archivedAt: 1, name: 1 });
 
 export const RobotArmSequence = mongoose.models.RobotArmSequence || mongoose.model('RobotArmSequence', robotArmSequenceSchema, 'robot_arm_sequences');

@@ -44,6 +44,8 @@ export { KanbanTask } from './kanban-task.js';
 export { KanbanCounter, nextTrackingNumber } from './kanban-counter.js';
 export { PlanningDocument } from './planning-document.js';
 export { KanbanCanvasLayout } from './kanban-canvas-layout.js';
+export { KanbanPeopleBoard } from './kanban-people-board.js';
+export { KanbanMemo } from './kanban-memo.js';
 export { Customer } from './customer.js';
 export { WorkInstruction } from './work-instruction.js';
 export { DeviceAssemblyWI } from './device-assembly-wi.js';
@@ -61,7 +63,7 @@ export { ProductionRun } from './production-run.js';
 export { GeneratedBarcode } from './generated-barcode.js';
 export { ValidationSession } from './validation-session.js';
 export { ScreenSoak } from './screen-soak.js';
-export { SonicIgnoreRule } from './sonic-ignore-rule.js';
+export { SonicMicrophone } from './sonic-microphone.js';
 export { ValidationRun, VALIDATION_RUN_STEPS, DEFAULT_RUN_STEPS, STEP_LABELS, ALL_STEP_LABELS } from './validation-run.js';
 export { SweepUpload } from './sweep-upload.js';
 export { WaxFillingRun } from './wax-filling-run.js';
@@ -76,6 +78,8 @@ export { EquipmentLocation } from './equipment-location.js';
 export { CleaningArea } from './cleaning-area.js';
 export { CleaningSchedule } from './cleaning-schedule.js';
 export { CleaningRecord } from './cleaning-record.js';
+export { RoutineRoster, RoutineRun } from './routine-roster.js';
+export { PmSchedule, PmRecord } from './pm-schedule.js';
 export { OpentronsRobot } from './opentrons-robot.js';
 export { OpentronsScannerPositionSet } from './opentrons-scanner-position-set.js';
 export { OpentronsScannerSweepRun } from './opentrons-scanner-sweep-run.js';
@@ -149,12 +153,11 @@ export { CvInspection } from './cv-inspection.js';
 export { CaptureStation } from './capture-station.js';
 
 // SO-ARM101 Robot Arm
-export { RobotArm } from './robot-arm.js';
-export { RobotArmServo } from './robot-arm-servo.js';
 export { RobotArmRun } from './robot-arm-run.js';
 export { RobotArmDataset } from './robot-arm-dataset.js';
 export { RobotArmDeletedRecording } from './robot-arm-deleted-recording.js';
 export { RobotArmEndpoint } from './robot-arm-endpoint.js';
+export { RobotArmSet } from './robot-arm-set.js';
 export { RobotArmCameraPreset } from './robot-arm-camera-preset.js';
 export { RobotArmTag } from './robot-arm-tag.js';
 export { RobotArmTagCalibration } from './robot-arm-tag-calibration.js';
@@ -236,7 +239,7 @@ export { RobotArmTestRun } from './robot-arm-test-run.js';
 // One BIMS mover at a time: Return Home / droop settle / Play start (2026-11-06).
 export { RobotArmMotion } from './robot-arm-motion.js';
 // Every arm movement BIMS sends, and the automated arm unit test runs (2026-11-06).
-export { RobotArmMove } from './robot-arm-move.js';
+export { RobotArmMove, robotArmMoveWrites } from './robot-arm-move.js';
 export { Ot2MoveSync } from './ot2-move-sync.js';
 export { RobotArmUnitRun } from './robot-arm-unit-run.js';
 // Chute barcode scans after a trapdoor fire (2026-11-16).
@@ -246,3 +249,19 @@ export { StepProgram } from './step-program.js';
 export { StepProgramRun } from './step-program-run.js';
 export { StepProgramRunner } from './step-program-runner.js';
 export { RobotSoftwareVersion } from './robot-software-version.js';
+// The floor server's leases, sync state, parked entries and office requests (LOCAL-FIRST-1-C Phase 3, 2026-12-11).
+export { FloorLease } from './floor-lease.js';
+export { FloorSyncState } from './floor-sync-state.js';
+export { FloorParkedEntry } from './floor-parked-entry.js';
+export { FloorRequest } from './floor-request.js';
+// The floor server's heartbeat, read by robot control off the floor (2026-12-11).
+export { FloorLiveness } from './floor-liveness.js';
+// Hub agent sessions ("Spawn agent") and the off switch (hub prototype, 2026-12-29).
+export { AgentSession, AGENT_SESSION_STATUSES } from './agent-session.js';
+export { HubSetting } from './hub-setting.js';
+// Sign-in hardening (PRD 02): failed-attempt counters and pending passkey challenges.
+export { AuthAttempt } from './auth-attempt.js';
+export { WebauthnChallenge } from './webauthn-challenge.js';
+// Daily list ranking runs (hub PRD 13).
+export { ListRankRun } from './list-rank-run.js';
+export { Newsletter } from './newsletter.js';

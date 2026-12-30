@@ -101,12 +101,14 @@ const stepProgramRunSchema = new Schema(
 			enum: ['queued', 'preflight', 'running', 'paused', 'stopping', 'completed', 'stopped', 'failed'],
 			default: 'queued'
 		},
-		fluid: { type: String, enum: ['wax', 'dry'], required: true },
+		// Real fills only (2026-12-07): BIMS writes 'wax' or 'reagent' (2026-12-10). 'dry' stays readable for records made before then.
+		fluid: { type: String, enum: ['wax', 'reagent', 'dry'], required: true },
 		carts: { type: Number, required: true },
 		tiprackRefilled: { type: Boolean, default: false },
-		/** Settings at start: barcode present only (nothing looked up or recorded) and test mode (synthesised carts). */
+		/** Setting at start: barcode present only (nothing looked up or recorded). Runs before 2026-12-10 may carry testMode; it is not read. */
 		scanPresenceOnly: { type: Boolean, default: false },
-		testMode: { type: Boolean, default: false },
+		/** Setup's Skip Tip Calibration Error at start: the runner stands in for the probe's switches. */
+		skipTipCalError: { type: Boolean, default: false },
 		/** Settings' cartPosition at start, stamped on attached carts like the Protocol mode's loop does. */
 		cartPosition: { type: Number, default: 1 },
 		control: { type: [controlSchema], default: [] },
@@ -148,8 +150,14 @@ const stepProgramRunSchema = new Schema(
 			bims: { type: Boolean, default: null }
 		},
 		error: { type: String, default: null },
+		/** Why the runner paused ("No Tip Detected", "Operator Pause"); null when it is not paused (2026-12-09). */
+		pauseReason: { type: String, default: null },
 		/** The WaxFillingRun this run records its carts and tips on. */
 		waxRunId: { type: String, default: null },
+		/** A reagent run (2026-12-10): the ReagentBatchRecord it records its carts and tips on (waxRunId stays null). */
+		reagentRunId: { type: String, default: null },
+		/** Setup's Wax Lot at the start (2026-12-10), the same key as the wax run's waxSourceLot. */
+		waxSourceLot: { type: String, default: null },
 		/** The runner first took the assignment. */
 		assignedAt: { type: Date, default: null },
 		/** The end effects (carts, wax run, arm lease) were applied. */
@@ -159,6 +167,12 @@ const stepProgramRunSchema = new Schema(
 		finalizeError: { type: String, default: null },
 		/** Ended by Recover: the end effects close the wax run but leave its carts as they are. */
 		leaveCarts: { type: Boolean, default: false },
+		/**
+		 * LOCAL-FIRST-1-C Phase 3: set while the floor server holds this run (floor_leases run:<id>);
+		 * the cloud then refuses Pause, Resume, Recover and its own ends ("Held By The Floor") and sends
+		 * Stop down to the floor. null = the cloud owns it (every run before Phase 3).
+		 */
+		floorHeld: { type: new Schema({ owner: String, floorId: String, epoch: Number, at: Date }, { _id: false }), default: null },
 		startedBy: { type: userRef, default: null },
 		startedAt: { type: Date, required: true },
 		endedAt: { type: Date, default: null }

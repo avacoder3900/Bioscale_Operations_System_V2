@@ -34,6 +34,9 @@ import {
 import { getRobot, bridgeDeviceIdForRobot } from '$lib/server/opentrons/proxy';
 import { bridgeJobGate, isTailnetLineRequest } from '$lib/server/opentrons/bridge-token';
 import { restartInProgress } from '$lib/server/opentrons/health';
+// Floor Write API wave 3 (2026-12-11): on the floor the job and its audit row are opentron.restartServer,
+// the tailnet rows logs.appendAudit; off the floor, as before.
+import { auditRow, floorWriteHttp, onFloor } from '$lib/server/opentrons/floor-writes';
 
 export const config = { maxDuration: 30 };
 
@@ -69,13 +72,11 @@ export const POST: RequestHandler = async ({ params, locals, request, url }) => 
 		const jobId = body?.jobId?.toString() ?? '';
 		if (!/^[A-Za-z0-9_-]{6,64}$/.test(jobId)) error(400, 'jobId required to abandon a tailnet restart');
 		const reason = (typeof body?.error === 'string' && body.error.trim() ? body.error.trim() : 'bridge submit failed').slice(0, 500);
-		await AuditLog.create({
-			_id: generateId(),
+		await auditRow({
 			tableName: 'opentrons_robots',
 			recordId: String(robot._id),
 			action: 'restart_robot_server_submit_failed',
 			newData: { deviceId, commandId: null, bridgeJobId: jobId, line: 'tailnet', error: reason },
-			changedAt: new Date(),
 			changedBy: user.username
 		});
 		return json({ success: true, abandoned: true });
@@ -101,13 +102,11 @@ export const POST: RequestHandler = async ({ params, locals, request, url }) => 
 		const gate = bridgeJobGate(robot);
 		if (!gate.ok) error(409, gate.reason);
 		const bridgeJobId = generateId();
-		await AuditLog.create({
-			_id: generateId(),
+		await auditRow({
 			tableName: 'opentrons_robots',
 			recordId: String(robot._id),
 			action: 'restart_robot_server',
 			newData: { deviceId, commandId: null, bridgeJobId, line: 'tailnet' },
-			changedAt: new Date(),
 			changedBy: user.username
 		});
 		return json({
@@ -117,24 +116,30 @@ export const POST: RequestHandler = async ({ params, locals, request, url }) => 
 		});
 	}
 
-	const cmd = await Ot2BridgeCommand.create({
-		_id: generateId(),
-		robotId: String(robot._id),
-		deviceId,
-		kind: 'restart_robot_server',
-		ttlMs: COMMAND_TTL_MS,
-		requestedBy: user.username
-	});
+	let cmd: { _id: string };
+	if (onFloor()) {
+		cmd = { _id: generateId() };
+		await floorWriteHttp('opentron.restartServer', { target: { id: String(robot._id) }, data: { commandId: cmd._id, deviceId } });
+	} else {
+		cmd = await Ot2BridgeCommand.create({
+			_id: generateId(),
+			robotId: String(robot._id),
+			deviceId,
+			kind: 'restart_robot_server',
+			ttlMs: COMMAND_TTL_MS,
+			requestedBy: user.username
+		});
 
-	await AuditLog.create({
-		_id: generateId(),
-		tableName: 'opentrons_robots',
-		recordId: String(robot._id),
-		action: 'restart_robot_server',
-		newData: { deviceId, commandId: cmd._id },
-		changedAt: new Date(),
-		changedBy: user.username
-	});
+		await AuditLog.create({
+			_id: generateId(),
+			tableName: 'opentrons_robots',
+			recordId: String(robot._id),
+			action: 'restart_robot_server',
+			newData: { deviceId, commandId: cmd._id },
+			changedAt: new Date(),
+			changedBy: user.username
+		});
+	}
 
 	// Wait briefly for the daemon to CLAIM the command — confirms the bridge is
 	// online so we can tell the operator "restarting" vs "bridge is offline".

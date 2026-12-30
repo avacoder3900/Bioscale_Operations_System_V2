@@ -5,7 +5,7 @@
  * position, align, recent edits) but for ONE cartridge on an elevated stage.
  *
  * What is taught here, per OT-2 (ArmWaxFillCalibration), is everything the
- * stage protocol (protocols/Wax_Filling_GEN7_ArmStage.py) reads instead of a deck:
+ * Experimental run (the Step Program compiler) reads instead of a deck:
  *
  *   scan position    where the gantry scanner reads the cart — taught with NO tip
  *   cart location    the rim of the cart's first wax hole — taught with a PROBED
@@ -19,14 +19,13 @@
  *
  * PIPETTE SIZE (2026-12-07): p20 teaches the wax holes, p300 the reagent wells
  * (their own first well, depth and corrections in the same document's `reagent`
- * block). Every teach action carries `line`; pipetteSize puts that fill's stage
- * protocol on the robot when it is not there yet.
- *
- * DRY FILL (rebuilt 2026-11-06): the page plays the stage protocol's fill of one
- * cart (loadStageCalibration's dryFill plan) in its own Jog run, on the tip
- * already on the pipette; dryFillRecord logs each one.
+ * block). Every teach action carries `line`. Picking a size puts nothing on the
+ * robot (2026-12-10): the Experimental run sends no stage .py.
  *
  * All logic is in $lib/server/arm-wax-fill; this file maps form fields to it.
+ *
+ * Robot Arm Sets (2026-12-10): the robot menu picks a Set (SET_COOKIE), as on
+ * the Run page; the robot taught here is the picked Set's.
  */
 import { fail, redirect } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
@@ -34,11 +33,9 @@ import {
 	ArmWaxFillError,
 	applyStageEdits,
 	asStageLine,
-	ensureStageProtocol,
 	getSettings,
 	loadStageCalibration,
-	recordDryFill,
-	resetLoop,
+	recoverArm,
 	saveCartLocation,
 	saveDispenseDepth,
 	saveScanPosition,
@@ -47,12 +44,15 @@ import {
 	switchRobot
 } from '$lib/server/arm-wax-fill';
 import type { Actions, PageServerLoad } from './$types';
+import { listRobotArmSets, selectedRobotArmSet } from '$lib/server/robot-arm-set';
+import { pickSet, setMenu } from '$lib/server/robot-arm-set-picker';
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, cookies }) => {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:read');
-	const page = await loadStageCalibration();
-	return JSON.parse(JSON.stringify(page)) as typeof page;
+	const [set, sets] = await Promise.all([selectedRobotArmSet(cookies), listRobotArmSets()]);
+	const page = await loadStageCalibration(set);
+	return { ...(JSON.parse(JSON.stringify(page)) as typeof page), ...setMenu(sets, set) };
 };
 
 const who = (locals: App.Locals) => ({ _id: locals.user!._id, username: locals.user!.username });
@@ -65,16 +65,24 @@ function failFrom(err: unknown) {
 	return fail(500, { error: err instanceof Error ? err.message : 'Unexpected error.' });
 }
 
-async function writer({ request, locals }: { request: Request; locals: App.Locals }) {
+async function writer({ request, locals, cookies }: { request: Request; locals: App.Locals; cookies: import('@sveltejs/kit').Cookies }) {
 	if (!locals.user) redirect(302, '/login');
 	requirePermission(locals.user, 'manufacturing:write');
-	const robotId = (await getSettings()).robotId ?? '';
+	// The Robot Arm Set picked on the page: its robot is the one taught.
+	const set = await selectedRobotArmSet(cookies);
+	const robotId = (await getSettings(set)).robotId ?? '';
 	const d = await request.formData();
-	return { d, user: who(locals), robotId, line: asStageLine(field(d, 'line')) };
+	return { d, user: who(locals), set, robotId, line: asStageLine(field(d, 'line')) };
 }
 
 export const actions: Actions = {
-	// The robot bar's menu (as on the Run page): only the robot changes, the rest of Setup stays.
+	// The robot bar's menu with Robot Arm Sets (as on the Run page): pick a Set for this browser.
+	switchSet: async (ev) => {
+		const { d } = await writer(ev);
+		return pickSet(ev.cookies, field(d, 'setId'));
+	},
+
+	// The robot bar's menu with no Set row (as on the Run page): only the robot changes, the rest of Setup stays.
 	switchRobot: async (ev) => {
 		const { d, user } = await writer(ev);
 		try {
@@ -85,22 +93,11 @@ export const actions: Actions = {
 		}
 	},
 
-	// The robot bar's Recover: end any running loop now; the page then forces the OT-2 back to idle.
-	resetLoop: async (ev) => {
-		const { user } = await writer(ev);
+	// The robot bar's Recover: stop the arm if it is moving; the page then forces the OT-2 back to idle.
+	recoverArm: async (ev) => {
+		const { user, set } = await writer(ev);
 		try {
-			return json(await resetLoop(user));
-		} catch (err) {
-			return failFrom(err);
-		}
-	},
-
-	// Pipette Size picked: p20 = wax, p300 = reagent. Uploads that fill's stage protocol only when the robot lacks it.
-	pipetteSize: async (ev) => {
-		const { d, user } = await writer(ev);
-		try {
-			const r = await ensureStageProtocol(user, field(d, 'size'));
-			return { success: r.uploaded ? `Protocol Updated: ${r.protocolName ?? ''}` : null, line: r.line, uploaded: r.uploaded };
+			return json(await recoverArm(user, set));
 		} catch (err) {
 			return failFrom(err);
 		}
@@ -190,17 +187,6 @@ export const actions: Actions = {
 				maxTipAdjust: field(d, 'maxTipAdjust')
 			});
 			return { success: `Tip calibrator saved: approach (${r.position.x}, ${r.position.y}, ${r.position.z}), probe Z ${r.probeZ} (${r.tipProfile === 'reagent' ? 'p300 · zCalReagent' : 'p20 · zCalWax'})${r.maxTipAdjust != null ? `, max adjust ${r.maxTipAdjust}` : ''}.`, calibrator: r };
-		} catch (err) {
-			return failFrom(err);
-		}
-	},
-
-	// A Dry Fill All Holes started or ended (the page plays it in its Jog run).
-	dryFillRecord: async (ev) => {
-		const { d, user, robotId } = await writer(ev);
-		try {
-			await recordDryFill(user, robotId, { event: field(d, 'event'), detail: field(d, 'detail') });
-			return { ok: true };
 		} catch (err) {
 			return failFrom(err);
 		}

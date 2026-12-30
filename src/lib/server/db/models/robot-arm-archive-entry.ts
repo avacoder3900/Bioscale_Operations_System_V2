@@ -20,11 +20,17 @@ const robotArmArchiveEntrySchema = new Schema(
 			required: true
 		},
 		itemId: { type: String, required: true },
+		/** robot_arm_sets _id of the item; missing = Set 1 (written before Sets). */
+		setId: { type: String },
 		name: { type: String, default: '' },
 		r2Key: { type: String, required: true },
 		sizeBytes: { type: Number, default: 0 },
 		meta: { type: Schema.Types.Mixed, default: {} },
-		archivedAt: { type: Date, required: true },
+		/**
+		 * When it went to the trash. Required on every BIMS write; not schema-required since 2026-12-11 because a
+		 * Floor Write API entry is inserted first and then stamped by archiveById (archivedAt/archivedBy = now, the user).
+		 */
+		archivedAt: { type: Date },
 		archivedBy: { type: operatorRef, default: null },
 		expiresAt: { type: Date, required: true },
 		restoredAt: { type: Date, default: null },
@@ -33,6 +39,9 @@ const robotArmArchiveEntrySchema = new Schema(
 	},
 	{ timestamps: true, minimize: false }
 );
+
+// Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): the trash lists. Not built on boot: scripts/ensure-indexes.ts.
+robotArmArchiveEntrySchema.index({ setId: 1, kind: 1, archivedAt: -1 });
 
 export const RobotArmArchiveEntry =
 	mongoose.models.RobotArmArchiveEntry ||

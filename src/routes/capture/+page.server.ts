@@ -9,6 +9,7 @@ import { redirect } from '@sveltejs/kit';
 import { connectDB } from '$lib/server/db/connection.js';
 import { CvImage } from '$lib/server/db/models/cv-image.js';
 import { CaptureStation, deriveStatus } from '$lib/server/db/models/capture-station.js';
+import { stationTailscaleWarnings } from '$lib/server/cv-station-tailscale';
 import { CvProject } from '$lib/server/db/models/cv-project.js';
 import { FailureLabel } from '$lib/server/db/models/failure-label.js';
 import { hasPermission } from '$lib/server/permissions';
@@ -43,7 +44,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	// the payload — operator fetches one on demand via /api/cv/stations/[id]/token.
 	const stationsRaw = await CaptureStation.find()
 		.select(
-			'_id name hostname capabilities mode assignedPhase status lastSeenAt currentOperator'
+			'_id name hostname capabilities mode assignedPhase status lastSeenAt currentOperator tailscale'
 		)
 		.sort({ name: 1 })
 		.lean();
@@ -112,6 +113,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	return {
 		phases,
 		stations: JSON.parse(JSON.stringify(stations)),
+		tailscaleWarnings: stationTailscaleWarnings(stationsRaw as any[]),
 		// CV Station Restart buttons: the Pi only honours the admin claim.
 		canRestartStations: hasPermission(locals.user, 'cv:admin'),
 		user: { _id: locals.user._id, username: locals.user.username },

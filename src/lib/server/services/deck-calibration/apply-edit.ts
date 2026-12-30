@@ -20,6 +20,7 @@ import {
 } from '$lib/server/db';
 import { resolveLabwareDefinition } from './resolve';
 import { markUnpublished } from './deck-versions';
+import { floorWrite, onFloor } from '$lib/server/floor/api-write';
 
 const LABWARE_DIR =
 	process.env.OPENTRONS_LABWARE_DIR ||
@@ -130,6 +131,11 @@ export async function applyDeckEdit(input: ApplyDeckEditInput): Promise<ApplyDec
 	const { doc: def } = await resolveLabwareDefinition(deckLoadName, { strict: true });
 	const well = def.definition?.wells?.[wellName];
 	if (!well) throw new Error(`Well "${wellName}" not found in "${deckLoadName}".`);
+	if (onFloor()) {
+		const r = await applyOnFloor(def, input, 'batch', [{ wellName, delta }]);
+		if (!r.applied) throw new Error(`Well "${wellName}": ${r.failed[0]?.reason ?? 'not applied'}`);
+		return { before: r.results[0].before, after: r.results[0].after, fileSynced: r.fileSynced };
+	}
 
 	const before: Vec3 = { x: n(well.x), y: n(well.y), z: n(well.z) };
 	const after: Vec3 = { x: before.x + delta.x, y: before.y + delta.y, z: before.z + delta.z };
@@ -239,6 +245,7 @@ export async function applyDeckEditBatch(
 	// legitimately match several documents and `findOne` would pick arbitrarily.
 	const { doc: def } = await resolveLabwareDefinition(deckLoadName, { strict: true });
 	const wells = def.definition?.wells ?? {};
+	if (onFloor()) return applyOnFloor(def, input, 'batch', wellNames.map((wellName) => ({ wellName, delta })));
 
 	const now = new Date();
 	const failed: { wellName: string; reason: string }[] = [];
@@ -371,6 +378,7 @@ export async function applyDeckEditsPerWell(
 	// legitimately match several documents and `findOne` would pick arbitrarily.
 	const { doc: def } = await resolveLabwareDefinition(deckLoadName, { strict: true });
 	const wells = def.definition?.wells ?? {};
+	if (onFloor()) return applyOnFloor(def, input, 'per-well', [...editMap].map(([wellName, delta]) => ({ wellName, delta })));
 
 	const now = new Date();
 	const failed: { wellName: string; reason: string }[] = [];
@@ -461,6 +469,54 @@ export async function applyDeckEditsPerWell(
 	}
 
 	return { applied: results.length, failed, fileSynced, results };
+}
+
+/**
+ * The floor (Floor Write API wave 3, 2026-12-11): the holes move through
+ * settings.applyDeckEdits, which recomputes before/after from the stored definition
+ * and writes the definition, the per-hole history and the audit row in one call.
+ * The lab Mac's own labware files are mirrored here as before.
+ */
+async function applyOnFloor(
+	def: any,
+	input: { deckLoadName: string; robotId?: string | null; deckEquipmentId?: string | null },
+	mode: 'batch' | 'per-well',
+	edits: { wellName: string; delta: Vec3 }[]
+): Promise<ApplyDeckEditBatchResult> {
+	const r = await floorWrite<Omit<ApplyDeckEditBatchResult, 'fileSynced'>>('settings.applyDeckEdits', {
+		target: { id: String(def._id) },
+		data: { deckLoadName: input.deckLoadName, mode, edits, robotId: input.robotId ?? null, deckEquipmentId: input.deckEquipmentId ?? null }
+	});
+	const results = r?.results ?? [];
+	const out = { applied: r?.applied ?? 0, failed: r?.failed ?? [], results };
+	return { ...out, fileSynced: results.length ? mirrorToLabwareFiles(input.deckLoadName, results) : false };
+}
+
+/** Best-effort copy of moved holes into the local Opentrons labware JSON (lab Mac only). */
+function mirrorToLabwareFiles(deckLoadName: string, results: { wellName: string; after: Vec3 }[]): boolean {
+	try {
+		if (!fs.existsSync(LABWARE_DIR)) return false;
+		for (const f of fs.readdirSync(LABWARE_DIR).filter((x) => x.endsWith('.json'))) {
+			const fp = path.join(LABWARE_DIR, f);
+			try {
+				const json = JSON.parse(fs.readFileSync(fp, 'utf8'));
+				if (json?.parameters?.loadName !== deckLoadName) continue;
+				for (const r of results) {
+					if (!json.wells?.[r.wellName]) continue;
+					json.wells[r.wellName].x = r.after.x;
+					json.wells[r.wellName].y = r.after.y;
+					json.wells[r.wellName].z = r.after.z;
+				}
+				fs.writeFileSync(fp, JSON.stringify(json, null, 2));
+				return true;
+			} catch {
+				/* skip unparseable file */
+			}
+		}
+	} catch {
+		/* best-effort — Mongo is source of truth */
+	}
+	return false;
 }
 
 /** Recent per-hole edit history for a deck (for the tuner page). */

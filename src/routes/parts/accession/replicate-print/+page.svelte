@@ -212,10 +212,6 @@
 	const previewUrl = $derived(generated ? sheetPng(cells) : '');
 </script>
 
-<svelte:head>
-	<title>ROG — Replicate Print Sheet</title>
-</svelte:head>
-
 <div class="space-y-5 p-4 print:p-0">
 	<!-- Form + selection — hidden when printing -->
 	<div class="print:hidden space-y-4 max-w-5xl mx-auto">

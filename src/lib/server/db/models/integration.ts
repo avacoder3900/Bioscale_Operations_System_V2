@@ -6,7 +6,11 @@ const integrationSchema = new Schema({
 	// 'mag_criteria' was written by findOneAndUpdate (no validators) before it was in
 	// the enum; the screen-pipeline criteria docs (2026-10-13) are declared so a
 	// Model.create() of one does not fail validation.
-	type: { type: String, enum: ['box', 'particle', 'mag_criteria', 'screen_criteria', 'assay_run_criteria'] },
+	type: { type: String, enum: ['box', 'particle', 'particle_product', 'mag_criteria', 'screen_criteria', 'assay_run_criteria'] },
+	// 'particle_product' docs (hub PRD 11 P1): one per Particle product, with its own
+	// accessToken. role 'rnd' = BIMS may command its devices, 'field' = read-mostly.
+	productSlug: String,
+	role: { type: String, enum: ['rnd', 'field'] },
 	/** Free-form criteria body for the *_criteria docs (per test id: min/max/…). */
 	criteria: Schema.Types.Mixed,
 	updatedBy: String,

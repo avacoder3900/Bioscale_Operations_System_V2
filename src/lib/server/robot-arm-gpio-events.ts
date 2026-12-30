@@ -9,11 +9,17 @@
  * wax-fill loop ends. At most one read per few seconds per server; a Pi
  * without the route, or one that does not answer, costs the caller nothing.
  * Never throws.
+ *
+ * Per Robot Arm Set (2026-12-10): given a Set, it reads that Set's Pi, takes
+ * its cursor from that Set's rows and stamps the rows with its setId; left
+ * out, the default Set's Pi as before.
  */
 import { connectDB } from './db/connection';
 import { RobotArmMove } from './db/models';
 import { insertOt2Docs } from './ot2-move-log';
-import { robotArmFetchRaw } from './robot-arm-client';
+import { armClientFor } from './robot-arm-client';
+import type { RobotArmSetLike } from './robot-arm-set';
+import { andFilter, setIdStamp, setMoveFilter } from './robot-arm-set-logs';
 import { FIRE_KINDS } from '$lib/robot-arm/move-log';
 import {
 	GPIO_EVENT_KINDS,
@@ -40,23 +46,24 @@ const MIN_GAP_MS = 4000;
 /** Read back this far before the newest logged event: the _id stops doubles, and a late write is not missed. */
 const OVERLAP_MS = 5000;
 
-let lastRun: { at: number; result: Promise<GpioSyncResult> } | null = null;
+/** The last read per Set (key: set id, 'default' when left out). */
+const lastRuns = new Map<string, { at: number; result: Promise<GpioSyncResult> }>();
 
 /** The newest Pi event already in the log, as the Pi's since= wants it. */
-async function cursor(): Promise<string | null> {
-	const row = (await RobotArmMove.findOne({ device: 'gpio', kind: { $in: [...GPIO_EVENT_KINDS] } })
+async function cursor(set: RobotArmSetLike | null | undefined): Promise<string | null> {
+	const row = (await RobotArmMove.findOne(andFilter({ device: 'gpio', kind: { $in: [...GPIO_EVENT_KINDS] } }, setMoveFilter(set)))
 		.sort({ at: -1 })
 		.select('at')
 		.lean()) as { at?: Date } | null;
 	return row?.at ? new Date(new Date(row.at).getTime() - OVERLAP_MS).toISOString() : null;
 }
 
-async function run(timeoutMs: number): Promise<GpioSyncResult> {
+async function run(timeoutMs: number, set: RobotArmSetLike | null | undefined): Promise<GpioSyncResult> {
 	if (process.env.VITEST) return { ok: true, rows: 0, warnings: [], error: null };
 	try {
 		await connectDB();
-		const since = await cursor();
-		const r = await robotArmFetchRaw(`/gpio/events?limit=2000${since ? `&since=${encodeURIComponent(since)}` : ''}`, { timeoutMs });
+		const since = await cursor(set);
+		const r = await armClientFor(set).fetchRaw(`/gpio/events?limit=2000${since ? `&since=${encodeURIComponent(since)}` : ''}`, { timeoutMs });
 		if (r.status === 404 || r.status === 501) return { ok: false, rows: 0, warnings: [], error: 'The Pi has no GPIO event log yet' };
 		if (!r.ok) return { ok: false, rows: 0, warnings: [], error: `Pi answered ${r.status}` };
 		const reply = JSON.parse(r.text) as PiGpioEventsReply;
@@ -67,11 +74,16 @@ async function run(timeoutMs: number): Promise<GpioSyncResult> {
 		const pulses = events.filter((e) => e.source === 'bims-pulse');
 		if (pulses.length) {
 			const times = pulses.map((e) => new Date(e.at).getTime()).filter(Number.isFinite);
-			fireRows = (await RobotArmMove.find({
-				device: { $nin: ['ot2', 'link', 'gpio'] },
-				kind: { $in: [...FIRE_KINDS] },
-				at: { $gte: new Date(Math.min(...times) - 10_000), $lte: new Date(Math.max(...times) + 3000) }
-			})
+			fireRows = (await RobotArmMove.find(
+				andFilter(
+					{
+						device: { $nin: ['ot2', 'link', 'gpio'] },
+						kind: { $in: [...FIRE_KINDS] },
+						at: { $gte: new Date(Math.min(...times) - 10_000), $lte: new Date(Math.max(...times) + 3000) }
+					},
+					setMoveFilter(set)
+				)
+			)
 				.select('at what from movedBy')
 				.lean()) as FireRowRef[];
 		}
@@ -84,7 +96,8 @@ async function run(timeoutMs: number): Promise<GpioSyncResult> {
 		const warnings = gpioWarnings(reply);
 		const at = reply.now ? new Date(reply.now) : new Date();
 		for (const w of warnings) docs.push(gpioWarningRow(w, at, reply.boot_id));
-		const rows = docs.length ? await insertOt2Docs(docs) : 0;
+		const stamp = setIdStamp(set);
+		const rows = docs.length ? await insertOt2Docs(docs.map((d) => ({ ...d, ...stamp }))) : 0;
 		return { ok: true, rows, warnings: warnings.map((w) => w.line), error: null };
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
@@ -92,11 +105,17 @@ async function run(timeoutMs: number): Promise<GpioSyncResult> {
 	}
 }
 
-/** Read the Pi's new pin changes into the log. A call within a few seconds of the last shares its result. */
-export function syncGpioEvents(o: { timeoutMs?: number; force?: boolean } = {}): Promise<GpioSyncResult> {
+/**
+ * Read the Pi's new pin changes into the log. A call within a few seconds of
+ * the last for the same Set shares its result. `set` left out = the default
+ * Set's Pi, every gpio row as the cursor.
+ */
+export function syncGpioEvents(o: { timeoutMs?: number; force?: boolean; set?: RobotArmSetLike | null } = {}): Promise<GpioSyncResult> {
 	const now = Date.now();
-	if (!o.force && lastRun && now - lastRun.at < MIN_GAP_MS) return lastRun.result.then((r) => ({ ...r, skipped: true }));
-	const result = run(o.timeoutMs ?? 4000);
-	lastRun = { at: now, result };
+	const key = o.set === undefined ? 'default' : (o.set?._id ?? 'none');
+	const last = lastRuns.get(key);
+	if (!o.force && last && now - last.at < MIN_GAP_MS) return last.result.then((r) => ({ ...r, skipped: true }));
+	const result = run(o.timeoutMs ?? 4000, o.set);
+	lastRuns.set(key, { at: now, result });
 	return result;
 }

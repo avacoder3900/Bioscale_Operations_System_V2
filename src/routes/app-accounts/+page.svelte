@@ -25,8 +25,6 @@
 	};
 </script>
 
-<svelte:head><title>App accounts · BIMS</title></svelte:head>
-
 <div class="space-y-6">
 	<div>
 		<h1 class="text-2xl font-bold text-[var(--color-tron-text)]">App accounts</h1>

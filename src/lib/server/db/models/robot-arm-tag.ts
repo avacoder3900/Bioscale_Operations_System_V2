@@ -21,6 +21,8 @@ const operatorRef = new Schema({ _id: { type: String }, username: { type: String
 const robotArmTagSchema = new Schema(
 	{
 		_id: { type: String, required: true },
+		/** robot_arm_sets _id; missing = Set 1 (written before Sets). Tag IDs are unique among a Set's active rows. */
+		setId: { type: String },
 		tagId: { type: Number, required: true, min: 0, max: 586 },
 		sizeMm: { type: Number, required: true, min: 1, max: 500 },
 		role: { type: String, enum: ['fixed', 'arm'], required: true },
@@ -35,5 +37,7 @@ const robotArmTagSchema = new Schema(
 );
 
 robotArmTagSchema.index({ archivedAt: 1, tagId: 1 });
+// Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6). Not built on boot: scripts/ensure-indexes.ts.
+robotArmTagSchema.index({ setId: 1, archivedAt: 1, tagId: 1 });
 
 export const RobotArmTag = mongoose.models.RobotArmTag || mongoose.model('RobotArmTag', robotArmTagSchema, 'robot_arm_tags');

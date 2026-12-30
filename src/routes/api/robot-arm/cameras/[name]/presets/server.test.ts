@@ -16,7 +16,12 @@ vi.mock('$lib/server/robot-arm-camera-presets', async (importActual) => {
 });
 vi.mock('$lib/server/db', () => ({ connectDB: vi.fn(), AuditLog: { create: vi.fn() }, generateId: () => 'id1' }));
 vi.mock('$lib/server/db/models', () => ({ RobotArmCameraPreset: {} }));
-vi.mock('$lib/server/robot-arm-client', () => ({ robotArm: {} }));
+vi.mock('$lib/server/robot-arm-client', () => ({ robotArm: {}, armClientFor: () => ({}) }));
+// The Set picked on the Robot Arm pages (bims_arm_set cookie), else the default Set.
+const { SET1, SET2 } = vi.hoisted(() => ({ SET1: { _id: 'set1', number: 1, name: 'Set 1' }, SET2: { _id: 'set2', number: 2, name: 'Set 2' } }));
+vi.mock('$lib/server/robot-arm-set', () => ({
+	selectedRobotArmSet: async (cookies: { get(n: string): string | undefined }) => (cookies.get('bims_arm_set') === 'set2' ? SET2 : SET1)
+}));
 
 import { GET, POST } from './+server';
 import { cleanPresetInput } from '$lib/server/robot-arm-camera-presets';
@@ -24,8 +29,10 @@ import { cleanPresetInput } from '$lib/server/robot-arm-camera-presets';
 const user = { _id: 'u1', username: 'alejandro' };
 const preset = { _id: 'p1', name: 'Camera defaults — Shared Office, Blinds Open', values: { gain: 64 } };
 
-function post(body: unknown) {
-	return POST({ locals: { user }, params: { name: 'external' }, request: new Request('http://bims/x', { method: 'POST', body: JSON.stringify(body) }) } as any);
+const cookies = (setId?: string) => ({ get: (n: string) => (n === 'bims_arm_set' ? setId : undefined) });
+
+function post(body: unknown, setId?: string) {
+	return POST({ locals: { user }, params: { name: 'external' }, cookies: cookies(setId), request: new Request('http://bims/x', { method: 'POST', body: JSON.stringify(body) }) } as any);
 }
 
 beforeEach(() => {
@@ -57,10 +64,14 @@ describe('cleanPresetInput', () => {
 
 describe('GET', () => {
 	it('lists with manufacturing:read, archived only when asked', async () => {
-		const res = await GET({ locals: { user }, params: { name: 'external' }, url: new URL('http://bims/x?archived=1') } as any);
+		const res = await GET({ locals: { user }, params: { name: 'external' }, cookies: cookies(), url: new URL('http://bims/x?archived=1') } as any);
 		expect(requirePermission).toHaveBeenCalledWith(user, 'manufacturing:read');
-		expect(lib.listPresets).toHaveBeenCalledWith('external', { includeArchived: true });
+		expect(lib.listPresets).toHaveBeenCalledWith('external', { includeArchived: true }, SET1);
 		expect(await res.json()).toEqual({ presets: [preset] });
+	});
+	it("lists the picked Set's presets", async () => {
+		await GET({ locals: { user }, params: { name: 'external' }, cookies: cookies('set2'), url: new URL('http://bims/x') } as any);
+		expect(lib.listPresets).toHaveBeenCalledWith('external', { includeArchived: false }, SET2);
 	});
 });
 
@@ -68,19 +79,19 @@ describe('POST', () => {
 	it('save → savePreset with the user, needs manufacturing:write', async () => {
 		const res = await post({ save: { name: 'n', conditions: 'c' } });
 		expect(requirePermission).toHaveBeenCalledWith(user, 'manufacturing:write');
-		expect(lib.savePreset).toHaveBeenCalledWith(user, 'external', { name: 'n', conditions: 'c' });
+		expect(lib.savePreset).toHaveBeenCalledWith(user, 'external', { name: 'n', conditions: 'c' }, SET1);
 		expect(await res.json()).toEqual({ preset });
 	});
 	it('apply → applyPreset and returns the camera result', async () => {
 		const res = await post({ apply: 'p1' });
-		expect(lib.applyPreset).toHaveBeenCalledWith(user, 'external', 'p1');
+		expect(lib.applyPreset).toHaveBeenCalledWith(user, 'external', 'p1', SET1);
 		expect(await res.json()).toMatchObject({ result: { applied: ['gain'] } });
 	});
 	it('archive / restore', async () => {
 		await post({ archive: 'p1' });
-		expect(lib.archivePreset).toHaveBeenCalledWith(user, 'external', 'p1', true);
-		await post({ restore: 'p1' });
-		expect(lib.archivePreset).toHaveBeenCalledWith(user, 'external', 'p1', false);
+		expect(lib.archivePreset).toHaveBeenCalledWith(user, 'external', 'p1', true, SET1);
+		await post({ restore: 'p1' }, 'set2');
+		expect(lib.archivePreset).toHaveBeenCalledWith(user, 'external', 'p1', false, SET2);
 	});
 	it('validation errors are 400 with the message; Pi failures are 502 without it', async () => {
 		lib.savePreset.mockRejectedValue(new Error('Give the preset a name.'));

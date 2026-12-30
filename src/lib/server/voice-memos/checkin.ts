@@ -1,5 +1,5 @@
 /**
- * VOICE-01: the EOD check-in grid (/kanban/eod) — who sent an end-of-day note on
+ * VOICE-01: the EOD check-in grid (/list/voice/checkin) — who sent an end-of-day note on
  * which weekday. Pure date helpers, unit-tested in checkin.test.ts.
  *
  * A "lab day" is the US Central calendar day, with a 4 a.m. cutoff: a note

@@ -40,6 +40,16 @@ const captureStationSchema = new Schema({
 		uptimeS: Number,
 		agentVersion: String
 	},
+	// Last report from the Pi's cv-tailscale-watchdog (POST .../tailscale). The
+	// Pi reaches BIMS over plain internet, so it still reports while logged out
+	// of Tailscale. Drives the yellow Tailscale warning on the station pages.
+	tailscale: {
+		_id: false,
+		state: String,
+		online: Boolean,
+		keyExpiry: Date,
+		reportedAt: Date
+	},
 	capabilities: {
 		_id: false,
 		camera: Boolean,

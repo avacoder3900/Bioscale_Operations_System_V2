@@ -38,7 +38,9 @@ import mongoose, { Schema } from 'mongoose';
  *                 the same shapes as above, for the 12 reagent wells. The scan
  *                 position and the cart rotation are shared with the wax fill
  *                 (one cart, one stage). Until reagent.cartLocation is taught the
- *                 reagent wells are placed from the wax cartLocation.
+ *                 reagent wells are placed from the wax cartLocation. Its own
+ *                 pipetteMount / pipetteName (2026-12-10) say which pipette
+ *                 taught the first reagent well; the top-level pair is the wax teach's.
  *
  * All taught on the Robot Arm → Stage calibration tab from a maintenance run:
  * jog, save the robot's own XYZ (plus the tip probe for the cart location).
@@ -123,7 +125,10 @@ const armWaxFillCalibrationSchema = new Schema(
 					cartLocation: pointSchema,
 					dispenseDepth: dispenseDepthSchema,
 					holeOffsets: { type: [holeOffsetSchema], default: [] },
-					edits: { type: [editSchema], default: [] }
+					edits: { type: [editSchema], default: [] },
+					/** The pipette the first reagent well was taught with (2026-12-10); absent on a teach saved before then. */
+					pipetteMount: { type: String, enum: ['left', 'right'] },
+					pipetteName: String
 				},
 				{ _id: false }
 			),

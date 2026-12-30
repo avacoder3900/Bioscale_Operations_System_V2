@@ -7,7 +7,7 @@
  * READ-ONLY. It resolves the CompileInputs for the arm-line robot
  * (ArmWaxFillSettings.robotId) through the very function compileStepProgram
  * uses (compileWithoutSaving → resolveCompileInputs), compiles with the default
- * options (fluid dry, 3 carts, lift mode home, chainGrab from settings,
+ * options (fluid wax, 3 carts, lift mode home, chainGrab from settings,
  * lookahead 1), runs checkProgram and prints what came out.
  *
  * Guard: before any server module loads, every write method of the MongoDB
@@ -84,7 +84,7 @@ async function main() {
 	if (!robot) throw new Error(`Arm-line robot ${settings.robotId} not found or inactive`);
 
 	const options = cleanCompileOptions({
-		fluid: 'dry',
+		fluid: 'wax',
 		carts: Number(argOf('carts') ?? 3),
 		liftMode: 'home',
 		chainGrab: settings.chainGrab,

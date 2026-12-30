@@ -14,6 +14,8 @@ import type { RequestHandler } from './$types';
 import { requirePermission } from '$lib/server/permissions';
 import { connectDB, OpentronsRobot, Ot2DirectCall, generateId } from '$lib/server/db';
 import { recordOt2Action } from '$lib/server/robot-arm-move-log';
+// Floor Write API wave 3 (2026-12-11): on the floor the rows are opentron.appendDirectCalls (queued offline).
+import { floorWriteHttp, onFloor } from '$lib/server/opentrons/floor-writes';
 
 const MAX_ROWS = 50;
 const str = (v: unknown, max = 500) => (typeof v === 'string' ? v.slice(0, max) : undefined);
@@ -51,7 +53,15 @@ export const POST: RequestHandler = async ({ params, locals, request }) => {
 			at: isNaN(at.getTime()) || at.getTime() > now || now - at.getTime() > 86_400_000 ? new Date(now) : at
 		};
 	});
-	await Ot2DirectCall.insertMany(rows, { ordered: false });
+	if (onFloor()) {
+		// The cloud stamps the user and clamps the time again; the ids are made once here.
+		const wireRows = rows.map(({ username: _u, userId: _i, robotId: _r, ...r }: Record<string, any>) =>
+			Object.fromEntries(Object.entries({ ...r, at: r.at.toISOString() }).filter(([, v]) => v !== undefined))
+		);
+		await floorWriteHttp('opentron.appendDirectCalls', { target: { id: params.id }, data: { rows: wireRows } }, { queue: true });
+	} else {
+		await Ot2DirectCall.insertMany(rows, { ordered: false });
+	}
 	// Home and rail lights the browser sent straight to the robot go in the Movement Log too (2026-11-06).
 	const user = { _id: locals.user._id, username: locals.user.username };
 	await Promise.all(

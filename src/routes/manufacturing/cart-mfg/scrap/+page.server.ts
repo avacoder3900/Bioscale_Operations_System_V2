@@ -1,4 +1,5 @@
 import { fail, redirect } from '@sveltejs/kit';
+import { requireHumanOrThrow } from '$lib/server/machine-actor';
 import {
 	connectDB, CartridgeRecord, ManualCartridgeRemoval, BackingLot, AuditLog, generateId
 } from '$lib/server/db';
@@ -54,6 +55,7 @@ export const actions: Actions = {
 	removeWaxStoredCartridges: async ({ request, locals }) => {
 		if (!locals.user) redirect(302, '/login');
 		requirePermission(locals.user, 'manufacturing:release');
+		await requireHumanOrThrow({ request, locals }, 'manufacturing_release'); // PRD 01 R6: never a key caller
 		await connectDB();
 
 		const data = await request.formData();
@@ -137,6 +139,7 @@ export const actions: Actions = {
 	removeFromBackingLot: async ({ request, locals }) => {
 		if (!locals.user) redirect(302, '/login');
 		requirePermission(locals.user, 'manufacturing:release');
+		await requireHumanOrThrow({ request, locals }, 'manufacturing_release'); // PRD 01 R6: never a key caller
 		await connectDB();
 
 		const data = await request.formData();
@@ -277,6 +280,7 @@ export const actions: Actions = {
 	previewWaxFilledScrap: async ({ request, locals }) => {
 		if (!locals.user) redirect(302, '/login');
 		requirePermission(locals.user, 'manufacturing:release');
+		await requireHumanOrThrow({ request, locals }, 'manufacturing_release'); // PRD 01 R6: never a key caller
 		await connectDB();
 
 		const data = await request.formData();
@@ -301,6 +305,7 @@ export const actions: Actions = {
 	scrapWaxFilledExcept: async ({ request, locals }) => {
 		if (!locals.user) redirect(302, '/login');
 		requirePermission(locals.user, 'manufacturing:release');
+		await requireHumanOrThrow({ request, locals }, 'manufacturing_release'); // PRD 01 R6: never a key caller
 		await connectDB();
 
 		const data = await request.formData();

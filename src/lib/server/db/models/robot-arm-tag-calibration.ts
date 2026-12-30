@@ -98,6 +98,8 @@ const strainedSchema = new Schema(
 const robotArmTagCalibrationSchema = new Schema(
 	{
 		_id: { type: String, required: true },
+		/** robot_arm_sets _id; missing = Set 1 (written before Sets). One active calibration per camera per Set. */
+		setId: { type: String },
 		cameraName: { type: String, required: true },
 		status: { type: String, enum: ['active', 'superseded'], default: 'active' },
 		capturedAt: { type: Date, required: true },
@@ -149,6 +151,9 @@ const robotArmTagCalibrationSchema = new Schema(
 		pose: { x_mm: Number, y_mm: Number, z_mm: Number },
 		supersededAt: { type: Date, default: null },
 		supersededBy: { type: String, default: null },
+		/** Floor Write API (2026-12-11): the floor never deletes; it archives in place (archivedAt/archivedBy). */
+		archivedAt: { type: Date, default: null },
+		archivedBy: { type: operatorRef, default: null },
 		lastCheck: {
 			at: Date,
 			by: operatorRef,
@@ -165,6 +170,8 @@ const robotArmTagCalibrationSchema = new Schema(
 );
 
 robotArmTagCalibrationSchema.index({ cameraName: 1, status: 1 });
+// Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6). Not built on boot: scripts/ensure-indexes.ts.
+robotArmTagCalibrationSchema.index({ setId: 1, cameraName: 1, status: 1 });
 
 export const RobotArmTagCalibration =
 	mongoose.models.RobotArmTagCalibration ||

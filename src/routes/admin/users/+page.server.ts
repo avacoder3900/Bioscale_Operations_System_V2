@@ -2,6 +2,9 @@ import { fail } from '@sveltejs/kit';
 import { requirePermission } from '$lib/server/permissions';
 import { connectDB, User, Role, InviteToken, AuditLog, generateId } from '$lib/server/db';
 import bcrypt from 'bcryptjs';
+import { BCRYPT_COST, validateNewPassword, passwordProblemText } from '$lib/server/password-policy';
+import { endUserSessions } from '$lib/server/auth';
+import { logAuthEvent, requestClient } from '$lib/server/auth-events';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals }) => {
@@ -9,7 +12,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 	await connectDB();
 
 	const [users, roles] = await Promise.all([
-		User.find({}, { passwordHash: 0 }).sort({ createdAt: -1 }).lean(),
+		User.find({}, { passwordHash: 0, 'passkeys.publicKey': 0 }).sort({ createdAt: -1 }).lean(),
 		Role.find().lean()
 	]);
 
@@ -24,6 +27,8 @@ export const load: PageServerLoad = async ({ locals }) => {
 			isActive: u.isActive,
 			wipLimit: typeof u.wipLimit === 'number' ? u.wipLimit : 3,
 			lastLoginAt: u.lastLoginAt ?? null,
+			passkeyCount: Array.isArray(u.passkeys) ? u.passkeys.length : 0,
+			mustChangePassword: u.mustChangePassword === true,
 			createdAt: u.createdAt,
 			roles: (u.roles ?? []).map((r: any): { id: string; name: string } => ({ id: r.roleId, name: r.roleName }))
 		})),
@@ -51,9 +56,13 @@ export const actions: Actions = {
 		const existing = await User.findOne({ username });
 		if (existing) return fail(400, { error: 'Username already exists' });
 
-		const passwordHash = await bcrypt.hash(password, 10);
+		// PRD 02 R6: the password rules apply wherever a password is set.
+		const problems = validateNewPassword(password, username);
+		if (problems.length) return fail(400, { error: passwordProblemText(problems), code: 'PASSWORD_WEAK', problems, action: 'createUser' });
+
+		const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
 		const newUserId = generateId();
-		await User.create({ _id: newUserId, username, passwordHash, email, firstName, lastName });
+		await User.create({ _id: newUserId, username, passwordHash, email, firstName, lastName, passwordChangedAt: new Date() });
 		await AuditLog.create({ _id: generateId(), tableName: 'users', recordId: newUserId, action: 'INSERT', changedBy: locals.user?.username, changedAt: new Date() });
 		return { success: true };
 	},
@@ -101,7 +110,8 @@ export const actions: Actions = {
 		return { success: true };
 	},
 
-	deactivateUser: async ({ request, locals }) => {
+	deactivateUser: async (event) => {
+		const { request, locals } = event;
 		requirePermission(locals.user, 'user:write');
 		await connectDB();
 		const form = await request.formData();
@@ -115,6 +125,9 @@ export const actions: Actions = {
 				deactivatedBy: { _id: locals.user!._id, username: locals.user!.username }
 			}
 		});
+		// PRD 02 R12: their sessions end now, not at their next request.
+		const ended = await endUserSessions(userId);
+		await logAuthEvent({ recordId: userId, changedBy: locals.user?.username, sessionId: locals.session?._id, ...requestClient(event), action: 'SESSIONS_ENDED', data: { count: ended, reason: 'deactivated' } });
 		await AuditLog.create({ _id: generateId(), tableName: 'users', recordId: userId, action: 'UPDATE', changedBy: locals.user?.username, changedAt: new Date() });
 		return { success: true };
 	},
@@ -134,7 +147,8 @@ export const actions: Actions = {
 		return { success: true };
 	},
 
-	resetPassword: async ({ request, locals }) => {
+	resetPassword: async (event) => {
+		const { request, locals } = event;
 		requirePermission(locals.user, 'user:write');
 		await connectDB();
 		const form = await request.formData();
@@ -142,9 +156,32 @@ export const actions: Actions = {
 		const newPassword = form.get('newPassword')?.toString();
 		if (!userId || !newPassword) return fail(400, { error: 'User ID and password required' });
 
-		const passwordHash = await bcrypt.hash(newPassword, 10);
-		await User.updateOne({ _id: userId }, { $set: { passwordHash } });
+		const target = (await User.findById(userId).select('username').lean()) as any;
+		if (!target) return fail(400, { error: 'User not found' });
+		const problems = validateNewPassword(newPassword, target.username);
+		if (problems.length) return fail(400, { error: passwordProblemText(problems), code: 'PASSWORD_WEAK', problems, action: 'resetPassword', userId });
+
+		const passwordHash = await bcrypt.hash(newPassword, BCRYPT_COST);
+		// PRD 02 R10: the person must choose their own password next, and every session of theirs ends now.
+		await User.updateOne({ _id: userId }, { $set: { passwordHash, mustChangePassword: true, passwordChangedAt: new Date() } });
+		const ended = await endUserSessions(userId);
 		await AuditLog.create({ _id: generateId(), tableName: 'users', recordId: userId, action: 'UPDATE', changedBy: locals.user?.username, changedAt: new Date() });
+		const base = { recordId: userId, changedBy: locals.user?.username, sessionId: locals.session?._id, ...requestClient(event) };
+		await logAuthEvent({ ...base, action: 'PASSWORD_RESET_BY_ADMIN' });
+		await logAuthEvent({ ...base, action: 'SESSIONS_ENDED', data: { count: ended, reason: 'password_reset_by_admin' } });
+		return { success: true };
+	},
+
+	// PRD 02 R21–R22 (lost device): remove every passkey of a person.
+	removePasskeys: async (event) => {
+		const { request, locals } = event;
+		requirePermission(locals.user, 'user:write');
+		const form = await request.formData();
+		const userId = form.get('userId')?.toString();
+		if (!userId || !locals.session) return fail(400, { error: 'User ID required' });
+		const { removeAllPasskeys } = await import('$lib/server/passkeys/service');
+		const { livePasskeyDeps, passkeyCtx } = await import('$lib/server/passkeys/live');
+		await removeAllPasskeys(passkeyCtx(event), userId, livePasskeyDeps);
 		return { success: true };
 	},
 

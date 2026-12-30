@@ -3,22 +3,25 @@
  *
  *   GET  → { torqueOn: true | false | null, servos: [{ id, torque }] }
  *   POST { enable: boolean }
- *        → { torqueOn, mode: 'off' | 'hold' | 'plain', warning: string | null }
+ *        → { torqueOn, mode: 'off' | 'hold' }
  *
  * Turning torque ON goes through the Pi's hold route (goal := present,
- * then torque on) so the arm stays where it is. If that route is not
- * installed yet, a plain torque-on is sent and the response warns that
- * the servos drive to their last goal. Refused (409) while a session owns
- * the arm: a session controls torque itself.
+ * then torque on) so the arm stays where it is. Refused (409) while a
+ * session owns the arm: a session controls torque itself.
+ *
+ * Per Robot Arm Set (2026-12-11): the arm of the Set picked on the arm pages
+ * (SET_COOKIE); with no Set row, the default client as before.
  */
 import { error, json } from '@sveltejs/kit';
-import { AuditLog, generateId } from '$lib/server/db';
+import { auditRow } from '$lib/server/floor/motion-writes';
 import { requirePermission } from '$lib/server/permissions';
-import { robotArm } from '$lib/server/robot-arm-client';
+import { armClientFor, type ArmClient } from '$lib/server/robot-arm-client';
 import { logArmChange } from '$lib/server/robot-arm-change-log';
+import { selectedRobotArmSet } from '$lib/server/robot-arm-set';
+import { pickedArm } from '$lib/server/robot-arm-set-picker';
 import type { RequestHandler } from './$types';
 
-async function readTorque(): Promise<{ torqueOn: boolean | null; servos: { id: number; torque: boolean | null }[] }> {
+async function readTorque(robotArm: ArmClient): Promise<{ torqueOn: boolean | null; servos: { id: number; torque: boolean | null }[] }> {
 	const servos = await robotArm.listServos();
 	const rows = (Array.isArray(servos) ? servos : []).filter((s) => s && Number.isFinite(s.id)).map((s) => ({ id: s.id, torque: typeof s.torque === 'boolean' ? s.torque : null }));
 	const known = rows.map((r) => r.torque).filter((t): t is boolean => t !== null);
@@ -27,20 +30,24 @@ async function readTorque(): Promise<{ torqueOn: boolean | null; servos: { id: n
 	return { torqueOn, servos: rows };
 }
 
-export const GET: RequestHandler = async ({ locals }) => {
+export const GET: RequestHandler = async ({ locals, cookies }) => {
 	if (!locals.user) error(401, 'Not authenticated');
 	requirePermission(locals.user, 'manufacturing:read');
+	const robotArm = (await pickedArm(cookies)).arm;
 	try {
-		return json(await readTorque(), { headers: { 'Cache-Control': 'no-store' } });
+		return json(await readTorque(robotArm), { headers: { 'Cache-Control': 'no-store' } });
 	} catch (err) {
 		console.error('[arm-torque] read failed:', err instanceof Error ? err.message : err);
 		error(502, 'Could not read the servos');
 	}
 };
 
-export const POST: RequestHandler = async ({ locals, request }) => {
+export const POST: RequestHandler = async ({ locals, request, cookies }) => {
 	if (!locals.user) error(401, 'Not authenticated');
 	requirePermission(locals.user, 'manufacturing:write');
+	// A Set that cannot be read falls back to the default Set's arm, as before Sets.
+	const set = await selectedRobotArmSet(cookies).catch(() => null);
+	const robotArm = armClientFor(set ?? undefined);
 	const body = await request.json().catch(() => null);
 	if (typeof body?.enable !== 'boolean') error(400, 'enable must be true or false');
 	const enable: boolean = body.enable;
@@ -53,43 +60,33 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 	}
 	if (active) error(409, `A ${active.kind} session is using the arm — stop it first.`);
 
-	let mode: 'off' | 'hold' | 'plain' = 'off';
-	let warning: string | null = null;
+	let mode: 'off' | 'hold' = 'off';
 	try {
 		if (!enable) {
 			await robotArm.setTorque(false);
 		} else {
-			try {
-				await robotArm.holdServos();
-				mode = 'hold';
-			} catch (err) {
-				const msg = err instanceof Error ? err.message : String(err);
-				if (!/robot-arm 404/.test(msg)) throw err;
-				await robotArm.setTorque(true);
-				mode = 'plain';
-				warning = 'The Pi has no hold route (scripts/install_hold_router.py), so torque was switched on plainly — each servo drives to its last commanded position.';
-			}
+			await robotArm.holdServos();
+			mode = 'hold';
 		}
 	} catch (err) {
 		error(502, `Torque ${enable ? 'on' : 'off'} failed: ${err instanceof Error ? err.message : String(err)}`);
 	}
 
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName: 'robot_arm_servos',
 		recordId: 'follower',
 		action: enable ? 'robot_arm.torque.on' : 'robot_arm.torque.off',
-		newData: { userId: locals.user._id, enable, mode, warning },
+		newData: { userId: locals.user._id, enable, mode, ...(set ? { setId: set._id } : {}) },
 		changedBy: locals.user.username,
 		changedAt: new Date()
 	});
-	await logArmChange({ _id: locals.user._id, username: locals.user.username }, { page: 'arm-card', hardware: 'servo', key: 'servo.torque', target: 'follower', newValue: enable, source: 'ui', note: warning });
+	await logArmChange({ _id: locals.user._id, username: locals.user.username }, { page: 'arm-card', hardware: 'servo', key: 'servo.torque', target: 'follower', newValue: enable, source: 'ui' }, { set });
 
 	let torqueOn: boolean | null = enable;
 	try {
-		torqueOn = (await readTorque()).torqueOn;
+		torqueOn = (await readTorque(robotArm)).torqueOn;
 	} catch {
 		/* the write succeeded; report the intent */
 	}
-	return json({ torqueOn, mode, warning }, { headers: { 'Cache-Control': 'no-store' } });
+	return json({ torqueOn, mode }, { headers: { 'Cache-Control': 'no-store' } });
 };

@@ -12,7 +12,7 @@
  * trip, back off 1.0 mm, 0.1 mm steps to the trip point; and no rise to
  * z + 20 before the closing lift (a Z-only home from the same x/y).
  */
-import type { Point3, ProbeTipStep } from '../types';
+import { WAX_PROBE_GEOMETRY, type Point3, type ProbeGeometry, type ProbeTipStep } from '../types';
 
 /** One motion the probe makes: a lift (Z-only home) or a moveToCoordinates. */
 export type ProbeOp =
@@ -146,10 +146,13 @@ export function probeOnce(
 	cal: { x: number; y: number; z: number },
 	maxAdjust: number,
 	baseline: { x: number; y: number },
-	outcome: ProbeOutcome
+	outcome: ProbeOutcome,
+	/** Sweep starts and exit (types.ts ProbeGeometry); omitted = the wax p20 tip's. */
+	geometry: ProbeGeometry = WAX_PROBE_GEOMETRY
 ): ProbeOnceResult {
+	const g = geometry;
 	const ops: ProbeOp[] = [{ kind: 'lift' }, { kind: 'move', to: { x: cal.x, y: cal.y, z: cal.z }, forceDirect: false }];
-	const xStart = { x: cal.x - 0.6, y: cal.y - 6.5, z: cal.z };
+	const xStart = { x: cal.x + g.xStart.dx, y: cal.y + g.xStart.dy, z: cal.z };
 	ops.push({ kind: 'move', to: xStart, forceDirect: true, speed: 20 });
 	const sx = sweep((n) => ({ x: xStart.x - shiftAt(n), y: xStart.y, z: cal.z }), [{ x: cal.x, y: cal.y, z: cal.z }, xStart], outcome.xSteps);
 	ops.push(...sx.ops);
@@ -159,14 +162,14 @@ export function probeOnce(
 	let yOk = false;
 	if (sx.hit !== null) {
 		const xEnd = { x: xStart.x - shiftAt(sx.hit), y: xStart.y, z: cal.z };
-		const yStart = { x: cal.x + 8.829, y: cal.y - 7.5, z: cal.z };
+		const yStart = { x: cal.x + g.yStart.dx, y: cal.y + g.yStart.dy, z: cal.z };
 		ops.push({ kind: 'move', to: yStart, forceDirect: true, speed: 20 });
 		const sy = sweep((n) => ({ x: yStart.x, y: yStart.y - shiftAt(n), z: cal.z }), [xEnd, yStart], outcome.ySteps);
 		ops.push(...sy.ops);
 		yOk = sy.hit !== null;
 		yOffset = offsetFor(baseline.y, sy.hit);
 	}
-	ops.push({ kind: 'move', to: { x: cal.x + 2.0, y: cal.y + 1.0, z: cal.z }, forceDirect: true, speed: 20 });
+	ops.push({ kind: 'move', to: { x: cal.x + g.exit.dx, y: cal.y + g.exit.dy, z: cal.z }, forceDirect: true, speed: 20 });
 	ops.push({ kind: 'lift' });
 	const adj = { x: xOffset, y: yOffset };
 	if (!xOk) return { ops, adj, ok: false, why: 'X limit switch not reached within 5mm' };
@@ -195,13 +198,14 @@ export function rejectedTwiceMessage(why: string): string {
 /** Every point a probe can visit, for the bounds check: the sweeps at their 5 mm extremes and the hover. */
 export function probeExtremes(step: ProbeTipStep): Point3[] {
 	const c = step.calibrator;
+	const g = step.geometry ?? WAX_PROBE_GEOMETRY;
 	return [
 		{ x: c.x, y: c.y, z: c.z },
-		{ x: c.x - 0.6, y: c.y - 6.5, z: c.z },
-		{ x: c.x - 0.6 - 5.1, y: c.y - 6.5, z: c.z },
-		{ x: c.x + 8.829, y: c.y - 7.5, z: c.z },
-		{ x: c.x + 8.829, y: c.y - 7.5 - 5.1, z: c.z },
-		{ x: c.x + 2.0, y: c.y + 1.0, z: c.z },
+		{ x: c.x + g.xStart.dx, y: c.y + g.xStart.dy, z: c.z },
+		{ x: c.x + g.xStart.dx - 5.1, y: c.y + g.xStart.dy, z: c.z },
+		{ x: c.x + g.yStart.dx, y: c.y + g.yStart.dy, z: c.z },
+		{ x: c.x + g.yStart.dx, y: c.y + g.yStart.dy - 5.1, z: c.z },
+		{ x: c.x + g.exit.dx, y: c.y + g.exit.dy, z: c.z },
 		{ x: c.x + 2.0, y: c.y + 1.0, z: c.z + 60 }
 	];
 }

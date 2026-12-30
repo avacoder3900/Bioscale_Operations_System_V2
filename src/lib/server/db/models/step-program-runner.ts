@@ -3,8 +3,7 @@ import mongoose, { Schema } from 'mongoose';
 /**
  * The OT-2 step runner's last heartbeat (STEP-PROGRAM-1 §7.1 / §9.4): ONE row
  * per device (`_id` = deviceId, ot2-<slot>-steprunner), overwritten every
- * ~10 s — liveness, not history. Run Mode readiness reads it ("Runner Offline"
- * after 60 s). Written only by $lib/server/step-program (POST
+ * ~10 s — liveness, not history. Start reads it ("Runner Offline" after 60 s). Written only by $lib/server/step-program (POST
  * /api/agent/step-runner/heartbeat).
  */
 const stepProgramRunnerSchema = new Schema(

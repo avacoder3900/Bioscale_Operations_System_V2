@@ -458,6 +458,607 @@ In Phase 2 the cloud still applies every run effect. The floor only stores, forw
 
 So there is still one writer for every changing record.
 
+## Built On The iMac (2026-12-11)
+
+The first two parts are built: the mirror and the outbox.
+
+They run on the lab iMac's floor BIMS, not on a mini PC. The iMac already serves B07's step runner.
+
+Branch `feat/floor-local-db`. Not merged, not deployed.
+
+### What Runs
+
+The floor BIMS process runs everything. There are no separate services.
+
+The mirror and the outbox start inside it when `BIMS_ROLE=floor` and `FLOOR_MONGODB_URI` are both set.
+
+Vercel never runs them. With either setting missing, every route works exactly as before.
+
+### What It Mirrors
+
+| Collection | Copy | Why |
+| --- | --- | --- |
+| `step_program_runs` | Active runs, without the program text | Assignment, control, Check Cart and the heartbeat read the run |
+| `cartridge_records` | Status `backing` only | Check Cart reads the cart's status |
+| `bucket_cycles` | Status `open` only | Check Cart refuses a cart on a pass past backing |
+
+The other Phase 1 rows are left out. Compile and Start read them, and those stay in the cloud until Phase 3.
+
+`production_buckets` is left out. The floor sends a skip it cannot word exactly to the cloud.
+
+`step_program_runners` is left out. No runner route reads it. The floor keeps its own heartbeats.
+
+A cart that leaves `backing` and a run that ends are deleted from the copy.
+
+The program text is left out of the run copy. It is about 330 KB a run, and only the hand-out reads it.
+
+Writes to a mirrored collection are refused in code.
+
+### What Each Runner Call Does
+
+| Call | On The Floor |
+| --- | --- |
+| `GET assignment` | Waits on the mirror; when a run is queued, the cloud hands it out |
+| `GET control` | Answers from the mirror |
+| `POST check-cart` | Answers fills, repeats and empty reads from the mirror; sends the decision to the cloud through the outbox |
+| `POST heartbeat` | Stores it and answers at once; forwards a summary to the cloud |
+| `POST events` | Stores the batch in the outbox and answers at once; forwards it in seq order |
+
+Check Cart sends every skip it cannot word exactly to the cloud, as today.
+
+A reagent run's Check Cart goes to the cloud. Its carts are past `backing`.
+
+### Heartbeat Timing
+
+The summary goes up every 45 s while idle and every 20 s during a run.
+
+A change of state, run or acknowledged control goes up at once.
+
+Once a minute was too slow. Start refuses a runner silent for 60 s. The Robot Arm page trusts the runner's arm link for 30 s.
+
+### When It Falls Back
+
+The floor answers only when its local database is up and every mirrored collection is caught up.
+
+Otherwise each call goes to the cloud's same route over HTTPS. Since 2026-12-11 the floor never writes Atlas for the runner (Read-Only Floor below).
+
+Events need only the local database. They go into the outbox even while the mirror catches up.
+
+One exception: events of a run with entries still in the outbox. Those wait (503), so the cloud never applies a later event first.
+
+### Settings
+
+| Setting | Meaning |
+| --- | --- |
+| `FLOOR_MONGODB_URI` | The local MongoDB, `mongodb://127.0.0.1:27017/?replicaSet=floor`. Unset turns it all off |
+| `FLOOR_MIRROR_URI` | A read-only Atlas login for the mirror. Unset uses `MONGODB_URI`, for reads only |
+| `FLOOR_CLOUD_URL` | Where forwards go. Default the production BIMS |
+
+The local database is named `bims_floor`.
+
+### Turning It On
+
+1. Install MongoDB Community 8.0 on the iMac. Atlas runs 8.0.
+2. Start it as a one-node replica set: `mongod --replSet floor --bind_ip 127.0.0.1 --dbpath <dir>`.
+3. Once: `mongosh --eval 'rs.initiate({_id:"floor",members:[{_id:0,host:"127.0.0.1:27017"}]})'`.
+4. Add `FLOOR_MONGODB_URI` to the floor BIMS `.env` and restart its LaunchAgent.
+5. Check `GET /api/agent/floor/status` until `mirror.ready` is true.
+
+### Turning It Off
+
+Remove `FLOOR_MONGODB_URI` from `.env` and restart the LaunchAgent.
+
+Wait first until the status shows an outbox depth of 0.
+
+### Status
+
+`GET /api/agent/floor/status` with the agent key.
+
+It shows each copy's lag and readiness, the outbox depth, the oldest unsent entry, parked entries, the last forward error and Check Cart disagreements.
+
+### Still To Do
+
+A MongoDB LaunchAgent on the iMac.
+
+The read-only Atlas login.
+
+Indexes on the floor database. Its collections are small for now.
+
+## Phase 3 As Built (2026-12-11)
+
+B07 step runs are made and run on the iMac's floor BIMS. Start, Pause, Resume and Stop work with the internet down.
+
+Branch `feat/floor-owned-runs`, on top of `feat/floor-local-db`. Not merged, not deployed.
+
+Only wax step runs on B07 change. Protocol mode, the bridges and the arm Pi are untouched.
+
+### Turning It On
+
+1. Phase 2 must be on and its status must show `mirror.ready`.
+2. Add `FLOOR_OWNS_RUNS=1` to the floor BIMS `.env`.
+3. Optional: `FLOOR_ID` (default `imac`) and `FLOOR_SYNC_KEY` (default the agent key).
+4. Restart the LaunchAgent.
+5. Open the Run page once while online. This copies B07's Start setup to the floor.
+
+### Turning It Off
+
+1. Wait until the status shows no held leases and an outbox depth of 0.
+2. Remove `FLOOR_OWNS_RUNS` from `.env` and restart the LaunchAgent.
+
+Without `FLOOR_OWNS_RUNS=1`, Phase 2 runs exactly as before.
+
+Without `BIMS_ROLE=floor` and `FLOOR_MONGODB_URI`, everything is today's behaviour.
+
+A run the floor still holds when it is turned off stays held. Take it back with Reclaim From Floor.
+
+### Settings
+
+| Setting | Meaning |
+| --- | --- |
+| `FLOOR_OWNS_RUNS` | `1` turns Phase 3 on. Anything else leaves it off |
+| `FLOOR_ID` | This floor's name in the leases. Default `imac` |
+| `FLOOR_SYNC_KEY` | The key for `/api/agent/floor/*`. Unset uses `AGENT_API_KEY`, on both sides |
+
+### Start On The Floor
+
+The floor compiles from a Start Snapshot, not from mirrored collections.
+
+The snapshot is what the cloud's Start reads: the robot, its Set, the Run tab settings, the step run options and the compile inputs.
+
+The compile inputs come from about ten collections: robot, labware, offsets, calibrations, poses, move sets and the tip cursor. Mirroring them all would copy far more than Start uses.
+
+So the floor takes the snapshot with the cloud's own helpers while online. It keeps one per robot and refreshes it every 5 minutes and on every Run page load.
+
+Offline, the same compiler and checker run on the kept snapshot.
+
+The tip to start at is the snapshot's. A run this floor finished later wins: the floor keeps its own tip cursor.
+
+Online, the floor takes the lease before it writes the run. A refusal stops the Start.
+
+With no answer, the run starts with a provisional lease. The cloud makes it real when the run arrives.
+
+### What Offline Start Skips
+
+The robot conflict check and the wax remaining check. Both read cloud data that is not on the floor.
+
+Reagent Start needs the internet. It says "Reagent Start Needs The Internet".
+
+### The Lease
+
+| Field | Meaning |
+| --- | --- |
+| `_id` | The scope, `run:<runId>` |
+| `owner` | `cloud` or `floor:<floorId>` |
+| `epoch` | 1 for a run made on the floor; + 1 at every release or reclaim |
+| `releaseSeq` | The floor's release entry |
+
+The cloud's copy of the hold is `step_program_runs.floorHeld`. The cloud's own run actions check it without another read.
+
+A floor change is applied only when the lease is the floor's at exactly that epoch. Any other is parked in `floor_parked_entries` and never applied.
+
+The floor writes a release entry when the run ends. It is its last entry for the run.
+
+### What The Floor Answers For Its Runs
+
+| Call | On The Floor |
+| --- | --- |
+| Start | Made in `floor_runs`, sent up as `run_created` |
+| Pause, Resume, Stop, Grab Tip From | Local; sent up as `run_control` |
+| Recover | Local; sent up as `run_end` |
+| Runner assignment | Handed out locally; sent up as `run_assigned` |
+| Runner control, heartbeat | Local |
+| Runner events | Local copy moved on; sent up as before, with the epoch |
+| Run page step panel | From the local copy |
+
+### Cloud Routes
+
+All three need `FLOOR_SYNC_KEY` or the agent key. Nothing calls them until a floor has `FLOOR_OWNS_RUNS=1`.
+
+| Route | Does |
+| --- | --- |
+| `POST /api/agent/floor/lease` | Grants a lease for a run made on the floor |
+| `POST /api/agent/floor/sync` | Applies outbox entries in seq order with the epoch check |
+| `GET /api/agent/floor/requests` | The office's Stop requests and the runs taken back |
+
+### The Office
+
+Pause and Resume on a floor-held run say "Held By The Floor".
+
+Stop becomes a request. The floor reads requests every 5 s, stops the run and reports back.
+
+Recover on a robot with a floor-held run says "Held By The Floor".
+
+### Sessions (Option B)
+
+Logging in still needs the internet.
+
+People already logged in stay logged in. The floor keeps each session the cloud confirmed, with the user minus every password field.
+
+Offline, the floor accepts a kept session until it expires.
+
+A session the cloud refuses is deleted from the floor.
+
+Option A, a user mirror for offline logins, is a later Nice To Have.
+
+### Pages Offline
+
+The Run page, its layouts and the step panel keep their last answer in `floor_page_cache`.
+
+Offline they show that copy. The step panel itself always reads the local run.
+
+### Reclaim From Floor
+
+`reclaimFromFloor` in `src/lib/server/floor/cloud-leases.ts` takes a run back: epoch + 1, the hold cleared, an audit row with the reason.
+
+The script: `npx tsx --tsconfig tsconfig.json scripts/floor/reclaim-from-floor.ts --run <runId> --reason "..." --by <username> --apply`.
+
+Without `--apply` it only reports.
+
+A Reclaim From Floor button is not built. It would go on the Run page for admins, next to Recover, and ask for a reason.
+
+### Status
+
+`GET /api/agent/floor/status` gains `runs`: floor id, cloud online, leases held, provisional leases, leases lost, parked entries, snapshots and the last request error.
+
+### New Indexes
+
+Declared in the schemas. Not created: run `scripts/ensure-indexes.ts`, then `--apply`.
+
+| Collection | Index |
+| --- | --- |
+| `floor_leases` | `{ owner: 1 }` |
+| `floor_parked_entries` | `{ floorId: 1, parkedAt: -1 }` |
+| `floor_requests` | `{ floorId: 1, status: 1, createdAt: 1 }` |
+
+### Phase 3 Risks
+
+An office Start on B07 while the floor is offline can overlap a floor run. Start only from the floor.
+
+The floor's Check Cart and fresh snapshots need the mirror caught up once after each restart.
+
+A user turned off in the cloud keeps floor access until the floor is back online.
+
+Logout while offline is not sent to the cloud.
+
+Offline pages show the last copy, which can be stale.
+
+Entries go up one per sync call. A long outage drains slowly.
+
+## Read-Only Floor (2026-12-11)
+
+Nothing the floor does may rely on its write access to Atlas. Decided by Alejandro and Jacob.
+
+Writes the floor needs go through locked cloud routes. Later the iMac's Atlas login becomes read-only.
+
+### Runner Calls
+
+The floor answers the runner first, as before.
+
+When it cannot, the call is relayed to the cloud's same route over HTTPS. Same query or body, the runner's agent key, the cloud's status and body passed back.
+
+The floor never runs the route's direct-Atlas code any more.
+
+A long-poll is relayed with what is left of its wait, plus 15 s. A cloud that does not answer gets 503; the runner tries again.
+
+Events of a run with earlier entries still in the outbox get 503, not a relay. The order stays right.
+
+Off the floor the routes are unchanged. The code is in `src/lib/server/floor/relay.ts` and `route-gate.ts`.
+
+### Sessions And Login
+
+The floor never reads or writes the Session collection.
+
+Every request's session is checked by `POST /api/agent/floor/session`. Only the session id is sent, the SHA-256 of the cookie token, never the token.
+
+The cloud does expiry, renewal and inactive users, as for its own cookies.
+
+The kept copy still covers the cloud being offline or slow (Option B). While it is used offline, one background check at a time keeps it honest.
+
+A cloud that cannot be reached with nothing kept means no user, but the cookie is kept for when the cloud is back.
+
+Login relays the username and password to `POST /api/agent/floor/login`. The cloud makes the session; the floor sets the same cookie and keeps a copy.
+
+Offline, login is refused: Login Needs The Internet.
+
+Logout relays to `POST /api/agent/floor/logout`. Offline it clears the cookie and the kept copy only.
+
+The password only goes to an https cloud URL. It is never logged or stored on the floor.
+
+### Cloud Routes
+
+| Route | Key | Does |
+| --- | --- | --- |
+| `POST /api/agent/floor/session` | Floor key | Checks a session by id |
+| `POST /api/agent/floor/login` | Floor key | The login page checks, rate limited, makes the session |
+| `POST /api/agent/floor/logout` | Floor key | Deletes the session by id |
+| `GET /api/agent/floor/writes` | Agent key | The write guard summary, floor only |
+
+The floor key is `FLOOR_SYNC_KEY`. Once it is set, the general agent key no longer opens these routes.
+
+POST only, bodies up to 4 KB, timing-safe key check, no secrets or passwords in logs.
+
+The login limit counts every attempt in 15 minute windows: 10 per username, 30 per client address, 200 for the floor. It fails open, as the BIMS API limiter does.
+
+The login checks and wording copy the login page: lastLoginAt is set and failed logins notify admins. The normal login writes no AuditLog row, so neither does this.
+
+### Atlas Write Guard
+
+`FLOOR_ATLAS_WRITES=log` records every write this process sends to Atlas. The write still happens.
+
+`FLOOR_ATLAS_WRITES=refuse` refuses each such write with Atlas Write Refused On The Floor.
+
+Unset, nothing is installed.
+
+It is floor only. On Vercel the file is never loaded.
+
+It sits on the MongoDB driver's Collection, under Mongoose. Model and native writes are both seen, and `$out` or `$merge` aggregates too.
+
+Writes to the floor's own `bims_floor` database are never touched.
+
+Each record is the collection, the op, the source and the time. The source is the request path, or the first app stack frame outside a request.
+
+Records go to the local `floor_write_log`, kept 14 days, and the console. They never block a write.
+
+`GET /api/agent/floor/writes?hours=24` sums them by collection, op and source.
+
+### Proving It
+
+1. Set `FLOOR_ATLAS_WRITES=log` on the iMac and restart the floor BIMS.
+2. Run a normal day, then read `/api/agent/floor/writes?hours=24`.
+3. Move each write listed behind a cloud route, or accept it.
+4. Set `refuse` and run again.
+5. With no refusals, make the iMac's Atlas login read-only.
+
+### Still Writing Atlas
+
+Floor code under `src/lib/server/floor` now writes only the local database or calls the cloud.
+
+These still write Atlas from the floor process:
+
+- A Run page action the floor declines (`page-gate.ts` returns null): reagent Start online, Pause, Resume and Stop of a run the cloud owns, Recover with nothing held. The page then runs the cloud's own code.
+- Every page outside the Robot Arm Run page: the floor BIMS is still a full BIMS on Atlas.
+- Request side writes such as the Movement Log, change log and audit rows.
+
+The guard in log mode will list them.
+
+### New Indexes
+
+Declared, not created. Run `scripts/ensure-indexes.ts`, then `--apply`.
+
+| Collection | Index |
+| --- | --- |
+| `floor_login_attempts` | `{ expiresAt: 1 }`, TTL 0 |
+
+`floor_write_log` is on the floor's local database. It is pruned by age, no index needed.
+
+### Read-Only Floor Risks
+
+Logout while offline does not end the cloud session. It ends at its own expiry.
+
+A user turned off in the cloud keeps floor access while the floor is offline, as before.
+
+Refuse mode breaks every write still listed above. Use log mode first.
+
+The login rate limit is new; the normal login still has none.
+
+## Floor Write API (2026-12-11)
+
+The iMac's Atlas login becomes read-only. Decided by Alejandro and Jacob.
+
+Every write the floor still needs goes through one locked cloud route, `POST /api/agent/floor/api/<permission>`.
+
+Each permission allows one kind of write. The device has a fixed list of them.
+
+The main threats are bulk deletion and siphoning data. The rules below close both.
+
+### The Rules
+
+No permission ever deletes. Delete means archive: `archivedAt` and `archivedBy` are set.
+
+An edit keeps the prior value of each changed field in `floor_api_history`.
+
+One record per request, addressed by its id. The caller never sends a filter or a query.
+
+Every call writes one AuditLog row as the acting user.
+
+Every call is rate limited per device and permission.
+
+Each device can be revoked on its own, at once.
+
+Robot control (arm and Opentron moves) happens only on the Mac. Vercel shows status and video only.
+
+### How A Call Is Checked
+
+1. The body is JSON, at most 64 KB.
+2. The device signs the call with its own Ed25519 key. The cloud holds only the public half, in `floor_devices`.
+3. The signature covers the method, path, time, nonce, key id, device and a hash of the body. The time must be within 60 s.
+4. Each nonce is used once. A replay is refused.
+5. The permission must exist and be in the device's list.
+6. The rate limit is checked.
+7. The body and its `data` are checked against the permission's strict schema. Unknown keys are refused.
+8. A `requestId` already done returns its stored result. Nothing runs twice.
+9. `actor.sessionId` must be a live session. That user is the one audited.
+10. The write, its AuditLog row and the stored result are saved in one transaction.
+
+A bad device, key, signature, time or nonce answers 401 Unauthorized. A permission not allowed answers 403 Forbidden. No more detail is given.
+
+Each refusal logs one line: the reason, the device and the permission. Never a key, a signature or a session id.
+
+Refusals write nothing to the database, so a flood of bad calls costs no writes.
+
+### The Body
+
+```json
+{ "requestId": "<nanoid>", "actor": { "sessionId": "<sha256 hex>", "userId": "u1", "username": "alice", "at": "<iso>" }, "target": { "id": "<record id>" }, "data": { } }
+```
+
+`requestId` is the idempotency key. Results are kept 14 days.
+
+The same `requestId` with other content is refused: Request Id Reused.
+
+`target` is sent only by permissions that name a record.
+
+The answer is `{ ok: true, result }` or `{ ok: false, error }`.
+
+### Queued Calls
+
+The floor sends calls straight away while the internet is up.
+
+Offline, a call marked `queueable` goes into the floor outbox as kind `api`. It is sent later in seq order, with the same body and a fresh signature.
+
+If the user's session ended meanwhile, the cloud still takes a queueable call. The claimed user must exist and match. The audit row says `actorVerified: false`.
+
+A permission that is not queueable refuses an ended session: Session Expired. Offline it answers Needs The Internet.
+
+### The Rate Limit
+
+Counted per device and permission, in one minute windows, in `floor_api_rate`.
+
+Over the limit answers 429 with Retry-After.
+
+If the counter store is down the call goes ahead, as the other BIMS limiters do. The write itself still needs the database, so this opens nothing new.
+
+### Adding A Permission
+
+Each group has its own file in `src/lib/server/floor-api/permissions/`: `runs`, `motion`, `opentron`, `logs`, `sessions`, `settings`, `records`.
+
+Edit only your group's file. `index.ts` and the registry never change.
+
+`logs.ts` holds the worked example, `logs.appendAudit`.
+
+```ts
+export const myWrite = definePermission({
+	name: 'runs.markDone',          // <group>.<camelCase>
+	group: 'runs',
+	queueable: false,
+	rateLimit: { perMin: 30 },
+	target: 'required',             // or 'none'
+	operators: [],                  // extra update operators, e.g. ['$unset']
+	schema: z.strictObject({ note: z.string().max(200) }),
+	handler: async (ctx) => ctx.helpers.updateById(StepProgramRun, ctx.target!.id, { note: ctx.data.note })
+});
+export const runs: FloorPermission[] = [myWrite];
+```
+
+The handler gets `ctx`: `device`, `actor`, `target`, `data`, `requestId`, `permission`, `now`, `helpers`.
+
+The helpers are the only way to write:
+
+| Helper | Does |
+| --- | --- |
+| `findById(model, id, fields?)` | Reads one record |
+| `insertOne(model, doc)` | Adds one record; `_id` is required, a second call inserts nothing |
+| `updateById(model, id, update)` | Plain fields or `$set` `$push` `$addToSet` `$inc`; history kept |
+| `archiveById(model, id)` | Sets `archivedAt` and `archivedBy`; the model needs both fields |
+| `audit(action, details)` | One more AuditLog row as the acting user |
+
+Throw `new FloorApiError(status, 'Short Message')` to refuse.
+
+Take insert ids from the request, such as `` `floor-api:${ctx.requestId}` ``, so a retry inserts once.
+
+A unit test fails any permission file that deletes, writes many records, writes a model directly or touches a collection natively.
+
+Call it from the floor with `floorApi(name, { target, data }, { actor, queue })` from `src/lib/server/floor/api-client.ts`. The actor is the logged-in user and `sessionIdOf(cookie token)`.
+
+### Registering The Mac
+
+1. On the Mac: `npx tsx --tsconfig tsconfig.json scripts/floor-device-key.ts --device imac`. It writes `~/bims-floor/floor-device.key` (0600) and prints the public key.
+2. From a machine with an Atlas write login: `scripts/floor-device-key.ts --register --device imac --public <key> --name "Lab iMac" --permissions <names>`. It reports.
+3. Run it again with `--apply`. One `floor_devices` row and one AuditLog row are written.
+4. Change the list later with `--permissions a,b --device imac --apply`. `*` allows every permission.
+
+No Vercel setting is needed. The private key never leaves the Mac.
+
+`FLOOR_DEVICE_KEY_FILE` moves the key file.
+
+### Revoking
+
+`scripts/floor-device-key.ts --disable --device imac --apply`. Every call from it is refused from the next request.
+
+`--enable` turns it back on. A new key: make a new file, then `--register` again.
+
+### New Collections
+
+| Collection | Holds | Index |
+| --- | --- | --- |
+| `floor_devices` | Devices, public keys, permissions | `_id` only |
+| `floor_api_nonces` | Nonces taken | `{ expiresAt: 1 }`, TTL 0 |
+| `floor_api_requests` | Results by `requestId`, 14 days | `{ expiresAt: 1 }`, TTL 0 |
+| `floor_api_history` | Prior values of changed fields | `{ collection: 1, docId: 1, at: -1 }`, `{ requestId: 1 }` |
+| `floor_api_rate` | Rate counters | `{ expiresAt: 1 }`, TTL 0 |
+
+Declared, not created. Run `scripts/ensure-indexes.ts`, then `--apply`. Until then old rows are swept now and then.
+
+### Floor Write API Risks
+
+A queued call taken after its session ended trusts the device for who made it. It is marked unverified.
+
+A stolen key file can make any call in the device's list until it is disabled. Keep the list short.
+
+The schemas check `data`. Nested objects must be strict too; the lint cannot see that.
+
+`floor_api_history` grows without limit. It is small per write.
+
+## Floor Write API Wave 2: Runs, Logs, Sessions (2026-12-11)
+
+On the floor, the Run page and the log writers now write through the Floor Write API. Off the floor nothing changed.
+
+### Runs
+
+| Permission | Does | Queued | Per Minute |
+| --- | --- | --- | --- |
+| `runs.startRun` | Start from Setup: the program, the wax or reagent run, the step run and the arm lease | No | 10 |
+| `runs.controlRun` | Pause, Resume, Stop or Grab Tip From on one run | No | 60 |
+| `runs.recoverRun` | Recover on one robot: its active step runs, or its open wax and reagent runs (the force reset) | No | 20 |
+| `runs.finishRun` | One run's end: a stale queued run failed, or a finished run closed | No | 30 |
+| `runs.nextTip` | Next Tip by hand on one robot | No | 30 |
+
+Each one runs the cloud's own step-program code. The code takes a writer: the cloud's writes as before, or the helpers inside the API's transaction.
+
+The cloud checks the acting user's BIMS permissions again, as the page does.
+
+A reagent Start through the API opens no fill lot. Today's must be picked in Setup: Pick Today's Fill Lot In Setup.
+
+A run whose end must sort carts is not closed by `runs.finishRun`. The cloud closes it with its own cart code on the runner's next heartbeat or event, or on the cloud Run page.
+
+On the floor, page loads and polls never end or close a run. The cloud does it, and the floor's Start ends a stale queued run with `runs.finishRun` first.
+
+There is no runner permission. The runner's calls are relayed to the cloud, or answered locally and synced (Phase 3).
+
+Phase 3's floor-held runs still come first. The API covers what the floor declines.
+
+### Logs
+
+| Permission | Collection | Per Minute |
+| --- | --- | --- |
+| `logs.appendMove` | `robot_arm_moves`, up to 200 new rows per call, insert only | 120 |
+| `logs.appendChange` | `robot_arm_changes` | 120 |
+| `logs.appendDeviceEvent` | `device_events` | 60 |
+| `logs.appendChuteScan` | `robot_arm_chute_scans` | 120 |
+| `logs.closeChuteWarning` | one chute scan, by id | 600 |
+| `logs.appendOt2Sync` | `ot2_move_syncs`, one OT-2 run by id | 120 |
+| `logs.appendLinkSamples` | `robot_link_samples`, up to 200 new rows per call, insert only | 60 |
+
+All are queued offline. Every new row carries its own id, so a resend adds nothing.
+
+`src/lib/server/floor/log-writer.ts` sends them. A log row needs a logged-in user behind it. A Pi's own call or a background job still writes Atlas, and the write guard lists it.
+
+### Sessions
+
+No permission. Login, the session check and logout already go to the cloud's own routes. Adding the device signature to them is next.
+
+### Schema Fields Added
+
+`wax_filling_runs.armWaxFill.stepProgramRunId` and `experimental`, and `reagent_batch_records.armReagentFill.stepProgramRunId` and `experimental`. They were written with strict off before.
+
+### Still Writing Atlas On The Floor
+
+The Batch Note save on a running reagent run.
+
+Log rows with no user behind them.
+
+Every page outside the Robot Arm Run page.
+
 ## What It Saves
 
 Using B's numbers.
@@ -526,3 +1127,96 @@ For Alejandro and Jacob.
 11. Is a new step run starting while the internet is down needed (Phase 3), or is finishing the runs already started enough (Phase 2)?
 12. How long the floor may own a bucket pass (Phase 4), and whether the office may Reclaim it during a run.
 13. Whether Phases 5 and 6 (Protocol mode and the bridges) are wanted at all, or the floor server stays step-mode only.
+
+### Floor Write API Wave 3: Foundation
+
+The framework changes the area permissions build on. Everything stays backward compatible: a permission written before wave 3 compiles and behaves as before.
+
+- **`audit: false`** (per permission, default on): no per-call AuditLog row; signature, nonce, rate limit, idempotency and the stored result are unchanged. Set only on `motion.floorHeartbeat` (about 2,900 rows a day); its `floor_liveness` row is the record.
+- **`maxBodyBytes`** (per permission): default 64 KB, hard cap 1 MB, checked at definition and in the handler, which stops reading a body past the limit (413).
+- **`restoreById`** reverses `archiveById`: `floor_api_history` op `restore`, 409 Record Not Archived for a live record, and the record's R2 trash rows stamped `restoredAt`/`restoredBy` (another record's row or a purged one is refused first). `restoredAt`, `restoredBy` and `purgedAt` (already on `robot_arm_archive_entries`) are now reserved: no other helper or schema writes them, so the floor never purges.
+- **Restore permissions** (`recordPermissions` `restore` variant): `settings.restorePose`, `settings.restoreMoveSet`, `settings.restoreSequence` (close the trash rows) and `settings.restorePoseCalibration` (puts back the R2 copy's status). Teach Restore on the floor now restores in place through them (`restoreFromR2`, and the legacy in-place restores in `robot-arm-animation.ts`). An item archived off the floor lives only in R2 and is restored from the cloud BIMS. Delete For Good stays refused on the floor; purge is the cloud cron only.
+- **Restart 500s fixed**: `floor/runtime-ref.ts` imports `runtime.ts` once per process for every caller (sessions, api-client, liveness, login-relay, page-gate, route-gate, write-guard, robot-arm-motion, hooks.server.ts), and never with the floor off. `StepProgramError` moved to `step-program/errors.ts` (re-exported from `service.ts`), so `http.ts` no longer loads `service.ts`.
+- **Scan test** (`floor-api/floor-switch-scan.test.ts`): a file in the wave 3 areas with a Mongoose write and no floor switch fails unless allowed with a reason. Seeded with 35 "wave 3 pending" files, pruned after the area merges.
+- Left: the new permissions must be added to the floor device's list in `floor_devices` if it is not `['*']`.
+
+### Floor Write API Wave 3: Opentron Maintenance And Labware
+
+On the floor the Opentron pages and `/api/opentrons-lab` routes write through the Floor Write API. Off the floor nothing changed.
+
+| Permission | Does | Queued | Per Minute |
+| --- | --- | --- | --- |
+| `opentron.saveLabware` | Upload one labware definition, by id, audited | No | 30 |
+| `opentron.registerRobot` | Add a robot | No | 10 |
+| `opentron.updateRobot` | Robot fields, Deactivate, its line (stamped and audited when it changes) | No | 30 |
+| `opentron.robotProtocol` | A robot's protocol entry after an upload or a run-start re-sync | No | 30 |
+| `opentron.createProtocol` | A stored protocol .py | No | 20 |
+| `opentron.updateProtocol` | Its metadata, or Delete (isActive false) | No | 60 |
+| `opentron.recordDeployment` | A deploy's requirements, deployment entry and audit row | No | 30 |
+| `opentron.restartServer` | The restart_robot_server job and its audit row | No | 6 |
+| `opentron.runRecordStatus` | A run record's status after Play, Pause or Stop | Yes | 60 |
+| `opentron.appendDirectCalls` | The browser's tailnet call trace, up to 50 new rows | Yes | 120 |
+
+They live in `permissions/opentron-lab.ts`, added to the opentron group in `index.ts`.
+
+The Labware Position Check save uses `settings.createLabwareOffset` and `settings.updateLabwareOffset`. Audit-only rows (bridge token, relay, mx.command verb, tailnet restart, re-sync, LPC) go through `auditRow`: `logs.appendAudit` on the floor.
+
+Not written on the floor: the health badge's and Info's version and health stamps (GET polls; nothing reads them back). The floor always calls a robot directly, so it writes no queue rows.
+
+Left as it is:
+
+- Labware Delete: refused on the floor (Labware Delete Is Office Only). Labware has no archive fields, and an archived copy would still be bundled.
+- `run-lifecycle-records.ts`: the protocol-mode Run Wizard (wax, reagent, diluent). Its cart, fill lot and equipment writes are many records per action. It needs its own design and approval.
+- `run-lifecycle.ts` createAndStartRun and pollRunStatus: nothing calls them.
+- A body over 64 KB is refused: a large labware definition, protocol .py or analysis cannot be saved from the floor until a permission can raise its limit.
+
+### Floor Write API Wave 3: Calibration And Scanner
+
+On the floor, the Deck Calibration Studio, the scanner position sets and the scanner routes write only through the Floor Write API. Off the floor nothing changed.
+
+New permissions, in `permissions/calibration.ts` (appended to their groups in `permissions/index.ts`):
+
+| Permission | Does | Per Minute |
+| --- | --- | --- |
+| `settings.applyDeckEdits` | Apply / Align on one labware definition: new hole positions computed from the stored ones, one `deck_calibration_edits` row per hole | 60 |
+| `settings.publishDeckVersion` | Freeze the stored definition as the next `deck_versions` row | 30 |
+| `settings.rollbackDeckVersion` | Copy an old version forward as a new one | 10 |
+| `settings.recordDeckSync` | Sync: the robot's protocol entry and each version's `publishedToRobots` | 30 |
+| `settings.resolveWellIssues` | Mark or reopen a reagent run's well-tracker entries | 60 |
+| `settings.setDefaultScannerPositionSet` | The default set, clearing the robot's other defaults in the same call | 30 |
+| `settings.archiveScannerPositionSet` | Delete of a set: archived, title freed, never removed | 30 |
+| `opentron.tipCalibrationJob` | A `calibrate_tip` bridge job, with the stored tip rack definition, or its expiry | 20 |
+| `opentron.sweepControl` | Pause, Resume, Cancel, Abandon, the stranded close, a log line, and the expiry of the sweep's jobs | 120 |
+
+None is queueable. Tip calibrator saves and set edits use the wave 2 `settings.*TipCalibratorFixture` and `settings.*ScannerPositionSet`. Audit rows go as `logs.appendAudit`.
+
+Scanner position sets have `archivedAt` and `archivedBy`. Lists, the set page and sweeps skip archived sets.
+
+Left as is:
+
+- A finalized reagent run's well-tracker stamp is refused on the floor (Run Finalized). The page uses the `allowFinalized` opt-in, which the helpers do not have.
+- Robot uploads, maintenance runs and the daemon's sweep progress (`src/lib/server/opentrons/**`, `api/agent/ot2/**`) belong to other areas.
+- Decks And Trays (Equipment) is not robot calibration.
+
+### Floor Write API Wave 3: Robot Arm
+
+Most of the Robot Arm pages already wrote through the API after Wave 2. Wave 3 closes what was left.
+
+| Permission | Does | Queued | Per Minute |
+| --- | --- | --- | --- |
+| `runs.openFillLot` | Setup's reagent lot pick: joins today's fill lot, or opens it with one insert whose id comes from the request | No | 20 |
+| `runs.applyBatchNote` | Save Note during an arm reagent run: the run's reagent_prep note replaced, the note added to each cart the runner reported filled | No | 30 |
+
+Both are in `permissions/arm-runs.ts`, group `runs`, and check the acting user's `manufacturing:write` again.
+
+Cart records stay add-only. A re-saved note can leave the earlier one on a cart until the run ends; the cloud's end write then puts the run's note on every cart.
+
+The Control tab's connection log row is a page-load write. The floor skips it; the cloud's Control tab still writes it.
+
+Left as they are:
+
+- The arm Pi's own POSTs (tunnel, webhook, ot2-commands) and the iMac link monitor go to Vercel, not the floor. `logs.appendLinkSamples` has no floor caller: its only callers carry an agent key and no user session.
+- The Movement Log sync and the thermal poll already write through `logs.*` as the user.
+- Restore and Delete For Good from the R2 trash, and the daily purge, stay off the floor.
+
+Larger bodies needed: `records.createCleanup` (the raw frames of a recording, about 70 KB a minute at 30 Hz), `records.updateCleanup`, `settings.createPoseCalibration` and `settings.createTagCalibration` (a 480 px JPEG thumbnail).

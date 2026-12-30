@@ -15,8 +15,6 @@
 	const pages = $derived(Math.max(1, Math.ceil(data.total / data.limit)));
 </script>
 
-<svelte:head><title>Consumer ownership · BIMS</title></svelte:head>
-
 <div class="space-y-6">
 	<div>
 		<a href="/cartridge-admin" class="text-xs text-[var(--color-tron-text-secondary)] hover:text-[var(--color-tron-cyan)]">

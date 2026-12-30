@@ -11,6 +11,7 @@
 	import { page } from '$app/state';
 	import { untrack, type Snippet } from 'svelte';
 	import type { StepRunView } from '$lib/server/step-program/service';
+	import StepRunCarts from './StepRunCarts.svelte';
 	import { STEP_RUN_STATUS_LABEL, isTerminalStepRun, runButtons, type StepProgramPanelData } from './step-view';
 	import {
 		CLOUD_POLL_FLOOR_MS,
@@ -33,7 +34,8 @@
 	} from './floor-path';
 
 	// recover: the page's Recover button, shown beside Stop only when something stops answering (2026-12-08).
-	let { panel, robotId, recover }: { panel: StepProgramPanelData; robotId: string | null; recover?: Snippet } = $props();
+	// liveRunId: the run the robot's runner says it is on (the page's /api/robot-arm/quiet poll), so every browser shows it.
+	let { panel, robotId, recover, liveRunId = null }: { panel: StepProgramPanelData; robotId: string | null; recover?: Snippet; liveRunId?: string | null } = $props();
 
 	// cloudRun: the run as BIMS has it. On the lab iMac the floor helper (floor-path.ts) lays the
 	// runner's live state over it and takes the controls; without the helper this is the run shown.
@@ -49,6 +51,28 @@
 		});
 	});
 
+	// The runner is on a run this browser is not showing (started from another computer): load it from BIMS once.
+	let liveTried: string | null = null;
+	$effect(() => {
+		const id = liveRunId;
+		const rid = robotId;
+		if (!id || !rid || id === liveTried) return;
+		if (untrack(() => cloudRun?._id) === id) return;
+		liveTried = id;
+		const abort = new AbortController();
+		void (async () => {
+			try {
+				const res = await fetch(`/api/robot-arm/step-runs/${encodeURIComponent(id)}`, { credentials: 'same-origin', signal: abort.signal });
+				const body = await res.json().catch(() => ({}));
+				if (res.ok && body?.run && (body.run as StepRunView).robot?._id === rid) cloudRun = body.run as StepRunView;
+				else liveTried = null;
+			} catch {
+				liveTried = null;
+			}
+		})();
+		return () => abort.abort();
+	});
+
 	let floor = $state<FloorRunResponse | null>(null);
 	let floorLive = $state(false);
 	const run = $derived(cloudRun && floorLive ? mapFloorRun(cloudRun, floor) : cloudRun);
@@ -58,6 +82,15 @@
 	let pollError = $state<string | null>(null);
 
 	const active = $derived(!!run && !isTerminalStepRun(run.status));
+	/** The cart the run is on (from the OT-2's or the arm's current step id, ot2.c4.fill… / arm.c4.…), while active. */
+	const currentCart = $derived.by(() => {
+		if (!run || !active) return null;
+		for (const cur of [run.current.ot2, run.current.arm]) {
+			const m = cur?.stepId?.match(/^(?:ot2|arm)\.c(\d+)\./);
+			if (m) return Number(m[1]);
+		}
+		return null;
+	});
 	// BIMS is polled until BIMS has the run ended (the helper may know first).
 	const pollId = $derived(cloudRun && !isTerminalStepRun(cloudRun.status) ? cloudRun._id : null);
 
@@ -309,39 +342,20 @@
 			{#if pollError && !floorLive}<span class="text-red-300">{pollError}</span>{/if}
 		</div>
 
+		{#if run.status === 'paused' && run.pauseReason && run.pauseReason !== 'Operator Pause'}
+			<p class="rounded border border-yellow-500/60 bg-yellow-900/20 px-2 py-1 text-[length:var(--step-message)] font-semibold text-yellow-200">⚠ {run.pauseReason}</p>
+		{/if}
+
 		{#if run.error}<p class="text-[length:var(--step-message)] text-red-300">{run.error}</p>{/if}
 
 		{#if run.checkDisagreements}
 			<p class="rounded border border-amber-500/50 bg-amber-900/15 px-2 py-1 text-[length:var(--step-message)] font-semibold text-amber-300">⚠ {run.checkDisagreements === 1 ? '1 Cart Check Disagrees' : `${run.checkDisagreements} Cart Checks Disagree`}</p>
 		{/if}
 
-		{#if run.cartOutcomes.length}
-			{@const piChecks = run.cartOutcomes.some((c) => c.decidedOnPi || c.checkDisagrees)}
-			<table class="w-full text-left text-[length:var(--step-table)]">
-				<thead style="color: var(--color-tron-text-secondary)"><tr><th class="pr-3 py-1">Cart</th><th class="pr-3">Barcode</th><th class="pr-3">Decision</th><th class={piChecks ? 'pr-3' : ''}>Outcome</th>{#if piChecks}<th>Cart Check</th>{/if}</tr></thead>
-				<tbody>
-					{#each run.cartOutcomes as c (c.cart)}
-						<tr style="color: var(--color-tron-text)">
-							<td class="pr-3 py-0.5 font-mono">{c.cart}</td>
-							<td class="pr-3 font-mono">{c.barcode ?? '—'}</td>
-							<td class="pr-3">{c.decision === 'fill' ? 'Fill' : c.decision === 'skip' ? 'Skip' : '—'}</td>
-							<td class="{c.outcome === 'filled' ? 'text-green-300' : c.outcome === 'skipped' ? 'text-red-300' : ''} {piChecks ? 'pr-3' : ''}">{c.outcome === 'filled' ? 'Filled' : c.outcome === 'skipped' ? 'Skipped' : '—'}</td>
-							{#if piChecks}
-								<td>
-									{#if c.checkDisagrees}
-										<span class="rounded border border-amber-500/50 bg-amber-900/15 px-1.5 font-semibold text-amber-300" title={c.checkDisagrees.reason ?? ''}>⚠ BIMS Says {c.checkDisagrees.decision === 'fill' ? 'Fill' : 'Skip'}</span>
-									{:else if c.decidedOnPi}
-										On Pi
-									{:else}
-										Live
-									{/if}
-								</td>
-							{/if}
-						</tr>
-					{/each}
-				</tbody>
-			</table>
-		{/if}
 	</div>
+
+	{#if run.cartOutcomes.length}
+		<StepRunCarts carts={run.cartOutcomes} total={run.carts} {currentCart} />
+	{/if}
 </div>
 {/if}

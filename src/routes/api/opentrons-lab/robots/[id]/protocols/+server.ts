@@ -21,6 +21,8 @@ import { requirePermission } from '$lib/server/permissions';
 import { getRobot, robotGet, robotUploadProtocol, assembleProtocolUpload } from '$lib/server/opentrons/proxy';
 import { connectDB, OpentronsRobot, AuditLog, generateId } from '$lib/server/db';
 import { validUploadedResult, type UploadedProtocolResult } from '$lib/opentrons/ot2-protocol';
+// Floor Write API wave 3 (2026-12-11): on the floor the record and its audit row are opentron.robotProtocol.
+import { floorWriteHttp, onFloor } from '$lib/server/opentrons/floor-writes';
 
 // The bridged upload + on-robot analysis round-trip can exceed the 30s default.
 export const config = { maxDuration: 120 };
@@ -126,27 +128,35 @@ async function recordUpload(
 		updatedAt: new Date()
 	};
 
-	// Upsert into the robot's embedded protocols[] — replace any prior entry with
-	// the same robot-assigned protocol id, then push the fresh one.
-	await OpentronsRobot.updateOne(
-		{ _id: robotId },
-		{ $pull: { protocols: { opentronsProtocolId: uploaded.opentronsProtocolId } } }
-	);
-	await OpentronsRobot.updateOne(
-		{ _id: robotId },
-		{ $push: { protocols: entry } }
-	);
+	if (onFloor()) {
+		const { _id, uploadedBy: _by, createdAt: _c, updatedAt: _u, ...fields } = entry;
+		await floorWriteHttp('opentron.robotProtocol', {
+			target: { id: robotId },
+			data: { replace: 'sameProtocolId', entryId: _id, entry: fields, audit: { line } }
+		});
+	} else {
+		// Upsert into the robot's embedded protocols[] — replace any prior entry with
+		// the same robot-assigned protocol id, then push the fresh one.
+		await OpentronsRobot.updateOne(
+			{ _id: robotId },
+			{ $pull: { protocols: { opentronsProtocolId: uploaded.opentronsProtocolId } } }
+		);
+		await OpentronsRobot.updateOne(
+			{ _id: robotId },
+			{ $push: { protocols: entry } }
+		);
 
-	await AuditLog.create({
-		_id: generateId(),
-		action: 'upload',
-		resourceType: 'opentrons_protocol',
-		resourceId: uploaded.opentronsProtocolId,
-		userId: user._id,
-		username: user.username,
-		timestamp: new Date(),
-		details: { robotId, protocolName: fileName, protocolType, analysisStatus: uploaded.analysisStatus, line }
-	});
+		await AuditLog.create({
+			_id: generateId(),
+			action: 'upload',
+			resourceType: 'opentrons_protocol',
+			resourceId: uploaded.opentronsProtocolId,
+			userId: user._id,
+			username: user.username,
+			timestamp: new Date(),
+			details: { robotId, protocolName: fileName, protocolType, analysisStatus: uploaded.analysisStatus, line }
+		});
+	}
 
 	return json({
 		data: {

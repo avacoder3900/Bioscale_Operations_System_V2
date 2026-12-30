@@ -30059,3 +30059,2117 @@ The printed Brevitest P/N (lines[].buyerPartNumber) was stored but never sent to
 Files: components/receiving/PoPreview.svelte (new), sessions/session/[sessionId]/+page.svelte and +page.server.ts.
 No database or model change. npm run check 14 errors (baseline 14); vitest src/lib/rog 29 pass.
 Checked by rendering the session page with sample data and a faked read; not run against a real photo.
+2026-12-09 — feat/mac-helper-warning + feat/stop-halt — Mac Helper Off warning; Stop halts the OT-2 (runner 0.6.1)
+================================================================================
+Run page: the Via Mac / Via Cloud sign is removed (Alejandro). A yellow "⚠ Mac Helper Off" warning sits in the robot bar.
+How it works: runner heartbeat floorLink {up} -> step_program_runners.floorLink -> /api/robot-arm/quiet runner.macHelper.
+Merged to master a07de144 and installed on B07; BIMS reads floorLink.up true.
+Stop: robot-server 8.7.0 has no stop for maintenance runs (agent test: DELETE refused mid-command; a protocol-run switch was rejected).
+Runner 0.6.1 adds halt.py: Stop pulls GPIO 18 low for 250 ms through /dev/gpiomem, the halt signal robot-server's own protocol Stop sends.
+No Opentrons software is changed (Alejandro: never touch OT-2 software).
+After a halt there is no Safe Stop; the run ends stopped and the next run does a full home.
+HALT_ON_STOP=0 turns the halt off; a line not in its normal state falls back to the Safe Stop.
+B07 test: a full home failed 0.65 s after the pulse; robot-server logged "Recovering from halt"; the delete was OK.
+B07 test: a fresh full home then succeeded in 19.5 s.
+Runner tests: 269 pass. Installed on B07 (backups *.bak-pre-0.6.1); the log shows 0.6.1 starting; halt line check OK.
+
+================================================================================
+2026-12-09 — feat/run-everywhere -> master — Pause reason warning; live run on every browser
+================================================================================
+A run paused with "No Tip Detected" showed only the PAUSED badge: BIMS audited the runner's
+pause reason but never stored it. StepProgramRun.pauseReason is now set from run_state events and
+heartbeats while paused and cleared otherwise (runner.ts applyRunState/applyHeartbeatRun);
+StepRunView carries it (runs.ts runView), the floor helper's reason lays over it (floor-path.ts),
+and StepRunPanel shows it as a yellow "⚠ <reason>" line (not for Operator Pause).
+The progress view showed only on the lab Mac (its helper spots new runs). /api/robot-arm/quiet,
+already polled every 3 s by the Run tab, now returns runner.runId; StepRunPanel loads that run
+from BIMS when it is not the one shown, so every browser picks up a run started anywhere.
+Tests: service.test.ts pause reason kept/cleared; floor-path.test.ts mapping. npm run check 14
+errors (baseline). Merged to master 9dc56586; localhost 5180 fast-forwarded.
+Deployment: production — Vercel GitHub integration on push of master (not watched, per Alejandro)
+Source: branch master @ commit 9dc56586
+Retrieve this exact code: git checkout master at commit 9dc56586
+What this deployment is for: No Tip Detected warning on the Run tab; Step Program run view on all browsers
+
+================================================================================
+2026-12-09 — feat/runner-read-retry — Runner 0.6.2: a silent robot is asked again; B07 SD write load found
+================================================================================
+Run 01BddcBWqwSItDMFAKEnM (5 carts, B07) failed at 20:25:55 after a pause (laptop) and resume
+(Mac) that both worked: the Blow Out's status read (GET maintenance_runs/../commands/..) got no
+answer in 10 s and one timeout failed the run; the Safe Stop then dropped the tip. The robot
+server answered nothing from 20:25:45.8 to 20:25:55.9 while the SD card had 150+ writes queued.
+Fix: robot.py get_command retries a LinkError every 0.5 s until the robot has been silent 30 s
+(READ_SILENT_LIMIT_S), logging each retry. RUNNER_VERSION 0.6.2. Tests: test_speed.py
+TestCommandReadRetry; 271 runner tests pass. Installed on B07 /data/ot2-step-runner (robot.py,
+executor.py; backups *.bak-pre-0.6.2), service restarted while idle, reports 0.6.2.
+SD write load (read only): journald is the only big writer (1.3 MB/min idle). In the failed run
+the robot server logged 8,773 lines / 1.2 MB; 926 of them were tracebacks (865 KB, ~70%) from its
+notifier looking up a deleted protocol run (ff6dd3db, created/deleted 18:25-18:28 by the halt
+investigation; before that 43d1657e from 2026-12-07), two per command change. The card is a
+2019 SC16G averaging ~59 ms per write. Both carts in the run (f52dd85c, 12d11e6d) were already
+status scrapped; the run did not attach them. Not merged to master.
+
+================================================================================
+2026-12-09 — feat/skip-tip-cal — Skip Tip Calibration Error (Setup checkbox, runner 0.6.3)
+================================================================================
+Setup checkbox "Skip Tip Calibration Error" under Accept Any Barcode (ArmWaxFillSettings
+.skipTipCalError, saveSetup + audit + Change Log key setup.skip_tip_cal_error). Step Program runs
+copy it onto StepProgramRun and the runner assignment. Runner 0.6.3 (probe.py StandInSwitch,
+stand_in_hits): the tip probe makes its usual moves, but a stand-in switch clicks at the steps the
+last real calibration tripped at (robot state probeAdjust; none = the steps nearest adjust 0), so a
+run with no tip takes the same path and time (B07 clean probes 16.7-20.3 s) and fills with that
+calibration; the robot state keeps the last real calibration. Protocol mode (.py) is unchanged.
+Tests: 3 runner tests (same probe moves as a real tip, no pause; no earlier calibration; box off
+still pauses), runnerAssignment carries the flag. 274 runner tests pass; npm run check 14.
+Installed runner 0.6.3 on B07 (backups *.bak-pre-0.6.3) while idle. Localhost 5180 ff'd to
+4afb401c. The runner reads its assignment from production BIMS, so the box reaches the robot only
+once this is on master. Not merged.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/FBTDP4N49ncgQXjZ3h6e2DV4nnZV
+Source: branch master @ commit fdc1b87f (merge of feat/skip-tip-cal, incl. feat/runner-read-retry)
+Retrieve this exact code: git checkout master at commit fdc1b87f
+What this deployment is for: Skip Tip Calibration Error reaching the B07 runner (0.6.3); runner 0.6.2 read retry
+
+================================================================================
+2026-12-09 — feat/setup-autosave -> master — Setup saves each change; Save Setup button removed
+================================================================================
+Alejandro: a ticked Setup box did nothing until Save Setup, and nothing said so. The Run tab's
+Setup form now submits itself on every change event (checkbox, Cart Check select, number box on
+leave) through the same saveSetup action (BIMS storage + audit unchanged). One save at a time; a
+change made during a save is sent after it. Saving / Saved / Not Saved: <error> beside the Setup
+heading; the page's green banner is not used. Files: run/+page.svelte (saveSetupNow,
+setupEnhance), RunModeSection.svelte and arm-wax-fill-settings.ts comments. npm run check 14.
+2026-12-09 — feat/arm-video-bitrate-menu — arm camera Bitrate menu: Auto / 0.5 / 1 / 3 Mbit/s, default Auto
+================================================================================
+Asked (Alejandro): keep the bitrate choices to 0.5, 1 and 3 Mbit/s, put the bitrate on Auto, explain how Auto
+picks a bitrate, and look into screen tearing seen while two viewers (Mac + this laptop) watched at once.
+Change: src/lib/components/RobotArmCameraPanel.svelte BITRATE_OPTIONS [0, 500, 1000, 3000], default 0 (Auto).
+Saved bitrates from the old menu are dropped once (bitrateMenu marker in bims.armCamera.v1) so viewers start on Auto.
+No Pi change needed: video.py already accepts kbps 200..8000 and treats a missing kbps as Auto (CRF 25 under
+MAX_KBPS 480p 900 / 720p 1800 / 1080p 3500 kbit/s at 30 fps, scaled by fps).
+Tearing, from the Pi video log (GET /api/robot-arm/moves?device=video): 20:13-20:40 UTC two streams (tunnel +
+Tailscale), both 29.8 fps, 0 keyframe waits, no decode errors, Pi 55-61 °C, encoders 44 % each. So the Pi was not
+overloaded and no frames were lost. Leading suspect: -tune zerolatency turns on x264 sliced threads, and with
+VIDEO_X264_THREADS=2 every frame is two separately rate-controlled halves; at a fixed 1 Mbit/s with the arm moving
+the halves differ and the seam reads as a tear. Not changed yet: Pi-side, needs the user's go and an SSH install.
+npm run check: 14 errors, all in pre-existing files (none in the panel).
+Tearing, follow-up the same day (Alejandro saw the bottom half lag behind the top when moving the camera):
+recorded the 720p 1 Mbit/s stream through the tunnel and decoded it in a scratch venv. The encoder does split
+every frame into 2 slices (rows 0-367 / 368-719) with equal bytes, but that is not the tear. With a hand waving
+in front of the camera, every other frame (550, 552, 554, 1101, 1102 ...) has a hard horizontal cut: above it the
+newest picture, below it the picture from 2 frames earlier, and the cut moves down a little each torn frame
+(rows ~130 to ~500). 2 frames back = the old contents of the same V4L2 buffer (CAP_PROP_BUFFERSIZE 2), so the
+camera/driver hands over partly filled frames and OpenCV cannot see the error flag. Capture runs at 29.7 fps.
+Not caused by two viewers or by the bitrate. Next: Pi diagnostics over SSH (USB speed, uvcvideo errors in dmesg).
+Correction, same day: the camera is NOT sending partial frames. arm-pi: D415 on USB 3 (5000M), uvcvideo debugfs
+stats 362,836 frames, 0 errors, 0 invalid. The torn rows are exact copies of the previous decoded frame (pixel diff
+< 0.05), and the torn frames are tiny (top slice 1-4 KB, bottom slice 130-500 bytes; a 1 Mbit/s budget is ~4.2 KB a
+frame, a keyframe is up to 64 KB every 2 s). So at 1 Mbit/s 720p ultrafast the encoder runs out of bits during
+motion and skips the rest of the frame (copies the old picture), separately in each half. Fix candidates (Pi
+video.py, not changed yet): bigger VBV buffer, no sliced threads, cheaper keyframes; or simply 3 Mbit/s / Auto.
+
+================================================================================
+2026-12-09 — feat/arm-video-bitrate-menu — arm video: one slice per frame, Auto Ceiling menu, Auto quality High (CRF 20)
+================================================================================
+Asked (Alejandro): do the encoder changes, add an Auto Ceiling to the Auto bitrate, Auto quality High (20).
+His test: a fixed 6 Mbit/s stopped the tearing but added a strong delay (more than the route carries).
+Pi services/robot-arm/src/server/video.py:
+  - one encoder thread, x264 sliced-threads=0:slices=1 (was 2 sliced threads = 2 halves per frame);
+  - VBV buffer 2 s of the rate (was 1 s), env VIDEO_VBV_SECONDS;
+  - keyframe every 4 s (was 2 s), env VIDEO_KEYFRAME_S;
+  - Auto CRF 20 (was 25), env VIDEO_CRF;
+  - ?ceiling=500..8000 kbit/s on video.h264 and video.ws: Auto's ceiling (else the old per-resolution default);
+    ceiling_setting in the stream log rows and samples.
+BIMS: RobotArmCameraPanel Auto Ceiling menu (Ceiling 2 / 3 / 4 Mbit/s, default 3, shown only on Auto Bitrate,
+sent as &ceiling=); video-events.ts settingsText adds "Ceiling N Mbit/s" to Auto rows (+2 test cases).
+Installed on arm-pi 21:19 UTC by copy (backup video.py.bak-pre-onepiece, md5 7b92196f -> a8f5bb45), restarted
+with /sessions/active null. Checked through the tunnel, 720p Auto ceiling 3000: 1 slice per frame, keyframes at
+0/120/240/360/480, 29.6-29.8 fps, encoder 42 % of a core (old 2-slice 6 Mbit/s: 44-46 %), 56-60 °C.
+Finding: at CRF 20 the still scene already costs ~3 Mbit/s, so Auto runs at its ceiling all the time with this
+camera (the grain costs bits at High). Not yet done: moving-camera recording to confirm no tearing; Change Log
+row for this Pi install (copied by hand, not through an install script).
+npm run check: 14 errors, all in pre-existing files. vitest video-events + h264-stream: 20/20.
+Motion test, 2026-12-09 21:21-21:22 UTC (Alejandro moving the camera): 60 s through the tunnel, 720p 30 fps
+Auto ceiling 3000, 3.05 Mbit/s. 1,651 of 1,776 frames had motion; 3 had 64+ rows identical to the previous
+frame, and on inspection those are blown-out white areas, not tears (whole picture moves together).
+Old recording (1 Mbit/s, 2 slices): 64 torn frames in 659 moving frames. Tearing fixed.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/A2xUm272MQFz1bak94C7FJFDy198
+Source: branch master @ commit 2cc2b028 (merge of feat/setup-autosave)
+Retrieve this exact code: git checkout master at commit 2cc2b028
+What this deployment is for: Run tab Setup saves each change; Save Setup button removed
+
+================================================================================
+2026-12-09 — master — merge feat/arm-video-bitrate-menu (arm video one slice per frame, Auto Ceiling, CRF 20)
+================================================================================
+Merged into master. Another session's commit (84cea00b, "log production deploy 2cc2b028") ran while this
+merge was stopped on a progress.txt conflict, so it concluded the merge with the conflict markers in
+progress.txt and pushed it. 7dfe30f3 removes those three marker lines (both entries kept). Six older lone
+"=======" lines from earlier merges remain in progress.txt (around 2026-11-04 to 11-24 entries), left as is.
+Pi side was already installed on arm-pi at 21:19 UTC (video.py md5 a8f5bb45).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/EvudKPZLTjCQ9SF1sDmAJrLft87V
+Source: branch master @ commit 7dfe30f3 (merge of feat/arm-video-bitrate-menu in 84cea00b)
+Retrieve this exact code: git checkout master at commit 7dfe30f3
+What this deployment is for: arm camera Bitrate Auto/0.5/1/3 Mbit/s, Auto Ceiling 2/3/4 Mbit/s menu, Auto ceiling in the Movement Log
+
+================================================================================
+2026-12-09 — feat/arm-video-auto-ceiling — arm video: automatic Auto Bitrate ceiling, Ceiling menu removed
+================================================================================
+Asked (Alejandro): no Ceiling menu; Auto Bitrate should pick its own ceiling.
+BIMS only (the Pi already takes ?ceiling=). h264-stream.ts autoCeilingKbps(res, fps): at 30 fps 480p 2000,
+720p 3000 (motion-tested, no tearing), 1080p 4000 (under the ~4.5 Mbit/s route; fixed 6 Mbit/s lagged);
+scaled by fps/30 (fps clamped 10..30), rounded to 100, min 500. RobotArmCameraPanel sends it on Auto; the
+Ceiling select and its saved autoCeiling are gone. Fixed rule, not network-adaptive.
+vitest h264-stream + video-events: 22/22. npm run check: 16 errors, all in pre-existing files.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/8uRtzW2VreFBkdwpQ6J5Qeu6H521
+Source: branch master @ commit 43c644d6
+Retrieve this exact code: git checkout master at commit 43c644d6
+What this deployment is for: arm camera Auto Bitrate ceiling chosen from resolution and fps; no Ceiling menu
+
+================================================================================
+2026-12-09 — feat/no-stage-collision-rule — collision rule covers only the barcode scanner; Safe Height lifts everywhere (runner 0.6.4)
+================================================================================
+Asked (user, from the iMac session): drop the arm-vs-stage/calibrator collision rule; the arm can only meet the OT-2 at the scanner.
+Why: in run IX1FnoJYXD3BLLNFG3E77 (B07, 21:47 UTC) the closing lift before filled:4 was a Z home (kept a home by that rule),
+the Smoothie took 34.5 s on it (median 1.9 s, 164 homes that day), robot-server answered nothing meanwhile, runner failed "Robot Not Answering".
+Change: GUARDED_ZONES = scan only (geometry.ts guardedZoneAt, deck.py in_arm_zone; zone naming order kept as ZONE_PRIORITY);
+the probe no longer counts as in a collision zone; checker's "Travels at the safe height while the arm may move" removed;
+compiler: with Safe Height every lift gets toZ except ot2.start.lift and the Safe Stop. Spec §14.23 + §6.6/§7/§11 text.
+Runner 0.6.4 (live guard scan only). ORDER: install runner 0.6.4 on B07 before running a program compiled after this deploy,
+or the old runner's live guard stops it with "Collision Guard: Arm Moving". Existing compiled programs keep their homes until recompiled.
+vitest step-program (19 files, 415 tests) pass; safe-height.json vector regenerated; runner unittest 274 OK; npm run check 16 errors (baseline).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/7PSNeEmx2qxdxkzFJndiLgNrbo3G
+Source: branch master @ commit b5ca32b2
+Retrieve this exact code: git checkout master at commit b5ca32b2
+What this deployment is for: collision rule covers only the barcode scanner; Safe Height on every lift except the first and the Safe Stop
+
+================================================================================
+2026-12-09 — fix/runner-silence-120 + feat/skip-tip-cal-protocol — runner 0.6.5; Skip Tip Cal in Protocol mode
+================================================================================
+Run IX1FnoJYXD3BLLNFG3E77 (B07, 21:40-21:48, 0.6.3) failed with Robot Not Answering after the 30 s
+retry: at 21:47:40 the robot server sent G28.2 A and then NOTHING on B07 logged for 34 s (robot
+server, runner, everything came out at 21:48:14), i.e. journald stalled on the SD card and the robot
+server, which logs every line to it, froze with it. Runner 0.6.5 (first installed as a conflicting 0.6.4): READ_SILENT_LIMIT_S 120 (the
+command limit). Installed on B07 (backups *.bak-pre-0.6.4), 276 runner tests pass.
+Protocol mode Skip Tip Calibration Error: Wax_Filling_GEN7_ArmStage.py RTP skip_tip_cal_error;
+stand_in_trip / last_real_tip_adjust helpers; _switch/_arm_switch in the probe; every real
+calibration writes /data/last_tip_adjust_<host>.json; the stand-in uses the newest of that and the
+step runner's state. arm-wax-fill.ts loopRunForm sends param_skip_tip_cal_error (computeRunParameters
+reads only declared RTPs). protocols/tests/* pass (new test_skip_tip_cal.py). npm run check 14;
+914 unit tests pass. The new .py reaches B07 through Run tab Add To Library + Deploy To Robot.
+Deployment: production — https://vercel.com/alejandro-valdezs-projects/bioscale-operations-system-mongodb/2mCAdsn1gGVFnteCiWZHpdCBGFVD
+Source: branch master @ commit 0f804b54
+Retrieve this exact code: git checkout master at commit 0f804b54
+What this deployment is for: Protocol mode Skip Tip Calibration Error (sends param_skip_tip_cal_error); runner 0.6.5
+.py on B07 (22:50 UTC, after the 22:47 loop stopped): stage library row FZWtPdMU9asews3lnUDE3 (hash 8a71c875,
+old row 3H4f7TxFpF1pQME-fXDAH archived), deployed to Robot 3 B07 as opentrons protocol b638a998, analysis completed.
+
+================================================================================
+2026-12-09 — feat/step-run-carts-panel — Step Run panel: Carts box of its own, six rows tall and scrolling
+================================================================================
+Asked (user): a dedicated, scrollable section for the Cart / Barcode / Decision / Outcome / Cart Check table, sized for 6 carts.
+New component StepRunCarts.svelte holds the table, taken out of the status box. Same columns and colours, "<n> of <carts> Filled" count, pinned header, max height 6 rows then scrolls.
+The current cart is parsed from current.ot2/arm stepId (ot2.c4.… / arm.c4.…); while the run is active it is outlined and kept in view. Long barcodes truncate, with the full value on hover.
+vitest components/step-program 50/50. npm run check: 16 errors (baseline).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/4jRX3Y3fourTiV6YB7448wL9WMC6
+Source: branch master @ commit b6d9c22f
+Retrieve this exact code: git checkout master at commit b6d9c22f
+What this deployment is for: Step Run panel Carts box (6 rows visible, scrolls, current cart highlighted)
+
+================================================================================
+2026-12-09 — feat/arm-link-from-runner — Robot Arm page: during a step run the arm status follows the runner's cable link
+================================================================================
+Asked (user): a blip on the page's own internet route to the arm Pi (Vercel -> Funnel, 3 s budget) showed red "Cannot reach the
+robot-arm Pi: This operation was aborted" / "Arm Unreachable" during run 4MyAexMIlFiX1TqYTQDZG while the run (arm over the cable) was fine;
+it only cleared on Refresh. Rely on the link that matters.
+$lib/server/step-program/arm-link.ts: the active runner (preflight/running/paused/stopping, heartbeat < 30 s) and its armLink; GET
+/api/robot-arm/arm-link (one findOne, no Pi call), polled by the layout every 5 s. Header chip, banner, ARM STATUS panel and camera card follow
+it during a run: red only when the cable link is down, a grey "The run is fine…" note when only the page's internet view is down.
+data.arm.reachable unchanged (still gates controls and camera). No active run: as before.
+vitest arm-link + robot-arm 61/61; full unit suite 2135 pass, sonic 2–3 fail also without the change. npm run check 16 errors (baseline).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/AZxgXBK6NDvAsnhAVkYCYeiDfuG3
+Source: branch master @ commit 7796ef9b
+Retrieve this exact code: git checkout master at commit 7796ef9b
+What this deployment is for: Robot Arm page arm status from the step runner's cable link during a run
+
+================================================================================
+2026-12-10 — fix/force-reset-no-delete — slow Experimental cart: SD stall from the deleted-run log flood
+================================================================================
+Experimental run ikq_fV2ibrVStK2IRk-n5: cart 3->4 took 105.9 s (others 96.2-96.8). 15:50:03-15:50:16 nothing on
+B07 reached the journal; the runner's OT-2 track sat 6.3 s + 4.7 s in Journal.append's flush and the robot
+replied 3.2 s late. Load: Force Reset (Giovanni, 15:35:24, while B07's Wi-Fi was down) stopped AND deleted
+the robot's current run a1d8ba90; from then the robot server logged two RunNotFoundError tracebacks on every
+move/status change (0 in the 15 min before, 1,354 in the 13-min run, ~18/min idle). Same as 2026-12-09 (ff6dd3db).
+Fixes: (1) restarted opentrons-robot-server on B07 while idle 16:10 UTC: 0 tracebacks after. (2) force-reset
++server.ts stops the current run and never deletes it (a stopped run blocks neither a new run nor a
+maintenance run). (3) Runner 0.6.6: journal.py append() only queues; one writer thread per journal writes,
+flushes and fsyncs in seq order, so an SD stall never holds a track; run_state and sync() still wait for
+disk. New tests/test_journal_writer.py (5); 280 runner tests pass (test_interleaved_during_a_run is flaky on
+master too: 1 of 3 runs). Installed on B07 16:21 UTC (backups *.bak-pre-0.6.6; journal.py f2ca8417,
+executor.py 4cc638df). npm run check 14 (baseline).
+
+================================================================================
+2026-12-10 — feat/sonic-r2-only — Sonic recordings: R2 is the only cloud copy; player streams from R2 in 4 MB pieces
+================================================================================
+Why: the overnight Sonic runs (107 WAVs, ~27 MB each) filled MongoDB with ~2.8 GB of GridFS copies.
+Alejandro chose to keep recordings on the recording laptop and in R2 only. The December GridFS copies
+were deleted from Mongo by another session (after a byte-for-byte check that all 136 sonic recordings
+are on the laptop: Documents/Brevitest/Sonic Fingerprint Validation/local-copies-manifest.csv). All 136
+are confirmed present in R2 at the recorded size. The 29 October phone recordings are still in
+sonic_recordings; nothing reads it now.
+
+What changed:
+- Audio player route (validation/sonic/[sessionId]/audio) reads R2 only. Every answer is a 206 of at
+  most 4 MB (Vercel caps a function response at 4.5 MB); audio players follow up with the next range,
+  so playback and seeking work across 30 MB WAVs. New $lib/server/sonic/r2-range.ts: pickRange (caps
+  the range), readRecordingRange (asks the Worker for the range; the deployed Worker ignores Range and
+  sends the whole file, so the slice is cut from the stream and the rest cancelled), sliceStream.
+- analyzeSession(sessionId, who, bytes?) analyzes the uploaded bytes when the caller has them (agent
+  upload), otherwise reads R2. No GridFS recording read any more.
+- Uploads (agent, proxied, direct) no longer write a MongoDB copy. Removed the archive / archiveMissing
+  actions, the "Copy missing to MongoDB" and "Retry copy" buttons, the "R2 ✓ · MongoDB ✓" / "MongoDB
+  copy missing" badges (December sessions still carry stale rawData.mongoCopy pointers, which would
+  have shown a false ✓). archive.ts keeps only the GridFS helpers the spectrograms use (47 MB).
+- R2 Worker (services/r2-upload-worker): GET /file honours Range (206 + Content-Range), CORS allows
+  Range and exposes Content-Range. NOT DEPLOYED: needs `npx wrangler login` on the Cloudflare account
+  that owns brevitest-r2-upload.alejandrov.workers.dev, then `npx wrangler deploy`. The deployed Worker
+  is older than the repo (no HEAD /file either). BIMS works with both; with Range deployed a seek near
+  the end drops from ~4.4 s to ~1.5 s.
+
+Tests: r2-range.test.ts (15 tests: range capping under 4.5 MB, seeks, suffix, 416, slicing across piece
+boundaries, early cancel, short 206, 404). All 72 sonic unit tests pass. Live check against the real
+Worker: 4 ranges of 0212_r8 (start, open 0-, middle, last 1000 bytes) byte-identical to the laptop copy.
+npm run check: 14 errors, all in pre-existing files (baseline 14), none in the changed files.
+Follow-up: no Worker deploy is needed (Alejandro, 2026-12-10: functionality first, a 4 s seek is fine).
+The audio route gets maxDuration 60 so a piece cut from a whole-file Worker read near the end of a 30 MB
+file is never cut off. Headless Chrome test (local server running the branch's r2-range code against the
+live Worker, 0212_r8): duration 283.4 s read, played from 0 (first 4 MB in 0.6 s), seek to 140 s (1.3 s),
+seek to 280 s (3.5 s), playback continued. The Worker Range change stays in the repo as optional.
+Not merged; not deployed.
+Merged to master @ 78da0dc8 (progress.txt conflict only, both entries kept). Sonic unit tests 71 pass;
+npm run check 13 errors (baseline 14).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/ANaZEGmrDPaW2oRqKPipfcJAanUT
+Source: branch master @ commit 78da0dc8
+Retrieve this exact code: git checkout master at commit 78da0dc8
+What this deployment is for: Sonic recordings stored in R2 only (no MongoDB copy); audio player streams from R2 in 4 MB ranges
+
+================================================================================
+2026-12-10 — fix/sonic-page-parts-upload — Sonic page uploads big recordings in 4 MB parts (no Worker /direct needed)
+================================================================================
+Alejandro could not upload the 27 MB overnight WAVs from the Sonic page: the batch box refused anything
+over 4.4 MB ("use the single upload below"), and the single upload's big-file path PUTs to the Worker's
+/direct route, which the deployed Worker does not have (it answers 401 Unauthorized; it also lacks HEAD
+/file, which the `record` step needs). New src/routes/validation/sonic/parts/+server.ts (session auth,
+spu:write): PUT a 4 MB part, POST to join them, check size + SHA-256 (the browser hashes the file),
+store in R2 through the Worker's /upload route (deployed, same as the laptop's agent upload), record the
+session (via 'parts') and analyze from the joined bytes. Reuses agent-upload.ts (parts in
+sonic_upload_parts, deleted once stored). The page sends any file over the proxy cap this way, in the
+single form and the batch (each part retried up to 3 times); the limit is 80 MB everywhere. The old
+client direct-to-Worker code is removed (the presign/record actions stay, unused).
+Sonic unit tests pass; npm run check: no errors in changed files (14, all pre-existing files).
+2026-12-10 — feat/arm-next — Experimental-only cleanup, wax lot, Stage Fill Motion; arm-pi install
+================================================================================
+Integration branch feat/arm-next (not pushed, not merged to master) now carries:
+experimental-only (Protocol mode for the arm removed), runner 0.6.7 lookahead window,
+Jog Cartesian + Dry Fill removal, dry-run removal (runner 0.6.8 refuses dry programs),
+wax source lot on Experimental runs (shared src/lib/server/manufacturing/wax-lots.ts;
+Start refused without a usable lot), Stage page without the stage .py (Fill Motion
+plays the compiler's hole approach via src/step-program/compile/hole-approach.ts),
+the dead Protocol-loop lock on the Stage page, and leftover cleanup (~6,170 lines:
+May routes, older-Pi fallbacks, RobotArm/RobotArmServo models, 14 redirect pages,
+deck scripts/labware/runbook, NEXT_STEPS.md, repo app.py copy, src/arm, URDF,
+Mac-era scripts, Pi /ot2/loop/scanner-* routes).
+DB: 15 unused rows (arm deck labware, robot_arms, robot_arm_servos) moved to
+archived_records with audit_log 'archive' rows.
+Gates at 5ce5307d: npm run check 14 errors (baseline 14); unit tests 144 files pass;
+ot2-step-runner tests OK.
+
+Pi install (arm-pi, alejandrospi3), 2026-12-10 12:16 local — robot-arm service:
+Source: branch feat/arm-next @ commit 5ce5307d (services/robot-arm/src)
+Files: server/ot2_link.py (loop + scanner routes removed), server/gpio_events.py,
+server/video_log.py, server/recordings_admin.py, hardware/replay_settle.py
+(load_frames removed); server/loop_driver.py moved aside. Backups: *.bak-pre-cleanup-20261210.
+Idle check before (no active step or wax runs). Service restarted clean; openapi 200,
+78 routes; /ot2/* now link, link/discover, calls, api/{path}, stream, step-run.
+Rollback: for each file, mv <f>.bak-pre-cleanup-20261210 <f>; sudo systemctl restart robot-arm.
+Bridge 1.8.0 stays on B07 only; R04/B14 keep 1.7.3 (Robot Arm changes go on B07 only).
+
+Runner install (B07 only, ot2-b07-steprunner), 2026-12-10 18:55 UTC — ot2-step-runner 0.7.0:
+Source: branch feat/reagent-step-program @ commit 277e0d7b (services/ot2-step-runner)
+Files: executor.py, probe.py, program.py, robot_state.py, runner.py, tips.py, tube_model.py.
+Backups: *.bak-pre-0.7.0 in /data/ot2-step-runner. Idle check before (no active step runs,
+runner idle). Runner tests: 299, one timing-sensitive failure that passed on rerun.
+Restarted clean; BIMS sees state idle, version ot2-step-runner/0.7.0.
+Includes 0.6.8 (dry programs refused) and 0.7.0 (reagent programs). Wax programs unchanged.
+Rollback: for each file, mv <f>.bak-pre-0.7.0 <f>; systemctl restart ot2-step-runner.
+2026-12-10 — feat/ot2-wifi-rejoin — B07 Wi-Fi rejoin watchdog
+================================================================================
+Experimental runs said Runner/OT-2 not answering. B07 left Aquinas_Townpark Wi-Fi at 02:47 UTC; at 03:32 the
+router refused it a few times and NetworkManager marked it no-secrets and stopped trying, so the step
+runner could not reach BIMS on Vercel for 13 h (Protocol mode still worked: it reaches B07 through the
+arm Pi cable). Rejoined by hand at 15:37 (nmcli con up), runner back at 15:38.
+New services/ot2-wifi-rejoin: wifi-rejoin.sh checks wlan0 every 60 s and after 2 misses runs nmcli con up
+on the most recently used saved Wi-Fi; boot.d/50-ot2-wifi-rejoin starts it at boot as a transient
+systemd unit (Opentrons runs /data/boot.d; nothing written outside /data). Installed and running on B07
+15:43 UTC (md5 6a7e6ec3 / f6d8e8ce). Shell only; npm run check not affected.
+Tested 16:53 UTC (B07 idle): nmcli dev disconnect wlan0; the watchdog rejoined Aquinas_Townpark at 16:55:33,
+106 s after the drop (2-check rule), internet back.
+TO DO, every OT-2 (Alejandro: very important): replace the SD card with a high-endurance card, cloned
+image-for-image (software, /data and calibration unchanged). B07's is a 2019 SC16G at ~59 ms per write; its
+stalls froze B07 34 s on 2026-12-09 and 13 s on 2026-12-10. Not started.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Robot Arm Set Steps 1 and 2 (model, seed, resolver, armClient)
+================================================================================
+LINES-DESIGN.md Steps 1 and 2 under the decided name Robot Arm Set (one OT-2 + its arm Pi). No
+behaviour change for today's one Set (B07 + arm-pi).
+Step 1: new model RobotArmSet (src/lib/server/db/models/robot-arm-set.ts, collection
+robot_arm_sets; unique indexes on robotId, armPi.deviceId, number; armPi.keyHash select:false, left
+empty) exported from the models index. scripts/seed-robot-arm-set.ts reports Set 1 from
+arm_wax_fill_settings, opentrons_robots, step_program_runners, chute-scan host, camera names and
+ROBOT_ARM_BASE_URL (never printed); --apply inserts it plus an audit row, never touches an existing
+Set. Dry run only so far; not applied. After applying, run scripts/ensure-indexes.ts then --apply.
+Step 2: src/lib/server/robot-arm-set.ts getRobotArmSet() (30 s cache per reference, null on no row
+or DB error). robot-arm-client.ts runs every call against an ArmTarget; armClient(set) factory;
+robotArm = armClient(Set 1) with the env + 'tunnel' row fallback; tunnel cache, last good route and
+move sequence keyed by set id. Set 1 keeps the 'tunnel' row and env Funnel wins until Step 10.
+New tests robot-arm-set.test.ts, robot-arm-client.set.test.ts. Unit suite 152 files / 2214 passed.
+npm run check: 14 errors (baseline 14), none in touched files. Not pushed.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Robot Arm Set Step 4 (setId on arm logs) + 5-minute Set cache
+================================================================================
+getRobotArmSet now caches a found Set and a "no row" for 5 minutes (fewest Atlas trips,
+LOCAL-FIRST-1); a failed lookup still retries after 5 s.
+Step 4: setId (+ indexes) on robot_arm_moves, robot_arm_changes, robot_arm_chute_scans,
+robot_arm_test_runs, robot_arm_verified_runs. Every write stamps it (robot-arm-set.ts setStamp /
+stampMoveRows): Pi calls with the called Set, OT-2 rows with their OT-2's Set, the rest with the
+default Set; nothing before the seed. Write sites: robot-arm-move-log, robot-arm-client, arrival,
+chute-scan, change-log, tests, verified, ot2-arm-link, ot2-move-log (GPIO/video/OT-2 rows), step-program
+runner, video-log route. Reads unchanged. New scripts/backfill-robot-arm-setup-ids.ts (report only;
+--apply writes through the driver, setId only, batches of 1,000). Dry run: moves 40,049 to stamp,
+1,340 of other OT-2s left; changes 964; chute scans 45; test runs 34; verified runs 0. Not applied.
+Indexes: run scripts/ensure-indexes.ts then --apply (moves in a quiet hour). Unit suite 152 files /
+2219 passed. npm run check: 14 errors (baseline 14). Not pushed.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — No setId backfill; OT-2 robot logs as their own row
+================================================================================
+Decided: immutable logs are never rewritten. Removed scripts/backfill-robot-arm-setup-ids.ts (never
+applied). LINES-DESIGN.md "Rows Written Before Step 4": a row without setId is Set 1's when it is an
+arm row or a row of B07; another OT-2's row belongs to no Set; changes, chute scans, test runs and
+verified runs without setId are Set 1's. No reader filters by setId yet (Step 7 applies the rule).
+ot2-arm-link attachRobotLogs: the update of the hop row in robot_arm_moves was refused by the immutable
+middleware and swallowed (confirmed by a unit test against the real model), so OT-2 5xx rows never got
+the robot server's logs. Now a new row (device link, kind ot2_robot_logs, moveId = hop) carries
+detail.robotLogs; immutable rule untouched. Unit suite 153 files / 2224 passed. npm run check: 14 errors
+(baseline 14). Not pushed.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Robot Arm Setup renamed Robot Arm Set; Set holds Opentron, arm, Pi, controls
+================================================================================
+User decisions: the name is Robot Arm Set (RobotArmSet, robot_arm_sets, setId, getRobotArmSet,
+armClient(set), setStamp; files robot-arm-set.ts, seed-robot-arm-set.ts). Nothing had been written to the
+DB, so no migration. A Set = one arm Pi + one robot arm + one Opentron + the Pi's solenoids and conveyor
+(GPIO) + one camera: opentron {robotId, name}, arm {name}, armPi {name, deviceId, ...}, cameras [{name}],
+controls [{kind, name, gpio, pin}]. Set 1 seed (report only, not applied): "Robot 3 B07 Set", Opentron
+"Robot 3 B07", arm "Robot 3 B07 Robot Arm", Pi "Robot 3 B07 Robot Arm Pi"; camera external; controls
+Bottom Solenoid GPIO 17, Top Solenoid GPIO 27, Conveyor Belt GPIO 22 = Pin 15. Unit suite 154 files /
+2228 passed. npm run check: 14 errors (baseline 14). Not pushed.
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Scripts never build indexes; Set 1 solenoid pins; Steps 3 and 7 (per-Set singletons, Set picker)
+================================================================================
+Seed and every new script connect with { autoIndex: false, autoCreate: false } (the seed's first apply had
+built indexes). Seed fills Bottom Solenoid GPIO 17 = Pin 11, Top Solenoid GPIO 27 = Pin 13 (map in
+src/lib/robot-arm/header-pins.ts); scripts/set-robot-arm-set-controls.ts fills them on the existing Set 1
+(report by default, --apply writes + audit_log row; not run with --apply here).
+Step 3: keyed singletons through setKeys(set) in robot-arm-set.ts. Set 1 (legacy ids) and no Set row keep
+'default' / 'home' / 'arm' / 'tunnel' / 'robot-arm-pi'; Set N uses <setId> / <setId> / arm:<setId> /
+tunnel:<setId> / armPi.deviceId. Setup (arm-wax-fill getSettings/saveSetup/saveAnimations/setNextTip,
+step-run options), Home (robot-arm-home), the motion lease (robot-arm-motion; Step Program runs claim their
+robot's Set), the cable link (ot2-arm-link: the robot's Set's Pi, one status cache per Pi) and the layout's
+DeviceEvent id all take a Set; left out = the default Set, so every other caller is unchanged.
+Step 7: the Run and Stage Calibration robot menus are the Set picker (switchSet, cookie bims_arm_set,
+robot-arm-set-picker.ts); with no Set row they stay the robot list. Run page load and actions, the layout,
+/api/robot-arm/quiet, arm-link, ot2-link and cameras/stream-url use the picked Set. stream-url publishes the
+env origins only for Set 1. Teach, Calibrate Home/Arm, Maintenance, animation and vision still use the
+default Set. Tunnel registration still writes 'tunnel' only (needs per-Pi keys). Operator change with one
+Set: the robot menu lists "Robot 3 B07 Set" instead of every OT-2. Unit suite 156 files / 2238 passed.
+npm run check: 13 errors (baseline 14). Not pushed.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/7d7aSPoBxP31b3PZdGUM6qPTijcD
+Source: branch master @ commit d328b9bd (merge of feat/arm-next)
+Retrieve this exact code: git checkout master at commit d328b9bd
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Experimental as the Robot Arm mode (Protocol/dry/Dry Fill/Jog
+Cartesian/Test Mode removed), reagent Step Program + Run page fields, wax source lot on
+Experimental runs, Stage Fill Motion like a real run, untaught rack refusal with normal-fill
+fallback, reagent teach pipette, B07 Wi-Fi watchdog, leftover audit + Robot Arm Setup docs.
+Gates: npm run check 14 errors (baseline); unit 150 files / 2198 pass; runner tests OK.
+
+================================================================================
+2026-12-10 — feat/arm-signing — BIMS signs arm Pi calls with one Ed25519 key (ARM-SIGN-1)
+================================================================================
+BIMS proves itself to each arm Pi: BIMS holds one Ed25519 private key, each Pi holds only the public
+key, so BIMS stores no per-Pi secret and a stolen Pi cannot sign as BIMS. Not live anywhere yet.
+BIMS: src/lib/server/arm-signing.ts (signArmRequest -> x-bims-ts/nonce/key-id/sig over method,
+path+query, ts, nonce, key id, body sha256), model bims-signing-key.ts (bims_signing_keys/arm-pi,
+private key select:false, loaded once per instance), scripts/arm-signing-key.ts (report; --apply
+creates once). NOT wired into robot-arm-client.ts yet (goes in armRequest, signed per attempt).
+Pi: services/robot-arm/src/server/bims_auth.py, pure ASGI middleware; a valid signature gets the Pi's
+own ROBOT_ARM_API_KEY as x-api-key so require_api_key is unchanged. Modes either (default; shared key
+still works, B07 never cut off) / signed / off. Installer scripts/install_bims_auth.py (two
+# ARM-SIGN-1 lines; --check, --uninstall). Not installed on arm-pi.
+Measured: Node sign 42 us; Pi-side verify 85 us (cryptography), 75 us (PyNaCl), 583 us stdlib
+fallback, all on the workstation.
+npm run check: 14 errors (baseline). Unit: 151 files, 2220 pass. Python tests_local all OK.
+
+Install (2026-12-10 ~14:23 Pi local) — ARM-SIGN-1 live in mode "either":
+- BIMS signing key created: bims_signing_keys/arm-pi, key id 3d886a726f68ec3a (audit_log row). Only the
+  public key was printed: 8SCtcGXVoWN6ALdtOIThRK46lrvNgQKNOcoS2Xt5xm0=
+- arm-pi (Robot 3 B07 Robot Arm Pi): cryptography 51.0.1 (+cffi 2.1.1, pycparser 3.12) added to
+  ~/robot-arm via `uv add --no-sync` then `uv sync`; no other package version changed (lock diffed).
+  Backups pyproject.toml/uv.lock .bak-pre-cryptography-20261210.
+- Copied src/server/bims_auth.py (md5 08e618a6) and scripts/install_bims_auth.py (md5 05811420);
+  .env gained BIMS_SIGNING_PUBLIC_KEYS + BIMS_AUTH_MODE=either (backup .env.bak-pre-bims-auth-20261210).
+- install_bims_auth.py: app.py md5 793179cd -> 3e0d0a32, backup app.py.bak-bims-auth. Restart while idle
+  (no step runs, no arm session). Startup clean.
+- Verified: shared key 200, no key 401; BIMS-signed + wrong key 200; replay 401; tampered ts 401;
+  unsigned + wrong key 401. Pi log shows only the two expected rejection lines. Pi verify 138 us/call.
+- BIMS wiring (armRequest in robot-arm-client.ts) not done yet: waits for feat/robot-arm-setup.
+Rollback: BIMS_AUTH_MODE=off in ~/robot-arm/.env + restart; or install_bims_auth.py --uninstall + restart.
+
+================================================================================
+2026-12-10 — feat/reagent-lot-parity — Robot Arm Run page Fill Lot step matches the reagent wizard
+================================================================================
+Alejandro, 2026-12-10: "Make them match exactly. Don't change things." The arm Run page's Fill Lot
+menu (today's open fill lots, fillLotId only) is replaced by the reagent wizard's Fill Lot step.
+- Shared, moved unchanged out of reagent-filling/+page.server.ts: openDayFillLot, the selectFillLot
+  fill lot check (fillLotRunFields), the recordBatchNote pull-then-push (writeBatchNote), in
+  $lib/server/manufacturing/fill-lot-choice.ts; the wizard load's reagent lot / last deck / default
+  reads in reagent-choices.ts (findResearchReagentLots, findLastTodayDeckOnFillLot,
+  defaultReagentLotIdFor). ReagentPreparation.svelte untouched.
+- Run page (Fill = Reagent): the wizard's heading, paragraph, select, info box, empty-list line and
+  Batch Note, verbatim. Setup autosaves, so the pick opens or joins today's fill lot at once and
+  stores fillLotDay/fillLotId/fillLotNumber/reagentLotId/reagentLotNumber (ArmWaxFillSettings).
+  A choice from an earlier day is not used: page and Start take today's default (today's last
+  deck's reagent lot when its fill lot is open, else none). Change Log: setup.reagent_lot added.
+- Batch Note: stored with the Setup (per Set), used on its day; on the run at Start; written on each
+  recorded cart at the run's end and on late fills; Save Note during a run writes it on the carts
+  already reported filled. "Applies to N cartridges" omitted.
+- Start: "Fill lot not found or closed" / "The fill lot's reagent lot is missing or retired"
+  (wizard words) replace "Fill Lot Not Open". Runs join the lot via finalizeReagentRun as before.
+npm run check: 14 errors, 448 warnings (same as d89dd375 baseline in this worktree).
+Unit: 159 files, 2292 pass, 1 skipped.
+
+================================================================================
+2026-12-10 — feat/movelog-ui — Movement Log shows from the database first; two device indexes created
+================================================================================
+Movement Log speed, part 3, combined with the chips branch (bfe14c9b) and the speed branch (8e58b792, merged in).
+- Measured (feat/movelog-speed, scripts/time-movement-log.ts): the DB is not the slow part, ~0.1-0.2 s per read.
+  The page waited on the OT-2 bridge first: GET /runs p50 1.3-1.8 s, p90 up to ~4 s, up to a 6 s budget per load;
+  B07's bridge GETs all expired at 30 s.
+- Fix: the OT-2 / GPIO / video reads left the page load. New src/lib/server/move-log-sync.ts (syncMoveLogDevices)
+  behind POST moves/sync/+server.ts (exports only POST, manufacturing:read). The page shows the DB rows at once,
+  shows "Reading Devices…", then calls sync; if it wrote rows (robotArmMoveWrites counter or OT-2 logged > 0) the
+  page runs invalidateAll() to read the log again. Load More never syncs.
+- Indexes: created by Alejandro's go on robot_arm_moves { device: 1, at: -1 } and { device: 1, kind: 1, at: -1 }
+  with scripts/ensure-indexes.ts --apply (report first: only those two missing, 191/192 models ok).
+- Tests: moves/sync/server.test.ts (3). npm run check 13 errors (baseline); unit tests 162 files, 2309 passed.
+- Not merged into feat/robot-arm-setup yet: Alejandro said wait.
+2026-12-10 — feat/teleop-sessions — Arm Sessions moved off History to Teach › Teleop Sessions
+================================================================================
+Alejandro's call: the raw arm session log (RobotArmRun, robot_arm_runs: 54 rows, 52 teleop, last
+2026-08-05; plays no longer land there) leaves the History page and lives on Teach as "Teleop
+Sessions", under the Teleop card. It shows only while the Teleop card is shown (the card's Hide/Show,
+hidden by default), and its rows are fetched client-side then, so a Teach page load runs no query.
+Same type/status filter chips, 50 per page, newest first, same columns; type links still open
+history/[id] (its back link now says Back To Teach). Filters and pages refetch, no page navigation.
+- New GET teach/sessions/+server.ts (manufacturing:read; ?type=&status=&page=; unknown values
+  ignored) + server.test.ts (permission, filters, pagination: 5 tests).
+- New $lib/components/robot-arm/TeleopSessions.svelte, mounted by TeleopRecordPanel when shown.
+- History: Arm Sessions tab, ?view=sessions branch, filters and the RobotArmRun query removed; an old
+  ?view=sessions link just shows the wax-fill runs. Header comment updated.
+npm run check: 14 errors (same 14 on the base commit f4a9f719; none in touched files).
+Unit: 158 files, 2283 pass, 1 skipped.
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Movement Log auto Load More; Teleop Sessions own Hide/Show; rail back to xl
+================================================================================
+- Movement Log: when the chips / Exact Type leave fewer rows shown than the Newest number, the page runs
+  Load More by itself. Stops when nothing older is left, on a fetch error (no retry loop), at the Newest
+  number, after a fetch that added no shown rows, and after 10 automatic fetches per filter change. Load
+  More button kept. shouldAutoLoad() + AUTO_MORE_MAX in src/lib/robot-arm/move-pages.ts (5 tests in
+  move-pages.test.ts); wired in maintenance/moves/+page.svelte.
+- Teach: the Teleop card is headed "Teleop Controls". Teleop Sessions has its own Hide/Show (HideToggle,
+  key robot-arm:teleop-sessions-hidden, hidden by default), independent of Teleop Controls, and fetches
+  only while shown. Files: TeleopRecordPanel.svelte, TeleopSessions.svelte, text-sizes.ts (comment),
+  teach/sessions/+server.ts (comment).
+- Robot Arm layout: the Arm Status / Arm Camera rail drops below the content under xl (1280px) again,
+  not 1500px; solid rail panel, z-10 column and text wrapping kept. File: robot-arm/+layout.svelte.
+npm run check: 13 errors (baseline, none in touched files). Unit: 166 files, 2352 passed, 1 skipped.
+
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Robot Arm Sets: Steps 5, 6, 9 merged; Cart Check fixed Pre-fetched
+================================================================================
+Five parallel branches merged into feat/robot-arm-setup (then into feat/arm-run-tweaks on localhost:5180):
+- feat/set-pi-identity (Step 5): per-Pi Ed25519 keys + x-arm-device (src/lib/server/arm-pi-auth.ts,
+  arm-pi-keys.ts, scripts/arm-pi-device-key.ts, services/robot-arm arm_identity.py + install_arm_identity.py,
+  PI_IDENTITY.md). Mode "either": the shared key still works and can only mean Set 1. NOT installed on the Pi.
+- feat/set-teach-per-set (Step 6): setId on poses, move sets, sequences; Teach follows the picked Set;
+  Import From Another Set (shows only when a second Set exists) copies a move set + its poses, never plays.
+- feat/set-calib-per-set (Step 6): setId on camera presets, AprilTags, tag/pose calibrations, recordings,
+  R2 trash (Set N keys get a <setId>/ prefix); Home falls back per Set; Calibrate follows the picked Set.
+- feat/set-maint-per-set: Movement Log, Change Log, Tests, History, chute scans, run holder, Stop read the
+  picked Set (robot-arm-set-logs.ts). OT-2s in no Set (R04, B14) leave the Robot Arm Movement Log (Alejandro: good).
+  Jog + moving tests now claim the motion lease.
+- feat/set-floor-routes (Step 9): BIMS_ROLE=floor + armPi.lanUrl puts the LAN route first (off by default;
+  Vercel never tries it). docs/agent/LINES-DESIGN.md renamed ROBOT-ARM-SETS-DESIGN.md, Line wording -> Set.
+- Conflicts resolved by hand: robot-arm-verified.ts imports, maintenance/control (recording trash takes the
+  picked Set), robot-arm-animation.ts readArm/requireIdle take a Set or a Pi client, robot-arm-change-log.ts
+  (set or setId), the design doc tables.
+- Also: Cart Check + Snapshot Max Age left the Run page Setup; every Run-tab start is Pre-fetched at 30 min
+  (RunModeSection.svelte removed). Movement Log auto Load More, Teleop Controls / Teleop Sessions Hide, rail xl.
+- Index created (Alejandro's go): robot_arm_moves { setId: 1, device: 1, at: -1 }. Declared, NOT created yet:
+  { setId, archivedAt, name } on poses/move sets/sequences; 7 Calibrate indexes (camera presets, tag and pose
+  calibrations, tags, archive entries, deleted recordings, recording cleanups).
+- Hardware docs on feat/set-hw-docs (c8005022): docs/hardware/FLOOR-NETWORK-SHOPPING-LIST.md and
+  OT2-SD-CARD-REPLACEMENT.md.
+- npm run check 13 errors (baseline); unit tests 187 files passed. Pi Python tests: the same Windows-only
+  failures as master (file locks, timing); the new arm_identity tests pass.
+- Not merged to master yet.
+
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Pi identity installed on Robot 3 B07 Robot Arm Pi; 10 per-Set indexes
+================================================================================
+- Indexes created (Alejandro's go): setId indexes on robot_arm_poses, _move_sets, _sequences (setId, archivedAt, name),
+  _camera_presets, _tags, _tag_calibrations, _pose_calibrations, _archive_entries, _deleted_recordings,
+  _recording_cleanups. ensure-indexes reported exactly those 10 first.
+- Pi identity (Step 5) on arm-pi: idle checked (no session, 0 step runs, 0 wax fills). Pi copies of barcode.py,
+  bims_changes.py, outbox.py, ot2_link.py matched the pre-change repo md5s; replaced from git (LF) with
+  *.bak-pre-arm-identity-20261210; arm_identity.py + scripts/install_arm_identity.py added. Installer (backend:
+  cryptography) wrote ARM_DEVICE_ID=robot-arm-pi + ARM_DEVICE_KEY_FILE (backup .env.bak-arm-identity), key file 0600,
+  key id 1eed5a2acafebf1f. scripts/arm-pi-device-key.ts --apply wrote the public half to Set 1. robot-arm restarted
+  (up in 2 s, no errors). A Pi-signed request verifies against the key in Mongo; a tampered body does not.
+- Shared key is still sent, so production BIMS (no verifier yet) is unaffected.
+- arm-tunnel not updated: its install.sh needs a sudo password; new files staged in ~/arm-tunnel (old ones backed up).
+
+
+================================================================================
+2026-12-10 — feat/robot-arm-setup — Floor BIMS on the iMac; B07 runner pointed at it
+================================================================================
+- Wi-Fi to the cloud measured on the arm Pi (63% signal, 0/40 loss, ~50 ms, one reconnect in 30 h, no BIMS
+  connection failures in 7 days): not a weak spot, so the floor network is the switch only (no router).
+- Pi identity: arm-tunnel installed with sudo (password was in memory notes); registered with BIMS first try.
+- Floor BIMS on the lab iMac (via its Claude session): code = git bundle of feat/arm-run-tweaks 6fee53a5 served
+  over the Pi cable (no GitHub push); ~/bims-floor/app, Node 20, npm ci; .env 600 with the Mac's existing
+  MONGODB_URI + AGENT_API_KEY, the Pi's ROBOT_ARM_API_KEY (one-time transfer over the cable, Alejandro's OK;
+  temp file deleted), ROBOT_ARM_BASE_URL = Funnel, BIMS_ROLE=floor. Set 1 armPi.lanUrl = http://10.77.0.1:8000
+  (audited). Confirmed: ~310 arm calls from 10.77.0.81 over the cable while Alejandro clicked around.
+- Vite rebound to 10.77.0.81:5190 (cable only). install_floor_forward.sh now takes FLOOR_PORTS; Pi forward
+  carries 8790 (helper, still 403 = reachable) and 5190. B07 runner BIMS_BASE_URL -> http://169.254.42.1:5190
+  (backup .env.bak-pre-floor-bims-20261210), restarted while idle; heartbeat reaches BIMS (first one 3.2 s while
+  the dev server compiled, then normal).
+- No Mac autostart yet (tomorrow, a user LaunchAgent). If the Mac is off, B07 step runs cannot reach BIMS.
+
+================================================================================
+2026-12-11 — master — Robot Arm Sets, Sonic fixes, Movement Log, Teleop, floor BIMS merged to master
+================================================================================
+- Merged feat/robot-arm-setup (Set picker, per-Set Teach/Calibrate/Maintenance data, Pi identity, floor routes,
+  floor forward ports) and feat/set-hw-docs (floor network shopping list, OT-2 SD card procedure) into
+  feat/arm-run-tweaks, then feat/arm-run-tweaks (Sonic fixes, Movement Log background fetch, Teleop Controls /
+  Teleop Sessions, Run Setup without Cart Check) into master. Alejandro's go.
+- Fill lot tests failed from 2026-12-11: the shared fill lot opener reads the real clock while the tests' NOW is
+  2026-12-10. Test fix only: Date pinned with fake timers in fill-lot-choice.test.ts and reagent-effects.test.ts.
+- npm run check: 13 errors (baseline). Unit tests: 188 files, 2532 passed, 1 skipped.
+- Mac floor BIMS now a LaunchAgent (com.brevitest.bims-floor, ~/bims-floor/start.sh waits for 10.77.0.81 then
+  vite dev --port 5190 --strictPort, KeepAlive). Installed by the Mac's Claude session with Alejandro's OK while
+  B07 was idle; /login 200. Not yet tested across a real reboot.
+
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/5UNWFmJ8PWf9vbm48daSdHSxdHUv
+Source: branch master @ commit 2716a903 (merge 10311495 of feat/arm-run-tweaks 867d67ba)
+Retrieve this exact code: git checkout master at commit 2716a903
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Robot Arm Sets (pickers, per-Set data, Pi identity), Sonic fixes, Movement Log, Teleop.
+
+================================================================================
+2026-12-11 — feat/set-per-set-finish — Every Robot Arm feature follows the picked Set
+================================================================================
+Finished the per-Set work in docs/agent/ROBOT-ARM-SETS-DESIGN.md. With only Set 1 in the database, behaviour
+and page text are unchanged.
+- Verified runs (robot-arm-verified.ts, robot-arm-animate-actions.ts): Start, Capture and Check use the picked
+  Set's move set, pose references, Pi and lease. Each run is stamped with its Set, and only one runs at a time
+  per Set. Next and Stop use the run's own Set: Next refuses if that Set can't be read, and Stop then goes to
+  the picked Set. Single-run reads and pose references are filtered by Set. The Teach, move set and sequence
+  loads pass the Set to the run holder, pose references, the active run and the Home markers.
+- Conveyor and solenoids (robot-arm-conveyor.ts, testFire/solenoidStatus): these use the picked Set's Pi and
+  save the default pulse on that Set's Setup (Set 1 keeps 'default'). Audit rows use the Set's Pi device id
+  (Set 1 keeps 'robot-arm-pi'). The GPIO sync now runs for any Set.
+- Torque, Stop, Thermal and depth mode routes use the picked Set. If the Set can't be read, Torque and Stop
+  go to the default Set's arm.
+- Step Programs (step-program/inputs.ts only): grab, withdraw and fail resolve from the robot's Set.
+- Maintenance tests: the "Not Kept Per Set Yet" skips are removed. Return Home, Home Check, Depth Sanity and
+  Camera Preset Readback run on the picked Set.
+- Cleanup and Overlay: drafts are read and edited from their own Set, and the arm buttons and Save To Pi use
+  that Set's Pi. Send To Animate stamps the new poses and move set with the Set.
+- Arrival and Pose Saved rows read the picked Set's arm. Teach's Teleop Sessions are filtered by Set.
+  robot-arm-set-data's ownsUnstampedRows is now number === 1, the same rule as the logs and Teach.
+- Still on the default Set: the replay.stop webhook (torque backstop and its Arrival row), session rows,
+  datasets, and solenoid/conveyor pin numbers (constants, which match Set 1's controls[]).
+- No new index: the filters use the setId indexes already declared.
+- Tests: new robot-arm-verified.set, robot-arm-conveyor.set, robot-arm-cleanup-edit.set and
+  api/robot-arm/torque/server.test. Updated robot-arm-tests.set, step-program/inputs, teach/sessions and
+  depth/config tests. The full unit run had 13 load-related timeouts (robot-arm-client.*, sonic); every one
+  passed when rerun alone. npm run check: 14 errors (13 baseline plus the env-dependent research-proxy.ts),
+  none in files touched here.
+
+================================================================================
+2026-12-11 — chore/audit-sets-server — Server-side clean-up of the Robot Arm Sets work
+================================================================================
+Behaviour-preserving clean-up of the server code the parallel Sets / per-Set finish work left behind. No UI
+text, API shape, stored field or route changed.
+- One "Set 1 or missing" rule: robot-arm-set-data, robot-arm-set-logs and robot-arm-teach-scope each had their
+  own ownsUnstampedRows, read filter and stamp. All callers now use setRowFilter(set, field) and setIdStamp in
+  robot-arm-set-logs.ts. Removed the two rowInSet helpers (tests only) and TeachSetArg (same as SetArg).
+- One pickedArm(cookies) in robot-arm-set-picker.ts for the picked Set and its Pi client. It replaces the
+  private copies in Control, Jog, Sync Zero and the conveyor, and the inline
+  armClientFor((await selectedRobotArmSet(cookies)) ?? undefined) in the camera snapshot/controls, depth and
+  torque GET routes. Removed the pickedSet alias in robot-arm-animate-actions. setLabel replaces three copies of
+  `name || Set N`. Torque POST and Stop keep their own paths.
+- Dead code: six unused robot-arm-client wrappers (robotArmFetchRaw/Bytes, readServosTimed/Registers/Trace,
+  readReplayMeasured) and the copied audit helper in robot-arm-teach-import. Also two doubled doc comments,
+  and a stale note on the Control page (the recording trash is per Set now).
+- Found, not changed (it would change behaviour): holdAfterReplayStop still holds the default Set's arm. GET
+  /api/robot-arm/ot2-link lets any logged-in user in without requirePermission (this was already so).
+- npm run check: 14 errors (13 baseline + research-proxy.ts), none in files touched here. Unit tests: 2559 pass.
+  robot-arm-client.routes "tries the tunnel first..." fails alone too, and it fails the same way on the base
+  commit 6dbe4b2f (5 s budget under load).
+2026-12-11 — chore/audit-arm-ui — Robot Arm / Sonic UI audit: dead code, copied helpers, comment wording
+================================================================================
+Behaviour-preserving cleanup of code changed since d328b9bd (Robot Arm .svelte pages and components,
+$lib/robot-arm, move-log / fill-lot / reagent-choices / arm-wax-fill / ot2-arm-link server helpers, Sonic page).
+No visible text, layout or UI field changed.
+- Dead code: move-log-read.ts (readBesideSyncs) and its test were never called; move-types groupKindQuery and
+  moveSelectionQuery had no callers (tests now check buildMoveQuery directly); the Sonic page's unused
+  applyAction import and directUpload prop type. deviceOf lives in move-types so groupOfKind reuses it.
+- Copies merged: History and Teach > Teleop Sessions share statusColor / formatTime
+  ($lib/robot-arm/history-format.ts); the Run card and Calibrate > Stage build their Set-or-robot menu with
+  robotMenuItems ($lib/robot-arm/set-menu.ts); the Movement Log starts from ALL_SELECTED.
+- Needless casts dropped (RackStudio setRobotId, defaultReagentLotIdFor). Comments say Set / Robot Arm, not
+  "arm line" (Run, Stage, Movement Log, History, ot2-arm-link, arm-wax-fill).
+- Totals: 18 files, +83 / -181 over 3 commits.
+- Not done, listed for a later decision: RackStudio's heading shows "Robot Arm Line" (visible text) and the
+  rackLine / armLine identifiers; the Sonic +page.server.ts still has the presign / record actions the page no
+  longer calls (out of scope here); the Run / Stage robot menus and SetPicker repeat the same dropdown markup.
+npm run check: 14 errors (13 baseline + env-dependent research-proxy.ts), 448 warnings, none new. Unit tests:
+2548 pass; robot-arm-client.routes and sonic leave-one-out time out at 5 s under load (files not touched).
+2026-12-11 — feat/floor-local-db — Floor local database: mirror + outbox for B07 step runs (Phase 2)
+================================================================================
+- LOCAL-FIRST-1-C parts 1 and 2, built for the iMac floor BIMS (not a mini PC). All code in
+  src/lib/server/floor/: config.ts (switch: BIMS_ROLE=floor via isFloorServer AND FLOOR_MONGODB_URI; never on
+  Vercel), db.ts (local + Atlas source handles; writes to mirrored collections refused in code), mirror-spec.ts,
+  mirror.ts (one Atlas change stream per collection, resume token in floor_sync_state, full compare by updatedAt
+  at start-up and hourly, filtered copies), outbox.ts + forward.ts + cloud.ts (floor_outbox, seq from a counter
+  in the same transaction, forwarded in seq order to the cloud's unchanged step-runner routes, backoff, a 4xx
+  parks the entry and stops its run's scope only), heartbeat.ts, handlers.ts, route-gate.ts, runtime.ts
+  (single instance on globalThis, started from hooks.server.ts init, stopped on hot reload).
+- Routes: the 5 step-runner +server.ts files ask route-gate first and fall through to today's code on null.
+  New GET /api/agent/floor/status (agent key, read only). hooks.server.ts gains an init that starts the floor
+  only when switched on.
+- Mirror list fixed from what the routes read: step_program_runs (active only, no programJson), cartridge_records
+  (backing), bucket_cycles (open). Dropped: step_programs, arm_wax_fill_*, tip_calibrator_fixtures,
+  labware_definitions, *_labware_offsets, robot_arm_move_sets (compile/Start only, cloud until Phase 3),
+  production_buckets (skip wording only; those skips go to the cloud), step_program_runners (written, not read).
+- Check Cart on the floor answers fill / repeat / empty read / Accept Any Barcode from the mirror, records it in
+  floor_cart_checks and queues a cart_check entry that replays it on the cloud's check-cart (attach as today);
+  every other skip and reagent runs go to the cloud. Heartbeat summary: 45 s idle, 20 s during a run, at once on
+  a state change (one a minute would trip Start's 60 s and the arm page's 30 s freshness checks).
+- Checked read-only against Atlas: the change stream pipelines ($match filter, $unset programJson) are accepted
+  and resume from a saved token. Nothing written to Atlas; no indexes created.
+- Env: FLOOR_MONGODB_URI, FLOOR_MIRROR_URI (optional, falls back to MONGODB_URI read only), FLOOR_CLOUD_URL
+  (default production). Not switched on anywhere yet: MongoDB is not installed on the iMac.
+- Tests: src/lib/server/floor/*.test.ts (68 new). Unit suite: 193 files, 2600 passed, 1 skipped (one run had a
+  timing flake in robot-arm-client.routes.test.ts that passes alone). npm run check: 14 errors (13 baseline +
+  the env-dependent research-proxy one), none new.
+
+================================================================================
+2026-12-11 — feat/floor-local-db — Local database switched on for the iMac floor BIMS
+================================================================================
+- MongoDB 8.0.5 on the iMac (newest that runs on macOS 13; brew's 8.0.40 needs macOS 15 and was removed).
+  Official tarball, sha256 checked, ~/bims-floor/mongo, bound to 127.0.0.1, replica set "floor" (host 127.0.0.1),
+  LaunchAgent com.brevitest.bims-floor-mongo. Installed by the Mac's Claude session with Alejandro's OK.
+- Floor BIMS code: git bundle of feat/floor-local-db @ 8c18d82c served over the Pi cable (not pushed to GitHub);
+  FLOOR_MONGODB_URI added to its .env; restarted while the arm and B07 were idle (Alejandro's OK).
+- Mirror ready in about 2-3 min: step_program_runs 0, cartridge_records 32 (backing), bucket_cycles 4 (open).
+  Outbox empty. Mirror reads through MONGODB_URI until Jacob makes the read-only Atlas login.
+- Cloud sees B07's heartbeat every ~45 s while idle, as designed.
+- Rollback: remove FLOOR_MONGODB_URI, git checkout 6fee53a5 in ~/bims-floor/app, kickstart com.brevitest.bims-floor.
+
+================================================================================
+2026-12-11 — feat/floor-owned-runs — LOCAL-FIRST-1-C Phase 3: B07 step runs made and controlled on the floor
+================================================================================
+- With FLOOR_OWNS_RUNS=1 (on top of BIMS_ROLE=floor + FLOOR_MONGODB_URI) the iMac's floor BIMS makes wax step
+  runs itself: Start, Pause, Resume, Stop, Recover, the runner's assignment, control, heartbeat and events are
+  answered from the local floor_runs copy, with the internet up or down. Effects go up through the outbox
+  (run_created, run_assigned, run_control, run_end, release, request_done) to POST /api/agent/floor/sync.
+- Leases: cloud floor_leases {_id scope, owner, epoch, releaseSeq}. Online Start takes the lease first
+  (POST /api/agent/floor/lease); offline Start is provisional and run_created makes it real at epoch 1. Every
+  floor entry passes the epoch check; a mismatch is parked in floor_parked_entries, never applied. The run carries
+  step_program_runs.floorHeld so the cloud's own actions refuse it ("Held By The Floor"); the office's Stop becomes
+  a floor_requests row the floor polls every 5 s (GET /api/agent/floor/requests). Reclaim From Floor:
+  reclaimFromFloor() + scripts/floor/reclaim-from-floor.ts (report unless --apply; no button built).
+- Offline Start compiles from a Start Snapshot (resolveCompileInputs' answer + settings + options, taken with the
+  cloud's own helpers while online, refreshed every 5 min and on Run page loads) with the same compiler/checker.
+  Offline it skips the robot conflict and wax remaining checks; reagent Start needs the internet.
+- Sessions (Option B): floor_sessions keeps sessions the cloud confirmed (user without password fields); offline
+  the kept session is accepted until it expires. No offline logins. Option A (user mirror) noted as later.
+- Run page, robot-arm layouts and step panel keep their last answer in floor_page_cache for offline use.
+- Status route gains runs {leasesHeld, provisionalLeases, leasesLost, parked, snapshots, ...}.
+- New schemas (indexes declared, not created; run scripts/ensure-indexes.ts): FloorLease {owner}, FloorParkedEntry
+  {floorId, parkedAt}, FloorRequest {floorId, status, createdAt}, FloorSyncState. Nothing written to Atlas.
+- Tests: phase3.test.ts (21) + cloud-floor.test.ts (12) + 4 Held By The Floor tests in service.test.ts; floor and
+  Run page suites pass. Full unit run: the only failures are timing ones (robot-arm-client*, sonic, url-invariant,
+  compile 24 carts) that fail the same way on the base branch on this workstation.
+- npm run check: 14 errors (13 baseline + the env-dependent research-proxy one), none new.
+- Not merged, not pushed, not deployed; not switched on at the iMac.
+2026-12-11 — feat/arm-pi-signed-only — Every arm Pi call to BIMS signed; signed-only mode per Set
+================================================================================
+- Pi to BIMS call paths: tunnel (arm_tunnel.py), changes (bims_changes.py), chute scans (barcode.py),
+  OT-2 commands (ot2_link.py), held messages (outbox.py) already signed through arm_identity.bims_headers.
+  Two were not: the session webhook (bims_client.py, vendored on the Pi; repo copy now in
+  services/robot-arm/src/server/bims_client.py, signs each attempt, sends content= bytes) and Change Log
+  rows sent by scripts/bims_report.py and install_*.py (bims_changes loaded on its own could not import
+  arm_identity; bims_report.py now loads it from next to bims_changes.py). Shared/agent keys still sent.
+- BIMS: arm-pi-auth.ts takes a per-Set mode: env ARM_PI_AUTH_MODE when set, else robot_arm_sets
+  armPi.authMode ('either' default | 'signed'), judged by Set 1 (the only Set the shared key can be).
+  In 'signed' anything without a valid signature is 401 with "[arm-pi-auth] signature refused". A failed
+  Set read keeps the last Set 1 seen, so it cannot fall open. Webhook now verifies signatures too
+  ({ sharedKey: false, agentKey: true }: agent key as before, never the shared arm key); changes and
+  chute-scans take the agent key through the same call, so 'signed' refuses it there too.
+- scripts/arm-pi-auth-mode.ts --set 1 --mode signed [--apply]: report first, AuditLog row, refuses
+  'signed' on a Set with no public key. Not run (no database writes).
+- Not done: target deviceId in the BIMS to Pi signature. It changes the signed text and needs a per-Set
+  switch so BIMS only sends the new form to Pis that take it; left for a decision.
+- Tests: src/routes/api/robot-arm/pi-routes-auth.test.ts (5 routes x signed ok, tampered, replay,
+  either/signed, Set 2 key as Set 1, env wins), arm-pi-auth.test.ts (per-Set mode, agent key option);
+  Python test_arm_identity (bims_client signs each attempt, unsigned without ARM_DEVICE_ID,
+  bims_report loads the signer), test_outbox (signed bims_client md5 is known to install_outbox.py).
+- npm run check: 14 errors (13 baseline + the env-dependent research-proxy.ts one), none in changed files.
+  Unit tests: 189 files pass (one timing flake in robot-arm-client.routes.test.ts passes alone).
+  Python tests_local: 136 run; the failures are the same Windows timing/lock ones master shows.
+- Pi install pending review: bims_client.py, scripts/bims_report.py (+ install_outbox.py), backups
+  *.bak-pre-signed-only-20261211, sudo systemctl restart robot-arm. arm-tunnel files unchanged.
+================================================================================
+2026-12-11 — chore/audit-floor-python — Floor + arm signing cleanup, no behaviour change
+================================================================================
+- Audit of src/lib/server/floor/, the cloud floor routes, the step runner floor gates, the floorHeld
+  guards, scripts/floor/, arm-pi-auth/arm-signing/arm-pi-keys and the Pi Python changed since d328b9bd.
+- 68d854f6 floor helpers: FLOOR_ID_RE and run scopes once (scope.ts); sync key fallback is floorSyncKey;
+  within() once (cloud.ts, used by sessions and page-gate); isOk/isPermanent reused; owned.ts uses
+  STEP_RUNNER_USER and the shared str(); dead OwnedLease type and cloud-leases re-exports removed;
+  lease/control/sync audit rows through step-program audit(); one isDuplicateKey.
+- 53cb2083 handlers.ts: Phase 2 and Phase 3 check-cart and heartbeat share standingAnswer, recordCheck,
+  storeHeartbeat, mirrorControl, heartbeatAnswer. Same reads, writes, answers, epochs.
+- 1e720d6f service.ts exports waxStepRunCompileOptions + checkFailedMessage; floor/start.ts used copies.
+- d2560e10 arm-signing.ts: one Ed25519 key helper set (publicKeyObject, rawPublicKey, NONCE_RE, TS_RE)
+  for both signed schemes; one quiet-sign path. Signed text, headers and checks unchanged.
+- Python: no change (each file is a standalone md5-matched Pi copy; the repeated arm_identity import
+  block is by design). PI_IDENTITY.md md5s still valid.
+- npm run check: 14 errors (13 baseline + env research-proxy.ts), none new. Unit tests: 191/196 files
+  in the full run; the 5 failing files (robot-arm-client x3, url-invariant, sonic) pass alone (load).
+- Not pushed, not merged, not deployed.
+================================================================================
+2026-12-11 — feat/floor-readonly-runner-sessions — Read-only floor: runner relay, sessions/login via cloud, write guard
+================================================================================
+- Decided by Alejandro and Jacob: nothing may rely on the iMac's Atlas write access; later its Atlas
+  login becomes read-only. 805c65ee on feat/floor-readonly-runner-sessions (based on feat/arm-floor-integration).
+- Runner: on the floor (floorEnabled) a step runner call the floor cannot answer (not ready, or a floor
+  error) is relayed to the cloud's same route over HTTPS (relay.ts, route-gate.ts): runner agent key,
+  same query/body, cloud status/body/retry-after passed back, long-poll = remaining wait + 15 s, 503 when
+  the cloud does not answer, 204 when the runner hung up. The route's direct-Atlas code never runs on the
+  floor. Events with earlier outbox entries still 503. Off the floor: routes exactly as before.
+- Sessions: hooks on the floor call POST /api/agent/floor/session {sessionId = SHA-256 of the token}
+  (cloud does expiry/renewal/inactive deletion via new auth.validateSessionId); kept copy for offline/slow
+  as Phase 3 Option B, plus one background check at a time while offline. Cloud unreachable with nothing
+  kept = no user but the cookie is kept. Offline = the newest cloud call got no answer (CloudClient.recentlyDown).
+- Login/logout on the floor relay to POST /api/agent/floor/login and /logout (floor key, POST only, 4 KB
+  bodies, password only to an https cloud). Cloud login = the login page's checks and wording, lastLoginAt,
+  failed-login notices, plus a new rate limit (15 min windows: 10/username, 30/client, 200/floor;
+  floor_login_attempts, TTL index declared in login-attempts.ts + ensure-indexes, NOT created). Offline
+  login refused ("Login Needs The Internet"); offline logout clears cookie + kept copy only.
+- FLOOR_ATLAS_WRITES=log|refuse (write-guard.ts): floor only, installed from hooks init; wraps the
+  driver Collection write methods (+ $out/$merge aggregates) under Mongoose; skips the local bims_floor
+  database; log -> local floor_write_log (pruned at 14 days) + console, refuse -> AtlasWriteRefused.
+  GET /api/agent/floor/writes?hours=N (agent key) sums by collection/op/source. Never loaded on Vercel.
+- Still writing Atlas from the floor process (listed in the design doc): Run page actions page-gate
+  declines (reagent Start online, control of cloud-owned runs, Recover with nothing held), every other
+  page, Movement Log/change log/audit rows. floor/* itself now writes only the local DB or calls the cloud.
+- Tests: read-only.test.ts (35: relay passthrough/timeouts/https, session route + floor validation
+  online/offline/slow/error, login/logout relay ok/bad password/offline/rate limit/401, route key
+  lockdown, write guard log/refuse/local untouched/off on Vercel/sink/summary/prune); route-gate.test.ts
+  updated (relay instead of service, outbox 503, body + key passthrough). Full unit run: 200/200 files,
+  2747 passed. npm run check: 14 errors (baseline), none in changed files.
+- Docs: "Read-Only Floor (2026-12-11)" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
+- Not pushed, not merged, not deployed. No database writes, no indexes created.
+
+================================================================================
+2026-12-11 — master — Per-Set finish, Pi signing, floor read-only runner/sessions, audits, floor Phase 2+3 merged
+================================================================================
+- Merged feat/floor-readonly-runner-sessions (contains feat/arm-floor-integration: feat/set-per-set-finish,
+  chore/audit-sets-server, chore/audit-arm-ui, chore/audit-floor-python = feat/floor-local-db + feat/floor-owned-runs
+  + feat/arm-pi-signed-only). Alejandro's go. Phase 3 (FLOOR_OWNS_RUNS) ships switched off; signed-only Pi mode off
+  until set per Set. npm run check 14 (baseline), unit tests 200/200 files on the branch; master had nothing newer.
+- Reviewed auth.ts/hooks/login/logout: Vercel session handling unchanged (validateSessionToken -> validateSessionId).
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/3p3mtLmCtZLG4hKmRr8NDaQoW8f6
+Source: branch master @ commit 0f48ccaa
+Retrieve this exact code: git checkout master at commit 0f48ccaa
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Robot Arm per-Set finish, Pi-signed requests, floor read-only runner/session routes.
+2026-12-11 — feat/floor-api — Floor Write API foundation: signed device calls, named permissions, safe helpers
+================================================================================
+- Decided by Alejandro and Jacob: the iMac keeps only a read-only Atlas login; every write it needs goes
+  through ONE cloud route with a fixed list of named permissions. Threats: bulk deletion and siphoning.
+  This is the foundation; a later wave adds 18 permissions, one file per group.
+- Route: POST /api/agent/floor/api/[permission] (exports only POST; a floor server answers 404). Order:
+  body <= 64 KB; device signature (x-floor-device/-ts/-nonce/-key-id/-sig, 'floor-api-v1' text in the
+  arm-bims-v1 layout, 60 s window, Ed25519 key per device in floor_devices, reusing arm-signing /
+  arm-pi-keys helpers; seedPrivateKey now exported); nonce insert-once in floor_api_nonces; permission in
+  the registry (404) and in the device's list (403); rate limit per device+permission per minute
+  (floor_api_rate, fails open like the other limiters); strict zod envelope + data (400); stored result for
+  a repeated requestId (floor_api_requests, 14 days; other content = 409); actor.sessionId via
+  validateSessionId, queued calls of queueable permissions accepted with the claimed user (must exist and
+  match) as actorVerified false, else 401 Session Expired; handler + per-call AuditLog row + stored result
+  in ONE transaction. Refusals: 401 Unauthorized / 403 Forbidden, one throttled log line, no DB writes.
+- src/lib/server/floor-api/: define.ts (definePermission, FloorApiError, groups), helpers.ts (findById,
+  insertOne with fixed _id, updateById with history in floor_api_history, archiveById, audit; ids only,
+  never a filter, never a delete, $set/$push/$addToSet/$inc + declared extras), handle.ts (the checks,
+  deps injected), live.ts (Mongo deps), registry.ts, models.ts, signing.ts, permissions/{runs,motion,
+  opentron,logs,sessions,settings,records}.ts (+ index.ts). Example: logs.appendAudit (queueable).
+- Floor side: src/lib/server/floor/api-client.ts floorApi(permission, {target, data}, {actor, queue}):
+  signs with FLOOR_DEVICE_KEY_FILE (default ~/bims-floor/floor-device.key), https only; offline (no
+  answer/5xx) + queue + queueable -> outbox kind 'api' {permission, bodyJson}, sent later in seq order by
+  forward.ts with a fresh signature (Session Expired parks). runtime.ts wires the api sender.
+- scripts/floor-device-key.ts: makes the key file (0600, never overwrites, prints public key only);
+  --register/--permissions/--disable/--enable report, --apply writes floor_devices + AuditLog. No Vercel env.
+- route-policy.ts: x-floor-sig counts as key material (the route checks it), so these calls are not
+  shadow-logged as anonymous.
+- Indexes declared in floor-api/models.ts and loaded by scripts/ensure-indexes.ts, NOT created:
+  floor_api_nonces {expiresAt:1} TTL 0, floor_api_requests {expiresAt:1} TTL 0, floor_api_rate
+  {expiresAt:1} TTL 0, floor_api_history {collection:1,docId:1,at:-1} and {requestId:1}.
+- Tests: floor-api.test.ts (33: signing ok/tampered/other path/stale/replayed/unknown/disabled/other key,
+  403/404, 413, rate limit + fail open, actor verified/expired queueable vs not/bad claims, idempotent +
+  reused id, strict refusals, target rules, rollback, helpers ids-only/history/operators/archive/insert,
+  definePermission + registry, client-to-handler end to end), forbidden-calls.test.ts (scan of
+  permissions/**), floor/api-client.test.ts (10: signs, refusals, offline queue, 5xx, not queueable,
+  http refused, queued send/park/retry, outbox order). Full unit run: only the known load timeouts
+  (robot-arm-client*, url-invariant, 9 tests) failed; rerun alone 59/59 pass.
+- npm run check: 14 errors (baseline), none in changed or new files.
+- Docs: "Floor Write API (2026-12-11)" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
+- Not pushed, not deployed, no database writes, no indexes created.
+
+================================================================================
+2026-12-11 — feat/floor-api-settings — Floor Write API wave 2: settings + records permissions, floor call sites switched
+================================================================================
+- Built on feat/floor-api 8d377bf8. The floor (BIMS_ROLE=floor + FLOOR_MONGODB_URI) now sends every Teach,
+  calibration, settings, clean-up, recording-trash, test-run and R2-trash write through the signed Floor Write
+  API; off the floor every call site keeps its old Mongo write in the else branch.
+- Permissions (39): settings.{create,update,archive}{Pose,MoveSet,Sequence,Tag,CameraPreset},
+  settings.{create,update,archive}{TagCalibration,PoseCalibration} (archive retires to 'superseded' first),
+  settings.save{Home,WaxFillCalibration,WaxFillSettings} (fixed-id upsert: update when there, else one insert),
+  settings.{create,update}{ScannerPositionSet,TipCalibratorFixture,LabwareOffset,ArmLineLabwareOffset},
+  records.{create,update,archive}Cleanup (archive sets status 'archived' first), records.{create,update}
+  DeletedRecording, records.createTestRun, records.createArchiveEntry. Queueable only createTestRun and
+  createDeletedRecording (records of something done). Play/check stamps (lastPlay, lastCheck, homeStopRunId)
+  are left out of every schema: the motion group owns them.
+- How: floor-api/mongoose-zod.ts reads strict zod schemas off the Mongoose models (every depth strict, model
+  types, dates as ISO strings, maps with plain keys, set by dotted path, push = {each, position?: 0, slice?});
+  floor-api/record-permissions.ts builds create/update/save/archive per kind, writing only through
+  ctx.helpers. records.createArchiveEntry inserts the trash row then archiveById stamps archivedAt/archivedBy
+  (cloud clock, signed-in user), expiresAt +30 days.
+- Model fields added: archivedBy on robot_arm_poses / move_sets / sequences; archivedAt + archivedBy on
+  robot_arm_pose_calibrations, robot_arm_tag_calibrations, robot_arm_recording_cleanups.
+  robot_arm_archive_entries.archivedAt is no longer schema-required (BIMS still always sets it). No indexes.
+- Floor side: floor/api-write.ts (onFloor, floorWrite as the request's user, floorAudit / floorAuditRow =
+  logs.appendAudit queued, never throws); hooks.server.ts wraps floor requests in withFloorActor({sessionId:
+  locals.session._id, userId, username}); floor/record-writes.ts (createRecord / updateRecord / saveRecord).
+- Call sites switched: robot-arm-animation (pose/move set/sequence create, duplicate, edit, rename, savedAs,
+  audit), robot-arm-teach-import (one call per pose + move set; a half import is archived, not deleted),
+  robot-arm-archive (Teach/calibration/preset/clean-up Delete: R2 copy as before, then createArchiveEntry +
+  archive<Kind> for each related reference and the item, archived in place), robot-arm-home, robot-arm-vision
+  (tags, tag calibration save/supersede/homing/retire, audit), robot-arm-verified (pose references, tolerances,
+  retire, audit), arm-wax-fill (Setup, batch note, switch robot, Run animations, scan position + scanner set,
+  cart location, dispense depth, stage edits, stage calibrator fixture, stage geometry, audit),
+  robot-arm-conveyor (default pulse, gpio audits), step-program/service saveStepRunOptions, robot-arm-camera-
+  presets, robot-arm-cleanup (create, save, resplit, savedAs, Send To Animate = one call per pose, the move
+  set, then the clean-up link), robot-arm-overlay audit, robot-arm-tests (createTestRun queued),
+  rack-offsets save/revert, maintenance/control recording trash + recover, api/robot-arm cameras controls and
+  depth config audits.
+- Behaviour differences on the floor: Delete archives in place instead of removing the record (deleteOne/
+  deleteMany in archiveToR2); readers that do not filter archivedAt still see those rows (lists dedupe them
+  against the trash row; references/clean-ups are retired by status first). Teach import rollback archives.
+  Recording delete writes the trash row only after the Pi deleted the file (no deleteOne rollback). Rack
+  revert sets history without its first entry (no $pop). Stage geometry leaves the dead stageJumpHeightMm.
+  Restore (R2 and legacy in place), Delete For Good, tag/preset un-archive: refused "... Is Not Available On
+  The Floor." (no un-archive helper). purgeDroopTrims (updateMany $unset) skipped on the floor.
+- Tests: floor-api/settings-records.test.ts (22), floor/record-writes.test.ts (9), robot-arm-archive.floor
+  .test.ts (5), robot-arm-home.floor.test.ts (3).
+- Unit tests: full run 207 files / 2831 passed (first run had only the known load timeouts: robot-arm-client*,
+  sonic; the rerun is all green). Permission-file lint (forbidden-calls) passes; record-permissions.ts and
+  mongoose-zod.ts are scanned too.
+- npm run check: 14 errors (baseline), none in changed or new files.
+- Not switched (other groups or out of scope): lastPlay/settledAt, lastCheck, homeStopRunId, verified runs
+  (motion); robot_arm_moves / robot_arm_changes / DeviceEvent and step-program audits (logs/runs);
+  api/scanner-position-sets/** and deck-calibration pages (scanner sets incl. deleteOne, tip fixtures),
+  opentrons/lpc-offsets.ts (opentron); sync-zero page audits; cron purges (Vercel only).
+================================================================================
+2026-12-11 — feat/floor-api-motion — Floor Write API wave 2: motion + opentron permissions, floor-local motion lease, floor-only robot control with a liveness fallback
+================================================================================
+Wave 2 of the Floor Write API (branch from feat/floor-api 8d377bf8). Nothing changes until a Set is
+switched to robotControl 'floor' and the floor server runs with BIMS_ROLE=floor.
+- Permissions (floor-api/permissions/motion.ts, opentron.ts): motion.lastPlayed (queueable),
+  motion.homeCheck (queueable), motion.poseCheck (queueable), motion.verifiedRun (NOT queueable: it
+  gates the next chunk), motion.verifiedRunEnd (queueable), motion.floorHeartbeat (NOT queueable),
+  opentron.maintenanceRecord (queueable), opentron.studioTipPickup (queueable), opentron.scannerTrigger,
+  opentron.deckScan, opentron.sweepRun (NOT queueable: each one starts robot work). Strict zod to the
+  bottom, ids only, history kept by updateById, writes only through ctx.helpers.
+- Motion lease (robot-arm-motion.ts): on the floor, claimArmMotion / release use the floor's LOCAL
+  robot_arm_motion collection (same keys 'arm' / 'arm:<setId>', same expiry), never Atlas. A stale
+  step-program:<runId> holder is taken over when that run is no longer active on the floor. Off the
+  floor unchanged.
+- Floor-only robot control (robot-control.ts, model robot_arm_sets.robotControl 'anywhere'|'floor',
+  default 'anywhere', no UI field; scripts/robot-control-mode.ts report then --apply + AuditLog). Gated
+  in one place per device: robot-arm-client.ts armFetch/armFetchRaw and opentrons/proxy.ts robotPost/
+  Patch/Put/Delete/PostMultipart; plus step runs (Start/Pause/Resume/Grab Tip), verified run start,
+  scanner trigger, sweep, deck scan, calibrate tip and tailnet bridge tokens. Only user requests are
+  gated; device calls never. Stop always passes with no read: arm stop, playback/teleop/verified/Return
+  Home stop (withStop), fires stop, conveyor stop + Force Off, Torque Off, OT-2 run stop, step-run Stop.
+- Fallback (user, 2026-12-11): the refusal holds only while the floor is alive. The floor sends
+  motion.floorHeartbeat every 30 s (floor/liveness.ts, started in hooks.server.ts init); the cloud
+  inserts one floor_liveness row per 30 s slot (insert only so floor_api_history gets no row per beat;
+  TTL 1 h). Off the floor a heartbeat under 90 s old = alive = refuse; older/none/unreadable = allow and
+  log one line. Answer cached 10 s. A refusal re-reads the Set's robotControl (10 s), so
+  --mode anywhere takes effect at once instead of after the 5-minute Set cache. Every Floor Write API
+  call needs a live session, so the heartbeat signs with the newest session kept in floor_sessions;
+  with none, no heartbeat, the floor reads silent and control works from anywhere.
+- Floor call sites switched to floorApi (floor/motion-writes.ts: auditRow -> logs.appendAudit in the
+  background, floorRecordLater queued, floorWriteNow for gating writes): animation lastPlay + settle,
+  vision home checks + Return Home stop flag, verified runs, pose checks, stop/conveyor/torque/sync-zero/
+  maintenance control audits, maintenance records + studio tip pickups, scanner trigger, deck scan,
+  sweep. Off the floor every one is unchanged.
+- Indexes declared, NOT created: floor_liveness {at:-1}, {expiresAt:1} TTL 0. Run
+  scripts/ensure-indexes.ts (report) then --apply.
+- Files: robot-control.ts (+test), floor/liveness.ts (+test), floor/motion-writes.ts (+test),
+  floor/motion-limits.ts, db/models/floor-liveness.ts (+ models index), db/models/robot-arm-set.ts,
+  robot-arm-set.ts, robot-arm-client.ts (+control test), robot-arm-motion.ts (+floor test),
+  robot-arm-animation.ts, robot-arm-vision.ts, robot-arm-verified.ts, robot-arm-stop.ts,
+  robot-arm-conveyor.ts, robot-arm-move-log.ts (ArmActor.sessionId), hooks.server.ts (sessionId on the
+  arm actor; heartbeat start), opentrons/proxy.ts, opentrons/maintenance-records.ts,
+  step-program/service.ts, api/scanner/{trigger,sweep,deck-scan,calibrate-tip}, opentrons-lab bridge-token,
+  api/robot-arm/torque, robot-arm maintenance control + sync-zero pages, scripts/robot-control-mode.ts,
+  floor-api/motion-opentron.test.ts.
+- npm run check: 14 errors (baseline), none in changed or new files. Full unit run: 9 failures, all in
+  the known load-timeout files (robot-arm-client.floor/routes/set, sonic); each passes alone.
+2026-12-11 — feat/floor-api-runs — Floor Write API Wave 2: runs, logs, sessions; floor call sites switched
+================================================================================
+On the floor (floorEnabled()) the Run page's step-run writes and the arm log writers now go through the
+signed Floor Write API instead of writing Atlas. Off the floor every path is the code it was.
+- runs (not queueable): startRun (10/min), controlRun (60, target run), recoverRun (20; what = stepRuns |
+  runRecords, the latter = the force reset's records part), finishRun (30, target run: a stale queued run
+  failed, or a finished run closed), nextTip (30). Each runs the cloud's own code: service.ts
+  startStepRunFromSetup / startStepRun / compileStepProgram / controlStepRun / recoverStepRun and runs.ts
+  endRunInBims / ensureFinalized now take a RunWriter (step-program/run-writer.ts): cloudRunWriter = the
+  old writes (same functions: claimRunLease, audit, create, updateOne strict:false), apiRunWriter = ctx.helpers
+  only, one record by id, inside the API's transaction (lease read + write there; race check replaced by the
+  lease write conflict; no hand cleanup). Handlers re-check the actor's BIMS permissions.
+- Decisions: finishRun closes only ends that change no cart record (queued reap, Recover/leaveCarts, Barcode
+  Present Only, no carts on the wax run, reagent with nothing to stamp); an end that sorts carts answers
+  "Carts Need The Cloud" and is left unfinalized for the cloud's ensureFinalized (bucket returns, inventory,
+  synthetic deletes, reagent stamping are the cloud's code). On the floor ensureFinalized and reapStaleQueued
+  are no-ops, so page loads/polls never write; the floor's Start sends finishRun for each stale queued run
+  first. A reagent Start via the API opens no fill lot: "Pick Today's Fill Lot In Setup". No runnerReport
+  permission: runner calls are relayed (Read-Only Floor) or local + floor sync (Phase 3).
+- sessions: none. login/session/logout already go to /api/agent/floor/{login,session,logout}; documented in
+  permissions/sessions.ts; next step is adding the device signature to those routes.
+- logs (queueable): appendMove (<=200 new rows, insert only, fixed ids), appendChange, appendDeviceEvent,
+  appendChuteScan, closeChuteWarning, appendOt2Sync, appendLinkSamples; floor/log-writer.ts sends them when a
+  session is behind the write (hooks.server.ts puts the session id in the arm actor on the floor).
+- Call sites: Run page start/pause/resume/stop/retryTip/recover/setNextTip (floor/run-api.ts, after the Phase 3
+  page-gate), force-reset route records + audit, recordArmMove & co, logArmChange, recordConnection, thermal,
+  ot2-arm-link logHop/attachRobotLogs, ot2-move-log, chute scan close, Stop/torque/conveyor audit rows.
+- Schema: wax_filling_runs.armWaxFill.{stepProgramRunId,experimental}, reagent_batch_records.armReagentFill.
+  {stepProgramRunId,experimental} declared (were strict:false writes). No indexes added.
+- Still writing Atlas on the floor: Batch Note save on a running reagent run; log rows with no session (Pi
+  POSTs, background jobs, link samples); pages outside the Robot Arm Run page.
+- Tests: floor-api/runs.test.ts (11), floor/run-api.test.ts (4), run/floor-api-switch.test.ts (2),
+  floor-api/logs.test.ts (13), floor/log-writer.test.ts (19); wax-run-marks test updated for the declared
+  fields. Full unit run: 11 failures, all the known load timeouts (robot-arm-client*, sonic, route-gate);
+  each passes alone. npm run check: 14 errors (baseline), none new.
+- Docs: "Floor Write API Wave 2" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
+- Not pushed, not deployed, no database writes, no indexes created.
+
+================================================================================
+2026-12-11 — master — Floor Write API merged and deployed; floor indexes created
+================================================================================
+- Merged feat/floor-api-all into master (f6a77a8c). It carries the Floor Write API foundation
+  (feat/floor-api), settings/records (feat/floor-api-settings), motion/opentron (feat/floor-api-motion,
+  merge 73616aee) and runs + logs (feat/floor-api-runs, merge f91013b5).
+- Conflict fixes: Stop/torque/conveyor audit rows use motion's auditRow() helper (floor/motion-writes.ts).
+  The robot-control gate in step-program/service.ts now applies only to the cloud writer
+  (`!w.transactional`), so the floor's own API Start/Control is never refused by the floor-alive check.
+  Stop is still always allowed.
+- Checks: npm run check gives 13 errors on master (baseline) and 14 on the integration worktree (plus the
+  env-dependent research-proxy error). Full unit run: 213/218 files pass; the 5 load-timeout files
+  (robot-arm-client.{floor,routes,set}, sonic, sonic/workflow) all pass alone. Every +server.ts exports
+  only handlers.
+- ensure-indexes --apply created the 9 missing indexes on the new floor collections (floor_leases,
+  floor_parked_entries, floor_requests, floor_liveness, floor_login_attempts, floor_api_nonces,
+  floor_api_requests, floor_api_history, floor_api_rate). The other 194 models were already OK.
+- Nothing is switched on yet. No floor device key is registered, so Set 1 robotControl stays 'anywhere' and
+  FLOOR_ATLAS_WRITES is unset on the Mac.
+Deployment: production — https://vercel.com/alejandro-valdezs-projects/bioscale-operations-system-mongodb/HwM85kk2z3P3mUWKWH2YFrPNSYVU
+Source: branch master @ commit f6a77a8c
+Retrieve this exact code: git checkout master at commit f6a77a8c
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: Floor Write API (signed device calls, runs/logs/motion/settings permissions)
+
+================================================================================
+2026-12-14 — feat/floor-api-w3 — Floor Write API wave 3: every remaining floor write through the API
+================================================================================
+- Built on the lab iMac by four area branches merged into feat/floor-api-w3: foundation (-a4),
+  Opentron maintenance and labware (-a1), calibration and scanner (-a2), Robot Arm (-a3), plus one
+  integration commit.
+- Foundation:
+  - per-permission `audit: false` (motion.floorHeartbeat no longer writes an AuditLog row per call; the
+    floor_liveness row and nonce/rate checks stay)
+  - per-permission maxBodyBytes (default 64 KB, cap 1 MB, 413 on a streamed body past the limit)
+  - helpers.restoreById plus settings.restorePose/MoveSet/Sequence/PoseCalibration (R2-trash Restore on the
+    floor; purge stays cloud cron only, purgedAt reserved)
+  - helpers.updateById { allowFinalized } (the sacred annotation opt-in)
+  - floor/runtime-ref.ts: one cached import of floor/runtime for every caller, which fixes the restart 500s
+    "Cannot access 'KEY' before initialization"
+  - StepProgramError moved to step-program/errors.ts (re-exported by service.ts), so http.ts no longer
+    imports service.ts
+  - floor-switch-scan.test.ts flags direct writes not behind the floor switch in the wave 3 areas
+- Opentron: opentron.saveLabware, registerRobot, updateRobot, robotProtocol, createProtocol,
+  updateProtocol, recordDeployment, restartServer, runRecordStatus, appendDirectCalls. LPC offsets reuse
+  settings.create/updateLabwareOffset; audit rows go through logs.appendAudit. On the floor, labware delete
+  is refused (no archive fields) and proxy transport is forced to 'direct'.
+- Calibration and scanner: settings.applyDeckEdits, publishDeckVersion, rollbackDeckVersion,
+  recordDeckSync, resolveWellIssues, setDefaultScannerPositionSet, archiveScannerPositionSet (the hard
+  deleteOne is now an archive), opentron.tipCalibrationJob, opentron.sweepControl.
+  OpentronsScannerPositionSet gains archivedAt/archivedBy; archived sets are hidden from lists and sweeps.
+- Robot Arm: runs.openFillLot (the Run page's Setup reagent lot pick) and runs.applyBatchNote (Batch Note on
+  a running reagent run). The Control tab's connection-log write on page load is skipped on the floor.
+- Left, with reasons in the scan allow-list:
+  - the Protocol mode Run Wizard (opentrons/run-lifecycle-records.ts, about 45 bulk writes; needs its own
+    design and approval)
+  - tip-cursor clearManualTip (cloud only)
+  - the arm Pi's own POSTs (tunnel, ot2-commands, webhook; the Pi points at the cloud)
+  - Equipment decks/trays inventory
+  - appendLinkSamples has no floor caller (the link monitor posts to the cloud)
+- Checks: npm run check 13 errors (baseline 13, same files). vitest: floor-api, floor, step-program,
+  opentrons, deck-calibration, manufacturing, cart-mfg/robot-arm, api/robot-arm, api/agent, lib/opentrons
+  give 97/97 files; robot-arm*/arm-* give 36/36 files. Every changed +server.ts exports only handlers (plus
+  the `config` already on master).
+- Docs: "Floor Write API Wave 3: Foundation / Opentron Maintenance And Labware / Calibration And Scanner /
+  Robot Arm" in docs/prds/LOCAL-FIRST-1-C-FLOOR-SERVER.md.
+
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/5SEt3bavifDWPUEzVdFajaPM2J6j
+Source: branch master @ commit 9033cb5a
+Retrieve this exact code: git checkout master at commit 9033cb5a
+What this deployment is for: Floor Write API wave 3 (all floor writes through the API)
+- ensure-indexes (report): 203 models checked, 203 ok. No index or other database change was needed.
+
+================================================================================
+2026-12-14 — feat/tab-titles — Every browser tab named: most specific first, with record ids
+================================================================================
+- Why: ~200 pages set no <title>, so tabs showed the bare URL and a crowded tab strip was unreadable.
+- New src/lib/page-titles.ts: one entry per route id (243 pages) → parts joined with " · ", most
+  specific first ("Run · Robot Arm · Cart Mfg"). Detail pages swap the generic noun for the record's
+  readable id from page.data (UDI, lot number, document number, robot name, bucket nickname…), falling
+  back to the noun when it isn't loaded. Robot Arm history/[id] deliberately shows no run id (Alejandro).
+  Unlisted routes get a title from their URL. Titles approved item by item by Alejandro 2026-12-14.
+- Root +layout.svelte renders <title> (or "Error" on an error page). The 43 per-page <title> tags were
+  removed so the list is the only source.
+- src/lib/page-titles.test.ts fails if a +page.svelte is added or removed without updating the list.
+- Checks: npm run check 14 errors, none in changed files (assembly/[sessionId], magnetometer/[sessionId],
+  AskBimsWidget, research-proxy, r2 — all pre-existing). vitest page-titles 6/6. vite build ok.
+  Note: the shared node_modules lacks @audio/decode-aac (now in package.json) — run npm install there.
+
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/ofdrwh2tzz7xbj9aU1haHdtrLF6Q
+Source: branch master @ commit e272d117
+Retrieve this exact code: git checkout master at commit e272d117
+What this deployment is for: browser-tab titles for every page
+- Live check: /login serves <title>Log In</title>.
+
+================================================================================
+2026-12-15 — fix/db-connection-leak — Atlas connection limit: connectDB leaked a MongoClient on every reconnect
+================================================================================
+Production BIMS returned 500s: Atlas was at 1500/1500 connections (rejected 1,035,610). $currentOp by
+client address: 1,377 from the lab's public address 143.105.85.69 (this workstation held 4), almost all
+idle monitoring sockets (exhaustHello 1368, awaitingTopologyChanges 882) = many abandoned MongoClients.
+Root cause (src/lib/server/db/connection.ts): 'disconnected' / 'error' cleared the cached connect promise, so
+the next request called mongoose.connect() again; on a disconnected connection mongoose 9 creates a NEW
+MongoClient and drops the old one unclosed, and the old one reconnects by itself and holds its sockets.
+Every network blip on a long-running server (the floor iMac's vite dev) left one more client.
+Fix: once connected, connectDB never connects again (the driver reconnects the same client; mongoose
+buffers queries meanwhile); a failed FIRST connect closes its client before the retry; an explicit close
+('close' event, scripts) resets so a later connectDB opens a new one. Flag on globalThis (hot reload safe).
+Floor code audited too (src/lib/server/floor/db.ts, runtime.ts, mirror.ts, step-program/run-watch.ts): fixed
+pools (10 + 5), streams closed on every exit, one runtime per process; no leak found there.
+npm run check: 14 errors (master is now 14, none in this file); server unit tests 1638 passed.
+
+================================================================================
+2026-12-15 — feat/arm-status-set-menu — Set menu inside the ARM STATUS card
+================================================================================
+The Status rail's ARM STATUS card now carries the Robot Arm Set menu, a second copy of the
+SetPicker shown on Teach, Calibrate and Maintenance. Both copies, and the Run and Calibrate ›
+Stage robot menus, read and write the same Set cookie; a pick in any of them reloads every
+load, so all menus show the same Set. Files: RobotArmConnectionPanel.svelte (setPicker prop),
+SetPicker.svelte (optional size prop), robot-arm/+layout.svelte (passes data.setPicker),
+text-sizes.ts (status.arm.set = 16px). npm run check: 13 errors (master baseline),
+none in these files.
+
+================================================================================
+2026-12-15 — feat/cv-tailscale-watchdog — CV stations logged out of Tailscale; watchdog installed on both
+================================================================================
+A tablet on Post Mortem Inspect showed "Station ...: WebSocket error". The page opens
+wss://<station>.ts.net/ws straight from the tablet, so it needs the Pi on the tailnet. Both
+CV Pis were offline on Tailscale (CV 1 last seen 16 days ago, CV 2 17 hours ago) while
+their Wi-Fi, internet, camera, scanner, and agent were fine (found on 192.168.1.104 / .253).
+
+Root cause: Tailscale node key expiry (180-day default). journalctl -u tailscaled on both:
+"server reports new node key has expired" -> NeedsLogin. Power cycling cannot fix that; it
+needs an approval with the tailnet account, then Disable Key Expiry on both machines.
+
+Built services/bims-capture-agent/tailscale-watchdog/ (script + systemd service/timer +
+install.sh), modeled on the arm Pi's funnel-watchdog. Every 2 min, one action per run, mildest
+first: rejoin saved Wi-Fi (no route 2 min); try other saved Wi-Fi in range (no internet
+5 min); restart tailscaled (internet but tailnet down 4 min); reboot after 30 min (max once
+per 2 h, 3 per outage, not while the camera is being watched, never when logged out).
+Logged out: tailscale login with /etc/bims/tailscale-authkey if present; otherwise logs it.
+Warns 14 days before key expiry. install.sh makes the journal persistent so a reboot's
+cause stays visible. Tested every branch against stub nmcli/tailscale/ip/systemctl
+(DRY_RUN). Installed on both Pis 11:05 CST; both correctly report "logged out".
+RUNBOOK.md: new "Station offline on Tailscale" failure mode. No app code changed
+(npm run check not affected).
+
+UPDATE (same day, 12:30 CST): both stations approved on Tailscale and back online (key expiry
+2027-06-13, so Disable Key Expiry is still not set). Added a yellow BIMS warning on the station
+pages only (Post Mortem Inspect, Reagent Inspect, Capture), chosen by the user:
+  - watchdog POSTs {state, online, keyExpiry} to new POST /api/cv/stations/[id]/tailscale
+    (STATION_AGENT_KEY, plain internet, so it works while logged out) on change + every 10 min;
+    audit entry only when state/online changes (like the heartbeat, no per-call audit).
+  - CaptureStation.tailscale subdoc; src/lib/server/cv-station-tailscale.ts builds the lines:
+    "Is Logged Out Of Tailscale", "Is Off Tailscale", "Tailscale Login Expires In N Days"
+    (<= 14 days), "Tailscale Watchdog Not Reporting" (agent up, no report for 20 min).
+  - CvStationTailscaleBanner.svelte at the top of the three pages.
+Unit tests: cv-station-tailscale.test.ts 5 passed. npm run check: 14 errors, same 14 on master
+without this change (baseline is 14, not 13), none in touched files. Updated watchdog installed
+on both Pis; they get HTTP 404 until this branch is on production. Both station.env BIMS_URL =
+production.
+
+
+================================================================================
+2026-12-15 — feat/heat-shield-strip-batch — Heat Shield Strips page: cut 7 strips per Cricut batch
+================================================================================
+PT-SPU-108 (3M 427 foil tape) is now tracked in inches (2160 in = one roll, unit cost 0.0963, 3M / Uline /
+S-17526), updated 2026-12-14 by script with an inventory transaction + audit entry. Heat shields are now cut
+ahead of builds in batches of 7. New page /spu/heat-shield (nav: SPU > Heat Shield Strips): strips on hand,
+tape on hand, the Cricut: Heat Shield steps from the live WI, a Cut 7 Strips button and Recent Cuts. Cutting
+deducts 7 x the strip's components (8 in of PT-SPU-108 each = 56 in) and adds 7 to SBA-SPU-005 as
+InventoryTransactions (consumption + creation) plus an AuditLog row; it refuses when tape is short. Files:
+src/lib/server/services/heat-shield-strips.ts, src/routes/spu/heat-shield/+page.server.ts + +page.svelte,
+nav link in src/routes/+layout.svelte. Not done yet: create SBA-SPU-005 (subassembly, 8 x PT-SPU-108) and add
+it x1 to SPU WI Sub-Assembly 2 step 4 so every build takes one strip. Shown on localhost:5181, not pushed.
+npm run check: 13 errors, same as the master baseline.
+
+Later 2026-12-15 (same branch): the live SPU WI section "Cricut: Heat Shield" was replaced with Alejandro's
+"Cricut Directions for Cutting" (21 steps, 16 pictures from his PDF; step 20 reworded to passive at his
+request; old 14 steps deleted, WI v774) through the production agent API, actor alejandro. The Heat Shield
+Strips page reads those steps from the WI again (shared component src/lib/components/heat-shield/
+HeatShieldStrips.svelte). New /spu/heat-shield/preview: same page with SBA-SPU-005 stood in (not created,
+0 on hand, 8 in PT-SPU-108 per strip, live tape stock); its Cut button only reports what a real cut would do
+and writes nothing. npm run check: 13 errors, master baseline.
+Then: WI Cricut step 13 reworded to passive (v775); step 1 now carries a real link to design.cricut.com (v776).
+Links in WI step text open in a new tab on the WI page, the Build SPUs page and Heat Shield Strips
+(src/lib/actions/new-tab-links.ts; the sanitizer drops target, so it is set when shown) and are styled as links.
+/spu/assembly-wi?preview=heat-shield shows the WI with SBA-SPU-005 x1 on Sub-Assembly 2 "Verify Heat Shield"
+(stand-in part, 0 on hand), a Preview chip, and editing/pulling off; the Cricut tab links to Heat Shield
+Strips (the preview copy in preview mode). Nothing in preview writes. npm run check: 13 errors, baseline.
+Then (preview only, live WI untouched): ?preview=heat-shield folds the heat shield into Sub-Assembly 2 (Heater
+Block Magnet Arrangement). The Cricut: Heat Shield tab is hidden, step 4 "Verify Heat Shield on Heater Block"
+loses its Yes/No question, its text points at the Heat Shield Strips page instead of the tab, it lists
+SBA-SPU-005 x1 per SPU and has a Heat Shield Strips button. The strips page titles the steps "Cricut Directions
+For Cutting". Open question: when this goes live the 21 Cricut steps still need a home other than a WI tab.
+Then (Alejandro's call): no strip part. SBA-SPU-005, Cut 7 Strips, the strip preview route and the batch
+deduction are removed. Each SPU uses 8 in of PT-SPU-108 directly: in ?preview=heat-shield, Sub-Assembly 2 step 4
+lists PT-SPU-108 8 in and has a Verify Heat Shield button that shows on-hand 2160 in -> 2152 in (page only,
+Undo to reset, nothing saved). Heat Shield Strips page = tape on hand + Cricut Directions For Cutting.
+Next once approved: wire the same button into Build SPUs step 4 so it deducts 8 in per SPU for real.
+npm run check: 13 errors, baseline.
+
+
+Made real (2026-12-15): preview code removed (heat-shield-page.ts, ?preview=heat-shield). Shared
+src/lib/heat-shield/heat-shield.ts (TAPE_PART_NUMBER, isCricutSection, isHeatShieldStep, isHeatShieldTape).
+Build SPUs: the PT-SPU-108 line on the heat shield step gets a Verify Heat Shield button (same recordPart
+action as Record Without Scan, so it deducts 8 in and Undo puts it back); recorded text reads
+"Heat Shield Verified · 2160 in → 2152 in · <operator>"; Cut More Heat Shields link (new tab, keeps the
+operator signed in). WI page + Build SPUs board hide the Cricut: Heat Shield tab (shown in WI edit mode
+so its steps stay editable). Live WI: v780 step 4 text, v781 Yes/No question removed, v782 PT-SPU-108
+8 in added (actor alejandro). In-progress builds past step 4 will ask for Verify Heat Shield once.
+Renamed: page/nav Cut Heat Shields, step button Cut More Heat Shields. npm run check: 13 errors,
+none in touched files.
+
+================================================================================
+2026-12-15 — feat/sonic-imm6c — Sonic review page, Started By, step timing from the start beep, compare playback
+================================================================================
+- Review page: Title Case / no hint text across the page, SonicReview, SonicCompare, RecordingNav;
+  Test Window → closed "Correct Window" (Mark Unusable inside); step-band colour key; Started By
+  BIMS/Cartridge (started-by.ts: a remote start for the unit after its previous recording, <= 24 h
+  before the upload); "Loudness And Frequency By Step" table (48 steps, data-export stepMetrics).
+  How To Record names the apps: Voice Memos (iOS), Auphonic Edit (Android, untested on a phone).
+- Step timing (root causes found on the overnight WAVs): oscillation landmarks absorbed the home
+  after each oscillation (no silence between them, only a 2–3 dB drop; KIND_FACTOR oscillate 1.2 had
+  learned that), started early on a small move before them, and step 3 sat on a sound before the
+  start beep. Fix: beeps.ts (600 Hz buzzer, analysis.beeps, ANALYSIS_VERSION 4); frame-resolution
+  stretches; nothing before the start beep is a step; with a beep the 5 oscillations are found in turn
+  from it (fw 110 offsets 26.8 s, then gaps 47.1/6.05/25.4/25.7 s, window −3.5/+4 s): start = first
+  ≥ 6 dB jump into a level that holds 0.8× the model, end = level fall nearest model × 1.025;
+  out-of-order landmarks between them are predicted. Oscillate factor 1.2 → 1.025.
+- SonicCompare playback: hidden <audio preload="none"> never loaded after a src change, so the
+  metadata wait never ended; preload="auto" (+ a superseded clip no longer clears the new one).
+- Re-analysis since 2026-12-09: full pass 116/116 + --window-only pass 116/116, 0 failed.
+- Verified against an independent 10 ms envelope on 106 local overnight WAVs (scratchpad verify.py):
+  clean subset start error median −0.05..−0.11 s, p90 ≤ 0.25 s (before: −0.2..−0.8, p90 up to 1.6);
+  ends p90 0.23–0.52 s (before +1.0..+2.3 s late); W1 start p90 over all 6.06 → 0.66 s; step 3 after
+  the start beep 14 → 103 of 106. Not yet confirmed by a person (Adjust Step Timing).
+- Commits bea3a86f, b32e4ce9. npm run check 14 errors = baseline; vitest sonic 100 pass (1 skipped).
+  Not pushed; on localhost:5180 (wt-arm-ui fast-forwarded).
+
+================================================================================
+2026-12-15 — feat/sonic-imm6c — Sonic: Start Sonic Test (idle only), How To Record per device, re-analysis done
+================================================================================
+- Start SPU Sonic Test card (blue Start Sonic Test, own Unit select) calls startSonicRun with the
+  signed-in user. New unitState action (sonicRunState): chip Checking… / Idle / Running / Not Reachable,
+  checked on pick and every 15 s while the tab is visible; the button is disabled unless Idle. The
+  server-side idle check in startSonicRun is unchanged.
+- How To Record: Laptop / iOS / Android picker (iOS default; Laptop = Audacity, WAV 48 kHz mono;
+  Android steps untested), plus Every Recording steps; starting the test = Start Sonic Test or the
+  SONIC cartridge.
+- One-time re-analysis (scripts/sonic-reanalyze.ts) of the 116 recordings since 2026-12-09: all
+  calibrated, 115 auto-windowed, fit good 105 / low 10 (one download timeout, re-run by hand, ok).
+- Remote start vs cartridge (from WAVs + 109 SCREEN rows, fw 110): same start beep and first motion;
+  heater wait 1 s and before the beep; level 2 homes after each of 6 oscillation blocks add 1.3–2.4 s
+  each (+9.7 s by the last block). Firmware change request for Jacob (run_sonic = cartridge path,
+  no homes): https://claude.ai/artifact/Gqn67wTnqPgH8a2R8DPjDh. Firmware source (brevitest-device)
+  not reachable here; nothing in firmware changed.
+- Commits ce35e61b, 18158879, 3ca51935, 720f679f. npm run check: 14 errors = baseline. vitest
+  src/lib/server/sonic: 88 pass (1 skipped). Not pushed; on localhost:5180 via wt-arm-ui ff.
+
+================================================================================
+2026-12-15 — feat/sonic-imm6c — Sonic Fingerprint: iMM-6C calibration, automatic window, no verdict
+================================================================================
+Asked (Alejandro): Sonic Fingerprint is for uploading SONIC-test recordings made with the new Dayton iMM-6C
+(one microphone, one SPU per recording), its calibration applied by default; keep the analysis charts; drop
+the fluff; generate as much data as possible for Claude to analyze when someone asks in a chat.
+- Calibration: model SonicMicrophone (sonic_microphones) holds the CMM37247 file verbatim + parsed curve;
+  stored by scripts/sonic-microphone-seed.ts (record TyRlxZpuY_JMmmsZu01mr, audit row). sonic/calibration.ts
+  corrects the decoded recording with a zero-phase FIR (opposite of the curve, delay removed) before every
+  other step; tested on tones 100 Hz-15 kHz to 0.1 dB. Applies to recordings uploaded from 2026-12-09 (the
+  first overnight iMM-6C run) or stamped rawData.microphone (all new uploads). analysis.microphone records
+  it. ANALYSIS_VERSION 3. Existing recordings get it on Re-Analyze.
+- Verify Window is automatic: analyzeSession places the suggested window and runs the window analysis
+  (review.autoWindow); Save Window And Analyze still moves it by hand. Mark Unusable kept.
+- Removed: reference set + advisory verdict (score/setReference/liveVerdict), ignore rules (ignore.ts; the
+  sonic_ignore_rules data stays), Fleet Check view + /validation/sonic/fleet, BCODE/OTHER assay types and Set
+  As SONIC, Re-run All Verified / Analyze All Pending. Anomalies are data, not a verdict.
+- Sonic page: How To Record steps (iPhone + iMM-6C), Microphone line, collapsible Recordings, Compressed
+  label; Title Case titles, hint text removed (also on the review and compare pages).
+- BIMS MCP: read-only sonic_recordings tool (lossless only by default, per-step metrics from data-export.ts).
+- iPhone test file (several SPUs, 2026-12-15): ALAC lossless, mono, 44.1 kHz, peak -16 dBFS, no noise gate.
+Tests: sonic vitest 99 passed (calibration 9, data-export 10 new). npm run check: 14 errors (baseline), none
+in touched files. Shown on localhost:5180 (Bioscale_V2-wt-arm-ui fast-forwarded to it); not pushed.
+
+================================================================================
+2026-12-16 — feat/sonic-imm6c — Compare-style Unit picker on Screen, Sonic, and Optical Bench
+================================================================================
+New src/lib/components/validation/UnitPicker.svelte: a button showing the chosen unit that opens
+a grid of units (mono UDI + muted status), styled like the Sonic Compare recording picker; picking
+closes it. It replaces the Unit <select> on Screen (new screen form), Sonic (Start and Upload), and
+Optical Bench. A hidden input keeps the form field name; every server action already refuses a
+missing unit. Left as selects: the Screen history filter and the per-file unit in Sonic batch upload.
+Also investigated a reported 500 on localhost:5180: the Sonic list and review loaders and renders
+run clean against real data; a log-captured dev server was started on 5183 to catch it.
+npm run check: 13 errors (baseline 14), none in touched files.
+
+================================================================================
+2026-12-16 — feat/sonic-imm6c — Unit bubbles, multi-file upload, reachable SPUs only, Recordings one per SPU
+================================================================================
+UnitPicker (src/lib/components/validation/UnitPicker.svelte) is now the Sonic Compare page's round
+SPU bubbles ("SPU 210"), no dropdown; Released and Validating filters, both on by default; optional
+multi-select. Used on Screen, Sonic (Start, Upload), and Optical Bench.
+Sonic (src/routes/validation/sonic/+page.svelte, +page.server.ts):
+- Single upload and "Several Recordings At Once" merged into one Upload Recordings card:
+  Recording Files (multiple) on top, Units (multi-select bubbles) below, Notes last. Each file's
+  unit still comes from the number in its name (spuFromName); a file whose name gives none takes the
+  next picked unit no named file claims. Start Sonic Test adds its unit to Units.
+- Only SPUs with a Particle device linked are listed, as on Screen and Bench (SPU 259 had none).
+- Recordings card: the latest recording per SPU, hidden by default, Robot Arm style Hide/Show
+  button (HideToggle, key sonic:recordings-hidden).
+- How To Record: dropped Same Spot Every Time and One SPU Per Recording; step 2 reworded; wait step
+  is "Wait 5 Minutes After The Beep...". Measured on 115 recordings: start beep to end of test median
+  4 min 24 s, p90 4 min 26 s, max 4 min 47 s.
+Dev server: Alejandro uses localhost:5183 (this worktree) from now on; 5180-5182 stopped at his request.
+npm run check: 13 errors (baseline), none in touched files. Sonic page server-rendered with real data.
+
+2026-12-15 — feat/remove-teach-save-to-pi — Save To Pi removed from the Teach editors
+================================================================================
+Alejandro: an unused feature he never asked for, so it comes off the UI.
+- teach/moveset/[id]/+page.svelte: the Save To Pi form is gone; the card's toggle "Save To Pi / Delete"
+  is now "Delete" (Delete Move Set unchanged).
+- teach/sequence/[id]/+page.svelte: the Save To Pi form and the "Saved On The Pi" note are gone.
+- src/lib/robot-arm/text-sizes.ts: comments only.
+Left as is: the saveToPi server actions and robot-arm-animation saveToPi() (now unused by Teach),
+Maintenance → Clean-Up's own Save To Pi, and runs (they never read these recordings). Files already
+saved on a Pi stay replayable from Leader Arm & Recordings.
+npm run check: 13 errors, baseline, none in touched files. Checked on localhost:5182.
+
+================================================================================
+2026-12-16 — feat/sonic-imm6c — Set Unit per file, Recent Screens Hide/Show, merged to master (PR #162)
+================================================================================
+Sonic upload: each file carries its own unit (from its name, or Set Unit). Set Unit arms a row and
+the next bubble click goes to it; after picking files the first unnamed file is armed and each click
+moves on to the next. UnitPicker gained an onpick callback so the page decides what a click means.
+Screen: Recent Screens has the Robot Arm Hide/Show button (HideToggle, key screen:history-hidden),
+hidden by default; "All Units" label.
+Merged origin/master into the branch (progress.txt conflict only, both sides kept).
+npm run check: 13 errors (baseline). Sonic unit tests: 100 passed, 1 skipped.
+Deployment: production — via merge of PR #162 into master (Vercel GitHub integration; not watched,
+at Alejandro's request)
+Source: branch feat/sonic-imm6c, merged by PR #162
+Retrieve this exact code: git checkout master at the PR #162 merge commit (git log master --oneline)
+What this deployment is for: Sonic Fingerprint redesign for the iMM-6C and the Validation tab Unit bubbles
+Dev server 5183 stopped at Alejandro's request.
+
+================================================================================
+2026-12-16 — feat/sonic-clear-names — Sonic labels match what they do; anomaly cutoff in SD above median
+================================================================================
+Recording page labels: Correct Window → Test Start And End (Set Start/End To Cursor, Play Whole
+Test, Back To Automatic, Save And Analyze); Window/Whole Recording → Zoom To Test / Zoom To Whole
+Recording; Step Timing legend Found / Not Found / Adjusted; Listen → Anomalies (Before/After (s));
+Recordings → All Recordings; Events → Loud Stretches. Mark Unusable moved out of the start/end menu
+to beside Re-Analyze (SonicReview lost its onUnusable prop).
+Anomalies (window.ts, WINDOW_VERSION 3): one cutoff, "Standard Deviations Above Median", default 4.
+Every check is median + robust SD (1.4826 × MAD, 1.5 dB floor), flags only LOUDER spots, no dB
+minimums; severity from SD alone (<6 low, 6–8 medium, ≥8 high). References check (still off since
+2026-12-15) now needs 6 other SPUs (MIN_REFERENCES; raise to 12 / all 18 healthy SPUs with more data).
+Shared value in manufacturing_settings.sonic.sdCutoff; per-recording override in
+results[0].rawData.sdCutoff; saveSdCutoff action (scope recording/shared), audited; the Anomalies
+card has the box, Save For This Recording / Save For All Recordings / Use Shared Value, and an SD
+column. Saving for all only re-analyzes the open recording; the others take it on their next analysis.
+Recordings (Sonic) and Recent Screens (Screen) Hide/Show: 44 px button beside the title, clear of
+the Ask BIMS bubble.
+Fix: SonicReview's onDestroy called cancelAnimationFrame during server rendering → 500 on every
+recording page (from b2954be1, not new); now guarded.
+npm run check: 13 errors (baseline), none in touched files. Sonic unit tests: 103 passed, 1 skipped
+(3 new: cutoff decides, quieter never flagged, cutoff bounds). Shown on localhost:5180.
+
+================================================================================
+2026-12-16 — feat/sonic-clear-names — Sonic audio analysis overhaul: motion timing replaces anomalies
+================================================================================
+Studied 72 overnight recordings (9 SPUs x 8) plus 14 daytime ones. Loudness and tone follow microphone
+placement, not the SPU; motion timing repeats to about 0.1 s; the hold-hum pattern follows the SPU; the hiss
+in 18 runs is a room appliance (20 s every 18.6 min). So the analysis now compares a recording only with
+itself and that SPU's own earlier runs, and never judges an SPU on absolute loudness.
+
+Added: src/lib/sonic-motion.ts (stored shape, results[0].processedData.motion) and
+src/lib/server/sonic/motion.ts — motion segments (250-2500 Hz low percentile; a dip below the motion level
+>= 0.3 s ends a move, so the hold hum no longer merges repeat moves), BCODE motion groups with measured motor
+timing (moves take half the timeline.ts model, oscillations 1.045x, repeat DELAYs 0.5 s short), a DP matcher,
+step placement (measured vs estimated), hold hum per pause, and a Recording Check (peak, clipping, motion over
+room, room hiss). Room hiss = 3.5-12 kHz band held >= 8 dB up for >= 8 s, confirmed by shape (1-2.5 kHz rises
+more than 250-1000 Hz; motor oscillations rise most at 250-1000 Hz). Motion under hiss is dropped and groups
+outside the recording or under hiss do not count against "Steps Not Matched". motion.test.ts (4 tests).
+analyze.ts runs it (ANALYSIS_VERSION 5). On the 86 local recordings: all 18 appliance hiss spans found, no
+false ones on loud oscillations; 67 of 86 runs match >= 90 % of heard groups; the low ones are mostly the
+2026-12-09 daytime group recordings.
+
+Removed (agents): anomaly detection and the SD cutoff setting (window.ts, landmarks.ts, sonic-placement.ts,
+sonic-ignore-rule model, manufacturing-settings sonic block), the manual test window, Adjust Step Timing,
+Dominant Frequency / 1/3-Octave / Loud Stretches on the recording page. Recording page rebuilt around motion
+(Recording Check, Motion Timing table with Earlier Runs). MCP sonic_recordings and data export read motion.
+
+UI (agents): Sonic Compare Hide/Show on every chart/table (shown by default) and title-cased names;
+"View Latest Test Result" SPU bubbles on Magnetometer and Thermocouple; Assay Run unit bubbles; Sonic
+Recordings bubble-into-list; blue hover on every UnitPicker bubble.
+
+Existing recordings need Re-Analyze to get motion data. npm run check: 11 errors (baseline was 13; all in
+untouched files). Sonic vitest: 11 files, 95 tests pass. Not committed.
+
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/AqRZDPxaStvRPJkxfPPBS1uSTnj3
+Source: branch feat/sonic-clear-names @ commit c5757101 (merged to master as a364d1e6, PR #163)
+Retrieve this exact code: git checkout feat/sonic-clear-names at commit c5757101
+  (or: git log master --oneline to find a364d1e6)
+What this deployment is for: Sonic motion-timing analysis + Recording/Compare page rework + validation SPU bubbles.
+Re-analysis: all 145 Sonic recordings re-analyzed from the local worktree (scripts/sonic-reanalyze.ts, approved
+by Alejandro 2026-12-16) so they carry processedData.motion.
+
+================================================================================
+2026-12-16 — feat/sonic-review-layout — Room hiss removed; recording page layout; Sonic data clean-up
+================================================================================
+Room hiss detection removed entirely (Alejandro: "there is no room hiss"; an Oct 6 .m4a carried the label).
+motion.ts no longer computes the 3.5-12 kHz band, detectHiss/bandProfile are gone, the matcher has no hiss
+skip, unheard is only Before/After Recording, RecordingProblem has no 'Room Hiss', check.hiss is gone.
+MOTION_VERSION 2. Recording page: Recording Check merged into the top card with Re-Analyze / Mark Unusable;
+Hide/Show on Timeline, Motion Timing, Loudness Over Time, Average Spectrum (shown by default).
+Data: the 107 automatic overnight-test uploads (via 'agent', 2026-12-09/10) were deleted permanently at
+Alejandro's request (Mongo document, R2 audio, GridFS spectrogram; one AuditLog 'delete' row each). Kept: the
+9 hand uploads (one per SPU 212/214/215/217/226/237/246/249/255) and the 29 Oct 5-6 .m4a. All 38 re-analyzed.
+npm run check: 11 errors (baseline, untouched files). Sonic vitest 12 files pass.
+
+================================================================================
+2026-12-16 — fix/sonic-step-matching — Sonic: split merged repeat moves, oscillation settle time, "Steps Confirmed"
+================================================================================
+Why steps went unconfirmed on the kept recordings: hold hum filled the pauses between repeat moves,
+so two or three 0.24 s moves merged into one 1.6–2.9 s sound; and Steps 27–28 / 43–44 (oscillation then
+wait) ran 1.3 and 2.3 s past the model on every SPU.
+- src/lib/server/sonic/motion.ts: splitAtDips splits a stretch where it drops 6 dB below its own loud level
+  for 0.3 s or more, only for stretches under 6 s (a first version without the 6 s cap cut the 23 s
+  Steps 30–33 group on 0226 in two and lost it). OSC_END_SETTLE_S = 1.3 s added after an oscillation
+  followed by a wait.
+- Labels: "N Of 79 Steps Confirmed" replaces "Groups Matched" (recording page, Compare, Recordings list).
+- Microphone line on both Sonic pages: "Calibrated With Manufacturer's File".
+- scripts/sonic-reanalyze.ts: --ids a,b,c.
+Results (same harness, same 9 WAVs, before → after): 0217 73→77, 0255 67→70, the other 7 unchanged.
+Re-analyzed in BIMS (production DB) with this branch's code: the 9 kept recordings plus 211.m4a.
+Stored now: 0211 70, 0212 79, 0214 79, 0215 78, 0217 77, 0226 79, 0237 78, 0246 79, 0249 79, 0255 72.
+The other 28 Oct recordings still carry the master analysis until this merges and they are re-analyzed.
+Local data clean-up: the 77 scratch WAV copies of the deleted Dec 9–10 uploads removed.
+npm run check: 11 errors, none in Sonic files (existing). Sonic vitest: 12 files / 109 tests pass.
+
+2026-12-17 — fix/sonic-step-matching — second pass on the still-missing steps
+Two more causes found on the 9 kept recordings, both the motor's hold hum:
+- The hum comes on in every other pause and climbs to the detection level just before the next move, so
+  the move's sound started up to 0.6 s early and ran 0.6–0.8 s; the matcher turned it down. trimEdges
+  trims a sound of 1 s or less where it sits 5 dB below its own loud part (1 s cap: Steps 2–5 pieces run
+  1.3 s+ and were lost at 1.5 s).
+- On quiet rooms the moves stand only 5–6 dB over the hum, so two repeat moves stayed merged and every
+  label after them shifted by one. DIP_DB 6 → 4 (3–4 dB give the same result on all 9).
+Same 9 WAVs: 0212 79, 0214 79, 0215 79, 0217 79, 0226 79, 0237 79, 0246 78, 0249 79, 0255 77 (no losses).
+Left: 0246 Step 25 · 12 is a faint move (6 dB over the room, never crosses the threshold); 0255 has 4 s of
+plain hum where Step 35 · 11/12 should be: no move sound to find.
+Sonic vitest 12 files / 109 tests pass.
+
+================================================================================
+2026-12-18 — fix/teach-new-pose-floor-http — Teach + New / Make A New Pose; Return To Home on the http floor server; camera 720p
+Floor feedback (floor server http://10.77.0.81:5190):
+- Teach "+ New" only reset the pose editor far above the Poses card, so nothing visible happened. It now
+  scrolls the whole editor into frame (centred when it fits), focuses Pose Name and flashes the title 2.5 s.
+- No pose open: the editor title reads "Make A New Pose" (22px, white; text-sizes 'new-title'); the name
+  label reads "Pose Name" at 16px like the joint names.
+- Return To Home did nothing on the floor server: crypto.randomUUID() exists only in a secure context
+  (https/localhost) and threw before any request. newRunId() falls back to crypto.getRandomValues.
+- Camera panel default resolution 480p -> 720p (a browser's saved choice still wins).
+Floor camera: the H.264 panel needs WebCodecs (secure context only), so on the http floor page it shows
+No Video without contacting the Pi. Fixed per browser, not in code (operator choice): Chrome flag
+unsafely-treat-insecure-origin-as-secure = http://10.77.0.81:5190,http://10.77.0.1:8000.
+npm run check: 12 errors, none in these files (existing). Robot-arm vitest: 28 files / 496 tests pass.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/A8cuxvM4vBeLvHTamzY1YBtdxKQF
+Source: branch fix/teach-new-pose-floor-http @ commit 33eab847
+Retrieve this exact code: git checkout fix/teach-new-pose-floor-http at commit 33eab847
+  (or: git log fix/teach-new-pose-floor-http --oneline to find it if the branch has since moved on)
+What this deployment is for: Teach Make A New Pose / + New, Return To Home on http, camera default 720p
+
+================================================================================
+2026-12-21 — test/kanban-v2 — Kanban v2 first cut: People board + voice-memo parser
+================================================================================
+Test branch (worktree .worktrees/kanban-v2, off origin/master). Adds a per-person board next to the
+existing two-tier Board; nothing on the existing Board/Tier 1/Roadmap pages changed.
+
+People board (/kanban/people, new "People" tab): one column per user, each an ordered list of that
+user's tasks. Columns reorder by dragging the header or the arrow buttons; cards reorder within their
+own column the same way (arrows are the touch path). Add Person lists users not yet on the board and,
+for holders of user:write, creates a new user in the same window (same write as /admin/users; the
+account has no role until an admin assigns one). Removing a column leaves the user and tasks alone.
+New Task takes Title, Person, Project, Final Output, Deliverables (up to 6) and Due Date. Each card
+shows status, project, final output and the deliverables as click-to-cycle checkpoints.
+
+Memo (same page): Record (MediaRecorder), Upload Audio, or typed/dictated text. Audio goes to the
+existing /api/agent/transcribe (Whisper, daily cap, cost log); the text goes to /api/kanban/memo, which
+asks Claude (structured output, KANBAN_MEMO_MODEL, default claude-opus-5-5) for a plan: speaker, memo
+date (spoken date > file date > upload time), new tasks (person, project, final output, 3-4
+deliverables) and updates to existing tasks (per-deliverable status + note, task status, due date).
+The plan is shown for review with a checkbox per change; Apply Automatically skips the review. Every
+id the model returns is checked against the live board before anything is written.
+
+Data: KanbanTask gains project, deliverables[] and personRank (final output = dor.deliverable). New
+collections kanban_people_board (column list/order, one shared doc) and kanban_memos (transcript,
+plan, per-operation results). Memo transcripts ARE stored (work log), unlike Ask BIMS voice input.
+No status is written directly: creation goes through captureTask, status through transitionTask, and
+a Tier 1 -> Board crossing through processTask + replenish as the acting user, so kanban:replenish,
+the Definition of Ready, the ready cap and WIP limits all still apply; a refusal is reported per
+change instead of failing the memo.
+
+Files: src/lib/server/kanban/people-board.ts, memo.ts; src/lib/server/db/models/kanban-task.ts,
+kanban-people-board.ts, kanban-memo.ts, index.ts; src/routes/kanban/people/; src/routes/api/kanban/
+people/ and memo/; src/lib/components/kanban/KanbanNav.svelte; .env.example.
+
+Not done / not verified: nothing has been run against a database or the Anthropic API (no keys on
+this machine) - type-checked only. New index { 'assignee._id': 1, personRank: 1 } is declared but not
+created (scripts/ensure-indexes.ts not run). No MCP tool for memos yet. Not pushed, no deployment.
+npm run check: 215 errors in the worktree, none in these files. The count is above the 11-12 baseline
+because the worktree junctions the main checkout's node_modules, which lacks zod, @xyflow/svelte and
+@dagrejs/dagre that master now imports (143 of the errors are bims-mcp.ts alone).
+
+Pushed 2026-12-21. Vercel preview build succeeded (first run of this code anywhere).
+Deployment: preview — https://bioscale-operations-system-mongodb-git-test-kanban-v2-brevitest.vercel.app
+  (this commit's own URL: https://bioscale-operations-system-mongodb-kzcqvogmd-brevitest.vercel.app)
+Source: branch test/kanban-v2 @ commit a79369c83
+Retrieve this exact code: git checkout test/kanban-v2 at commit a79369c83
+  (or: git log test/kanban-v2 --oneline to find it if the branch has since moved on)
+What this deployment is for: first live test of the People board and the voice-memo parser.
+Note: previews share the production Atlas database, so tasks, columns, users and memos created
+on this preview are real rows. Preview env keys (ANTHROPIC_API_KEY, OPENAI_API_KEY) not confirmed
+from here: the local Vercel CLI token is expired.
+
+================================================================================
+2026-12-21 — test/kanban-v2 — Memo-only task format (main deliverable, steps, tags), green memo highlight, kanban_memo MCP tool
+================================================================================
+Asked for by Alejandro after the first preview: (1) highlight green the tasks the most recent voice
+memo edited; (2) new tasks made by the parser carry a main deliverable ("Ordered part from Xometry"),
+the tasks along the way (measure current, finish design in CAD, test print, ...) and tags (SPU,
+documentation); (3) people edit tasks only through voice memos given to Claude in the phone app.
+
+Highlight: applyMemo stamps lastMemoId / lastMemoAt (new KanbanTask fields) on every task a memo
+created or actually changed. On the People board each column finds its newest stamp and shows every
+task from that same memo with a green border, green tint and a "Memo <day>" chip.
+
+Format: no new storage for the first two parts - main deliverable is still dor.deliverable and the
+tasks along the way are still deliverables[]; the card and the review panel now label them that way.
+Tags use the existing KanbanTask.tags, folded onto the live vocabulary by normalizeTags; the parser is
+given the tags in use and told to reuse them. Updates can add tags (addTags). Note: a task tagged
+"software" needs dor.handoffBrief before it can be committed to the Board (existing DoR rule), so a
+memo that starts such a task will report that refusal.
+
+Memo-only editing: New Task, Edit, the status dropdown, click-to-cycle steps and Assign are removed
+from /kanban/people. Column and card ordering, Add Person and the Memo panel stay. The
+/api/kanban/people task ops are still on the server, unused by the page.
+
+Phone app: new MCP tool kanban_memo (src/lib/server/mcp/bims-mcp.ts) -> POST
+/api/agent/operations/kanban/memo. Takes the memo verbatim + actor, parses and applies in one call as
+that user (preview: true returns the plan only). Both /api/mcp routes get maxDuration 120 because the
+parse runs in-process and the project default is 30 s.
+
+Files: kanban-task.ts, people-board.ts, memo.ts, bims-mcp.ts, api/mcp/+server.ts,
+api/mcp/k/[key]/+server.ts, api/agent/operations/kanban/memo/+server.ts (new),
+routes/kanban/people/+page.svelte.
+
+Not verified: still nothing run against the database or the Anthropic API from here.
+npm run check: 216 errors in the worktree (was 215). The one new error is in bims-mcp.ts, which has
+144 because zod is missing from the junctioned node_modules; none in the other touched files.
+Deployment: preview — https://bioscale-operations-system-mongodb-git-test-kanban-v2-brevitest.vercel.app
+  (this commit's own URL: https://bioscale-operations-system-mongodb-bbareoqzz-brevitest.vercel.app)
+Source: branch test/kanban-v2 @ commit ee21b2074
+Retrieve this exact code: git checkout test/kanban-v2 at commit ee21b2074
+  (or: git log test/kanban-v2 --oneline to find it if the branch has since moved on)
+What this deployment is for: testing the memo-only task format, the green memo highlight and kanban_memo.
+
+Merged to master 2026-12-21 as PR #167 (merge commit 2ff8bceaa).
+Deployment: production — https://bioscale-operations-system-mongodb-718whjklx-brevitest.vercel.app
+Source: branch master @ commit 2ff8bceaa
+Retrieve this exact code: git checkout master at commit 2ff8bceaa
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: first production release of the People board, memo parser and kanban_memo.
+
+================================================================================
+2026-12-21 — test/kanban-v2 — People board: latest-memo tasks boxed green and moved to the top
+================================================================================
+Alejandro could not see the highlight after updating a task by voice memo. Two changes: the tasks a
+column's latest memo touched now sort to the top of that column (loadPeopleBoard), and the highlight
+is a 3 px green box with a green glow instead of a 1 px border and faint tint (+page.svelte). Why
+his task showed no highlight at all is NOT confirmed: a task is only stamped when the change went
+through applyMemo (the Memo panel or kanban_memo); an edit made by Claude through another kanban MCP
+tool is not stamped. Files: people-board.ts, routes/kanban/people/+page.svelte.
+npm run check: 216 errors, unchanged, none in these files.
+
+================================================================================
+2026-12-21 — test/kanban-v2 — Voice updates told to Claude now reach the People board
+================================================================================
+Alejandro's phone edits "succeeded" but nothing showed on the People board. Prod probe (read-only):
+kanban_memos was empty and no task had lastMemoId; Claude on the phone had used kanban_update_task to
+rewrite descriptions (Metrology tool TASK-290, Cartridge admin DHR UI overlook). Root cause of the
+missing tool: I added kanban_memo without bumping the McpServer version, which is what tells claude.ai
+to reload a connector's cached tool list.
+Changes: McpServer version 3.15.0 -> 3.16.0; kanban_memo and kanban_update_task descriptions now send
+spoken work updates to kanban_memo; kanban_update_task passes stampMemo so the agent PATCH endpoint
+sets lastMemoAt (MCP only - other agent-API callers are not marked), which boxes the task green and
+lifts it to the top even when Claude picks the old tool; the highlight rule is now "updated within 30
+minutes of the column's newest voice update" instead of "same memo id", so a few updates in one
+sitting all show. Chip reads "Updated <day>".
+Files: bims-mcp.ts, api/agent/operations/kanban/tasks/[id]/+server.ts, people-board.ts,
+routes/kanban/people/+page.svelte. npm run check: 216 errors, unchanged, none in these files.
+
+================================================================================
+2026-12-22 — test/kanban-v2 — Claude on the phone now decides the kanban changes itself (kanban_my_tasks + kanban_memo)
+================================================================================
+Alejandro's goal, restated by him: speaking to Claude on the phone about kanban tasks triggers a tool
+that starts editing those tasks straight away, with Claude deciding what to update from what was said.
+
+Why the old path could not do that. kanban_memo passed the words to BIMS, and BIMS paid a second
+Claude over the API to decide. A live preview call through the claude.ai connector on 2026-12-22
+reached BIMS and failed at that second hop: Anthropic 400 "credit balance is too low". So the
+connector and ANTHROPIC_API_KEY on production are fine; the API account has no credit. Production
+had never applied a memo (no kanban_memos collection, no task with lastMemoAt).
+
+Change: the phone path makes no API call.
+- New read tool kanban_my_tasks -> GET /api/agent/operations/kanban/memo?person=<username>
+  (memoBoard): today, team, tags and projects in use, the person's open tasks in full with step ids,
+  every other open task trimmed to id/number/title/owner/status/tags.
+- kanban_memo now takes memo (the words, stored as the work-log entry) plus changes (the plan Claude
+  wrote: updates[] with step updates, notes, status, added steps/tags; newTasks[] with main
+  deliverable, steps, tags). recordPlan() sanitizes it against the live board exactly as a parsed plan
+  is, stores the memo with model 'caller', and applyMemo() runs it through the same doors. preview:
+  true checks the changes and stores nothing. A POST without changes still uses the server parser.
+- Tool descriptions carry the rules that were the parser's system prompt, and tell Claude to act
+  without asking or reading the plan back, and to fill in a new task's main deliverable, steps and
+  tags itself (the old description told it to ask the speaker first).
+- McpServer version 3.16.0 -> 3.17.0 so claude.ai reloads the tool list.
+
+Two bugs found on the way, both from usernames with capitals ("Giovanni Victorio", who has a column):
+sanitizePlan returned usernames lower-cased, and resolveAssignee looked users up by lower-cased name,
+so a memo creating or attributing a task to him would have failed. sanitizePlan now returns the
+stored spelling and resolveAssignee matches case-insensitively. An update may also name a task by
+tracking number (TASK-290) instead of id.
+
+Production data: ran scripts/ensure-indexes.ts --apply. Created kanban_tasks { assignee._id,
+personRank } and kanban_memos { createdAt } and { speaker._id, createdAt }. 205 models, all ok after.
+
+The web Memo panel on /kanban/people still uses the server parser, so it stays broken until the
+Anthropic API account has credit. Ask BIMS and the device-monitor review read the same key.
+
+Files: src/lib/server/kanban/memo.ts, people-board.ts; src/lib/server/mcp/bims-mcp.ts;
+src/routes/api/agent/operations/kanban/memo/+server.ts; api/mcp/+server.ts and api/mcp/k/[key]/+server.ts
+(comment only).
+npm run check: 217 errors in the worktree (was 216). The new one is an implicit-any on the
+kanban_my_tasks handler in bims-mcp.ts, the same missing-zod artifact as that file's other 145; none
+in the other touched files.
+
+================================================================================
+2026-12-22 — feat/iso-conformity-quick-wins — ISO 13485 quick wins: quick-scan lots stop claiming a CoC passed; lot traceability fields; one spelling per part classification
+================================================================================
+First code pass from the ISO gap review of work instructions, tools and parts (read against prod:
+129 receiving lots, all "accepted", 128 on the CoC pathway, 3 with a certificate attached, 0 with a
+PO; 68 active parts with classifications split across "Non-Critical" / "non-critical" and 4 blank).
+
+Root cause of the lot finding: quickScan in parts/accession/+page.server.ts hardcoded
+inspectionPathway 'coc' AND cocMeetsStandards true on every lot, so the record said a certificate
+had been reviewed and met standards when nobody had looked at one.
+
+- parts/accession/+page.server.ts — quickScan no longer sets cocMeetsStandards (stays unset until a
+  person confirms it). Pathway now follows the part ('ip' if the part says so, else 'coc'). The lot
+  takes supplier from the part master, plus optional vendorLotNumber and poReference from the form;
+  all three go into the AuditLog row. Status stays 'accepted' so builds and WI-01 can still consume
+  the lot: this is a records fix, not a new gate.
+- parts/accession/+page.svelte — Vendor Lot Number and PO Number inputs on Quick Scan Receiving,
+  cleared after each receive so a value cannot carry onto the next bag.
+- src/lib/part-categories.ts (+ test) — canonical classification lists and normalizePartCategory():
+  a known value is stored one way whatever the typing; unknown values are kept as typed.
+- parts/+page.server.ts — create, createSubassembly and createCartridgePart normalise category.
+  create (SPU part) wrote no AuditLog at all; it does now.
+- parts/+page.svelte — SPU part Classification is a select (Critical / Non-Critical); cartridge part
+  Category offers the canonical list and still accepts free text.
+
+Not done here, on purpose: no production data was changed (existing lots still carry
+cocMeetsStandards true and the odd category spellings need a reviewed backfill), no negative-stock
+block (it would stop floor scans), no required-field changes on the part forms.
+
+npm run check: 217 errors repo-wide (existing baseline), zero in the touched files.
+vitest src/lib/part-categories.test.ts: 3 passed.
+
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/9dRjrsiaF4UMT4yNc4cDm7p6Smzw (Vercel inspector link; build reported success)
+Source: branch master @ commit f9c2869ae (pushed directly from feat/iso-conformity-quick-wins at Alejandro's instruction, no PR)
+Retrieve this exact code: git checkout master at commit f9c2869ae
+  (or: git log master --oneline to find it if the branch has since moved on)
+What this deployment is for: ISO quick wins on parts receiving and part classification, live for the floor
+
+================================================================================
+2026-12-29 — hub/prototype — PRD 01 key-caller lockdown (human-only at the route, one identity per key)
+================================================================================
+Decisions can no longer be made with a key. requireHuman / requireHumanOrThrow in
+src/lib/server/machine-actor.ts pass only for a session; a key caller gets 403 HUMAN_ONLY and a
+MACHINE_REFUSED audit row. Called from: PATCH /api/agent/approvals (approved, rejected, cancelled,
+escalated; approvedBy is the session username), PATCH kanban/proposals/[id] (decidedBy is the session
+username), the six gate routes (replenish, demote, reorder ready, policy, templates, standing), the
+research proxy (activate curve, assign curve set), document approve, assay lock, QA/QC release and
+scrap actions, hub settings and spawn. docs/agent/HUMAN-ONLY.md lists each one and a unit test reads it.
+Keys: src/lib/server/api-auth.ts rewritten on the bims-api/auth.ts pattern (SHA-256 + timingSafeEqual,
+minimum 32 characters, two equal key variables both unset, returns the key identity). MCP: MCP_API_KEY
+only (503 when unset), tools call the agent API with MCP_INTERNAL_KEY + x-bims-internal: mcp,
+/api/mcp/k/[key] deleted, ?key= logged and cut off 2027-01-28. FLOOR_SYNC_KEY no longer falls back to
+AGENT_API_KEY. Contract tests read the key from the environment only. New: scripts/scan-secrets.ts +
+scripts/scan-secrets.allow, scripts/report-key-decisions.ts (read-only), docs/agent/KEY-ROTATION.md.
+Unit-test placeholder agent keys lengthened to 32+ characters (floor, step-runner, robot-arm tests).
+npm run check: 11 errors (baseline 11). npm run test:unit: 3528 passed. Not deployed; rotation not run.
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 13: morning ranking, manager input, pairing, review items
+================================================================================
+Ranking pass: src/lib/server/list/rank-logic.ts (pure: rule score, model prompt and input, reply
+validation, 80-item pick, cost) and ranking.ts (rankPersonList, rankEveryone, rankBudget, rankRuns;
+one Anthropic call per person when ANTHROPIC_API_KEY is set, rule score otherwise, at the daily cap,
+and on any failed or unreadable reply). New model ListRankRun (list_rank_runs). Routes: POST
+/api/list/rank, GET /api/list/rank/runs, POST /api/list/give, GET /api/cron/list-rank (vercel.json
+"0 12 * * 1-5"). Display order R14 in logic.ts (compareListOrder takes 'ai' | 'hand'; reorderList
+stamps handOrderedOn). Manager input: permission list:manage (registry + dev seed), pin limited to
+managers with pinnedBy/pinnedAt, bulk give, manager note, "Rank All Now". pairing.ts: pairing hint
+and the holding-triage item (called from routine/generate.ts; closed lazily when holding is empty).
+review.ts: review item per ended agent session (one-line hook in hub/sessions.ts). New task fields
+and two indexes in kanban-task.ts. UI: RankLine.svelte, PairingHint.svelte, score/new/pinned-by/
+review chips, bulk-give bar on Holding, counters and cost on Team. LIST_RANK_ENABLED=0 switches
+ranked order and the model pass off. Tests: src/lib/server/list/rank-logic.test.ts (39, model
+stubbed). npm run check: 11 errors (baseline 11). npm run test:unit: 3528 passed. Not deployed.
+The model path has not been run against the real API; list rows were not checked in a browser.
+
+================================================================================
+2026-12-29 — hub/prototype — PRD 02 sign-in hardening and the passkey second step
+================================================================================
+Sign-in: attempt limits in `auth_attempts` (5 per username, 20 per address, 15-minute windows,
+fails closed), one bcrypt compare on every path (dummy hash for unknown usernames), batched failure
+emails, bcrypt cost 12 with re-hash at sign-in (src/lib/server/sign-in.ts, auth-attempts.ts,
+routes/login). Passwords: validateNewPassword (12+ characters, not the username, not in
+common-passwords.txt) on admin create/reset and Change Password; R7 banner and required step
+(password-policy.ts, hooks.server.ts, +layout.svelte). Sessions: createdAt/lastUsedAt/ip/userAgent/
+stepUp, 90-day hard maximum, ended on reset, change and deactivate (auth.ts, account.ts).
+Step-up: src/lib/server/step-up.ts; spawn route takes a passkey confirmation (12 h, per session) or
+the password on every call during the fallback (until 2027-01-28, STEP_UP_PASSWORD_FALLBACK_UNTIL).
+Passkeys: @simplewebauthn/server 14.2.1 + browser 14.2.0, src/lib/server/passkeys/**, User.passkeys,
+`webauthn_challenges`, routes under /api/auth/**, new page /account, SpawnButton second step, admin
+Users passkey count and Remove Passkeys. Not done here (files owned elsewhere): rules in invite
+accept and People-board create, the floor relay's limits (R3), step-up on hub settings / agent:run
+grants / start package (R16). New TTL indexes need scripts/ensure-indexes.ts --apply.
+Tests: sign-in-hardening.test.ts, passkeys/passkeys.test.ts (45). npm run check: 11 errors (baseline 11).
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 12: preventive maintenance and supply as routine kinds
+================================================================================
+The routine generator now has three sources (cleaning, pm, supply) behind one shared run. New
+models pm_schedules / pm_records (db/models/pm-schedule.ts): a PM schedule has a target (equipment,
+area, spu, other), a trigger (calendar with the cleaning frequency shape, usage counter, or
+calibration_due with lead days) and an optional checklist. routine/pm-logic.ts holds the pure rules,
+routine/pm.ts the Mongo side, routine/supply.ts the standing-target source (scheduleId
+standing:<id>, one open item per target, 7 quiet days after done). logic.ts: an occurrence may be
+dated before the run day (calibration lead) and may opt out of roll-over (standing signals).
+Sign-off (routine/sync.ts dispatches by kind): a done PM item writes pm_records plus a
+CalibrationRecord (calibration trigger), a `maintenance` usageLog entry (equipment target), a closed
+ServiceRecord (spu target) and moves lastCount (usage trigger); reopening takes those back out. Done
+on a PM item with an unfilled checklist is put straight back with "Fill in the checklist first."
+(the list service saves before its hook runs). generateRoutineItems and the cron run all kinds
+(sums + byKind); POST /api/routine/generate takes kind. Roster edits now need cleaning:admin (A13).
+/list/routine: a tab per kind with its own roster, drag reorder, skeleton rows, load-error state,
+PM schedule editor, checklist entry + Sign Off, supply target editor. /spu/cleaning: banner line.
+New routes under /api/routine/pm/** and /api/routine/supply/**. Seed: equipment, a calibration, four
+PM schedules, two supply targets, pm + supply rosters (scripts/seed-hub-dev.ts). New indexes on
+pm_schedules / pm_records: run scripts/ensure-indexes.ts --apply.
+Tests: routine/pm-logic.test.ts, routine/roster-permission.test.ts (44 in the folder);
+scripts/routine-acceptance.ts runs A1–A9, A11, A12 and the PM / supply flows against a throw-away
+local database (24/24). npm run check: 11 errors (baseline 11). Unit tests: 3532 pass.
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 06: voice notes finished (chunking, confirm flow, strip, reminder)
+================================================================================
+Closed the gaps left in PRD 06. Memo plan (kanban/memo.ts): statuses waiting / dropped / on_list
+(reopen), updates[].assignee and .title, newTasks[].assignee "holding"; applyMemo() now writes only
+through the list service (createListItem / setItemStatus / assignItem / updateItem) plus the
+deliverable helpers, and with confirmOthersFor holds updates to other people's items as
+results[n].state 'pending' on the KanbanMemo (status 'partly_applied', voiceMemoId, origin);
+decideMemoOperations() confirms / rejects them. Voice effects (voice-memos/effects.ts): pending
+operations moved off VoiceMemo.effects.pending onto the KanbanMemo; meetings over 20 000 characters
+are read in chunks of 18 000 (resumable), over 120 000 fail with the PRD message; every list write a
+note causes gets a second AuditLog entry "Voice <kind> <memo id>: …" and an activityLog entry
+(voice-memos/audit.ts) because the list service takes no audit reason. New: ambiguousInitials on the
+memo ("Initials JQ match two people"), /api/list-voice/waiting (+ /dismiss) and /eod-reminder,
+components/voice/WaitingStrip.svelte and EodReminder.svelte (not mounted yet — the List package owns
+/list), scripts/backfill-voice-word-counts.ts and scripts/ensure-voicenotes-user.ts (dry-run unless
+APPLY=1), `voicenotes` user in seed-hub-dev.ts. EOD check-in and Journal moved to
+/list/voice/checkin and /list/voice/journal; /kanban/eod and /kanban/journal answer 308.
+LLM paths (spike split, meeting proposals, EOD parse) are covered by mocked tests only: there is no
+ANTHROPIC_API_KEY in dev. Without a key a spike makes one item and meeting / EOD are stored.
+Tests: 3528 unit tests pass across the checkout; `npm run check` 11 errors, the baseline, none in these files.
+
+================================================================================
+2026-12-29 — hub/prototype — Sessions package: rest of hub PRDs 07, 08, 09
+================================================================================
+BIMS (src/lib/server/hub/**, src/routes/api/hub/**, spawn route, /list/sessions, components/hub):
+agent_sessions gains stopRequestedBy {_id, username}, stopRequestedAt, handoffAppliedAt and a partial
+unique index (one live session per task); hub_settings gains runnerLastSeenAt/Id, runnerAlertSentAt.
+New: settings.ts (runner last seen), alert.ts (one "runner silent" email per outage in lab working
+hours; log + banner only without RESEND_API_KEY), handoff.ts (one system comment + checkpoint notes on
+the task, guarded by handoffAppliedAt), GET /api/hub/sessions/[id]. start-package.ts rewritten to PRD 09
+(16 fixed rules, sanitizeText, previousHandoff, 64 KB cap). Lazy expiry now also cancels requests nobody
+claimed in 10 min and expires sessions 10 min past 24 h; every lazy change is audited. Off switch
+cancels waiting requests. Sessions page: Mini last seen, Stop All, filter, row detail with receipt and
+start package. Indexes are not created on boot: run scripts/ensure-indexes.ts --apply after deploy
+(already created on local bims_dev). Runner (/Users/agent001/hub/runner, outside this repo) rewritten
+to PRD 08. `npm run check`: 11 errors (baseline, none in hub files). Hub unit tests: 72 passing.
+
+================================================================================
+2026-12-29 — hub/prototype — Daily list finished (PRD 04) and item / plans / archive pages moved under /list (PRD 05)
+================================================================================
+List package: optimistic row changes with restore on failure (list-client.ts optimisticItem / optimisticRows,
+ListBoard), loading placeholders (list/+layout.svelte), error banner with Retry (list/+error.svelte), quick-add
+title message, R13 tag normalisation (normalizeListTags), activeSession through the Sessions hook
+attachActiveSessions (dynamic import), derived-status badge for ownerless legacy rows (R31), WorkAreaPicker and a
+Pinned checkbox in the edit sheet, deliverables on a row (Deliverables.svelte). New: server/list/detail.ts +
+detail-logic.ts (comments, deliverables, links, final output, archive), routes api/list/items/[id]/{comments,
+links,links/[linkId],deliverables} and GET on the item route, pages /list/item/[id], /list/plans,
+/list/plans/[planId], /list/archive. Deleted routes/kanban/{task,plans,archived}; the /kanban catch-all redirects
+them (308). Voice WaitingStrip and EodReminder mounted on /list. scripts/list-acceptance.mjs walks PRD 04 §11
+against a local dev server and bims_dev (62 checks pass). npm run check: 11 baseline errors, none in these files
+(one transient error in server/kanban/list-tools.ts, another agent's file). Unit tests: 3617 passing.
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 05 §6.3: kanban_* MCP tools moved onto the list service
+================================================================================
+The Claude connector no longer writes the old two-tier statuses. 15 kanban_* tools and their agent
+routes are deleted (process, replenish, replenishment_status, demote, set_estimates, roadmap,
+velocity_report, flow_metrics, get_policy, set_policy, set_template, propose_changes,
+decide_proposal, report_violation, list_violations). 9 are rewritten onto the list service through
+the new src/lib/server/kanban/list-tools.ts (board_snapshot, capture, capture_bulk, my_tasks,
+update_task, disposition, close_spike, create_subtasks, reorder_queue); 10 are kept. Legacy status
+names are mapped by the contract table and the result carries listStatus; retired arguments are
+accepted and listed under `ignored`. Also: /api/kanban/{move,wip-mtime,wip-timeline,people} deleted;
+kanban libraries capture/process/replenish/queue/agent-shapes/flow-history/flow-metrics/
+wip-timeline/schedule/chains deleted, transitionTask removed from transition.ts (links and parent
+helpers stay); standing supply spawns holding items through createListItem; archive cron, operations
+dashboard/context/alerts read list status; six HUMAN_ONLY_ACTIONS ids removed with their rows in
+docs/agent/HUMAN-ONLY.md; docs/MCP-SERVER.md has a "Daily list tools" section. The legacy `status`
+field and its dual-write are untouched (Step D is later). Tests: list-tools.test.ts (55),
+mcp/tools.test.ts (11). Checked over real MCP HTTP on a local server (port 5188, bims_dev): capture,
+update, reorder, subtasks, disposition, snapshot. `npm run check`: 11 errors (baseline).
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 14 Package A: task standard, short line, needs-detail flag
+=========================================================================One standard for what a list item looks like, and a flag for items that fall short. No schema change:
+the short line is `title`, done-when is the existing `dor.deliverable`, steps are `deliverables[]`.
+- New src/lib/server/list/task-standard.ts: TASK_STANDARD_TEXT (the rules every writer is given),
+  checkTask(task) -> { ok, missing: clear_title | description | done_when | steps }, title rules
+  (3 to 9 words, banned words, speech, full stop, ticket prefix), shortLineFrom, descriptionLead,
+  spawnRefusal. Pure. docs/agent/TASK-STANDARD.md carries the same text; a unit test fails on drift.
+- The flag is computed on read in mapListItem (ListItem gains doneWhen, summary, needs, needsText),
+  never stored. Routine, review, system and closed items are exempt.
+- UI: a quiet "Needs: …" chip on every row and on the item page (opens the item page on the first
+  missing part); a muted first-sentence line under the row title; inline Description on the item page;
+  "Final Output" is now headed "Done When"; "Needs Detail" filter with a count on Holding (?needs=1)
+  and Team.
+- Spawn: requestSession (hub/sessions.ts) refuses a flagged item with 409 `needs_detail` and a message
+  naming the item and what it lacks; the button is disabled too.
+- Writers: voice-memos/llm.ts (prompt carries the standard; items return title, description, doneWhen),
+  effects.ts (done-when stored through createListItem's new optional `doneWhen`), grammar.ts (no-LLM
+  spike title = first sentence capped at nine words), kanban/memo.ts (prompt carries the standard; new
+  tasks take description + doneWhen, `finalOutput` still accepted; updates can FILL a missing
+  description or done-when and never replace one; open tasks list `needs` in the parser context),
+  mcp/bims-mcp.ts (capture / capture_bulk / update / memo descriptions carry the standard; kanban_memo
+  accepts optional description and doneWhen).
+Tests: task-standard.test.ts (new, 21), plus additions in voice-memos (llm, effects, grammar) and
+kanban/memo. List, voice-memo, kanban, hub and mcp unit tests pass except
+hub/analysis-collections.test.ts, which fails on the newsletter package's new `newsletters`
+collection (not part of this change). Loaded on the local dev server (bims_dev): /list,
+/list/holding, /list/holding?needs=1, /list/team, an item page with ?fix=done_when; POST spawn on a
+flagged item answers 409 needs_detail. `npm run check`: 11 errors (baseline).
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 14 package F: weekly newsletter draft
+================================================================================
+New `newsletters` collection (models/newsletter.ts: week = Monday in lab time, markdown, sources[],
+status draft/published, generatedAt, llmUsed, llmError). src/lib/server/newsletter/: gather.ts (pure:
+sorts the week's end-of-day notes, finalized plans, meeting decisions read from parts.decisions when
+present, finished tasks, experiment notes and tasks due soon into material with numbered sources, and
+writes the plain listing used with no model), llm.ts (one structured-output call per issue, same shape
+as voice-memos/llm.ts; references checked against the ones sent), service.ts (reads voice_memos,
+planning_documents and kanban_tasks only; generate, edit draft, publish; audit rows). A failed or
+missing model falls back to the plain listing and records why. Routes: POST
+/api/hub/newsletter/generate, PATCH /api/hub/newsletter/[id], POST /api/hub/newsletter/[id]/publish
+(all admin and signed-in only), GET /api/cron/newsletter-draft (vercel.json, Fridays 21:00 UTC, leaves
+a draft, skips a published week). Pages /list/newsletter and /list/newsletter/[id] (drafts shown to
+admins only); one tab added to ListTabs. No email is sent. Tests: newsletter/*.test.ts (32). Checked on
+the local dev server against bims_dev with no model key: cron and generate wrote the plain draft, both
+pages loaded, edit, publish and the refusals answered as intended. The model path ran only against a
+replaced call in tests. The `{ week: 1 }` unique index needs scripts/ensure-indexes.ts --apply.
+`npm run check`: 11 errors (baseline).
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 14 package F follow-ups (newsletter)
+================================================================================
+Note: the package F files landed inside e374cdc5 (the package A commit) because both were staged in the
+shared index. This entry's commit holds the follow-ups: `newsletters` classified NOT_GRANTED for the
+analysis login (scripts/hub/analysis-collections.mjs); newsletter_generate / newsletter_edit /
+newsletter_publish added to HUMAN_ONLY_ACTIONS with rows in docs/agent/HUMAN-ONLY.md, each route now
+calling requireHuman with its own id; Title Case on buttons, chips and headings (issue headings too).
+The plain-words rules stay in newsletter/llm.ts: task-standard.ts has no separate text for them.
+Tests: newsletter, hub, machine-actor and mcp/tools (159 pass). `npm run check`: 11 errors (baseline).
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 14 package D: workstation cleaning seed, onboarding goals
+================================================================================
+D1. Workstations are cleaning schedules with a new optional `rotation` ('one_per_person' | 'everyone')
+plus `stationNumber`, `label`, `checklist`, `photoUrl`, `allowedUsernames`, `listTags` (all optional).
+The PRD 12 cleaning source (routine/generate.ts) hands schedules with a rotation to routine/stations.ts:
+each working day every available person on the cleaning roster gets one station, moving along one
+station a day (rules in routine/station-logic.ts, 22 tests). The day decides the rotation, the roster
+cursor does not move, a second run creates nothing, and a station still open from an earlier day stays
+with its person. `hub_settings.chemistryBenchStation` (unset by default: not decided) restricts that
+station to jacob, andres, rachel. New page /list/routine/stations (checklist, photo link, who may clean
+it, on/off, chemistry bench picker, next working day preview); GET /api/routine/stations/[id]; the item
+page shows the reference photo (components/routine/StationPhoto.svelte) and the checklist is in the
+item description. Photo is an https link field: Box and R2 uploads need keys the dev machine does not
+have. scripts/seed-routine-workstations.ts: dry-run by default, --apply, idempotent, refuses a
+non-local database unless --allow-remote (routine/local-uri.ts, 3 tests). Also seeds, switched off,
+"Record end-of-day note" (everyone) and "Receive and log deliveries" (roster round-robin).
+D2. `users.goals` (strengths, weaknesses, growth, dated revisions); /list/person/<id or username>/goals
+(own page editable, managers read all, others 403); /list/goals for managers (everyone's "want to grow
+in" beside open holding items; others are sent to their own page); a practice sprint is a normal list
+item tagged `practice` with `estimateDays`. Rules in people/goals-logic.ts (10 tests).
+Shared files touched with one small additive edit each: ListTabs.svelte (Goals tab), the item page
+(StationPhoto, landed in e374cdc5), person page (Goals link), routine page (Stations link).
+Verified on local bims_dev: seed dry-run, apply (12 created), second apply (0 created); cleaning
+generate for today made 6 station items, one per roster member, second run 0; pages and form actions
+answered as intended for jacob and intern1. Tests: routine, people, list, hub, voice-memos (430 pass).
+`npm run check`: 11 errors (baseline).
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 14 package B: follow-up tasks ("Done, next…")
+================================================================================
+Finishing an item can roll it into a follow-up (decision D5). `finishWithFollowUp(taskId, { title,
+description? }, actor)` in list/service.ts sets the old item to Done through setItemStatus, then makes
+the new one through createListItem with the same owner, sourceRef, project and tags at the bottom of
+that person's list (holding when the old item had no owner or its owner is no longer active) and a
+`follows` link to the old one. `follows` is new in the links enum of kanban_tasks (additive); the old
+item shows the reverse as "Followed By", derived on read like every other link. The old item is closed
+first, so a failure in between leaves nothing to undo and asking again is safe: an item already Done
+only gets the follow-up, and the same next step is not made twice.
+UI: "Done, Next…" in the row's More menu and on the item page opens one text box; Enter saves. The item
+page shows the chain as links ("Follows TASK-301 ← TASK-288", "Followed By …"; list/detail.ts
+readFollowChain, ten items each way). API: PATCH /api/list/items/[id] { followUp: { title,
+description? } } → { item, next }.
+Voice: list/follow-up.ts holds the one rule text and the check on model output (a reference to a task
+that was not listed is dropped and reported). End of day (kanban/memo.ts): the plan gains `followUps:
+[{ taskRef, title, description }]`; each one runs as an operation on the finished item, so one on
+somebody else's item waits for confirmation like any other end-of-day change. Spike
+(voice-memos/llm.ts extractSpike, effects.ts runSpike): the call is given the speaker's open items and
+may return followUps; one the service refuses is kept as a plain item. The no-LLM spike path does not
+attempt follow-ups. The follow-up is checked by the task standard like any item.
+Not done: the People board's Memo panel does not preview follow-ups (they are applied when the plan is
+applied); the MCP tool descriptions do not mention `followUps` yet.
+A dev server that was already running keeps the old Mongoose model and refuses the `follows` link
+(500, old item left Done, retry is safe): restart it once after pulling this.
+Tests: list, components/list, voice-memos, kanban: 402 pass; 4 fail in effects.test.ts "meeting", from
+package C's uncommitted meeting change in the same tree, not from this package. `npm run check`: 11
+errors (baseline). Verified on local bims_dev over HTTP and in a headless browser at phone width.
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 14 package C: meetings parsed into parts, draft plans, plan review
+================================================================================
+A meeting note no longer just proposes items to holding. It is parsed into four parts: plans the
+meeting agreed (a goal and steps), loose tasks, decisions and open questions. Plans become DRAFT
+planning documents linked to the memo; a person edits and finalizes them, and only then do tasks
+exist. Loose tasks are proposed to holding exactly as before. Decisions and open questions are kept
+on the memo (voice_memos.parts), which is also what the newsletter reads.
+
+Data (additive, all optional): planning_documents gets status 'draft', filedVia 'voice',
+sourceMemoId, goal, deliverable, steps[{ title, description, doneWhen, ownerUsername, taskId }],
+reviewer, reviewTaskId, finalizedAt, finalizedBy, finalizingAt, and an index on sourceMemoId (not
+created on boot: run scripts/ensure-indexes.ts --apply). voice_memos gets parts { decisions,
+openQuestions, looseTasks, planIds, parsedAt }. No new collection. Plans filed with kanban_file_plan
+are untouched and still read-only.
+
+Parser: voice-memos/meeting-llm.ts (one Anthropic call per chunk, same call shape as llm.ts, the
+task standard imported from list/task-standard.ts; a "plan" with no goal or no steps is demoted to
+loose tasks in code, not only in the prompt) and meeting-parts.ts (the effect: chunk, merge, replace
+the memo's own drafts that are still drafts, never touch a finalized plan, propose loose tasks once).
+effects.ts runMeeting() now only hands over to it. No LLM key: the meeting is stored with empty
+parts, "Not parsed yet", and a Re-Run button; a failed call fails the effect and keeps the note.
+
+Plans: src/lib/server/plans (logic.ts pure, service.ts). "Ask what's missing" lists gaps as
+questions using checkTask / titleProblems, no LLM. Finalize is human-only (plan_finalize, also
+plan_discard; both in HUMAN_ONLY_ACTIONS and docs/agent/HUMAN-ONLY.md): content rendered to markdown
+and frozen, one list item per step with source 'plan' and sourceRef 'plan:<id>', owners applied or
+holding; a try that stops part-way resumes without duplicates. Discard deletes the draft and keeps
+its text in the audit log.
+
+Plan review (C4): creating a draft puts "Review plan: <title>" on the reviewer's list (source
+'system:plan-review', sourceRef 'plan-review:<id>', so it is exempt from the task standard and never
+counted as one of the plan's items). Reviewer: hub_settings.planReviewer (a username, read off the
+document; no screen and no schema field yet), else the speaker's manager if users ever carry one,
+else jacob. It closes on Finalize or Discard, and is dropped when a re-run replaces the draft.
+
+UI: /list/voice "Add A Meeting" (title, date, pasted transcript) and "Open Meeting" on meeting
+cards; /list/voice/meeting/[id] (Plans, Loose Tasks, Decisions, Open Questions, Transcript, state
+chip, Re-Run); /list/plans shows drafts with their age and reviewer and can start a draft by hand;
+/list/plans/[planId] opens a draft in the editor (PlanEditor.svelte). API: /api/list/plans (POST),
+/api/list/plans/[id] (GET, PATCH), .../finalize, .../discard, /api/list-voice/meetings (POST),
+/api/list-voice/meetings/[id] (GET), .../rerun.
+
+Tests: 65 new (plans/logic 15, plans/service 18, meeting-llm 13, meeting-parts 10, meeting-service
+9) and the meeting block of effects.test.ts rewritten (35 pass). npm run check: no error from this
+package (11 baseline; a 12th, list-client.test.ts, comes from another package's uncommitted work).
+The running dev server on 5173 keeps the old cached Mongoose models: restart it before using drafts.
+
+================================================================================
+2026-12-29 — hub/prototype — Hub PRD 14 package E: suggested order, Git and BIMS activity
+================================================================================
+E1. suggestOrder() in list/rank-logic.ts (pure): the list order stays the base; among On List
+items each agent item takes the next hands-on item whose estimate fits inside its own and that
+item moves up beside it. A pinned item never moves and nothing moves past one; on a hand-ordered
+day nothing moves and only neighbours are paired. An item with no estimate is not ruled out (the
+pair carries sized: false). /list and /list/person/<id> show each pair as a light bracket with
+"Start the agent on X, then do Y while it runs" (ListBoard `pairs`, bracketRows in list-client.ts);
+GET /api/list adds `suggested { order, pairs }`. workMode already existed (PRD 13); the estimate
+(estimateDays, effortDays) is now on ListItem and editable on the item page (patch.estimateDays,
+0 < n ≤ 60, null clears). Writers: createListItem reads the item's own words when area, routine
+and tags do not settle the mode (workModeFromText in shared/list-pairing.ts), so spikes, EOD
+notes, meetings and MCP captures all get it with no prompt change.
+E2. Item page Sessions card: "N sessions · N commits · N files changed", branch, and each
+session's commits (ItemDetail.git from summarizeGit). The runner already sends "<hash> <subject>",
+so the report handler is unchanged. E3. getDayActivity(userId, day) in list/activity.ts counts
+audit rows by area (work instructions, inventory, ROG, research, manufacturing, list); the line
+"Today in BIMS: …" shows on /list and the person page. Both feed the EOD parser: parseMemo puts a
+<recorded_today> block (the day's receipts + the one line) in the user message, and memoBoard
+returns it as recordedToday. Fail-soft; no page-view or time tracking.
+Open: the table → area map (AREA_TABLES in activity-logic.ts) is a first reading and needs a
+person to confirm "research" and "ROG". No LLM run was made against the new EOD block.
+Tests: 31 new (suggestOrder 9, work mode words 4, activity-logic 14, bracketRows 3 + fixture).
+npm run check: 11 errors (baseline).
+=======
+2026-12-29 — feat/phone-app — Hub PRD 15: installable phone app at /app (first cut)
+================================================================================
+A small app inside BIMS for the home screen of a phone: its own frame (top bar, five-tab bar,
+safe-area padding) under /app, no desktop header and no Ask BIMS there. Spec: ~/hub/prds/15-phone-app.md
+(22 open questions listed there). Two-factor and approvals are left out of this cut.
+
+Tabs: Stock (/app/stock: search parts, quantity stepper, reason, deduct; warns before going below
+zero), SPU (/app/spu, /app/spu/[spuId]: find a unit, send it to servicing), WI (/app/wi,
+/app/wi/[sectionId]: the SPU assembly work instruction one step at a time, read-only, position in
+?step=), Tasks (/app/tasks: my list, add, start, done, send agent through the existing spawn route),
+Agents (/app/agents: live and recent sessions, runner state, stop).
+
+One code path per write: the body of the /parts/withdraw action moved to
+src/lib/server/services/inventory-withdraw.ts (withdrawPart) and the body of the /spu/[spuId]
+openService action to src/lib/server/services/spu-service.ts (openServiceRecord); the desktop actions
+and the phone actions call the same functions, behaviour unchanged. Tasks and Agents write through
+the existing /api/list and /api/hub routes; nothing under src/routes/list, src/lib/server/list,
+src/routes/api/hub or src/lib/server/hub was edited.
+
+Install files: GET /app/manifest.webmanifest (a route, since static/ is closed) with icons in
+src/lib/assets/app-icons; the app layout adds the manifest link and the iOS tags. No service worker.
+
+Auth files touched (SECURITY.md read first): src/hooks.server.ts sends a signed-out /app visit to
+/login?next=/app; src/routes/login/+page.server.ts lands on /app only when next is exactly "/app",
+otherwise on / as before (checked: https://example.com, //evil.com and /app/../admin all land on /).
+src/routes/+layout.svelte hides the header, page padding and Ask BIMS under /app. Titles added to
+src/lib/page-titles.ts.
+
+Checked on a local server (port 5183) against a private copy of the dev database (bims_dev_phone):
+all eight routes render at 390x844; a deduct and a send-to-servicing made from the phone and from
+the desktop actions store matching transaction, audit and service rows. Not checked: an install on a
+real iPhone, Stop on a live session, a spawn from the phone. `npm run check:ci`: 12 errors
+(baseline 12), no new ones.

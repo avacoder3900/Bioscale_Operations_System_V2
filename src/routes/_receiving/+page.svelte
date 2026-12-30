@@ -3,10 +3,6 @@
 	let { data }: { data: PageData } = $props();
 </script>
 
-<svelte:head>
-	<title>Receiving | Bioscale</title>
-</svelte:head>
-
 <div class="mx-auto max-w-7xl p-6">
 	<div class="mb-6 flex items-center justify-between">
 		<h1 class="tron-text text-2xl font-bold">Receiving of Goods</h1>

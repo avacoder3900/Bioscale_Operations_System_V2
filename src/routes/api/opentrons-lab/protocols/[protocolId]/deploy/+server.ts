@@ -27,6 +27,9 @@ import {
 } from '$lib/opentrons/ot2-protocol';
 import { logChangesFromAudit } from '$lib/server/robot-arm-change-log';
 import { currentArmActor } from '$lib/server/robot-arm-move-log';
+// Floor Write API wave 3 (2026-12-11): on the floor the record and its audit row are opentron.recordDeployment.
+import { floorWrite, FloorWriteError } from '$lib/server/floor/api-write';
+import { floorWriteStatus, onFloor } from '$lib/server/opentrons/floor-writes';
 
 // Over the queue the upload + on-robot analysis round trip takes up to ~110 s.
 export const config = { maxDuration: 120 };
@@ -84,6 +87,8 @@ async function recordDeployment(
 ): Promise<Response> {
 	const analysisStatus = uploaded.analysisStatus === 'completed' || uploaded.analysisStatus === 'failed' ? uploaded.analysisStatus : 'pending';
 	const analysisErrors = uploaded.analysisErrors ?? [];
+
+	if (onFloor()) return recordDeploymentOnFloor(protocol, robotId, robot, uploaded, analysisStatus, analysisErrors, line);
 
 	if (analysisStatus === 'completed') {
 		// Extract labware and pipette requirements (same projection as before).
@@ -148,4 +153,60 @@ async function recordDeployment(
 		},
 		{ status: 201 }
 	);
+}
+
+/** The floor's BIMS half: one opentron.recordDeployment call (requirements, deployments[], AuditLog row). */
+async function recordDeploymentOnFloor(
+	protocol: any,
+	robotId: string,
+	robot: any,
+	uploaded: UploadedProtocolResult,
+	analysisStatus: 'pending' | 'completed' | 'failed',
+	analysisErrors: string[],
+	line: 'queue' | 'tailnet'
+): Promise<Response> {
+	const deploymentId = generateId();
+	const requirements =
+		analysisStatus === 'completed'
+			? {
+					labwareRequired: ((uploaded.labwareDefinitions ?? []) as any[]).map((lw: any) => ({
+						loadName: lw.loadName ?? null,
+						displayName: lw.displayName ?? lw.loadName ?? null,
+						slot: lw.location?.slotName ?? null,
+						isCustom: lw.namespace !== 'opentrons'
+					})),
+					pipettesRequired: ((uploaded.pipettesRequired ?? []) as any[]).map((p: any) => ({ pipetteName: p.pipetteName ?? null, mount: p.mount ?? null })),
+					parametersSchema: uploaded.parametersSchema ?? null
+				}
+			: undefined;
+	try {
+		await floorWrite('opentron.recordDeployment', {
+			target: { id: String(protocol._id) },
+			data: {
+				...(requirements ? { requirements } : {}),
+				deployment: {
+					_id: deploymentId,
+					robotId,
+					robotName: robot.name ?? null,
+					opentronsProtocolId: uploaded.opentronsProtocolId,
+					analysisStatus,
+					analysisErrors,
+					...(line === 'tailnet' ? { line } : {})
+				},
+				line
+			}
+		});
+	} catch (e) {
+		if (e instanceof FloorWriteError) return json({ error: e.message }, { status: floorWriteStatus(e) });
+		throw e;
+	}
+	// The robot arm Change Log row (floor-aware itself: logs.appendChange).
+	await logChangesFromAudit(currentArmActor()?.user ?? null, {
+		_id: generateId(),
+		tableName: 'opentrons_protocols',
+		recordId: String(protocol._id),
+		action: 'deploy',
+		newData: { robotId, opentronsProtocolId: uploaded.opentronsProtocolId, analysisStatus, line }
+	});
+	return json({ data: { deploymentId, opentronsProtocolId: uploaded.opentronsProtocolId, analysisStatus, analysisErrors } }, { status: 201 });
 }

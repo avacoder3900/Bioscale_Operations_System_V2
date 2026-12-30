@@ -151,8 +151,6 @@
 	}
 </script>
 
-<svelte:head><title>SPU Barcodes | BIMS</title></svelte:head>
-
 <div class="space-y-6">
 	<!-- Header + coverage -->
 	<div class="flex flex-wrap items-end justify-between gap-4">

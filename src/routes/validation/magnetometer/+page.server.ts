@@ -1,5 +1,5 @@
 import { requirePermission } from '$lib/server/permissions';
-import { connectDB, ValidationSession, User } from '$lib/server/db';
+import { connectDB, ValidationSession, User, Spu } from '$lib/server/db';
 import { extractMagTestTime } from '$lib/server/magnetometer-time';
 import type { PageServerLoad } from './$types';
 
@@ -14,9 +14,32 @@ export const load: PageServerLoad = async ({ locals }) => {
 	requirePermission(locals.user, 'spu:read');
 	await connectDB();
 
+	// The View Latest Test Result bubbles: the same units, query and shape as Sonic and Screen.
+	const spus = (await Spu.find({ status: { $ne: 'retired' }, 'particleLink.particleDeviceId': { $exists: true, $nin: [null, ''] } })
+		.select('_id udi status')
+		.sort({ udi: 1 })
+		.lean()) as any[];
+
+	const MAG_TYPES = { $in: ['mag', 'magnetometer'] };
+
+	// A bubble opens that unit's newest session. Older sessions may carry only the
+	// UDI, so group by both and match a unit on either.
+	const latestGroups = (await ValidationSession.aggregate([
+		{ $match: { type: MAG_TYPES } },
+		{ $sort: { createdAt: -1 } },
+		{ $group: { _id: { spuId: '$spuId', spuUdi: '$spuUdi' }, sessionId: { $first: '$_id' }, at: { $first: '$createdAt' } } }
+	])) as Array<{ _id: { spuId?: string | null; spuUdi?: string | null }; sessionId: string; at: Date | null }>;
+	const latestBySpu: Record<string, string> = {};
+	for (const s of spus) {
+		const hits = latestGroups
+			.filter((g) => (g._id.spuId && g._id.spuId === s._id) || (g._id.spuUdi && g._id.spuUdi === s.udi))
+			.sort((a, b) => new Date(b.at ?? 0).getTime() - new Date(a.at ?? 0).getTime());
+		if (hits.length) latestBySpu[s._id] = String(hits[0].sessionId);
+	}
+
 	// Sessions are written with type 'mag' by both the fetch action and the poll
 	// endpoint; only 5 stray records in production ever used 'magnetometer'.
-	const sessions = (await ValidationSession.find({ type: { $in: ['mag', 'magnetometer'] } })
+	const sessions = (await ValidationSession.find({ type: MAG_TYPES })
 		.sort({ createdAt: -1 })
 		.limit(200)
 		.lean()) as any[];
@@ -129,7 +152,14 @@ export const load: PageServerLoad = async ({ locals }) => {
 	const passed = mapped.filter((s) => s.passed === true).length;
 	const failed = mapped.filter((s) => s.passed === false).length;
 
-	return { sessions: mapped, stats: { total, passed, failed } };
+	return JSON.parse(
+		JSON.stringify({
+			sessions: mapped,
+			stats: { total, passed, failed },
+			spus: spus.map((s) => ({ id: s._id, udi: s.udi, status: s.status })),
+			latestBySpu
+		})
+	);
 };
 
 export const config = { maxDuration: 60 };

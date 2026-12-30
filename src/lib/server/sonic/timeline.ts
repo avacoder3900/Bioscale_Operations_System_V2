@@ -2,23 +2,37 @@
  * The SONIC assay as a timeline (SONIC workflow, step 6).
  *
  * The device runs assay A78C7989's BCODE: 48 top-level steps, ≈ 299.7 s on the
- * firmware timing model. Every second of a verified recording can therefore be
- * read as "step N". The timing model is the Lambda's, as ported in
+ * firmware timing model. The timing model is the Lambda's, as ported in
  * scripts/create-validation-assays.ts (READ SENSOR charged at its real ~0.5 s —
  * SONIC has none).
  *
- * Steps also carry their repeating parts, which the anomaly check compares with
- * each other ("is this repetition like its siblings?"):
+ * Steps also carry their repeating parts:
  *   - REPEAT blocks → one part per repetition (e.g. 12 × "move 300 µm + wait");
  *   - SINUSOIDAL OSCILLATE → one part per cycle.
  */
-import { isLandmarkStep, type PlanStep } from '$lib/sonic-placement';
-
 export const SONIC_ASSAY_ID = 'A78C7989';
 /** Shortest oscillation slice compared against its siblings. */
 export const OSC_SLICE_MIN_S = 1;
 
 export type StepKind = 'start' | 'finish' | 'move' | 'oscillate' | 'delay' | 'repeat' | 'other';
+
+/** One plan step in the plain shape the pages use (modelled seconds from the plan's start). */
+export interface PlanStep {
+	index: number; // 1-based
+	kind: StepKind;
+	label: string;
+	t0: number;
+	t1: number;
+	landmark: boolean;
+	short: string; // e.g. "Osc W1", "Move −2000 µm"
+}
+
+/** Oscillations of ≥ 1 s and moves of ≥ 1 mm are loud enough to find by ear and by level. */
+export function isLandmarkStep(kind: StepKind, modelledS: number, microns: number | null): boolean {
+	if (kind === 'oscillate') return modelledS >= 1;
+	if (kind === 'move') return Math.abs(microns ?? 0) >= 1000;
+	return false;
+}
 
 export interface TimelineStep {
 	index: number; // 1-based, matches the BCODE's top-level order
@@ -37,7 +51,7 @@ export interface TimelineStep {
 	loudness: number;
 	/** REPEAT only: one repetition's inner sequence, in nominal seconds, with each part's expected loudness. */
 	pattern?: { d: number; loudness: number }[];
-	/** Loud enough to locate in a recording (oscillation ≥ 1 s, move ≥ 1 mm) — see $lib/sonic-placement. */
+	/** Loud enough to locate in a recording (oscillation ≥ 1 s, move ≥ 1 mm). */
 	landmark: boolean;
 	/** Short name for the review page, e.g. "Osc W1", "Move −2000 µm". */
 	short: string;
@@ -219,7 +233,7 @@ export function stepAt(tl: Timeline, recordingS: number, offsetS: number, scale:
 	return tl.steps.find((s) => n >= s.t0 && n < s.t1) ?? tl.steps[tl.steps.length - 1] ?? null;
 }
 
-/** The plan in the shape the step-placement code (shared with the page) uses. */
+/** The plan as plain steps. */
 export function planSteps(tl: Timeline): PlanStep[] {
 	return tl.steps.map((s) => ({ index: s.index, kind: s.kind, label: s.label, t0: s.t0, t1: s.t1, landmark: s.landmark, short: s.short }));
 }

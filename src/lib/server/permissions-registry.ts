@@ -66,7 +66,12 @@ export const LEGACY_PERMISSION_GROUPS: { group: string; permissions: string[] }[
 	{ group: 'customer', permissions: ['customer:read', 'customer:write'] },
 	{ group: 'equipment', permissions: ['equipment:read', 'equipment:write'] },
 	{ group: 'cleaning', permissions: ['cleaning:read', 'cleaning:write', 'cleaning:admin'] },
-	{ group: 'cv', permissions: ['cv:write', 'cv:admin'] }
+	{ group: 'cv', permissions: ['cv:write', 'cv:admin'] },
+	// Hub PRD 13: list managers — pin items, rank other people's lists, bulk give with pin or note.
+	{ group: 'list', permissions: ['list:manage'] },
+	// Hub (2026-12-29): may start an agent session on a list item ("Spawn agent").
+	// agent:run:<area> (PRD 11 R4): needed on top of agent:run for that work area.
+	{ group: 'agent', permissions: ['agent:run', 'agent:run:firmware', 'agent:run:analysis'] }
 ];
 
 export const LEGACY_PERMISSIONS: string[] = LEGACY_PERMISSION_GROUPS.flatMap((g) => g.permissions);

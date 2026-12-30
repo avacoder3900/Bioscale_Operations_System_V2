@@ -4,6 +4,11 @@
 	import { page } from '$app/stores';
 
 	let { data, form } = $props();
+	// PRD 02 R6: the reasons a reset password was refused, shown under that person's reset box.
+	const resetProblems = (userId: string): string[] => {
+		const f = form as any;
+		return f?.action === 'resetPassword' && f?.userId === userId && Array.isArray(f?.problems) ? f.problems : [];
+	};
 
 	let showCreateForm = $state(false);
 	let expandedId = $state<string | null>(null);
@@ -168,6 +173,10 @@
 						>Status</th
 					>
 					<th
+						class="px-4 py-3 text-left font-medium text-[var(--color-tron-text-secondary)]"
+						>Passkeys</th
+					>
+					<th
 						class="px-4 py-3 text-right font-medium text-[var(--color-tron-text-secondary)]"
 						>Actions</th
 					>
@@ -219,6 +228,7 @@
 								>
 							{/if}
 						</td>
+						<td class="px-4 py-3 text-xs text-[var(--color-tron-text-secondary)]">{u.passkeyCount}</td>
 						<td class="px-4 py-3 text-right">
 							<div class="flex items-center justify-end gap-2">
 								{#if u.isActive}
@@ -255,7 +265,7 @@
 					{#if expandedId === u.id}
 						<tr>
 							<td
-								colspan="6"
+								colspan="7"
 								class="bg-[var(--color-tron-surface)]/30 px-4 py-4"
 							>
 								<div class="space-y-4">
@@ -363,6 +373,29 @@
 												>Reset</button
 											>
 										</form>
+										{#if resetProblems(u.id).length}
+											<ul class="mt-2 list-disc pl-5 text-xs text-red-400">
+												{#each resetProblems(u.id) as problem (problem)}
+													<li>{problem}</li>
+												{/each}
+											</ul>
+										{/if}
+									</div>
+
+									<!-- Passkeys -->
+									<div>
+										<p class="mb-2 text-xs font-medium text-[var(--color-tron-text-secondary)]">
+											Passkeys: {u.passkeyCount}
+										</p>
+										<form method="POST" action="?/removePasskeys" use:enhance>
+											<input type="hidden" name="userId" value={u.id} />
+											<button
+												type="submit"
+												disabled={u.passkeyCount === 0}
+												class="min-h-[36px] rounded border border-red-500/30 px-3 py-1 text-xs text-red-400 hover:bg-red-900/20 disabled:opacity-40"
+												>Remove Passkeys</button
+											>
+										</form>
 									</div>
 
 									<!-- Kanban WIP Limit -->
@@ -407,7 +440,7 @@
 				{#if data.users.length === 0}
 					<tr>
 						<td
-							colspan="6"
+							colspan="7"
 							class="px-4 py-8 text-center text-sm text-[var(--color-tron-text-secondary)]"
 						>
 							No users found

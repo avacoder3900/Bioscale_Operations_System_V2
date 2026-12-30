@@ -1,4 +1,5 @@
 import { error, fail, redirect } from '@sveltejs/kit';
+import { requireHumanOrThrow } from '$lib/server/machine-actor';
 import { requirePermission } from '$lib/server/permissions';
 import { connectDB, Document, User, ElectronicSignature, AuditLog, generateId } from '$lib/server/db';
 import bcrypt from 'bcryptjs';
@@ -57,6 +58,7 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 export const actions: Actions = {
 	approve: async ({ request, params, locals }) => {
 		requirePermission(locals.user, 'document:approve');
+		await requireHumanOrThrow({ request, locals }, 'document_approve'); // PRD 01 R6: never a key caller
 		await connectDB();
 		const form = await request.formData();
 		const password = form.get('password')?.toString();
@@ -119,6 +121,7 @@ export const actions: Actions = {
 
 	reject: async ({ request, params, locals }) => {
 		requirePermission(locals.user, 'document:approve');
+		await requireHumanOrThrow({ request, locals }, 'document_approve'); // PRD 01 R6: never a key caller
 		await connectDB();
 		const form = await request.formData();
 		const reason = form.get('reason')?.toString();
@@ -154,6 +157,7 @@ export const actions: Actions = {
 
 	default: async ({ request, params, locals }) => {
 		requirePermission(locals.user, 'document:approve');
+		await requireHumanOrThrow({ request, locals }, 'document_approve'); // PRD 01 R6: never a key caller
 		await connectDB();
 		const form = await request.formData();
 		const decision = form.get('decision')?.toString() as 'approve' | 'reject';

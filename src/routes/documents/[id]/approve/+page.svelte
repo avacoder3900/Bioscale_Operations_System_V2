@@ -20,10 +20,6 @@
 	}
 </script>
 
-<svelte:head>
-	<title>Approve Document | {data.document.documentNumber}</title>
-</svelte:head>
-
 <div class="space-y-6">
 	<!-- Back Button -->
 	<button

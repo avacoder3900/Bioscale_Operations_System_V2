@@ -162,7 +162,7 @@
 	const calibrationStale = $derived(
 		!!savedHome && !!calibration?.jointSteps && savedHome.some((v, i) => !(Math.abs(Number(calibration!.jointSteps![String(i + 1)]) - v) <= HOME_STEP_TOLERANCE))
 	);
-	/** Load each servo held at home (null when only /pose could be read). */
+	/** Load each servo held at home (null when the Pi did not report it). */
 	const homeLoad = (sid: string) => calibration?.servos?.find((s) => String(s.sid) === sid)?.load ?? null;
 	const strainedNow = (sid: string) => shownResult?.home.strained?.find((s) => String(s.sid) === sid) ?? null;
 

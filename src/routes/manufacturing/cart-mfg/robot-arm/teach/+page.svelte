@@ -147,6 +147,30 @@
 	$effect(() => {
 		if (flash?.createdPoseId && poseById.has(flash.createdPoseId)) editing = flash.createdPoseId;
 	});
+	// + New sits in the Poses card, far below the editor: scroll the editor into frame and put the cursor in its Name box,
+	// so the click visibly does something even when the editor was already on a new pose (2026-12-18, floor feedback).
+	let editorCol = $state<HTMLDivElement | null>(null);
+	async function newPose() {
+		editing = 'new';
+		await tick();
+		// Frame the whole editor box: Make A New Pose at its top, Pose Name / Save As New at its bottom (2026-12-18).
+		// Centred when it fits the window; otherwise its top just below the window's top.
+		const box = editorCol?.querySelector<HTMLElement>('section');
+		if (box) {
+			const r = box.getBoundingClientRect();
+			const top = r.height + 16 <= window.innerHeight ? r.top - (window.innerHeight - r.height) / 2 : r.top - 8;
+			window.scrollTo({ top: Math.max(0, window.scrollY + top), behavior: 'smooth' });
+		}
+		editorCol?.querySelector<HTMLInputElement>('input[name="name"]')?.focus({ preventScroll: true });
+		// Flash the Make A New Pose title so the click is seen (2026-12-18). Web Animations: works on the http floor server.
+		editorCol?.querySelector<HTMLElement>('[data-new-pose-title]')?.animate(
+			[
+				{ backgroundColor: 'rgba(56,189,248,0.45)', boxShadow: '0 0 0 2px rgba(56,189,248,0.9)' },
+				{ backgroundColor: 'rgba(56,189,248,0)', boxShadow: '0 0 0 2px rgba(56,189,248,0)' }
+			],
+			{ duration: 2500, easing: 'ease-out' }
+		);
+	}
 
 	// Library, grouped: poses made together (a clean-up sent here) share a "<group> · " prefix.
 	const grouped = $derived.by(() => {
@@ -160,6 +184,10 @@
 		return { loose, groups: [...groups.entries()] };
 	});
 	let renaming = $state<string | null>(null);
+	// Import From Another Set (Step 6): only offered when another Set exists.
+	type ImportChoice = { setId: string; setName: string; moveSets: { _id: string; name: string }[] };
+	const importFrom = $derived((data.importFrom ?? []) as ImportChoice[]);
+	let importing = $state(false);
 	let showArchived = $state(false);
 	const listToggles = { moveSets: new HideToggle('robot-arm:teach-move-sets-hidden'), sequences: new HideToggle('robot-arm:teach-sequences-hidden') };
 	// Poses card Hide/Show (2026-11-04); hidden by default since 2026-12-04, an explicit choice is remembered.
@@ -422,7 +450,7 @@
 	<!-- Pose editor full width; Poses, Move Sets and Sequences stacked below it, full width so long names fit (2026-12-04). -->
 	<div>
 		<!-- editor column -->
-		<div class="space-y-3">
+		<div class="space-y-3 scroll-mt-4" bind:this={editorCol}>
 			{#key editing}
 				<PoseEditor
 					pose={editPose}
@@ -485,7 +513,7 @@
 					{#if !posesHidden && (activePoses.length || selecting)}
 						<button type="button" class="text-[length:var(--teach-poses-top-button)] underline" style={selecting ? 'color: var(--color-tron-cyan)' : muted} onclick={() => setSelecting(!selecting)}>{selecting ? 'Done' : 'Select'}</button>
 					{/if}
-					<button type="button" class="text-[length:var(--teach-poses-top-button)] underline" style="color: var(--color-tron-cyan)" onclick={() => (editing = 'new')}>+ New</button>
+					<button type="button" class="text-[length:var(--teach-poses-top-button)] underline" style="color: var(--color-tron-cyan)" onclick={newPose}>+ New</button>
 					<button type="button" onclick={() => setPosesHidden(!posesHidden)} class="rounded border px-2 py-0.5 text-[length:var(--teach-poses-top-button)]" style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)" aria-expanded={!posesHidden}>{posesHidden ? 'Show' : 'Hide'}</button>
 				</div>
 			</div>
@@ -606,6 +634,23 @@
 						<button type="button" onclick={() => listToggles[col.kind].toggle()} class="rounded border px-2 py-0.5 text-[length:var(--teach-move-sets-top-button)]" style="border-color: var(--color-tron-cyan); color: var(--color-tron-cyan)" aria-expanded={!listToggles[col.kind].hidden}>{listToggles[col.kind].hidden ? 'Show' : 'Hide'}</button>
 					</form>
 				</div>
+				{#if isSets && importFrom.length}
+					{#if importing}
+						<form method="POST" action="?/importMoveSet" use:enhance={() => async ({ result, update }) => { await update(); if (result.type === 'success') importing = false; }} class="mt-2 flex items-center gap-1">
+							<select name="source" required class="{input} min-w-0 flex-1 py-0.5 text-[length:var(--teach-move-sets-row-name)]" style={inputStyle} aria-label="Move Set">
+								{#each importFrom as g (g.setId)}
+									<optgroup label={g.setName}>
+										{#each g.moveSets as m (m._id)}<option value="{g.setId}:{m._id}">{friendlyName(m.name)}</option>{/each}
+									</optgroup>
+								{/each}
+							</select>
+							<button type="submit" class="shrink-0 rounded px-2 py-0.5 text-[length:var(--teach-move-sets-row-button)] font-semibold" style={cyan}>Import</button>
+							<button type="button" class="shrink-0 text-[length:var(--teach-move-sets-row-button)]" style={muted} onclick={() => (importing = false)}>✕</button>
+						</form>
+					{:else}
+						<button type="button" class="mt-2 rounded px-2 py-0.5 text-[length:var(--teach-move-sets-row-button)] font-semibold" style={gray} onclick={() => (importing = true)}>Import From Another Set</button>
+					{/if}
+				{/if}
 				{#if !listToggles[col.kind].hidden}
 					<ul class="mt-2 space-y-0.5">
 						{#each rows as r (r._id)}

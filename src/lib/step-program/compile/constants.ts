@@ -119,7 +119,7 @@ export type DelayKey = keyof typeof DELAY_DEFAULTS;
 export const SCAN_TIMEOUT_MS = 5000;
 /** How long the runner waits for BIMS's cart check before applying `offline`. */
 export const CHECK_CART_TIMEOUT_MS = 15000;
-/** ARRIVAL_TOL_STEPS in robot-arm-animation.ts (the protocol mode's checkArrival). */
+/** The retired protocol mode's arrival limit (150 steps). */
 export const ARRIVAL_TOLERANCE_STEPS = 150;
 /** The arm Pi over the USB cable (ARM_PI_URLS in the .py). */
 export const ARM_PI_URL = 'http://169.254.42.1:8000';

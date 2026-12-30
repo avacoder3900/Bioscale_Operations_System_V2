@@ -2,10 +2,10 @@
  * A tiny in-memory stand-in for the Mongoose models the Step Program server
  * uses, for unit tests (no database). Supports the query and update shapes
  * this folder sends: equality / $in / $nin / $ne / $lt / $lte / $gt / $gte /
- * $exists / $or / $and filters on dot paths; $set (incl. numeric indexes and
- * one `$[name]` array filter), $inc, $max, $push, $addToSet, $unset,
- * $setOnInsert; upsert; find / findOne / findById chains with select, sort,
- * limit, lean; insertMany with duplicate-key errors like the driver's.
+ * $exists / $regex / $or / $and filters on dot paths; $set (incl. numeric indexes and
+ * one `$[name]` array filter), $inc, $max, $push, $addToSet, $pull (by match),
+ * $unset, $setOnInsert; upsert; find / findOne / findById chains with select, sort,
+ * limit, lean; findByIdAndUpdate; deleteOne; insertMany with duplicate-key errors like the driver's.
  * Not a Mongo: just enough to exercise the real code paths.
  */
 type Doc = Record<string, any>;
@@ -56,6 +56,7 @@ function matchValue(v: any, cond: any): boolean {
 			if (op === '$gt' && !(v != null && cmp(v, arg) > 0)) return false;
 			if (op === '$gte' && !(v != null && cmp(v, arg) >= 0)) return false;
 			if (op === '$exists' && (v !== undefined) !== !!arg) return false;
+			if (op === '$regex' && !(typeof v === 'string' && new RegExp(arg as string).test(v))) return false;
 		}
 		return true;
 	}
@@ -244,6 +245,10 @@ export class FakeModel {
 			if (!arr.some((x: any) => eq(x, v))) arr.push(clone(v));
 			setPath(doc, k, arr);
 		}
+		for (const [k, v] of Object.entries((update.$pull ?? {}) as Doc)) {
+			const arr = getPath(doc, k);
+			if (Array.isArray(arr)) setPath(doc, k, arr.filter((x: any) => !(isOps(v) || (v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date)) ? matches(x, v) : eq(x, v))));
+		}
 		for (const k of Object.keys((update.$unset ?? {}) as Doc)) unsetPath(doc, k);
 		return JSON.stringify(doc) !== before;
 	}
@@ -277,6 +282,16 @@ export class FakeModel {
 			this.apply(d, update);
 			return opts.new ? clone(d) : before;
 		}, true);
+	}
+	findByIdAndUpdate(id: unknown, update: Doc, opts: { new?: boolean } = {}) {
+		return this.findOneAndUpdate({ _id: String(id) }, update, opts);
+	}
+	async deleteOne(filter: Doc) {
+		this.calls.push({ op: 'deleteOne', args: [filter] });
+		const d = this.list(filter, {})[0];
+		if (!d) return { deletedCount: 0 };
+		this.docs.delete(String(d._id));
+		return { deletedCount: 1 };
 	}
 	async bulkWrite() {
 		return { modifiedCount: 0 };

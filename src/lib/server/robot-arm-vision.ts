@@ -11,19 +11,29 @@
  * Pi calls:
  *   POST /cameras/{name}/apriltags/detect   tags + poses (+ the frame); 404 until installed
  *   GET  /servos                            encoder steps + load/temp/voltage/torque per servo (no IK)
- *   GET  /pose                              Cartesian pose, record only (501 until IK is ported)
  *   POST /torque, POST /servos/{id}/jog     return to home
  *
  * Calibration and checks rely on BOTH the servos and the camera: a save needs
  * a servo read on each side of the camera capture (and the two must agree),
  * and "home" needs the encoders and the arm tags to agree.
+ *
+ * Per Robot Arm Set (ROBOT-ARM-SETS-DESIGN Step 6): tags and calibrations belong to the
+ * Set whose arm and camera they describe. Every exported function takes the
+ * Set (left out = the default Set): its rows (Set 1 also those from before
+ * Sets), its Pi and its motion lease. Camera names and tag IDs only need to be
+ * unique within a Set.
  */
 import sharp from 'sharp';
 import { archiveSuperseded, listArchived, tagCalibrationMeta } from '$lib/server/robot-arm-archive';
-import { connectDB, AuditLog, generateId } from '$lib/server/db';
+import { connectDB, generateId } from '$lib/server/db';
+import { auditRow, floorRecordLater, floorWritesOn } from '$lib/server/floor/motion-writes';
 import { RobotArmTag, RobotArmTagCalibration } from '$lib/server/db/models';
-import { robotArm, type AprilTagDetectResponse } from './robot-arm-client';
+import { armClientFor, type AprilTagDetectResponse } from './robot-arm-client';
+import { resolveSet } from './robot-arm-set';
+import { setR2Key, type SetArg } from './robot-arm-set-data';
+import { setIdStamp, setRowFilter } from './robot-arm-set-logs';
 import { logArmChange } from './robot-arm-change-log';
+import { floorAudit, floorWrite, onFloor } from './floor/api-write';
 import { claimArmMotion, releaseArmMotion } from './robot-arm-motion';
 import { getHome, positionsToSteps } from './robot-arm-home';
 import {
@@ -118,15 +128,14 @@ function tagSummary(d: any): TagSummary {
 	};
 }
 
-export async function listTags(): Promise<TagSummary[]> {
+export async function listTags(set?: SetArg): Promise<TagSummary[]> {
 	await connectDB();
-	const rows = await RobotArmTag.find({}).sort({ archivedAt: 1, tagId: 1 }).lean();
+	const rows = await RobotArmTag.find({ ...setRowFilter(await resolveSet(set)) }).sort({ archivedAt: 1, tagId: 1 }).lean();
 	return (rows as any[]).map(tagSummary);
 }
 
 async function audit(action: string, tableName: string, recordId: string, user: User, newData: Record<string, unknown>) {
-	await AuditLog.create({
-		_id: generateId(),
+	await auditRow({
 		tableName,
 		recordId,
 		action,
@@ -162,37 +171,43 @@ function cleanTagInput(input: TagInput) {
 	return { tagId, sizeMm: Math.round(rawSize * 100) / 100, role, name, group, notes };
 }
 
-async function assertFree(tagId: number, name: string, exceptId?: string) {
+async function assertFree(tagId: number, name: string, exceptId: string | undefined, inSet: Record<string, unknown>) {
 	const notMe = exceptId ? { _id: { $ne: exceptId } } : {};
-	const idClash = await RobotArmTag.findOne({ archivedAt: null, tagId, ...notMe }).select('name').lean();
+	const idClash = await RobotArmTag.findOne({ archivedAt: null, tagId, ...notMe, ...inSet }).select('name').lean();
 	if (idClash) throw new Error(`Tag ${tagId} is already registered as "${(idClash as any).name}". Each printed ID goes on one spot only.`);
 	const nameClash = await RobotArmTag.findOne({
 		archivedAt: null,
 		name: { $regex: `^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
-		...notMe
+		...notMe,
+		...inSet
 	})
 		.select('_id')
 		.lean();
 	if (nameClash) throw new Error(`A tag called "${name}" already exists.`);
 }
 
-export async function createTag(user: User, input: TagInput) {
+export async function createTag(user: User, input: TagInput, set?: SetArg) {
 	await connectDB();
+	const s = await resolveSet(set);
 	const t = cleanTagInput(input);
-	await assertFree(t.tagId, t.name);
+	await assertFree(t.tagId, t.name, undefined, setRowFilter(s));
 	const _id = generateId();
-	await RobotArmTag.create({ _id, ...t, createdBy: { _id: user._id, username: user.username } });
+	const doc = { ...setIdStamp(s), ...t, createdBy: { _id: user._id, username: user.username } };
+	if (onFloor()) await floorWrite('settings.createTag', { data: { id: _id, doc } });
+	else await RobotArmTag.create({ _id, ...doc });
 	await audit('robot_arm.tag.create', 'robot_arm_tags', _id, user, t);
 	return { _id, ...t };
 }
 
-export async function updateTag(user: User, id: string, input: TagInput) {
+export async function updateTag(user: User, id: string, input: TagInput, set?: SetArg) {
 	await connectDB();
-	const before = (await RobotArmTag.findById(id).lean()) as any;
+	const inSet = setRowFilter(await resolveSet(set));
+	const before = (await RobotArmTag.findOne({ _id: id, ...inSet }).lean()) as any;
 	if (!before) throw new Error('Tag not found.');
 	const t = cleanTagInput(input);
-	await assertFree(t.tagId, t.name, id);
-	await RobotArmTag.updateOne({ _id: id }, { $set: t });
+	await assertFree(t.tagId, t.name, id, inSet);
+	if (onFloor()) await floorWrite('settings.updateTag', { target: { id }, data: { set: t } });
+	else await RobotArmTag.updateOne({ _id: id }, { $set: t });
 	await audit('robot_arm.tag.update', 'robot_arm_tags', id, user, {
 		before: { tagId: before.tagId, sizeMm: before.sizeMm, role: before.role, name: before.name, group: before.group, notes: before.notes },
 		after: t
@@ -200,12 +215,17 @@ export async function updateTag(user: User, id: string, input: TagInput) {
 	return t;
 }
 
-export async function setTagArchived(user: User, id: string, archived: boolean) {
+export async function setTagArchived(user: User, id: string, archived: boolean, set?: SetArg) {
 	await connectDB();
-	const doc = (await RobotArmTag.findById(id).lean()) as any;
+	const inSet = setRowFilter(await resolveSet(set));
+	const doc = (await RobotArmTag.findOne({ _id: id, ...inSet }).lean()) as any;
 	if (!doc) throw new Error('Tag not found.');
-	if (!archived) await assertFree(doc.tagId, doc.name, id);
-	await RobotArmTag.updateOne(
+	if (!archived) await assertFree(doc.tagId, doc.name, id, inSet);
+	if (onFloor()) {
+		// Floor Write API (2026-12-11): archive in place; un-archiving has no permission yet.
+		if (!archived) throw new Error('Restore Is Not Available On The Floor.');
+		await floorWrite('settings.archiveTag', { target: { id }, data: {} });
+	} else await RobotArmTag.updateOne(
 		{ _id: id },
 		{ $set: archived ? { archivedAt: new Date(), archivedBy: { _id: user._id, username: user.username } } : { archivedAt: null, archivedBy: null } }
 	);
@@ -278,15 +298,16 @@ function toDetection(t: AprilTagDetectResponse['tags'][number]): TagDetection {
 
 export async function detectTags(
 	cameraName: string,
-	o: { includeFrame?: boolean; registry?: TagSummary[]; frames?: number; average?: number; framesIfNoStack?: number } = {}
+	o: { includeFrame?: boolean; registry?: TagSummary[]; frames?: number; average?: number; framesIfNoStack?: number; set?: SetArg } = {}
 ): Promise<DetectResult> {
 	if (!cameraName) throw new Error('No camera selected.');
-	const registry = (o.registry ?? (await listTags())).filter((t) => !t.archived);
+	const arm = armClientFor(o.set);
+	const registry = (o.registry ?? (await listTags(o.set))).filter((t) => !t.archived);
 	const byTagId = new Map(registry.map((t) => [t.tagId, t]));
 	const frames = Math.max(1, Math.min(10, Math.round(o.frames ?? 1)));
 	const average = Math.max(1, Math.min(60, Math.round(o.average ?? 1)));
 	const base = { tag_sizes_mm: sizeMap(registry), include_frame: !!o.includeFrame, depth: true };
-	let r = await robotArm.detectAprilTags(cameraName, {
+	let r = await arm.detectAprilTags(cameraName, {
 		...base,
 		...(frames > 1 ? { frames } : {}),
 		...(average > 1 ? { average } : {})
@@ -298,7 +319,7 @@ export async function detectTags(
 	// noise level it had, at the old cost.
 	const noStack = Math.max(1, Math.min(10, Math.round(o.framesIfNoStack ?? 1)));
 	if (average > 1 && r.available && typeof r.frames_averaged !== 'number' && noStack > frames) {
-		r = await robotArm.detectAprilTags(cameraName, { ...base, frames: noStack });
+		r = await arm.detectAprilTags(cameraName, { ...base, frames: noStack });
 	}
 	const tags: DetectedTag[] = (r.tags ?? []).map((t) => {
 		const reg = byTagId.get(t.id);
@@ -338,7 +359,7 @@ export interface CalibrationSummary {
 	tags: CalibratedTag[];
 	tolerances: Tolerances;
 	jointSteps: JointSteps | null;
-	/** Servo state at home (load/temp are null when only /pose could be read). */
+	/** Servo state at home. */
 	servos: ServoReading[];
 	homing: HomingSettings;
 	supersededAt: string | null;
@@ -475,11 +496,12 @@ function calibrationSummary(doc: any, o: { withThumb: boolean }): CalibrationSum
  * active calibration. The Animate pose editor draws it as the reference
  * marker above the sliders (ARM-09 follow-up, 2026-10-22).
  */
-export async function homeStepsByCamera(): Promise<Record<string, (number | null)[]>> {
+export async function homeStepsByCamera(set?: SetArg): Promise<Record<string, (number | null)[]>> {
 	await connectDB();
-	const docs = (await RobotArmTagCalibration.find({ status: 'active' }).select('cameraName jointSteps servos').lean()) as any[];
+	const s = await resolveSet(set);
+	const docs = (await RobotArmTagCalibration.find({ status: 'active', ...setRowFilter(s) }).select('cameraName jointSteps servos').lean()) as any[];
 	// One shared Home (Calibrate → Home, 2026-12-04): every camera draws the same marker.
-	const shared = await savedHomeSteps();
+	const shared = await savedHomeSteps(s);
 	const out: Record<string, (number | null)[]> = {};
 	if (shared && !docs.length) out.Home = [...[1, 2, 3, 4, 5].map((sid): number | null => shared[String(sid)]), null];
 	for (const d of docs) {
@@ -492,12 +514,14 @@ export async function homeStepsByCamera(): Promise<Record<string, (number | null
 }
 
 /** Active calibration per camera (with thumbnails) and the recent history (without). */
-export async function loadCalibrations(): Promise<{ active: CalibrationSummary[]; history: CalibrationSummary[] }> {
+export async function loadCalibrations(set?: SetArg): Promise<{ active: CalibrationSummary[]; history: CalibrationSummary[] }> {
 	await connectDB();
+	const inSet = setRowFilter(await resolveSet(set));
 	// History = retired calibrations, now in the R2 trash (30 days); their list fields are kept on the trash row.
 	const [active, history] = await Promise.all([
-		RobotArmTagCalibration.find({ status: 'active' }).sort({ capturedAt: -1 }).lean(),
-		listArchived('tag_calibration', {}, 10)
+		RobotArmTagCalibration.find({ status: 'active', ...inSet }).sort({ capturedAt: -1 }).lean(),
+		// Trash rows carry the Set of the calibration they hold (robot-arm-archive.ts).
+		listArchived('tag_calibration', inSet, 10)
 	]);
 	return {
 		active: (active as any[]).map((d) => calibrationSummary(d, { withThumb: true })),
@@ -510,16 +534,16 @@ export async function thumbnail(buf: Buffer): Promise<string> {
 	return `data:image/jpeg;base64,${t.toString('base64')}`;
 }
 
-async function requireArmFree(): Promise<void> {
-	const { active } = await robotArm.getActive();
+async function requireArmFree(set: SetArg): Promise<void> {
+	const { active } = await armClientFor(set).getActive();
 	if (active) throw new Error(`the arm is busy (${active.kind} run ${active.run_id}) — stop it first`);
 }
 
 export interface ServoRead {
 	steps: JointSteps;
 	readings: ServoReading[];
-	/** Which Pi route answered: /servos carries load/temp, /pose only steps. */
-	source: 'servos' | 'pose';
+	/** Which Pi route answered. */
+	source: 'servos';
 }
 
 function requireHomeJoints(steps: JointSteps): void {
@@ -530,15 +554,11 @@ function requireHomeJoints(steps: JointSteps): void {
 
 /**
  * Read the follower: GET /servos — raw per-servo state (steps + load/temp/
- * voltage/torque), no IK — falling back to GET /pose (steps only) when
- * /servos fails. On the current Pi /pose answers 501 until the IK stack is
- * ported, so the fallback rarely helps, but both report the same raw encoder
- * step. Throws when neither gives all of servos 1–5.
+ * voltage/torque), no IK. Throws when it does not give all of servos 1–5.
  */
-export async function readServos(): Promise<ServoRead> {
-	let servosErr: unknown;
+export async function readServos(set?: SetArg): Promise<ServoRead> {
 	try {
-		const list = await robotArm.listServosRetry();
+		const list = await armClientFor(set).listServosRetry();
 		if (!Array.isArray(list)) throw new Error('response was not a list');
 		const readings: ServoReading[] = list
 			.filter((s) => Number.isFinite(Number(s?.id)) && Number.isFinite(Number(s?.position)))
@@ -555,33 +575,12 @@ export async function readServos(): Promise<ServoRead> {
 		requireHomeJoints(steps);
 		return { steps, readings, source: 'servos' };
 	} catch (e) {
-		servosErr = e;
-	}
-	try {
-		const p = await robotArm.getPose();
-		const steps: JointSteps = {};
-		for (const [k, v] of Object.entries(p.joint_steps ?? {})) steps[String(k)] = Number(v);
-		requireHomeJoints(steps);
-		const readings: ServoReading[] = Object.entries(steps).map(([k, v]) => ({ sid: Number(k), steps: v, load: null, temperatureC: null, voltage: null, torque: null }));
-		return { steps, readings, source: 'pose' };
-	} catch (e) {
-		const msg = (x: unknown) => (x instanceof Error ? x.message : String(x));
-		throw new Error(`the servos could not be read (GET /servos: ${msg(servosErr)}; GET /pose: ${msg(e)})`);
+		throw new Error(`the servos could not be read (GET /servos: ${e instanceof Error ? e.message : String(e)})`);
 	}
 }
 
 function strainText(s: StrainedJoint[]): string {
 	return s.map((j) => (j.reason === 'hot' ? `J${j.sid} is hot (${j.temperatureC} °C)` : `J${j.sid} is pushing hard (load ${j.load})`)).join(', ');
-}
-
-/** Cartesian pose for the record only; null while the Pi has no IK (/pose → 501). */
-async function readCartesianPose(): Promise<{ x_mm: number; y_mm: number; z_mm: number } | null> {
-	try {
-		const p = await robotArm.getPose();
-		return [p.x_mm, p.y_mm, p.z_mm].every(Number.isFinite) ? { x_mm: p.x_mm, y_mm: p.y_mm, z_mm: p.z_mm } : null;
-	} catch {
-		return null;
-	}
 }
 
 function cleanTolerances(t?: { positionMm?: number | null; angleDeg?: number | null }): Tolerances {
@@ -612,25 +611,26 @@ function cleanTolerances(t?: { positionMm?: number | null; angleDeg?: number | n
  */
 export async function saveCalibration(
 	user: User,
-	o: { cameraName: string; tolerances?: { positionMm?: number | null; angleDeg?: number | null }; note?: string | null }
+	o: { cameraName: string; tolerances?: { positionMm?: number | null; angleDeg?: number | null }; note?: string | null; set?: SetArg }
 ): Promise<{ summary: CalibrationSummary; warnings: string[] }> {
 	await connectDB();
 	if (!o.cameraName) throw new Error('No camera selected.');
-	const registry = (await listTags()).filter((t) => !t.archived);
+	const s = await resolveSet(o.set);
+	const registry = (await listTags(s)).filter((t) => !t.archived);
 	if (!registry.length) throw new Error('Register the tags first — none are in the registry.');
 
 	// The arm must be parked and idle: the encoders read now become "home".
-	await requireArmFree();
+	await requireArmFree(o.set);
 
 	// Servos on both sides of the camera capture, so they describe the frame.
 	const servoErr = (e: unknown) => new Error(`${e instanceof Error ? e.message : String(e)} — a calibration needs the servos as well as the camera`);
-	const before = await readServos().catch((e) => {
+	const before = await readServos(o.set).catch((e) => {
 		throw servoErr(e);
 	});
-	const det = await detectTags(o.cameraName, { includeFrame: true, registry, frames: CALIBRATION_FRAMES, average: CALIBRATION_AVERAGE, framesIfNoStack: CALIBRATION_FRAMES_NO_STACK });
+	const det = await detectTags(o.cameraName, { includeFrame: true, registry, frames: CALIBRATION_FRAMES, average: CALIBRATION_AVERAGE, framesIfNoStack: CALIBRATION_FRAMES_NO_STACK, set: o.set });
 	if (!det.available) throw new Error(det.reason ?? 'the Pi could not detect tags');
 	if (!det.frame) throw new Error('the Pi did not return the frame it detected on');
-	const servos = await readServos().catch((e) => {
+	const servos = await readServos(o.set).catch((e) => {
 		throw servoErr(e);
 	});
 	const unsteady = unsteadyJoints(before.steps, servos.steps);
@@ -674,7 +674,6 @@ export async function saveCalibration(
 	if (noPose.length) warnings.push(`No pose for ${noPose.map((t) => t.name).join(', ')} — checked on the picture only.`);
 	if (!tags.some((t) => t.role === 'fixed')) warnings.push('No fixed tag in view — a bumped camera cannot be told apart from the arm moving. Add a tag on the deck or the Opentron.');
 	if (det.intrinsics?.source === 'nominal') warnings.push('The Pi used nominal camera intrinsics (pyrealsense2 not available) — millimetres are approximate; movement is still caught.');
-	if (servos.source === 'pose') warnings.push('Servo load and temperature were not available (GET /servos failed, steps came from /pose) — checks will catch a missed position but cannot say a joint is blocked.');
 	const strainedAtHome = strainedJoints(servos.readings);
 	if (strainedAtHome.length) {
 		warnings.push(`At home, ${strainText(strainedAtHome)}. Make sure nothing is pressing on the arm — saved as the baseline anyway.`);
@@ -683,19 +682,19 @@ export async function saveCalibration(
 	const jointSteps: JointSteps = {};
 	for (const sid of HOME_SERVO_IDS) jointSteps[String(sid)] = servos.steps[String(sid)];
 	// Home lives on Calibrate → Home now; a calibration only feeds the camera check, which needs it taken AT Home.
-	const shared = await savedHomeSteps();
+	const shared = await savedHomeSteps(s);
 	const awayFromHome = shared ? residuals(jointSteps, shared).off : [];
 	if (awayFromHome.length) {
 		warnings.push(`The arm is not at Home (servo ${awayFromHome.join(', ')}). The camera check will not run until you calibrate with the arm at Home.`);
 	}
-	const pose = await readCartesianPose();
 
 	let referenceImageKey: string | null = null;
 	try {
 		// Worker path, not direct S3: production's direct R2 credentials are
 		// invalid (228ae7d2), and the Worker is what the rest of the app uses.
 		const { uploadViaWorker } = await import('./services/r2');
-		referenceImageKey = `robot-arm/tag-calibration/${o.cameraName}/${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`;
+		// Set N's new uploads go under its id (setR2Key); Set 1 keeps today's keys.
+		referenceImageKey = setR2Key(s, `robot-arm/tag-calibration/${o.cameraName}/${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`);
 		await uploadViaWorker(det.frame, referenceImageKey, 'image/jpeg');
 	} catch (e) {
 		console.warn('[arm-vision] calibration frame not uploaded to R2:', e instanceof Error ? e.message : e);
@@ -705,11 +704,13 @@ export async function saveCalibration(
 	const tolerances = cleanTolerances(o.tolerances);
 	const _id = generateId();
 	const now = new Date();
-	const previous = (await RobotArmTagCalibration.find({ cameraName: o.cameraName, status: 'active' }).select('_id homing').lean()) as any[];
+	// One active calibration per camera per Set: only this Set's are superseded.
+	const previous = (await RobotArmTagCalibration.find({ cameraName: o.cameraName, status: 'active', ...setRowFilter(s) }).select('_id homing').lean()) as any[];
 	// Home settings are about the arm, not the picture: keep them across recalibrations.
 	const homing = homingOf(previous[0]);
-	await RobotArmTagCalibration.create({
+	await insertTagCalibration({
 		_id,
+		...setIdStamp(s),
 		cameraName: o.cameraName,
 		status: 'active',
 		capturedAt: now,
@@ -727,14 +728,17 @@ export async function saveCalibration(
 		servos: servos.readings,
 		servoSource: servos.source,
 		captureDriftSteps,
-		homing,
-		pose
+		homing
 	});
 	if (previous.length) {
-		await RobotArmTagCalibration.updateMany(
-			{ _id: { $in: previous.map((p) => p._id) } },
-			{ $set: { status: 'superseded', supersededAt: now, supersededBy: _id } }
-		);
+		if (onFloor()) {
+			// One record per call (Floor Write API, 2026-12-11).
+			for (const p of previous) await floorWrite('settings.updateTagCalibration', { target: { id: String(p._id) }, data: { set: { status: 'superseded', supersededAt: now, supersededBy: _id } } });
+		} else
+			await RobotArmTagCalibration.updateMany(
+				{ _id: { $in: previous.map((p) => p._id) } },
+				{ $set: { status: 'superseded', supersededAt: now, supersededBy: _id } }
+			);
 		await archiveSuperseded(user, 'tag_calibration', previous.map((p) => String(p._id)), tagCalibrationMeta);
 	}
 	await audit('robot_arm.vision.calibrate', 'robot_arm_tag_calibrations', _id, user, {
@@ -755,13 +759,23 @@ export async function saveCalibration(
 	return { summary: calibrationSummary(doc, { withThumb: true }), warnings };
 }
 
+/** A new calibration: on the floor one Floor Write API call (2026-12-11); off the floor as before. */
+async function insertTagCalibration(doc: { _id: string } & Record<string, unknown>): Promise<void> {
+	if (!onFloor()) {
+		await RobotArmTagCalibration.create(doc);
+		return;
+	}
+	const { _id, ...rest } = doc;
+	await floorWrite('settings.createTagCalibration', { data: { id: _id, doc: rest } });
+}
+
 /**
  * Change the Return-to-home settings on a camera's active calibration:
  * servo 1's safe range (± degrees of home) and how far the mouth opens.
  */
-export async function updateHoming(user: User, id: string, input: { baseRangeDeg?: number | null; gripperOpenSteps?: number | null }): Promise<HomingSettings> {
+export async function updateHoming(user: User, id: string, input: { baseRangeDeg?: number | null; gripperOpenSteps?: number | null }, set?: SetArg): Promise<HomingSettings> {
 	await connectDB();
-	const doc = (await RobotArmTagCalibration.findOne({ _id: id, status: 'active' }).select('homing').lean()) as any;
+	const doc = (await RobotArmTagCalibration.findOne({ _id: id, status: 'active', ...setRowFilter(await resolveSet(set)) }).select('homing').lean()) as any;
 	if (!doc) throw new Error('That calibration is no longer active — reload the page.');
 	const deg = Number(input.baseRangeDeg);
 	if (!Number.isFinite(deg) || deg <= 0 || deg > 180) throw new Error('Servo 1 range must be between 0 and 180 degrees either side of home.');
@@ -769,7 +783,8 @@ export async function updateHoming(user: User, id: string, input: { baseRangeDeg
 	if (!Number.isInteger(open) || open < 0 || open > MAX_JOG_STEPS) throw new Error(`Mouth opening must be a whole number of steps, 0–${MAX_JOG_STEPS} (0 = don't open).`);
 	const before = homingOf(doc);
 	const after: HomingSettings = { baseRangeSteps: degToSteps(deg), gripperOpenSteps: open };
-	await RobotArmTagCalibration.updateOne({ _id: id }, { $set: { homing: after } });
+	if (onFloor()) await floorWrite('settings.updateTagCalibration', { target: { id }, data: { set: { homing: after } } });
+	else await RobotArmTagCalibration.updateOne({ _id: id }, { $set: { homing: after } });
 	await audit('robot_arm.vision.homing', 'robot_arm_tag_calibrations', id, user, { before, after });
 	if (before.baseRangeSteps !== after.baseRangeSteps) {
 		await logArmChange(user, { page: 'calibrate.arm', hardware: 'servo', key: 'home.base_range_steps', target: 'servo:1', oldValue: before.baseRangeSteps, newValue: after.baseRangeSteps, unit: 'steps', source: 'ui' });
@@ -781,9 +796,19 @@ export async function updateHoming(user: User, id: string, input: { baseRangeDeg
 }
 
 /** Retire the active calibration for a camera without replacing it. */
-export async function retireCalibration(user: User, id: string): Promise<boolean> {
+export async function retireCalibration(user: User, id: string, set?: SetArg): Promise<boolean> {
 	await connectDB();
-	const res = await RobotArmTagCalibration.updateOne({ _id: id, status: 'active' }, { $set: { status: 'superseded', supersededAt: new Date(), supersededBy: null } });
+	let modified: number;
+	if (onFloor()) {
+		// The cloud takes one record by id: check it is this Set's active one first.
+		const active = await RobotArmTagCalibration.exists({ _id: id, status: 'active', ...setRowFilter(await resolveSet(set)) });
+		if (active) await floorWrite('settings.updateTagCalibration', { target: { id }, data: { set: { status: 'superseded', supersededAt: new Date(), supersededBy: null } } });
+		modified = active ? 1 : 0;
+	} else {
+		const res = await RobotArmTagCalibration.updateOne({ _id: id, status: 'active', ...setRowFilter(await resolveSet(set)) }, { $set: { status: 'superseded', supersededAt: new Date(), supersededBy: null } });
+		modified = res.modifiedCount;
+	}
+	const res = { modifiedCount: modified };
 	if (res.modifiedCount) {
 		await audit('robot_arm.vision.retire', 'robot_arm_tag_calibrations', id, user, {});
 		await archiveSuperseded(user, 'tag_calibration', [id], tagCalibrationMeta);
@@ -818,9 +843,9 @@ export interface HomeCheckResult {
 	elapsedMs?: number;
 }
 
-async function loadActive(cameraName?: string | null): Promise<any> {
+async function loadActive(cameraName: string | null | undefined, set: SetArg): Promise<any> {
 	await connectDB();
-	const q: Record<string, unknown> = { status: 'active' };
+	const q: Record<string, unknown> = { status: 'active', ...setRowFilter(await resolveSet(set)) };
 	if (cameraName) q.cameraName = cameraName;
 	const doc = (await RobotArmTagCalibration.findOne(q).sort({ capturedAt: -1 }).lean()) as any;
 	if (!doc) throw new Error('no vision calibration yet — park the arm at home and calibrate the tags first');
@@ -834,27 +859,27 @@ async function loadActive(cameraName?: string | null): Promise<any> {
  * it is skipped until the camera is recalibrated at the new Home.
  */
 /** Home as saved on Calibrate → Home; null until the first Save. */
-async function savedHomeSteps(): Promise<JointSteps | null> {
-	const home = await getHome();
+async function savedHomeSteps(set: SetArg): Promise<JointSteps | null> {
+	const home = await getHome(set);
 	return home.source === 'saved' && home.positions ? positionsToSteps(home.positions) : null;
 }
 
-async function homeFor(doc: any): Promise<{ target: JointSteps | null; cameraCurrent: boolean }> {
+async function homeFor(doc: any, set: SetArg): Promise<{ target: JointSteps | null; cameraCurrent: boolean }> {
 	const cal = jointStepsOf(doc);
 	// Until Home is first saved, each camera keeps the home it was calibrated at (the behaviour before the Home tab).
-	const target = (await savedHomeSteps()) ?? cal;
+	const target = (await savedHomeSteps(set)) ?? cal;
 	return { target, cameraCurrent: !!target && !!cal && residuals(cal, target).off.length === 0 };
 }
 
 export const CAMERA_STALE_WARNING = 'Camera check skipped: Home has changed since this camera was calibrated. Recalibrate at Home to bring it back.';
 
 /** Detect every tag in a fresh frame and compare with the calibration. */
-async function visionCheck(doc: any): Promise<{ vision: VisionAssessment | null; snapshotDataUrl: string | null; warnings: string[] }> {
+async function visionCheck(doc: any, set: SetArg): Promise<{ vision: VisionAssessment | null; snapshotDataUrl: string | null; warnings: string[] }> {
 	const summary = calibrationSummary(doc, { withThumb: false });
 	if (!summary.tags.length) return { vision: null, snapshotDataUrl: null, warnings: ['This calibration has no tags.'] };
 	let det: DetectResult;
 	try {
-		det = await detectTags(summary.cameraName, { includeFrame: true, frames: CHECK_FRAMES, average: CHECK_AVERAGE, framesIfNoStack: CHECK_FRAMES_NO_STACK });
+		det = await detectTags(summary.cameraName, { includeFrame: true, frames: CHECK_FRAMES, average: CHECK_AVERAGE, framesIfNoStack: CHECK_FRAMES_NO_STACK, set });
 	} catch (e) {
 		return { vision: null, snapshotDataUrl: null, warnings: [`Camera check skipped: ${e instanceof Error ? e.message : String(e)}`] };
 	}
@@ -905,7 +930,29 @@ function homeMessage(home: HomeAssessment, vision: VisionAssessment | null, r: R
 async function recordCheck(doc: any, user: User, kind: 'check' | 'return' | 'agent', result: Omit<HomeCheckResult, 'message' | 'snapshotDataUrl'>, extra: Record<string, unknown>) {
 	const now = new Date();
 	const shift = result.vision?.cameraShift;
-	await RobotArmTagCalibration.updateOne(
+	const lastCheck = {
+		at: now,
+		kind,
+		verdict: result.home.verdict,
+		visionVerdict: result.vision?.verdict ?? null,
+		residualMax: result.home.residualMax != null && Number.isFinite(result.home.residualMax) ? result.home.residualMax : null,
+		cameraShiftMm: shift?.compensated ? shift.mm : null,
+		markers: (result.vision?.markers ?? []).map((m) => ({
+			markerId: m.markerId,
+			tagId: m.tagId,
+			name: m.name,
+			status: m.status,
+			offMm: m.offMm,
+			offDeg: m.offDeg,
+			offTiltDeg: m.offTiltDeg,
+			ambiguous: m.ambiguous
+		})),
+		strained: result.home.strained
+	};
+	if (floorWritesOn()) {
+		// The check already happened: its record goes up in the background (motion.homeCheck).
+		floorRecordLater('motion.homeCheck', { target: { id: String(doc._id) }, data: { lastCheck: { ...JSON.parse(JSON.stringify(lastCheck)), at: now.toISOString() } } });
+	} else await RobotArmTagCalibration.updateOne(
 		{ _id: doc._id },
 		{
 			$set: {
@@ -948,21 +995,21 @@ async function recordCheck(doc: any, user: User, kind: 'check' | 'return' | 'age
  * No motion: are the encoders and every tag where they were at calibration?
  * Both are read; a side that cannot be read makes the verdict "unverified".
  */
-export async function checkHome(user: User, o: { cameraName?: string | null; kind?: 'check' | 'agent' } = {}): Promise<HomeCheckResult> {
-	const doc = await loadActive(o.cameraName);
-	const { target, cameraCurrent } = await homeFor(doc);
+export async function checkHome(user: User, o: { cameraName?: string | null; kind?: 'check' | 'agent'; set?: SetArg } = {}): Promise<HomeCheckResult> {
+	const doc = await loadActive(o.cameraName, o.set);
+	const { target, cameraCurrent } = await homeFor(doc, o.set);
 	const warnings: string[] = [];
 	let r: Residuals | null = null;
 	let strained: StrainedJoint[] = [];
 	if (!target) warnings.push('There is no Home yet. Save one on Calibrate → Home.');
 	try {
-		const now = await readServos();
+		const now = await readServos(o.set);
 		if (target) r = residuals(now.steps, target);
 		strained = strainedJoints(now.readings, servosOf(doc));
 	} catch (e) {
 		warnings.push(`Servos not read: ${e instanceof Error ? e.message : String(e)}`);
 	}
-	const cam = cameraCurrent ? await visionCheck(doc) : { vision: null, snapshotDataUrl: null, warnings: target ? [CAMERA_STALE_WARNING] : [] };
+	const cam = cameraCurrent ? await visionCheck(doc, o.set) : { vision: null, snapshotDataUrl: null, warnings: target ? [CAMERA_STALE_WARNING] : [] };
 	warnings.push(...cam.warnings);
 	const home = assessHome(r, cam.vision, strained);
 	const result = { calibrationId: String(doc._id), cameraName: doc.cameraName, home, vision: cam.vision, residuals: r?.perJoint ?? null, warnings, moved: [] };
@@ -997,34 +1044,36 @@ const returnOwner = (runId: string | null | undefined) => `return:${runId || gen
  * Play cannot drive the arm at the same time (and Return Home is refused while
  * one of them does).
  */
-async function asReturnHome<T>(user: User, owner: string, fn: () => Promise<T>): Promise<T> {
-	await claimArmMotion({ owner, label: 'Return Home', username: user.username, ttlMs: RETURN_LEASE_MS });
+async function asReturnHome<T>(user: User, owner: string, set: SetArg, fn: () => Promise<T>): Promise<T> {
+	// The Set's own lease: Set 1 keeps 'arm', Set N 'arm:<setId>' (left out = the default Set).
+	await claimArmMotion({ owner, label: 'Return Home', username: user.username, ttlMs: RETURN_LEASE_MS, set });
 	try {
 		return await fn();
 	} finally {
-		await releaseArmMotion(owner, RETURN_LINGER_MS);
+		await releaseArmMotion(owner, RETURN_LINGER_MS, set);
 	}
 }
 
 export async function returnToHome(
 	user: User,
-	o: { cameraName?: string | null; attempt?: number; runId?: string | null } = {}
+	o: { cameraName?: string | null; attempt?: number; runId?: string | null; set?: SetArg } = {}
 ): Promise<HomeCheckResult> {
-	return asReturnHome(user, returnOwner(o.runId), () => returnToHomeAttempt(user, o));
+	return asReturnHome(user, returnOwner(o.runId), o.set, () => returnToHomeAttempt(user, o));
 }
 
 async function returnToHomeAttempt(
 	user: User,
-	o: { cameraName?: string | null; attempt?: number; runId?: string | null }
+	o: { cameraName?: string | null; attempt?: number; runId?: string | null; set?: SetArg }
 ): Promise<HomeCheckResult> {
 	const t0 = Date.now();
+	const arm = armClientFor(o.set);
 	const attempt = Number.isInteger(o.attempt) && o.attempt! > 0 ? o.attempt! : 1;
-	const doc = await loadActive(o.cameraName);
-	const { target, cameraCurrent } = await homeFor(doc);
+	const doc = await loadActive(o.cameraName, o.set);
+	const { target, cameraCurrent } = await homeFor(doc, o.set);
 	if (!target) throw new Error('there is no Home yet. Save one on Calibrate → Home');
 	const homing = homingOf(doc);
-	await requireArmFree();
-	const before = await readServos();
+	await requireArmFree(o.set);
+	const before = await readServos(o.set);
 	let lastReadings = before.readings;
 	const base = { calibrationId: String(doc._id), cameraName: doc.cameraName, attempt };
 
@@ -1034,7 +1083,7 @@ async function returnToHomeAttempt(
 		const warnings: string[] = [];
 		let torqueOff = false;
 		try {
-			await robotArm.setTorque(false);
+			await arm.setTorque(false);
 			torqueOff = true;
 		} catch (e) {
 			warnings.push(`Torque could NOT be turned off (${e instanceof Error ? e.message : String(e)}) — use the E-stop / Control tab before touching the arm.`);
@@ -1047,7 +1096,7 @@ async function returnToHomeAttempt(
 		return { ...result, message: frozenMessage(frozen), snapshotDataUrl: null };
 	}
 
-	await robotArm.setTorque(true);
+	await arm.setTorque(true);
 	const warnings: string[] = [];
 	const sent = new Map<number, number>();
 	let jogs = 0;
@@ -1059,7 +1108,7 @@ async function returnToHomeAttempt(
 	const jog = async (sid: number, delta: number) => {
 		let goal: number;
 		try {
-			goal = Number((await robotArm.jogJoint(sid, delta, HOME_JOG_SPEED))?.goal);
+			goal = Number((await arm.jogJoint(sid, delta, HOME_JOG_SPEED))?.goal);
 		} catch (e) {
 			throw new Error(`servo ${sid} jog failed after ${jogs} jog(s): ${e instanceof Error ? e.message : String(e)}`);
 		}
@@ -1071,7 +1120,7 @@ async function returnToHomeAttempt(
 	};
 	const settle = async () => {
 		await new Promise((res) => setTimeout(res, SETTLE_MS));
-		const read = await readServos();
+		const read = await readServos(o.set);
 		current = read.steps;
 		lastReadings = read.readings;
 	};
@@ -1083,6 +1132,8 @@ async function returnToHomeAttempt(
 	const stopRequested = async () => {
 		if (stopped) return true;
 		if (!o.runId) return false;
+		// On the floor a Stop pressed here is seen at once, without a cloud round trip (homeStopsHere).
+		if (homeStopsHere.has(o.runId)) return (stopped = true);
 		const s = (await RobotArmTagCalibration.findById(doc._id).select('homeStopRunId').lean()) as any;
 		stopped = s?.homeStopRunId === o.runId;
 		return stopped;
@@ -1134,7 +1185,7 @@ async function returnToHomeAttempt(
 		await phase(HOME_SERVO_IDS);
 	} finally {
 		// However the moves ended (done, Stop, out of time, a failed jog): full speed back.
-		await restoreFullSpeed(capped, warnings);
+		await restoreFullSpeed(capped, warnings, o.set);
 	}
 
 	// 4. Last: close the claw completely — closing jogs until it stops moving
@@ -1150,11 +1201,11 @@ async function returnToHomeAttempt(
 	// CLAW_CLOSE_TOLERANCE: the server-side half of "close enough, close the claw" (2026-10-23), so a
 	// Vision tab still running the older loop also gets the mouth closed within ~25 s.
 	else if ((!r.off.length || (attempt >= 2 && r.max <= CLAW_CLOSE_TOLERANCE)) && !stopped) {
-		const c = await closeClawToStop(t0 + ATTEMPT_MOVE_BUDGET_MS, warnings);
+		const c = await closeClawToStop(t0 + ATTEMPT_MOVE_BUDGET_MS, warnings, o.set);
 		jogs += c.jogs;
 		sent.set(GRIPPER_SERVO_ID, (sent.get(GRIPPER_SERVO_ID) ?? 0) + c.delta);
 		clawClosed = c.closed;
-		const read = await readServos();
+		const read = await readServos(o.set);
 		current = read.steps;
 		lastReadings = read.readings;
 		r = residuals(current, target);
@@ -1164,7 +1215,7 @@ async function returnToHomeAttempt(
 	// The camera check is only worth its seconds once the encoders say home.
 	let cam: { vision: VisionAssessment | null; snapshotDataUrl: string | null; warnings: string[] } = { vision: null, snapshotDataUrl: null, warnings: [] };
 	if (!r.off.length && !stopped) {
-		cam = cameraCurrent ? await visionCheck(doc) : { vision: null, snapshotDataUrl: null, warnings: [CAMERA_STALE_WARNING] };
+		cam = cameraCurrent ? await visionCheck(doc, o.set) : { vision: null, snapshotDataUrl: null, warnings: [CAMERA_STALE_WARNING] };
 		warnings.push(...cam.warnings);
 	}
 	const home = assessHome(r, cam.vision, strainedJoints(lastReadings, servosOf(doc)));
@@ -1178,15 +1229,23 @@ async function returnToHomeAttempt(
 	};
 }
 
+/** Return Home loops stopped from this process (the floor), by run id; the newest 200. */
+const homeStopsHere = new Set<string>();
+
 /**
  * Stop returning: mark this loop (runId) as stopped on the camera's active
  * calibration. The attempt in progress sees it before its next jog and ends;
  * the Vision tab then closes the mouth.
  */
-export async function requestHomeStop(user: User, o: { cameraName?: string | null; runId: string }): Promise<void> {
+export async function requestHomeStop(user: User, o: { cameraName?: string | null; runId: string; set?: SetArg }): Promise<void> {
 	if (!o.runId || o.runId.length > 64) throw new Error('Stop request is missing its run id.');
-	const doc = await loadActive(o.cameraName);
-	await RobotArmTagCalibration.updateOne({ _id: doc._id }, { $set: { homeStopRunId: o.runId } });
+	const doc = await loadActive(o.cameraName, o.set);
+	if (floorWritesOn()) {
+		// Stop never waits on the cloud: the loop in this process sees it here at once; the flag goes up for the record.
+		homeStopsHere.add(o.runId);
+		if (homeStopsHere.size > 200) homeStopsHere.delete(homeStopsHere.values().next().value as string);
+		floorRecordLater('motion.homeCheck', { target: { id: String(doc._id) }, data: { stopRunId: o.runId } });
+	} else await RobotArmTagCalibration.updateOne({ _id: doc._id }, { $set: { homeStopRunId: o.runId } });
 	await audit('robot_arm.vision.return_stop', 'robot_arm_tag_calibrations', String(doc._id), user, { runId: o.runId });
 }
 
@@ -1196,16 +1255,17 @@ export async function requestHomeStop(user: User, o: { cameraName?: string | nul
  * is not left pushing against the stop. Stops at `deadline` (ms epoch) with
  * closed=false; the caller tries again.
  */
-async function closeClawToStop(deadline: number, warnings: string[]): Promise<{ closed: boolean; jogs: number; delta: number }> {
+async function closeClawToStop(deadline: number, warnings: string[], set: SetArg): Promise<{ closed: boolean; jogs: number; delta: number }> {
+	const arm = armClientFor(set);
 	const pos = async () => {
-		const s = (await robotArm.listServos()).find((x) => x?.id === GRIPPER_SERVO_ID);
+		const s = (await arm.listServos()).find((x) => x?.id === GRIPPER_SERVO_ID);
 		if (!s || !Number.isFinite(s.position)) throw new Error('the claw (servo 6) did not report a position');
 		return Number(s.position);
 	};
 	// Closing jogs go at HOME_JOG_SPEED too (a 300-step jog lands well inside SETTLE_MS); the
 	// goal last sent is remembered so the finally can put full speed back without moving it.
 	const capped = new Map<number, number>();
-	const jog = async (delta: number) => capped.set(GRIPPER_SERVO_ID, Number((await robotArm.jogJoint(GRIPPER_SERVO_ID, delta, HOME_JOG_SPEED))?.goal));
+	const jog = async (delta: number) => capped.set(GRIPPER_SERVO_ID, Number((await arm.jogJoint(GRIPPER_SERVO_ID, delta, HOME_JOG_SPEED))?.goal));
 	let jogs = 0;
 	let delta = 0;
 	let now = await pos();
@@ -1225,7 +1285,7 @@ async function closeClawToStop(deadline: number, warnings: string[]): Promise<{ 
 		}
 		return { closed: false, jogs, delta };
 	} finally {
-		await restoreFullSpeed(capped, warnings);
+		await restoreFullSpeed(capped, warnings, set);
 	}
 }
 
@@ -1239,11 +1299,12 @@ async function closeClawToStop(deadline: number, warnings: string[]): Promise<{ 
  * again from there.) Failures are warnings, never a failed Return Home: the
  * next Return Home resets the speed as well.
  */
-async function restoreFullSpeed(capped: Map<number, number>, warnings: string[]): Promise<void> {
+async function restoreFullSpeed(capped: Map<number, number>, warnings: string[], set: SetArg): Promise<void> {
+	const arm = armClientFor(set);
 	for (const [sid, goal] of capped) {
 		try {
-			if (Number.isFinite(goal)) await robotArm.moveJoint(sid, goal, FULL_SPEED);
-			else await robotArm.jogJoint(sid, 0, FULL_SPEED);
+			if (Number.isFinite(goal)) await arm.moveJoint(sid, goal, FULL_SPEED);
+			else await arm.jogJoint(sid, 0, FULL_SPEED);
 		} catch (e) {
 			warnings.push(`Servo ${sid} may be left at Return Home's slower speed (${e instanceof Error ? e.message : String(e)}) — the next Return Home resets it.`);
 		}
@@ -1258,13 +1319,13 @@ async function restoreFullSpeed(capped: Map<number, number>, warnings: string[])
  * then torque stays off for the technician. Refused while a session holds
  * the bus. One request ≤ ~20 s; the tab repeats it until closed.
  */
-export async function closeClaw(user: User, o: { cameraName?: string | null; runId?: string | null } = {}): Promise<{ closed: boolean; jogs: number; message: string }> {
-	return asReturnHome(user, returnOwner(o.runId), async () => {
-		const doc = await loadActive(o.cameraName);
-		await requireArmFree();
-		await robotArm.setTorque(true);
+export async function closeClaw(user: User, o: { cameraName?: string | null; runId?: string | null; set?: SetArg } = {}): Promise<{ closed: boolean; jogs: number; message: string }> {
+	return asReturnHome(user, returnOwner(o.runId), o.set, async () => {
+		const doc = await loadActive(o.cameraName, o.set);
+		await requireArmFree(o.set);
+		await armClientFor(o.set).setTorque(true);
 		const warnings: string[] = [];
-		const c = await closeClawToStop(Date.now() + ATTEMPT_MOVE_BUDGET_MS, warnings);
+		const c = await closeClawToStop(Date.now() + ATTEMPT_MOVE_BUDGET_MS, warnings, o.set);
 		await audit('robot_arm.vision.close_claw', 'robot_arm_tag_calibrations', String(doc._id), user, { closed: c.closed, jogs: c.jogs, delta: c.delta, warnings });
 		return { ...c, message: [c.closed ? 'Claw closed.' : 'Claw still closing…', ...warnings].join(' ') };
 	});

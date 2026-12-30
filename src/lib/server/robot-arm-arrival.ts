@@ -16,11 +16,17 @@
  *
  * Never throws: a play or save that happened must not fail because its log
  * row did not.
+ *
+ * Per Robot Arm Set (2026-12-11): given a Set, the arm read is that Set's
+ * and the row carries its setId. The Pi's replay.stop webhook names no Set
+ * yet, so its rows are the default Set's.
  */
 import { connectDB } from './db/connection';
-import { ArmWaxFillRun, RobotArmMove, RobotArmMoveSet, RobotArmPose, RobotArmSequence } from './db/models';
-import { afterResponse, readReplayMeasured, readServoRegisters, readServoTrace, readServosTimed, type TimedReading } from './robot-arm-client';
-import { currentArmActor } from './robot-arm-move-log';
+import { RobotArmMove, RobotArmMoveSet, RobotArmPose, RobotArmSequence } from './db/models';
+import { setStamp, type RobotArmSetLike } from './robot-arm-set';
+import { setIdStamp } from './robot-arm-set-logs';
+import { afterResponse, armClientFor, type ArmClient, type TimedReading } from './robot-arm-client';
+import { currentArmActor, writeArmMoveRow } from './robot-arm-move-log';
 import { isSettled, type ServoReading } from '$lib/robot-arm/move-log';
 import {
 	arrivalLine,
@@ -50,13 +56,6 @@ const TRACE_MS = 3000;
 const TRACE_HZ = 50;
 /** The play row is written once the Pi answers (a Pi recording's after its read-back): look for it this long. */
 const PLAY_ROW_WAIT_MS = 4_000;
-/**
- * A running loop's play (2026-11-20): the 3 s trace held the bus while the loop's
- * own arrival check waited behind it (+3.4 s per play, twice a cycle). The loop now
- * writes the row itself right after its check (source 'loop_check'); the play's
- * two ends only step in if the loop has not written it this long after.
- */
-const LOOP_DEFER_MS = 20_000;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const arrivalId = (runId: string) => `arrival-${runId}`;
@@ -109,12 +108,20 @@ interface Arrived {
  * The fast trace first, so it starts on the Pi the moment the play lets go of the bus (409 = still
  * held: retry). Then one full read. Without the trace route (an older Pi), poll until it stands still.
  */
-async function readArrived(): Promise<Arrived> {
+/** The Set a row is about: undefined = the default Set, null = no Set row. */
+type SetArg = RobotArmSetLike | null | undefined;
+
+/** The row's setId: the Set's, or (left out) the default Set's. */
+async function stampFor(set: SetArg): Promise<{ setId?: string }> {
+	return set === undefined ? setStamp() : setIdStamp(set);
+}
+
+async function readArrived(arm: ArmClient): Promise<Arrived> {
 	const busUntil = Date.now() + BUS_WAIT_MS;
 	let trace: ServoTrace | null = null;
 	let traceError: string | null = null;
 	while (Date.now() < busUntil) {
-		const r = await readServoTrace(TRACE_MS, TRACE_HZ);
+		const r = await arm.readServoTrace(TRACE_MS, TRACE_HZ);
 		trace = servoTraceFrom(r.raw);
 		if (trace) break;
 		traceError = r.error ?? 'GET /servos/trace gave no samples';
@@ -124,19 +131,19 @@ async function readArrived(): Promise<Arrived> {
 	if (trace) {
 		traceError = null;
 		const motion = traceMotion(trace);
-		const last = await readServosTimed();
+		const last = await arm.readServosTimed();
 		const steady = motion.map((m) => m.steadyAfterS);
 		const settledMs = steady.every((s) => s != null) ? Math.round(Math.max(...(steady as number[])) * 1000) : null;
 		const note = [trace.stopped ? `Trace Stopped: ${trace.stopped}` : null, settledMs == null ? 'Still Moving' : null].filter(Boolean).join('  ') || null;
 		return { last, settledMs, note, trace, motion, traceError: null };
 	}
-	return { ...(await pollArrived(busUntil)), trace: null, motion: null, traceError };
+	return { ...(await pollArrived(arm, busUntil)), trace: null, motion: null, traceError };
 }
 
-async function pollArrived(busUntil: number): Promise<{ last: TimedReading | null; settledMs: number | null; note: string | null }> {
+async function pollArrived(arm: ArmClient, busUntil: number): Promise<{ last: TimedReading | null; settledMs: number | null; note: string | null }> {
 	let last: TimedReading | null = null;
 	while (Date.now() < busUntil) {
-		last = await readServosTimed();
+		last = await arm.readServosTimed();
 		if (last.readings) break;
 		await sleep(POLL_MS);
 	}
@@ -145,7 +152,7 @@ async function pollArrived(busUntil: number): Promise<{ last: TimedReading | nul
 	let prev: ServoReading[] = last.readings;
 	while (Date.now() - firstAt < SETTLE_CAP_MS) {
 		await sleep(POLL_MS);
-		const r = await readServosTimed();
+		const r = await arm.readServosTimed();
 		if (!r.readings) continue;
 		last = r;
 		if (isSettled(prev, r.readings, null)) return { last, settledMs: r.at - firstAt, note: null };
@@ -154,26 +161,12 @@ async function pollArrived(busUntil: number): Promise<{ last: TimedReading | nul
 	return { last, settledMs: null, note: 'Still Moving' };
 }
 
-export type ArrivalSource = 'after_play' | 'replay_stop' | 'loop_check';
+export type ArrivalSource = 'after_play' | 'replay_stop';
 
-/** The run is a play of a loop that is still running (grab, withdraw or fail). */
-async function isRunningLoopPlay(runId: string): Promise<boolean> {
-	const q = { status: 'running', $or: [{ 'cycles.grabArmRunId': runId }, { 'cycles.withdrawArmRunId': runId }, { 'cycles.failArmRunId': runId }] };
-	return !!(await ArmWaxFillRun.exists(q).catch(() => null));
-}
-
-/** Write the play's Arrival row (once per run). `source` says which end of the play asked. */
-export async function logPlayArrival(runId: string, source: ArrivalSource): Promise<void> {
+/** Write the play's Arrival row (once per run). `source` says which end of the play asked; `set` whose arm played (left out: the default Set). */
+export async function logPlayArrival(runId: string, source: ArrivalSource, set?: SetArg): Promise<void> {
 	if (process.env.VITEST || !runId) return;
 	const id = arrivalId(runId);
-	let deferred = false;
-	if (source !== 'loop_check') {
-		await connectDB();
-		if (await isRunningLoopPlay(runId)) {
-			deferred = true;
-			await sleep(LOOP_DEFER_MS);
-		}
-	}
 	if (inFlight.has(id)) return;
 	inFlight.add(id);
 	try {
@@ -191,7 +184,8 @@ export async function logPlayArrival(runId: string, source: ArrivalSource): Prom
 			? target.map((_, i) => before.readings!.find((r) => r.id === i + 1)?.position ?? null)
 			: (frames?.[0] ?? null);
 
-		const read = await readArrived();
+		const arm = armClientFor(set);
+		const read = await readArrived(arm);
 		let { last, note } = read;
 		const { settledMs } = read;
 		// Another play started before the arm could be read: that reading is the next play's, not this one's.
@@ -199,9 +193,9 @@ export async function logPlayArrival(runId: string, source: ArrivalSource): Prom
 			last = { ...last, readings: null, error: 'The next play started before this one could be read' };
 			note = 'Next Play Started';
 		}
-		const regs = last?.readings ? await readServoRegisters() : { raw: null, error: null };
+		const regs = last?.readings ? await arm.readServoRegisters() : { raw: null, error: null };
 		// Where the arm was during the play (Pi samples after each frame; an older Pi answers 404).
-		const ip = await readReplayMeasured(runId);
+		const ip = await arm.readReplayMeasured(runId);
 		const inPlay = inPlayFrom(ip.raw);
 		const tracking = inPlay && frames?.length ? inPlayTracking(inPlay, frames) : null;
 		const states = servoRegisterStates(regs.raw);
@@ -214,8 +208,9 @@ export async function logPlayArrival(runId: string, source: ArrivalSource): Prom
 		});
 
 		if (await RobotArmMove.exists({ _id: id })) return;
-		await RobotArmMove.create({
+		await writeArmMoveRow({
 			_id: id,
+			...(await stampFor(set)),
 			device: 'arm',
 			at: new Date(last?.at ?? Date.now()),
 			kind: 'arrival',
@@ -242,8 +237,6 @@ export async function logPlayArrival(runId: string, source: ArrivalSource): Prom
 			settledMs,
 			detail: {
 				source,
-				// The loop did not write it within LOOP_DEFER_MS: the trace started that much after the play ended.
-				deferred: deferred || undefined,
 				registersError: regs.error ? regs.error.slice(0, 200) : null,
 				traceError: read.traceError ? read.traceError.slice(0, 200) : null,
 				inPlayError: ip.error ? ip.error.slice(0, 200) : null
@@ -258,7 +251,7 @@ export async function logPlayArrival(runId: string, source: ArrivalSource): Prom
 }
 
 /** logPlayArrival after the response (Vercel waitUntil), so the caller does not wait for the arm to settle. */
-export const logPlayArrivalLater = (runId: string, source: ArrivalSource): void => afterResponse(logPlayArrival(runId, source));
+export const logPlayArrivalLater = (runId: string, source: ArrivalSource, set?: SetArg): void => afterResponse(logPlayArrival(runId, source, set));
 
 /**
  * A Pose Saved row: what the save stored and where the arm was. Runs after
@@ -276,18 +269,21 @@ export function logPoseSave(o: {
 	/** Where the numbers came from: sliders, arm, leader, a duplicated pose's name. */
 	source: string | null;
 	fromPose?: string | null;
+	/** The Set whose arm is read; left out = the default Set. */
+	set?: SetArg;
 }): void {
 	if (process.env.VITEST) return;
 	const actor = currentArmActor();
 	afterResponse(
 		(async () => {
 			try {
-				const r = await readServosTimed();
+				const r = await armClientFor(o.set).readServosTimed();
 				const report = poseSaveReport(o.action, o.before, o.after, r.readings);
 				const goals: Record<string, number> = {};
 				o.after.forEach((v, i) => (goals[String(i + 1)] = v));
 				await connectDB();
-				await RobotArmMove.create({
+				await writeArmMoveRow({
+					...(await stampFor(o.set)),
 					device: 'arm',
 					at: new Date(r.at),
 					kind: 'pose_save',

@@ -15,11 +15,12 @@ import type { RequestHandler } from './$types';
  * session affinity. The server is constructed per-request anyway, which lets
  * the tools use event.fetch for zero-round-trip internal calls to /api/agent/*.
  *
- * Auth: requireMcpKey — Bearer header, x-api-key header, or ?key= query param
- * (the query form exists because the Claude connector UI only accepts a URL).
+ * Auth: requireMcpKey — MCP_API_KEY only (no fallback to the agent key), as a Bearer
+ * header or x-api-key header. The ?key= query form is deprecated and stops being read on
+ * QUERY_KEY_CUTOFF (PRD 01 R13). The key-in-address route /api/mcp/k/<key> is gone (R12).
  */
 const handleMcp: RequestHandler = async (event) => {
-	requireMcpKey(event);
+	await requireMcpKey(event);
 	const handler = createMcpHandler(() => buildBimsMcpServer(event.fetch));
 	return handler.fetch(event.request);
 };
@@ -27,3 +28,7 @@ const handleMcp: RequestHandler = async (event) => {
 export const POST = handleMcp;
 export const GET = handleMcp;
 export const DELETE = handleMcp;
+
+// KBV2: kanban_memo applies a whole memo's changes in one call (one write per step, note and
+// status), and the web Memo panel's parser shares this limit; neither fits the 30 s project default.
+export const config = { maxDuration: 120 };

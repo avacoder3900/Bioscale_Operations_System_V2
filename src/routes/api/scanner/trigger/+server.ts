@@ -24,7 +24,22 @@ import { requirePermission } from '$lib/server/permissions';
 import { connectDB, OpentronsRobot, ScannerTrigger } from '$lib/server/db';
 import { getRobot } from '$lib/server/opentrons/proxy';
 import { bridgeJobGate, isTailnetLineRequest } from '$lib/server/opentrons/bridge-token';
+import { ROBOT_CONTROL_ON_FLOOR, anySetOnFloor, robotControlRefusalForRobot } from '$lib/server/robot-control';
+import { FloorWriteError, floorWriteNow, floorWritesOn } from '$lib/server/floor/motion-writes';
 import type { RequestHandler } from './$types';
+
+/**
+ * A queue-line scan names the scanner's device (ot2-<slot>-…), not the robot: it is refused
+ * when a Set controlled from the floor has the robot in that slot. Reads nothing when no Set is.
+ */
+async function controlRefusalForScanner(deviceId: string): Promise<string | null> {
+	for (const set of await anySetOnFloor()) {
+		const robot = await getRobot(set.opentron.robotId);
+		const slot = robot ? /\b([A-Z]\d{2})\b/.exec(String(robot.name ?? ''))?.[1]?.toLowerCase() : null;
+		if (slot && deviceId.toLowerCase().startsWith(`ot2-${slot}-`)) return ROBOT_CONTROL_ON_FLOOR;
+	}
+	return null;
+}
 
 export const POST: RequestHandler = async ({ request, locals, url }) => {
 	if (!locals.user) throw error(401, 'Not signed in');
@@ -52,6 +67,8 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 			robot = (await OpentronsRobot.findOne({ legacyRobotId: robotId, isActive: { $ne: false } }).lean()) as any;
 		}
 		if (!robot) throw error(404, 'Robot not found');
+		const controlRefusal = await robotControlRefusalForRobot(String(robot._id));
+		if (controlRefusal) throw error(403, controlRefusal);
 		const gate = bridgeJobGate(robot);
 		if (!gate.ok) throw error(409, gate.reason);
 		return json({
@@ -65,6 +82,22 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 				}
 			}
 		});
+	}
+
+	// Floor-only robot control: the scan is for a robot whose Set is controlled from the floor.
+	const controlRefusal = await controlRefusalForScanner(deviceId);
+	if (controlRefusal) throw error(403, controlRefusal);
+
+	// The floor (Floor Write API): the trigger row goes up as opentron.scannerTrigger, sent now (it starts a scan).
+	if (floorWritesOn()) {
+		try {
+			const r = (await floorWriteNow('opentron.scannerTrigger', {
+				data: { deviceId, source, ...(typeof body?.contextRef === 'string' && body.contextRef ? { contextRef: body.contextRef.slice(0, 200) } : {}) }
+			})) as { triggerId?: string } | null;
+			return json({ success: true, triggerId: r?.triggerId ?? null });
+		} catch (e) {
+			throw error(e instanceof FloorWriteError ? e.status : 502, e instanceof Error ? e.message : 'Trigger Not Sent');
+		}
 	}
 
 	await connectDB();

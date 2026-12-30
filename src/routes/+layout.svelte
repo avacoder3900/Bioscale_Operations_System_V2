@@ -7,6 +7,7 @@
 	import { enhance } from '$app/forms';
 	import GridBackground from '$lib/components/ui/GridBackground.svelte';
 	import AskBimsWidget from '$lib/components/ask-bims/AskBimsWidget.svelte';
+	import { pageTitle } from '$lib/page-titles';
 
 	interface Props {
 		children: Snippet;
@@ -34,6 +35,9 @@
 		$page.url.pathname.startsWith('/manufacturing/cart-mfg/post-mortem-inspect')
 	);
 
+	// The phone app (hub PRD 15) has its own frame under /app: no BIMS header, no page padding, no Ask BIMS.
+	const isPhoneApp = $derived($page.url.pathname === '/app' || $page.url.pathname.startsWith('/app/'));
+
 	// Navigation timeout — if client-side routing is stuck for >10s, force a full page load
 	$effect(() => {
 		const nav = $navigating;
@@ -60,8 +64,10 @@
 			icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6'
 		},
 		{
-			href: '/kanban',
-			label: 'Kanban',
+			// PRD 05 D12/R13: "Kanban" became "List" (same icon); the board is retired.
+			href: '/list',
+			label: 'List',
+			sectionPaths: ['/kanban'],
 			icon: 'M9 17V7m0 10a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h2a2 2 0 012 2m0 10a2 2 0 002 2h2a2 2 0 002-2M9 7a2 2 0 012-2h2a2 2 0 012 2m0 10V7'
 		}
 	];
@@ -78,6 +84,7 @@
 					icon: 'M4 6h16M4 10h16M4 14h16M4 18h16'
 				},
 				{ href: '/spu/assembly-wi', label: 'SPU Assembly WI', sectionPaths: ['/spu/mfg/barcodes'], icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' },
+				{ href: '/spu/heat-shield', label: 'Cut Heat Shields', icon: 'M4 6h16v4H4V6zm0 8h16v4H4v-4z' },
 				{
 					href: '/spu/mfg/servicing',
 					label: 'SPU Servicing',
@@ -220,13 +227,16 @@
 	function closeMenu() {
 		menuOpen = false;
 	}
+
+	// Every tab title comes from src/lib/page-titles.ts; pages don't set their own <title>.
+	let tabTitle = $derived($page.error ? 'Error' : pageTitle($page.route.id, $page.data, $page.params));
 </script>
 
-<svelte:head><link rel="icon" href={favicon} /></svelte:head>
+<svelte:head><title>{tabTitle}</title><link rel="icon" href={favicon} /></svelte:head>
 <GridBackground>
 	<div class="min-h-screen">
 		<!-- Header — hidden on /cv routes (CV has its own layout header) -->
-		<header class="border-b border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)] {hideChromeOnTouch ? '[@media(pointer:coarse)]:hidden' : ''}" class:hidden={$page.url.pathname.startsWith('/cv')}>
+		<header class="border-b border-[var(--color-tron-border)] bg-[var(--color-tron-bg-secondary)] {hideChromeOnTouch ? '[@media(pointer:coarse)]:hidden' : ''}" class:hidden={$page.url.pathname.startsWith('/cv') || isPhoneApp}>
 			<div class="mx-auto px-4 sm:px-6 lg:px-8">
 				<div class="flex h-14 items-center justify-between">
 					<a href="/" class="flex shrink-0 items-center gap-2">
@@ -386,6 +396,8 @@
 							></div>
 						</a>
 
+						<a href="/account" class="text-xs text-[var(--color-tron-text-secondary)] hover:text-[var(--color-tron-cyan)]" title="Password, Passkeys, Sessions">Account</a>
+
 						<!-- Logout -->
 						<form
 							method="POST"
@@ -414,12 +426,20 @@
 		</header>
 
 		<!-- Main Content -->
-		<main class="px-4 py-4 sm:px-6">
+		<main class={isPhoneApp ? '' : 'px-4 py-4 sm:px-6'}>
+			{#if (data as any).user && ((data as any).user.mustChangePassword || !(data as any).user.passwordChangedAt)}
+				<!-- PRD 02 R7: no recorded password change yet -->
+				<a href="/account#password" class="mb-3 block rounded border border-[var(--color-tron-red)] px-3 py-2 text-sm text-[var(--color-tron-red)]">
+					⚠ Choose a password of at least 12 characters
+				</a>
+			{/if}
 			{@render children()}
 		</main>
 	</div>
 </GridBackground>
 
-<div class={hideChromeOnTouch ? '[@media(pointer:coarse)]:hidden' : ''}>
-	<AskBimsWidget />
-</div>
+{#if !isPhoneApp}
+	<div class={hideChromeOnTouch ? '[@media(pointer:coarse)]:hidden' : ''}>
+		<AskBimsWidget />
+	</div>
+{/if}
