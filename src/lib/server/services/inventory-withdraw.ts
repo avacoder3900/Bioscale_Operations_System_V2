@@ -1,6 +1,6 @@
 /**
  * Take stock off the shelf by hand (hub PRD 15 R9). One function for the desktop
- * page (/parts/withdraw) and the phone app (/app/stock), so a manual deduct is
+ * page (/parts/withdraw) and the phone app (/app/inventory), so a manual deduct is
  * recorded the same way wherever it is made: one `consumption` transaction and
  * one audit row.
  */
