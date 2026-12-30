@@ -32283,3 +32283,53 @@ Turn Off saved. Not checked: a visible system banner (headless), a tap on the no
 Android device, the Add To Home Screen state on a real iPhone.
 Tests: src/lib/server/push 57 pass; `npm run test:unit` 291 files, 4058 tests pass; `npm run check:ci`
 11 errors (baseline 12), no new ones.
+
+================================================================================
+2026-12-30 — hub/prototype — Nightly synthesis and morning review (hub PRD 18)
+================================================================================
+One model call a night turns the lab day into a draft: what happened, in plain words, and proposals
+for tomorrow's lists. Nothing on any list changes until a manager accepts proposals on /list/morning
+and presses Apply Accepted.
+
+New: src/lib/server/synthesis/ (prompt.ts: NIGHTLY_PROMPT_V1, the PRD text word for word, version
+nightly-v1, pinned by hash in prompt.test.ts; gather.ts: the day's input as labelled blocks with source
+ids, 120 KB cap that cuts the longest transcripts first, plain summary for the fallback; check.ts:
+checkSynthesis drops proposals about unknown usernames or task ids and cuts text, at most 60; apply.ts:
+one list service call per proposal type; llm.ts: the call, one retry on a malformed answer; service.ts:
+runNightly, decideProposal, applyAccepted, skipDay; http.ts). Model DailySynthesis (daily_syntheses, one
+per day). Routes: GET /api/cron/nightly-synthesis (CRON_SECRET or agent key, ?day= to run again,
+vercel.json 30 5 * * *), /api/list/morning (GET, [id]/proposals/[pid], [id]/apply, [id]/skip),
+page /list/morning (managers only).
+Shared files, additive: models barrel, analysis-collections.mjs (daily_syntheses: not granted),
+vercel.json, page-titles.ts, machine-actor.ts and docs/agent/HUMAN-ONLY.md (synthesis_apply: apply and
+skip refuse key callers), newsletter gather.ts / llm.ts / service.ts (the week's model-written daily
+headlines and decisions go to the newsletter writer as one more block; the plain listing is unchanged).
+Not edited: src/lib/server/list/service.ts, anything under src/lib/server/hub. hub_session_notes is read
+by collection name and gives an empty list when the collection is missing.
+
+Rules that hold: a reviewed day is never rewritten; a draft or a skipped day is replaced by a re-run;
+a day with no notes, handoffs or list changes is stored as skipped with no model call; one review item
+"Review the morning draft for <day>" per day on the reviewer's list (hub_settings.planReviewer, else
+jacob), closed on Apply or Skip; a second Apply does nothing. With no ANTHROPIC_API_KEY, or a failed
+call, the draft is the plain summary with no proposals (mode fallback, reason kept in llmError).
+
+Differs from the PRD text: a <spikes> block beside <eod_notes> (so a spike is not read as someone's
+end-of-day report); needs_detail with no edit leaves a manager note on the item (addManagerNote), with
+an edit it calls updateItem; the model constant is not exported by voice-memos/llm.ts, so llm.ts repeats
+it (SYNTHESIS_MODEL, else the voice-note model); costUsd is stored only when
+SYNTHESIS_USD_PER_MTOK_IN / _OUT are set (no price is built in), token counts always; extra fields on
+the document: sourceLines (the cited input lines, for the quotes on the page), tokens, llmError,
+reviewTaskId, applyingAt. /list/morning has no tab in ListTabs: it is reached from the review item.
+
+Checked on a local server (port 5177) against bims_dev with a local stand-in for the model API
+(ANTHROPIC_BASE_URL; no real model call was made): a day with two end-of-day notes gave a draft with
+4 proposals and 2 dropped (unknown person, unknown task), and the review item on jacob's list; accepting
+three (one edited) and applying changed exactly those three items plus the review item closing; a second
+Apply changed nothing; key caller on apply and skip: 403 HUMAN_ONLY; no session: 401; non-manager: 403 on
+the page and the API; with no key: fallback draft, page renders; a quiet day: skipped. The dev database
+was put back as it was (test notes, drafts, items, sessions and audit rows removed; two changed items
+restored). Not checked: a real model answer, the page in a browser (only the served HTML and the API
+calls its buttons make), the cron firing on Vercel.
+Still to do by a person: create the unique index on daily_syntheses.day
+(npx tsx --tsconfig tsconfig.json scripts/ensure-indexes.ts, then --apply), dev and production.
+`npm run test:unit`: 291 files, 4058 tests pass. `npm run check:ci`: 11 errors (baseline 12), no new ones.
