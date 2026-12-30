@@ -106,6 +106,10 @@ vi.mock('$lib/server/list/service', () => ({
 	})
 }));
 
+// Hub PRD 19 R15 `review_ready`: the notification is counted here, not sent.
+const pushed = vi.hoisted(() => ({ items: [] as any[] }));
+vi.mock('$lib/server/push/notify', () => ({ notifyReviewReady: async (item: any) => void pushed.items.push(item) }));
+
 import { createDraftPlan, discardPlan, finalizePlan, getPlan, replaceMemoDrafts, resolveReviewer, updateDraftPlan, PlanError, PLAN_REVIEW_SOURCE } from './service';
 
 const jacob = { _id: 'u1', username: 'jacob' };
@@ -170,6 +174,19 @@ describe('createDraftPlan', () => {
 		await expect(createDraftPlan({ title: '  ' }, andres)).rejects.toBeInstanceOf(PlanError);
 		const plan = await createDraftPlan(draftInput({ steps: [{ ...steps[0], ownerUsername: 'mallory' }] }), andres);
 		expect(plan.steps[0].ownerUsername).toBeNull();
+	});
+
+	it('tells the reviewer’s phone once, when the review item is made, and not when there is no reviewer', async () => {
+		pushed.items.length = 0;
+		const plan = await createDraftPlan(draftInput(), andres);
+		expect(pushed.items).toHaveLength(1);
+		expect(pushed.items[0]).toMatchObject({ id: plan.reviewTaskId, title: 'Review plan: Shim trial' });
+		await updateDraftPlan(plan.id, { title: 'Shim trial two' }, andres);
+		expect(pushed.items).toHaveLength(1);
+		pushed.items.length = 0;
+		state.users = [andres];
+		await createDraftPlan(draftInput(), andres);
+		expect(pushed.items).toEqual([]);
 	});
 
 	it('with nobody to review, the draft is still made', async () => {

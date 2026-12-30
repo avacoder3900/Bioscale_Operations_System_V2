@@ -11,6 +11,7 @@
  *
  * Every list write goes through the list service. Nothing here calls an LLM.
  */
+import { notifyReviewReady } from '$lib/server/push/notify';
 import { connectDB, PlanningDocument, KanbanTask, VoiceMemo, HubSetting, User, AuditLog, generateId } from '$lib/server/db';
 import { createListItem, setItemStatus, updateItem, type Actor } from '$lib/server/list/service';
 import { TITLE_MAX } from '$lib/server/list/logic';
@@ -117,6 +118,8 @@ async function openReviewItem(plan: any, reviewer: Person | null, actor: Actor, 
 			},
 			actor
 		);
+		// PRD 19 R15 `review_ready`: tell the reviewer's phone. Never throws; not awaited past a failure.
+		await notifyReviewReady(item);
 		return item.id;
 	} catch (e) {
 		console.error('[plans] could not create the review item', { planId: plan._id, error: (e as Error)?.message });

@@ -3,6 +3,7 @@
  * `hub_settings`. Pure rules live in state.ts; this file applies them to the database.
  * Requirement numbers (R…) are PRD 07 § 6.1 unless they say PRD 09.
  */
+import { notifySessionEvent, type SessionEvent } from '$lib/server/push/notify';
 import { connectDB, AgentSession, HubSetting, KanbanTask, AuditLog, generateId } from '$lib/server/db';
 import { deriveListStatus } from '$lib/shared/list-status';
 import { checkTask, spawnRefusal } from '$lib/server/list/task-standard';
@@ -188,12 +189,14 @@ export async function sweepLazy(now: Date = new Date()): Promise<number> {
 	];
 	let changed = 0;
 	for (const rule of rules) {
-		const rows = (await AgentSession.find(rule.filter).select('_id status').lean()) as any[];
+		const rows = (await AgentSession.find(rule.filter).select('_id status trackingNumber taskTitle requestedBy').lean()) as any[];
 		for (const row of rows) {
 			const res = await AgentSession.updateOne({ ...rule.filter, _id: row._id, status: row.status }, { $set: rule.set });
 			if (!res.modifiedCount) continue;
 			changed++;
 			await audit(String(row._id), 'system', 'SESSION_STATUS', { from: row.status, to: rule.to, why: rule.why }); // R24
+			// PRD 19 R15: the runner went silent or the session ran out: the requester is told it is over.
+			if (rule.to === 'failed' || rule.to === 'expired') await notifySessionEvent(row, { type: 'ended' });
 		}
 	}
 	return changed;
@@ -451,6 +454,29 @@ function cleanReceipt(r: RunnerReport['receipt'], fallbackReason: string) {
 	};
 }
 
+const TRUST_NOTE = /^waiting: .*trust prompt/i;
+const SIGN_IN_ERROR = /not signed in/i;
+
+/**
+ * PRD 19 R15: what a runner report means for the requester's phone, or null. Pure.
+ * A session that ends, expires or fails after it started is "ended". One that fails before it
+ * ever ran needs a person: "sign_in" when the runner says Claude is not signed in, else
+ * "failed_start". A session still starting whose note turns to the trust prompt (the runner never
+ * answers it) is "trust_prompt", once: not again while the note stays the same.
+ */
+export function sessionEventFor(
+	before: { status?: string; startedAt?: unknown; lastNote?: string | null },
+	report: { changed: boolean; status: string; startedAt?: unknown; error?: string | null; note?: string | null }
+): SessionEvent | null {
+	if (report.changed && isFinal(report.status)) {
+		if (report.status === 'cancelled') return null; // a person stopped it
+		if (report.status === 'failed' && !before.startedAt && !report.startedAt) return { type: 'stuck', reason: SIGN_IN_ERROR.test(report.error ?? '') ? 'sign_in' : 'failed_start' };
+		return { type: 'ended' };
+	}
+	if (report.note && TRUST_NOTE.test(report.note) && !TRUST_NOTE.test(before.lastNote ?? '')) return { type: 'stuck', reason: 'trust_prompt' };
+	return null;
+}
+
 /** R14–R17. */
 export async function reportSession(runnerId: string, body: RunnerReport, now: Date = new Date()): Promise<ReportResult> {
 	await connectDB();
@@ -537,6 +563,9 @@ export async function reportSession(runnerId: string, body: RunnerReport, now: D
 			await audit(String(s._id), by, 'SESSION_STATUS', { from: s.status, to: status });
 		}
 	}
+	// PRD 19 R15: one notification when the session ends or first needs a person. Never throws.
+	const event = sessionEventFor(s, { changed: verdict.change, status, startedAt: updated.startedAt ?? null, error: (set.error as string) ?? null, note });
+	if (event) await notifySessionEvent(updated, event);
 	return { ok: true, stop: shouldStop(updated, now), status: updated.status, httpStatus: 200 };
 }
 
