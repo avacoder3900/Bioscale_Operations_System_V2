@@ -15,7 +15,9 @@ const hubSettingSchema = new Schema(
 		runnerLastSeenId: { type: String, default: null },
 		runnerAlertSentAt: { type: Date, default: null },
 		// PRD 14 §5 D1: which numbered workstation is the chemistry bench. Not decided yet: unset = none.
-		chemistryBenchStation: { type: Number, default: undefined }
+		chemistryBenchStation: { type: Number, default: undefined },
+		// PRD 19 R17: kill switch for phone notifications. Missing = on.
+		pushEnabled: { type: Boolean, default: true }
 	},
 	{ collection: 'hub_settings', versionKey: false }
 );
