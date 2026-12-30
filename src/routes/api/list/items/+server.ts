@@ -36,6 +36,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 				reviewerId: str(body.reviewerId),
 				doneWhen: str(body.doneWhen),
 				goalId: str(body.goalId),
+				position: body.position === 'front' ? 'front' : undefined, // PRD 22 R21: first in the goal's queue
 				plannedForId: body.plannedFor === 'me' ? actor._id : str(body.plannedFor),
 				horizon: body.horizon === 'next' || body.horizon === 'later' ? body.horizon : undefined
 			},

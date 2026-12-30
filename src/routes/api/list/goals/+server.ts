@@ -1,5 +1,6 @@
 /**
- * GET  /api/list/goals?horizon=&status=&owner=&person= → { goals, loose: { next, later, flagged }, caps: { now, activeGoals, laterFlagDays }, people }
+ * GET  /api/list/goals?horizon=&status=&owner=&person= → { goals, loose: { next, later, flagged }, caps: { now, activeGoals, laterFlagDays, goalCountAdvice }, people, openCounts: { now, next, later } }
+ *      openCounts: every open goal by distance, whatever the filters (PRD 22 R22; warn above caps.goalCountAdvice for now + next).
  *      status: open (default), closed, dropped or all. person=<id|me>: goals that person owns or has tasks under.
  *      people: each active person's Now load and active goals (additive, for the header strip).
  * POST /api/list/goals { title, output?, ownerId, horizon?, planId? } → 201 { goal }   management; human-only (goal_manage)
@@ -8,7 +9,7 @@
 import { json } from '@sveltejs/kit';
 import { requireHuman } from '$lib/server/machine-actor';
 import { goalBody, goalReader, goalResponse, goalWriter } from '$lib/server/goals/http';
-import { createGoal, goalCaps, listGoals, looseCounts, peopleLoad } from '$lib/server/goals/service';
+import { createGoal, goalCaps, listGoals, looseCounts, openGoalCounts, peopleLoad } from '$lib/server/goals/service';
 import { GOAL_STATUSES, isHorizon } from '$lib/shared/goals';
 import type { RequestHandler } from './$types';
 
@@ -24,13 +25,14 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 	}
 	const person = q.get('person');
 	return goalResponse(async () => {
-		const [goals, loose, caps, people] = await Promise.all([
+		const [goals, loose, caps, people, openCounts] = await Promise.all([
 			listGoals({ horizon: horizon as any, status: (status as any) || 'open', ownerId: q.get('owner'), personId: person === 'me' ? actor._id : person }),
 			looseCounts(),
 			goalCaps(),
-			peopleLoad()
+			peopleLoad(),
+			openGoalCounts()
 		]);
-		return json({ goals, loose, caps, people });
+		return json({ goals, loose, caps, people, openCounts });
 	});
 };
 

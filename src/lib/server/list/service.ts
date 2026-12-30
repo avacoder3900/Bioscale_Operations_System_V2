@@ -38,7 +38,7 @@ import {
 import { checkTask } from './task-standard.js';
 import { notifyAssigned } from '$lib/server/push/notify';
 import { goalRefsByGoalIds } from '$lib/server/goals/refs';
-import { canAttachOwnTask, isFlagged, taskDistance } from '$lib/server/goals/logic';
+import { actualDaysOf, canAttachOwnTask, doingIntervals, isFlagged, ordersFor, taskDistance } from '$lib/server/goals/logic';
 import { goalCaps } from '$lib/server/hub/settings';
 import { DEFAULT_LATER_FLAG_DAYS } from '$lib/shared/goals';
 
@@ -285,6 +285,8 @@ export async function createListItem(
 		goalId?: string | null;
 		/** PRD 22 (additive): for an item with no owner yet, who it goes to when it is pulled onto a list. */
 		plannedForId?: string | null;
+		/** PRD 22 R21 (additive): where it joins its goal's queue. `front` = pulled next. Default end. */
+		position?: 'front' | 'end' | null;
 		/** PRD 22 R3 (additive): distance of a loose item (no owner, no goal). A manager's call; unset = later. */
 		horizon?: 'next' | 'later' | null;
 	},
@@ -330,8 +332,7 @@ export async function createListItem(
 			if (!allowed) throw new ListError('FORBIDDEN', 'Only a manager or the goal owner can add work under that goal. You can add your own task to a goal you already have tasks under.');
 		}
 		goalId = String(goal._id);
-		const last: any = await KanbanTask.findOne({ goalId }).sort({ goalOrder: -1 }).select('goalOrder').lean();
-		goalOrder = (typeof last?.goalOrder === 'number' ? last.goalOrder : 0) + 1;
+		goalOrder = (await goalOrdersFor(goalId, input.position === 'front' ? 'front' : 'end', 1))[0];
 	}
 	let horizon: 'next' | 'later' | undefined;
 	if (input.horizon === 'next' || input.horizon === 'later') {
@@ -488,6 +489,16 @@ export async function setItemStatus(
 		change.$set.personRank = await bottomRank(String(task.assignee._id));
 	}
 
+	// PRD 23 R20: on done, how long it was in doing (working days). Nothing measured → nothing stored.
+	if (to === 'done' && from !== 'done') {
+		const transitions = [...(task.transitions ?? [])];
+		if (from === 'doing' && !transitions.some((t: any) => t?.toStatus === 'wip')) {
+			transitions.push({ toStatus: 'wip', timestamp: task.wipDate ?? task.statusChangedAt });
+		}
+		const actual = actualDaysOf(doingIntervals(transitions, now));
+		if (actual !== null) change.$set.actualDays = actual;
+	}
+
 	const waitingEdited = to === 'waiting' && (change.$set.waitingReason !== undefined || change.$set.waitingOn !== undefined);
 	if (from === to && !waitingEdited && !change.$set.assignee) {
 		// Same status: nothing to log. (A legacy document keeps deriving the same status.)
@@ -599,6 +610,14 @@ export async function finishWithFollowUp(
 	await KanbanTask.updateOne({ _id: id }, { $push: { activityLog: activity('list.update', { followedBy }, actor, new Date()) } });
 	await audit(id, actor, { event: 'list.follow_up', followedBy });
 	return { done, next: created };
+}
+
+/** PRD 22 R21: goalOrder values for `count` tasks joining a goal at the front or the end of its queue. */
+export async function goalOrdersFor(goalId: string, position: 'front' | 'end', count: number): Promise<number[]> {
+	const rows = (await KanbanTask.find({ goalId }).select('goalOrder status listStatus assignee archived').lean()) as any[];
+	const order = (t: any) => (typeof t.goalOrder === 'number' ? t.goalOrder : 0);
+	const open = rows.filter((t) => !t.archived && !['done', 'dropped'].includes(effectiveListStatus(t)));
+	return ordersFor(position, open.map(order), rows.map(order), count);
 }
 
 /** The goal id when that goal is still open, else null: a follow-up never lands under a closed goal. */
@@ -828,7 +847,7 @@ export async function reorderList(userId: string, orderedTaskIds: string[], acto
 // ---------------------------------------------------------------------------
 
 const LIST_FIELDS =
-	'goalId goalOrder plannedFor horizon laterReviewedAt pendingPlacement trackingNumber title description status listStatus assignee project tags dueDate workMode workArea onListSince completedDate statusChangedAt personRank listPriority priorityReason managerPinned routine source sourceRef waitingOn waitingReason blockedReason deliverables updatedAt createdAt rankedAt rankedBy handOrderedOn pinnedBy pinnedAt reviewerId review archived dor.deliverable estimateDays effortDays itemType';
+	'goalId goalOrder plannedFor horizon laterReviewedAt pendingPlacement actualDays trackingNumber title description status listStatus assignee project tags dueDate workMode workArea onListSince completedDate statusChangedAt personRank listPriority priorityReason managerPinned routine source sourceRef waitingOn waitingReason blockedReason deliverables updatedAt createdAt rankedAt rankedBy handOrderedOn pinnedBy pinnedAt reviewerId review archived dor.deliverable estimateDays effortDays itemType';
 /** How many of an item's latest comments are read to find a manager note (R26). */
 const NOTE_COMMENTS = 5;
 

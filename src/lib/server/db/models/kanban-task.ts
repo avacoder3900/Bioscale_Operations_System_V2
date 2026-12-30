@@ -169,6 +169,8 @@ const kanbanTaskSchema = new Schema({
 	plannedFor: { type: new Schema({ _id: String, username: String }, { _id: false }), default: undefined },
 	// Only meaningful for a task with no goal that sits in holding; unset reads as 'later'.
 	horizon: { type: String, enum: ['next', 'later'] },
+	// PRD 23 R20: working days the task spent in doing, written when it is marked done (quarter-day steps).
+	actualDays: Number,
 	laterReviewedAt: Date, // "Keep" on a flagged Later item (PRD 23 R14)
 	// Work someone asked for another person during the day: placed by the next night's plan (PRD 23 R9).
 	pendingPlacement: { type: new Schema({ by: String, at: Date }, { _id: false }), default: undefined },

@@ -21,7 +21,9 @@ const hubSettingSchema = new Schema(
 		// PRD 23 R1: soft caps. Unset = the defaults in $lib/shared/goals (6, 3, 60).
 		nowCap: { type: Number, default: undefined },
 		activeGoalCap: { type: Number, default: undefined },
-		laterFlagDays: { type: Number, default: undefined }
+		laterFlagDays: { type: Number, default: undefined },
+		// PRD 22 R22: above this many open goals in Now and Next the goals screen warns. Unset = 10. Advice only.
+		goalCountAdvice: { type: Number, default: undefined }
 	},
 	{ collection: 'hub_settings', versionKey: false }
 );

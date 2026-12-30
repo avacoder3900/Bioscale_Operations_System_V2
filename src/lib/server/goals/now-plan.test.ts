@@ -78,7 +78,7 @@ describe('buildNowPlan: filling slots (PRD 23 R5)', () => {
 		const inputs = { people: [person(jacob, balanced(8))], goals: [goal('g1', 1)], queued: [task('a1', 'g1', 1)], pending: [] };
 		const before = JSON.stringify(inputs);
 		const p = buildNowPlan(inputs, caps, DAY);
-		expect(Object.keys(p).sort()).toEqual(['day', 'needsCheck', 'overCap', 'pulls', 'skipped']);
+		expect(Object.keys(p).sort()).toEqual(['day', 'days', 'needsCheck', 'overCap', 'pulls', 'skipped']);
 		expect(JSON.stringify(inputs)).toBe(before);
 	});
 });
@@ -204,6 +204,25 @@ describe('buildNowPlan: pending placements come first (R6c)', () => {
 	it('zero free slots: nothing is pulled, pending or not', () => {
 		const p = plan({ people: [person(ale, balanced(6))], goals: [goal('g1', 1, ale)], queued: [task('a1', 'g1', 1)], pending: [pend('p1', '1')] });
 		expect(p.pulls).toEqual([]);
+	});
+});
+
+describe('buildNowPlan: amendment 1 (R18, R19)', () => {
+	it('R18: a task put at the front of a goal’s queue is the next one pulled for that goal', () => {
+		const p = plan({
+			people: [person(jacob, balanced(5))],
+			goals: [goal('g1', 1)],
+			queued: [task('a1', 'g1', 1), task('a2', 'g1', 2), task('front', 'g1', 0)]
+		});
+		expect(ids(p)).toEqual(['front']);
+	});
+	it('R19: a task with no estimate is not skipped and counts as one day', () => {
+		const sized = task('sized', 'g1', 2);
+		sized.check = { ...sized.check, estimateDays: 0.5 };
+		const p = plan({ people: [person(jacob, balanced()), person(ale, balanced())], goals: [goal('g1', 1)], queued: [task('plain', 'g1', 1), sized, task('more', 'g1', 3)] });
+		expect(ids(p)).toEqual(['plain', 'sized', 'more']);
+		expect(p.skipped).toEqual([]);
+		expect(p.days).toEqual([{ userId: 'u1', username: 'jacob', tasks: 3, days: 2.5, unestimated: 2 }]);
 	});
 });
 

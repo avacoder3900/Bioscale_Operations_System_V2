@@ -20,7 +20,10 @@ import {
 	detachTask,
 	getGoal,
 	goalCaps,
+	goalOutputHistory,
 	goalPlanHistory,
+	openGoalCounts,
+	sizeAccuracy,
 	goalRefsFor,
 	listGoals,
 	looseCounts,
@@ -36,7 +39,7 @@ import {
 	setTaskHorizon,
 	updateGoal
 } from './service';
-import { assignItem, createListItem, finishWithFollowUp, giveItems, loadHolding, loadPersonList } from '$lib/server/list/service';
+import { assignItem, createListItem, finishWithFollowUp, giveItems, loadHolding, loadPersonList, setItemStatus } from '$lib/server/list/service';
 
 const jacob = { _id: 'u1', username: 'jacob', isActive: true, roles: [{ permissions: ['list:manage'] }] };
 const ale = { _id: 'u2', username: 'alejandro', isActive: true, roles: [{ permissions: ['kanban:write'] }] };
@@ -131,7 +134,7 @@ describe('goals: create, change, rank (PRD 22 R8–R10)', () => {
 		expect(goalRow(g.id).horizon).toBe('next');
 		const moved = await updateGoal(g.id, { horizon: 'now', output: 'Ten readers boxed.' }, ref(jacob));
 		expect(moved).toMatchObject({ horizon: 'now', rank: first.rank + 1, output: 'Ten readers boxed.' });
-		await expect(updateGoal(g.id, { output: '' }, ref(jacob))).rejects.toMatchObject({ code: 'OUTPUT_REQUIRED' });
+		await expect(updateGoal(g.id, { output: '', outputReason: 'Not sure yet.' }, ref(jacob))).rejects.toMatchObject({ code: 'OUTPUT_REQUIRED' });
 		await expect(createGoal({ title: 'No output yet', ownerId: 'u2', horizon: 'now' }, ref(jacob))).rejects.toMatchObject({ code: 'OUTPUT_REQUIRED' });
 	});
 	it('moving a goal moves no task (PRD 23 R12)', async () => {
@@ -420,10 +423,12 @@ describe('loose work, caps and loads (PRD 23 R1–R3, R13, R14)', () => {
 		await expect(setTaskHorizon(under._id, 'next', ref(jacob))).rejects.toMatchObject({ code: 'INVALID_INPUT' });
 	});
 	it('caps default to 6, 3 and 60 and are changed by a manager', async () => {
-		expect(await goalCaps()).toEqual({ now: 6, activeGoals: 3, laterFlagDays: 60 });
-		expect(await setGoalCaps({ now: 5, laterFlagDays: 30 }, ref(jacob))).toEqual({ now: 5, activeGoals: 3, laterFlagDays: 30 });
+		expect(await goalCaps()).toEqual({ now: 6, activeGoals: 3, laterFlagDays: 60, goalCountAdvice: 10 });
+		expect(await setGoalCaps({ now: 5, laterFlagDays: 30 }, ref(jacob))).toEqual({ now: 5, activeGoals: 3, laterFlagDays: 30, goalCountAdvice: 10 });
+		expect((await setGoalCaps({ goalCountAdvice: 8 }, ref(jacob))).goalCountAdvice).toBe(8);
+		await setGoalCaps({ goalCountAdvice: 10 }, ref(jacob));
 		await expect(setGoalCaps({ now: 0 }, ref(jacob))).rejects.toMatchObject({ code: 'INVALID_INPUT' });
-		expect(await goalCaps()).toEqual({ now: 5, activeGoals: 3, laterFlagDays: 30 });
+		expect(await goalCaps()).toEqual({ now: 5, activeGoals: 3, laterFlagDays: 30, goalCountAdvice: 10 });
 	});
 	it('each person’s Now load and active goals', async () => {
 		const mine = await newGoal({ horizon: 'now' }); // owner: alejandro
@@ -474,5 +479,91 @@ describe('the Now plan end to end (PRD 23 R4, R6c, R6d)', () => {
 		// Nothing left to pull: a second run places nothing.
 		expect((await applyNowPlan(ref(jacob))).applied).toEqual([]);
 		expect((await getGoal(g.id)).goal.counts).toMatchObject({ queued: 2, onLists: 2 });
+	});
+});
+
+describe('amendment 1: the output does not evolve (PRD 22 R20)', () => {
+	it('before a goal has been in Now its output changes freely and leaves no history', async () => {
+		const g = await newGoal();
+		expect((await updateGoal(g.id, { output: 'Fifty cartridges filled in one run.' }, ref(jacob))).output).toBe('Fifty cartridges filled in one run.');
+		expect(await goalOutputHistory(g.id)).toEqual([]);
+	});
+	it('once it has been in Now a change needs a reason and is kept, even after it moves back', async () => {
+		const g = await newGoal({ horizon: 'now' });
+		await expect(updateGoal(g.id, { output: 'Something else.' }, ref(jacob))).rejects.toMatchObject({ code: 'OUTPUT_REASON_REQUIRED', status: 400 });
+		expect(goalRow(g.id).output).toBe('Forty cartridges filled in one run.');
+		await updateGoal(g.id, { horizon: 'next' }, ref(jacob));
+		await expect(updateGoal(g.id, { output: 'Something else.', outputReason: '  ' }, ref(jacob))).rejects.toMatchObject({ code: 'OUTPUT_REASON_REQUIRED' });
+		const changed = await updateGoal(g.id, { output: 'Eighty cartridges filled in one run.', outputReason: 'The run size doubled.' }, ref(jacob));
+		expect(changed.output).toBe('Eighty cartridges filled in one run.');
+		expect(await goalOutputHistory(g.id)).toEqual([
+			expect.objectContaining({ output: 'Eighty cartridges filled in one run.', previous: 'Forty cartridges filled in one run.', changedBy: 'jacob', reason: 'The run size doubled.' })
+		]);
+		// The same words again are no change; a new plan never needs a reason; and it stays management-only.
+		await updateGoal(g.id, { output: 'Eighty cartridges filled in one run.' }, ref(jacob));
+		await updateGoal(g.id, { planId: 'p1' }, ref(jacob));
+		expect(await goalOutputHistory(g.id)).toHaveLength(1);
+		await expect(updateGoal(g.id, { output: 'Mine.', outputReason: 'Because.' }, ref(ale))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+	});
+	it('moving to Now with the first output in one step needs no reason', async () => {
+		const g = await newGoal({ output: null });
+		expect((await updateGoal(g.id, { horizon: 'now', output: 'Ten readers boxed.' }, ref(jacob))).horizon).toBe('now');
+		expect(goalRow(g.id).everNow).toBe(true);
+	});
+});
+
+describe('amendment 1: front of the queue (PRD 22 R21, PRD 23 R18)', () => {
+	it('attach to the front puts tasks first, in the order given; the end is the default', async () => {
+		const g = await newGoal({ horizon: 'now' });
+		const [a, b, c, d] = [task(), task(), task(), task()];
+		await attachTasks(g.id, [a._id, b._id], ref(jacob));
+		const out = await attachTasks(g.id, [c._id, d._id], ref(jacob), { position: 'front' });
+		expect(out.tasks.map((t) => t.id)).toEqual([c._id, d._id, a._id, b._id]);
+		// A task already under the goal can be moved up the same way.
+		expect((await attachTasks(g.id, [b._id], ref(jacob), { position: 'front' })).tasks.map((t) => t.id)).toEqual([b._id, c._id, d._id, a._id]);
+		await expect(attachTasks(g.id, [a._id], ref(jacob), { position: 'middle' as any })).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+	});
+	it('a new task created at the front is the next one the plan pulls for that goal', async () => {
+		const g = await newGoal({ horizon: 'now' }); // owner: alejandro
+		for (let i = 0; i < 5; i++) onList(ale, { workMode: i ? 'hands_on' : 'agent' });
+		const old = await createListItem({ title: 'Cut aluminum shim on the Cricut', ...{ description: GOOD.description, doneWhen: GOOD.dor.deliverable }, goalId: g.id }, ref(jacob));
+		const urgent = await createListItem({ title: 'Order the controller board today', description: 'Agreed in the meeting.', doneWhen: 'The order is placed.', goalId: g.id, position: 'front' }, ref(jacob));
+		expect((await getGoal(g.id)).tasks.map((t) => t.id)).toEqual([urgent.id, old.id]);
+		// Under the goal at once; on the list with the night's plan.
+		expect(urgent).toMatchObject({ listStatus: 'holding', goal: { id: g.id } });
+		expect((await nowPlan()).pulls.map((p) => p.taskId)).toEqual([urgent.id]);
+	});
+	it('counts open goals by distance', async () => {
+		await newGoal({ horizon: 'now' });
+		await newGoal({ title: 'Ship the reader' });
+		const gone2 = await newGoal({ title: 'Dropped one' });
+		await closeGoal(gone2.id, { outcome: 'dropped' }, ref(jacob));
+		expect(await openGoalCounts()).toEqual({ now: 1, next: 1, later: 0 });
+	});
+});
+
+describe('amendment 1: actual size (PRD 23 R20)', () => {
+	it('marking a task done stores the working days it spent in doing; never started stores nothing', async () => {
+		const worked = onList(ale, {
+			status: 'wip',
+			listStatus: 'doing',
+			estimateDays: 0.5,
+			transitions: [
+				{ toStatus: 'ready', timestamp: new Date('2026-12-21T15:00:00Z') },
+				{ toStatus: 'wip', timestamp: new Date('2026-12-21T15:00:00Z') } // Monday 09:00 lab time
+			]
+		});
+		vi.useFakeTimers({ now: new Date('2026-12-22T19:00:00Z') }); // Tuesday 13:00 lab time
+		try {
+			expect((await setItemStatus(worked._id, 'done', ref(ale))).actualDays).toBe(1.75); // Monday 09:00–17:00 plus Tuesday 08:00–13:00
+			const direct = onList(ale);
+			expect((await setItemStatus(direct._id, 'done', ref(ale))).actualDays).toBeNull();
+			expect(stored(direct._id).actualDays).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(await sizeAccuracy('u2')).toEqual({ ratio: 3.5, count: 1 });
+		expect(await sizeAccuracy('u3')).toEqual({ ratio: null, count: 0 });
+		expect(await sizeAccuracy()).toEqual({ ratio: 3.5, count: 1 });
 	});
 });

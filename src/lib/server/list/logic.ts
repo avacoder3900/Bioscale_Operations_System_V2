@@ -91,6 +91,8 @@ export type ListItem = {
 	flagged: boolean;
 	/** Asked for another person during the day; the night's plan places it (PRD 23 R9). */
 	pendingPlacement: { by: string; at: string } | null;
+	/** PRD 23 R20: working days it spent in doing, written when it was marked done. */
+	actualDays: number | null;
 	/** "Keep" on a flagged Later item: when a person last said it stays. */
 	laterReviewedAt: string | null;
 	/** Only on the answer to a create that waits for the night (PRD 23 R9). */
@@ -271,6 +273,7 @@ export function mapListItem(t: any, now: Date = new Date()): ListItem {
 		plannedFor: t.plannedFor?._id ? { _id: String(t.plannedFor._id), username: String(t.plannedFor.username ?? '') } : null,
 		horizon: taskDistance(shown, null, t.horizon),
 		flagged: false,
+		actualDays: positiveDays(t.actualDays),
 		laterReviewedAt: iso(t.laterReviewedAt),
 		pendingPlacement: t.pendingPlacement?.at ? { by: String(t.pendingPlacement.by ?? ''), at: iso(t.pendingPlacement.at) ?? '' } : null
 	};

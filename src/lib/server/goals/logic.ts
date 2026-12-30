@@ -24,6 +24,7 @@ export type GoalErrorCode =
 	| 'FORBIDDEN'
 	| 'TITLE_REQUIRED'
 	| 'OUTPUT_REQUIRED'
+	| 'OUTPUT_REASON_REQUIRED'
 	| 'OWNER_REQUIRED'
 	| 'OWNER_INVALID'
 	| 'TASKS_OPEN'
@@ -361,4 +362,108 @@ const HORIZON_ORDER: Record<Horizon, number> = { now: 0, next: 1, later: 2 };
 /** Horizon (now, next, later), then rank, then number. */
 export function compareGoals(a: Pick<GoalView, 'horizon' | 'rank' | 'number' | 'id'>, b: Pick<GoalView, 'horizon' | 'rank' | 'number' | 'id'>): number {
 	return HORIZON_ORDER[a.horizon] - HORIZON_ORDER[b.horizon] || a.rank - b.rank || String(a.number ?? a.id).localeCompare(String(b.number ?? b.id));
+}
+
+// ---------------------------------------------------------------------------
+// Amendment 1 (PRD 22 R20, R21; PRD 23 R19, R20)
+// ---------------------------------------------------------------------------
+
+/** PRD 22 R20: has this goal been in Now? `everNow` is stamped from the amendment on; a goal that is in Now counts too. */
+export function hasBeenNow(goal: { everNow?: unknown; horizon?: unknown }): boolean {
+	return goal?.everNow === true || goal?.horizon === 'now';
+}
+
+export type GoalPosition = 'front' | 'end';
+/**
+ * PRD 22 R21: goalOrder values for `count` tasks joining a goal. `end` follows
+ * the last task; `front` goes before every task still waiting or open, in the
+ * order given (the first one named is pulled first).
+ */
+export function ordersFor(position: GoalPosition, openOrders: readonly number[], allOrders: readonly number[], count: number): number[] {
+	if (position === 'front') {
+		const first = openOrders.length ? Math.min(...openOrders) : allOrders.length ? Math.max(...allOrders) + count + 1 : count + 1;
+		return Array.from({ length: count }, (_, i) => first - count + i);
+	}
+	const last = allOrders.length ? Math.max(...allOrders) : 0;
+	return Array.from({ length: count }, (_, i) => last + 1 + i);
+}
+
+/** PRD 23 R19: the size the plan counts for a task. No estimate = one day. */
+export function planDays(estimateDays: unknown): number {
+	return typeof estimateDays === 'number' && Number.isFinite(estimateDays) && estimateDays > 0 ? estimateDays : 1;
+}
+
+const WORK_START_H = 8;
+const WORK_END_H = 17;
+export const WORK_DAY_HOURS = 8;
+const HOUR = 3600000;
+
+/** Offset (ms) to add to a UTC instant to read it as wall-clock time in `timeZone`. */
+function zoneOffset(at: number, timeZone: string): number {
+	const parts = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(new Date(at));
+	const n = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+	return Date.UTC(n('year'), n('month') - 1, n('day'), n('hour'), n('minute'), n('second')) - Math.floor(at / 1000) * 1000;
+}
+
+/** The stretches a task spent in doing, from its transitions (legacy status `wip`). An open stretch ends at `until`. */
+export function doingIntervals(transitions: readonly { toStatus?: unknown; timestamp?: unknown }[] | null | undefined, until: Date): [number, number][] {
+	const rows = [...(transitions ?? [])].map((t) => ({ to: String(t?.toStatus ?? ''), at: ms(t?.timestamp) })).filter((t) => t.at).sort((a, b) => a.at - b.at);
+	const out: [number, number][] = [];
+	let start: number | null = null;
+	for (const t of rows) {
+		if (t.to === 'wip') start ??= t.at;
+		else if (start !== null) {
+			if (t.at > start) out.push([start, t.at]);
+			start = null;
+		}
+	}
+	if (start !== null && until.getTime() > start) out.push([start, until.getTime()]);
+	return out;
+}
+
+/**
+ * PRD 23 R20: working days in the given stretches. Working time is 08:00–17:00
+ * lab time, Monday to Friday, at most eight hours a day; the result is in
+ * quarter-day steps with a minimum of 0.25. No time in doing at all → null:
+ * nothing was measured, so nothing is invented.
+ */
+export function actualDaysOf(intervals: readonly [number, number][], timeZone = 'America/Chicago'): number | null {
+	if (!intervals.length) return null;
+	const perDay = new Map<number, number>();
+	for (const [from, to] of intervals) {
+		if (!(to > from)) continue;
+		const a = from + zoneOffset(from, timeZone);
+		const b = to + zoneOffset(to, timeZone);
+		for (let day = Math.floor(a / (24 * HOUR)); day * 24 * HOUR < b; day++) {
+			const dow = new Date(day * 24 * HOUR).getUTCDay();
+			if (dow === 0 || dow === 6) continue;
+			const open = day * 24 * HOUR + WORK_START_H * HOUR;
+			const close = day * 24 * HOUR + WORK_END_H * HOUR;
+			const worked = Math.min(b, close) - Math.max(a, open);
+			if (worked > 0) perDay.set(day, (perDay.get(day) ?? 0) + worked);
+		}
+	}
+	let days = 0;
+	for (const worked of perDay.values()) days += Math.min(worked / HOUR, WORK_DAY_HOURS) / WORK_DAY_HOURS;
+	return Math.max(0.25, Math.round(days * 4) / 4);
+}
+
+export const SIZE_ACCURACY_SAMPLE = 30;
+export type SizeAccuracy = { ratio: number | null; count: number };
+/**
+ * PRD 23 R20: the median of actual over estimate for the last 30 finished tasks
+ * that had both, and how many there were. Above 1 = tasks run longer than estimated.
+ */
+export function sizeAccuracyOf(tasks: readonly { estimateDays?: unknown; actualDays?: unknown; doneAt?: unknown }[]): SizeAccuracy {
+	const pos = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
+	const ratios = tasks
+		.filter((t) => pos(t.estimateDays) && pos(t.actualDays))
+		.sort((a, b) => ms(b.doneAt) - ms(a.doneAt))
+		.slice(0, SIZE_ACCURACY_SAMPLE)
+		.map((t) => (t.actualDays as number) / (t.estimateDays as number))
+		.sort((a, b) => a - b);
+	if (!ratios.length) return { ratio: null, count: 0 };
+	const mid = Math.floor(ratios.length / 2);
+	const median = ratios.length % 2 ? ratios[mid] : (ratios[mid - 1] + ratios[mid]) / 2;
+	return { ratio: Math.round(median * 100) / 100, count: ratios.length };
 }

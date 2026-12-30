@@ -30,6 +30,7 @@ function test(value: any, cond: any): boolean {
 			if (op === '$nin') return !arg.some((a: any) => (a ?? null) === (value ?? null));
 			if (op === '$exists') return (value !== undefined) === arg;
 			if (op === '$gte') return value != null && cmp(value) >= cmp(arg);
+			if (op === '$gt') return value != null && cmp(value) > cmp(arg);
 			if (op === '$lt') return value != null && cmp(value) < cmp(arg);
 			if (op === '$elemMatch') return Array.isArray(value) && value.some((v) => matches(v, arg));
 			throw new Error(`operator ${op} is not in the stand-in`);

@@ -253,7 +253,7 @@ export async function captureItem(body: any, actor: Actor, defaults: CaptureDefa
 			source: tpl ? 'template' : b.source || defaults.source || 'agent',
 			sourceRef: tpl ? `template:${tpl._id}` : b.sourceRef || undefined,
 			// Hub PRD 22 R19: under a goal. The list service decides whether this actor may put it there.
-			...(typeof b.goalId === 'string' && b.goalId.trim() ? { goalId: b.goalId.trim() } : {})
+			...(typeof b.goalId === 'string' && b.goalId.trim() ? { goalId: b.goalId.trim(), ...(b.goalPosition === 'front' ? { position: 'front' as const } : {}) } : {})
 		},
 		actor
 	);

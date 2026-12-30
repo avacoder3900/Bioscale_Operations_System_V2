@@ -10,7 +10,7 @@ import { effectiveListStatus, isOpenStatus } from '$lib/server/list/logic';
 import { checkTask, missingPhrase, type CheckableTask } from '$lib/server/list/task-standard';
 import type { GoalCounts, GoalPerson, NowPlan, NowPull } from '$lib/shared/goals';
 import type { GoalCaps } from '$lib/server/hub/settings';
-import { countByStatus, goalNeedsCheck, nowLoad } from './logic.js';
+import { countByStatus, goalNeedsCheck, nowLoad, planDays } from './logic.js';
 
 export type PlanListItem = { id: string; listStatus: string; workMode: string; routine: boolean; review: boolean; goalId: string | null };
 export type PlanPerson = { _id: string; username: string; items: PlanListItem[] };
@@ -51,8 +51,10 @@ export type NowPlanInputs = {
 };
 
 export type NowSkip = { taskId: string; trackingNumber: string | null; title: string; goalId: string | null; reason: string };
-/** A NowPlan plus the tasks it left out and why (R6), and the pull's task labels for display. */
-export type NowPlanDetail = NowPlan & { skipped: NowSkip[] };
+/** PRD 23 R19: the size of what the plan gives a person, in working days. A task with no estimate counts as one day. */
+export type NowDays = { userId: string; username: string; tasks: number; days: number; unestimated: number };
+/** A NowPlan plus the tasks it left out and why (R6) and the days each person is given (R19). */
+export type NowPlanDetail = NowPlan & { skipped: NowSkip[]; days: NowDays[] };
 
 export const TOO_BIG = 'Too big for one day; needs steps.';
 export const BALANCE_AGENT = 'Gives you agent work to run beside the hands-on tasks.';
@@ -114,14 +116,20 @@ export function buildNowPlan(inputs: NowPlanInputs, caps: Pick<GoalCaps, 'now'>,
 	}
 
 	const pulls: NowPull[] = [];
+	const days: NowDays[] = [];
 	const overCap: NowPlan['overCap'] = [];
 	for (const p of people) {
 		const load = nowLoad(p.items);
 		if (load > caps.now) overCap.push({ username: p.username, open: load, cap: caps.now });
 		let free = Math.max(0, caps.now - load);
+		const given: NowDays = { userId: p._id, username: p.username, tasks: 0, days: 0, unestimated: 0 };
 		const pull = (t: PlanTask, reason: string) => {
 			pulls.push({ taskId: t.id, userId: p._id, username: p.username, goalId: t.goalId, reason });
 			free--;
+			if (!given.tasks) days.push(given);
+			given.tasks++;
+			given.days = Math.round((given.days + planDays(t.check.estimateDays)) * 100) / 100;
+			if (planDays(t.check.estimateDays) === 1 && !(typeof t.check.estimateDays === 'number' && t.check.estimateDays > 0)) given.unestimated++;
 		};
 
 		for (const t of pendingFor.get(p._id) ?? []) {
@@ -160,7 +168,7 @@ export function buildNowPlan(inputs: NowPlanInputs, caps: Pick<GoalCaps, 'now'>,
 	}
 
 	const needsCheck = goals.filter((g) => goalNeedsCheck({ status: 'open', horizon: 'now', checks: g.checks }, g.counts, g.lastTaskClosedAt)).map((g) => g.id);
-	return { day, pulls, overCap, needsCheck, skipped };
+	return { day, pulls, overCap, needsCheck, skipped, days };
 }
 
 // ---------------------------------------------------------------------------

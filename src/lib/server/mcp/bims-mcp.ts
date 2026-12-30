@@ -169,6 +169,7 @@ const CAPTURE_ITEM_SHAPE = {
 	parentTaskId: z.string().optional().describe('Create as a subtask of this task.'),
 	sourceRef: z.string().optional().describe('External reference (e.g. pr:123, branch:name, plan:<planId>, or a ticket id).'),
 	goalId: z.string().optional().describe('Put the item under this goal (an id from goals_list). Allowed for a manager, the goal\'s owner, or a person adding their own task to a goal they already have tasks under. Omit for work with no goal.'),
+	goalPosition: z.enum(['front', 'end']).optional().describe("With goalId: 'front' puts the item first in the goal's queue, so it is the next one pulled (use it when a meeting or a note names this as the next step for the goal). Default 'end'."),
 	dor: DOR_FIELD,
 	links: LINKS_FIELD,
 	blockedBy: BLOCKED_BY_FIELD,

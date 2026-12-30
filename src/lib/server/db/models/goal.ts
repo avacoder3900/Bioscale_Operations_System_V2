@@ -28,6 +28,9 @@ const goalSchema = new Schema(
 		/** Starts at 1; goes up each time management says the plan was wrong. */
 		cycle: { type: Number, default: 1 },
 		checks: [{ _id: false, at: Date, by: String, outcome: String, note: String }],
+		/** True once the goal has been in Now: from then on a change to `output` needs a reason (PRD 22 R20). */
+		everNow: Boolean,
+		outputHistory: [{ _id: false, output: String, previous: String, changedAt: Date, changedBy: String, reason: String }],
 		/** "Keep": a person looked at this Later goal and it stays (PRD 23 R14). */
 		laterReviewedAt: Date,
 		createdBy: { type: new Schema(person, { _id: false }), default: undefined },

@@ -16,7 +16,13 @@ import {
 	planChange,
 	rerank,
 	taskDistance,
-	toGoalView
+	toGoalView,
+	actualDaysOf,
+	doingIntervals,
+	hasBeenNow,
+	ordersFor,
+	planDays,
+	sizeAccuracyOf
 } from './logic';
 
 describe('distance (PRD 22 R3)', () => {
@@ -251,5 +257,62 @@ describe('input and views', () => {
 			countByStatus([])
 		);
 		expect(v).toMatchObject({ id: 'g1', number: 'GOAL-001', output: null, owner: { _id: 'u1', username: 'jacob' }, horizon: 'now', rank: 2, status: 'open', plan: null, cycle: 2, needsCheck: true, flagged: false, closedAt: null, closeNote: null });
+	});
+});
+
+describe('amendment 1 (PRD 22 R20, R21; PRD 23 R19, R20)', () => {
+	it('a goal has been in Now when it is there or was stamped', () => {
+		expect(hasBeenNow({ horizon: 'now' })).toBe(true);
+		expect(hasBeenNow({ horizon: 'next', everNow: true })).toBe(true);
+		expect(hasBeenNow({ horizon: 'next' })).toBe(false);
+	});
+	it('front goes before every open task in the order given; end follows the last task', () => {
+		expect(ordersFor('end', [2, 3], [1, 2, 3], 2)).toEqual([4, 5]);
+		expect(ordersFor('front', [2, 3], [1, 2, 3], 2)).toEqual([0, 1]);
+		expect(ordersFor('front', [1], [1], 1)).toEqual([0]);
+		expect(ordersFor('front', [], [], 2)).toEqual([1, 2]);
+		expect(ordersFor('end', [], [], 1)).toEqual([1]);
+		// Nothing open, only finished tasks: still after them, so history keeps its order.
+		expect(ordersFor('front', [], [1, 2], 1)[0]).toBeGreaterThan(2);
+	});
+	it('a task with no estimate counts as one day', () => {
+		expect(planDays(undefined)).toBe(1);
+		expect(planDays(null)).toBe(1);
+		expect(planDays(0)).toBe(1);
+		expect(planDays(0.25)).toBe(0.25);
+		expect(planDays(3)).toBe(3);
+	});
+
+	const at = (s: string) => new Date(s);
+	const span = (from: string, to: string): [number, number] => [at(from).getTime(), at(to).getTime()];
+	// America/Chicago is UTC−6 in December: 15:00Z = 09:00 lab time.
+	it('doing stretches come from the transitions; an open one ends at the given time', () => {
+		const t = [
+			{ toStatus: 'ready', timestamp: at('2026-12-21T14:00:00Z') },
+			{ toStatus: 'wip', timestamp: at('2026-12-21T15:00:00Z') },
+			{ toStatus: 'waiting', timestamp: at('2026-12-21T17:00:00Z') },
+			{ toStatus: 'wip', timestamp: at('2026-12-22T15:00:00Z') }
+		];
+		expect(doingIntervals(t, at('2026-12-22T16:00:00Z'))).toEqual([span('2026-12-21T15:00:00Z', '2026-12-21T17:00:00Z'), span('2026-12-22T15:00:00Z', '2026-12-22T16:00:00Z')]);
+		expect(doingIntervals([], at('2026-12-22T16:00:00Z'))).toEqual([]);
+		expect(doingIntervals(null, at('2026-12-22T16:00:00Z'))).toEqual([]);
+	});
+	it('actual days: working hours only, quarter-day steps, at least a quarter', () => {
+		expect(actualDaysOf([])).toBeNull();
+		expect(actualDaysOf([span('2026-12-21T15:00:00Z', '2026-12-21T15:05:00Z')])).toBe(0.25); // five minutes
+		expect(actualDaysOf([span('2026-12-21T15:00:00Z', '2026-12-21T19:00:00Z')])).toBe(0.5); // 09:00–13:00
+		expect(actualDaysOf([span('2026-12-21T14:00:00Z', '2026-12-21T23:00:00Z')])).toBe(1); // a whole day is one day
+		expect(actualDaysOf([span('2026-12-21T22:00:00Z', '2026-12-22T16:00:00Z')])).toBe(0.5); // 16:00 Monday to 10:00 Tuesday: the night is not work
+		expect(actualDaysOf([span('2026-12-18T15:00:00Z', '2026-12-21T19:00:00Z')])).toBe(1.75); // Friday 09:00–17:00 plus Monday 08:00–13:00: the weekend is not work
+		expect(actualDaysOf([span('2026-12-19T15:00:00Z', '2026-12-19T19:00:00Z')])).toBe(0.25); // Saturday only: the minimum
+		expect(actualDaysOf([span('2026-12-21T15:00:00Z', '2026-12-21T17:00:00Z'), span('2026-12-22T15:00:00Z', '2026-12-22T17:00:00Z')])).toBe(0.5); // two stretches add up
+	});
+	it('size accuracy: the median of actual over estimate for the last 30 with both', () => {
+		expect(sizeAccuracyOf([])).toEqual({ ratio: null, count: 0 });
+		expect(sizeAccuracyOf([{ estimateDays: 1, actualDays: 2 }, { estimateDays: 1 }, { actualDays: 3 }, { estimateDays: 0, actualDays: 1 }])).toEqual({ ratio: 2, count: 1 });
+		expect(sizeAccuracyOf([{ estimateDays: 1, actualDays: 1 }, { estimateDays: 1, actualDays: 2 }, { estimateDays: 0.5, actualDays: 2 }])).toEqual({ ratio: 2, count: 3 });
+		expect(sizeAccuracyOf([{ estimateDays: 1, actualDays: 1 }, { estimateDays: 1, actualDays: 2 }])).toEqual({ ratio: 1.5, count: 2 });
+		const many = Array.from({ length: 40 }, (_, i) => ({ estimateDays: 1, actualDays: i < 30 ? 1 : 9, doneAt: new Date(2026, 11, 30, 0, 40 - i) }));
+		expect(sizeAccuracyOf(many)).toEqual({ ratio: 1, count: 30 }); // the ten oldest are left out
 	});
 });

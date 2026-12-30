@@ -46,9 +46,10 @@ export async function touchRunnerSeen(runnerId: string, now: Date = new Date()):
 }
 
 /** PRD 23 R1: the soft caps. `now` = tasks on a Now list, `activeGoals` = active goals a person, `laterFlagDays` = age that flags a Later item. */
-export type GoalCaps = { now: number; activeGoals: number; laterFlagDays: number };
-export const DEFAULT_GOAL_CAPS: GoalCaps = { now: DEFAULT_NOW_CAP, activeGoals: DEFAULT_ACTIVE_GOAL_CAP, laterFlagDays: DEFAULT_LATER_FLAG_DAYS };
-export const GOAL_CAP_LIMITS: Record<keyof GoalCaps, [number, number]> = { now: [1, 30], activeGoals: [1, 20], laterFlagDays: [1, 3650] };
+export type GoalCaps = { now: number; activeGoals: number; laterFlagDays: number; /** PRD 22 R22: advice only. */ goalCountAdvice: number };
+export const DEFAULT_GOAL_COUNT_ADVICE = 10;
+export const DEFAULT_GOAL_CAPS: GoalCaps = { now: DEFAULT_NOW_CAP, activeGoals: DEFAULT_ACTIVE_GOAL_CAP, laterFlagDays: DEFAULT_LATER_FLAG_DAYS, goalCountAdvice: DEFAULT_GOAL_COUNT_ADVICE };
+export const GOAL_CAP_LIMITS: Record<keyof GoalCaps, [number, number]> = { now: [1, 30], activeGoals: [1, 20], laterFlagDays: [1, 3650], goalCountAdvice: [1, 200] };
 
 const capOf = (v: unknown, key: keyof GoalCaps): number => {
 	const [min, max] = GOAL_CAP_LIMITS[key];
@@ -57,18 +58,18 @@ const capOf = (v: unknown, key: keyof GoalCaps): number => {
 
 /** Pure: the caps a settings document carries; anything missing or out of range reads as the default. */
 export function goalCapsOf(doc: any): GoalCaps {
-	return { now: capOf(doc?.nowCap, 'now'), activeGoals: capOf(doc?.activeGoalCap, 'activeGoals'), laterFlagDays: capOf(doc?.laterFlagDays, 'laterFlagDays') };
+	return { now: capOf(doc?.nowCap, 'now'), activeGoals: capOf(doc?.activeGoalCap, 'activeGoals'), laterFlagDays: capOf(doc?.laterFlagDays, 'laterFlagDays'), goalCountAdvice: capOf(doc?.goalCountAdvice, 'goalCountAdvice') };
 }
 
 /** The one place the caps are read (PRD 23 R1). */
 export async function goalCaps(): Promise<GoalCaps> {
 	await connectDB();
-	return goalCapsOf(await HubSetting.findById('hub').select('nowCap activeGoalCap laterFlagDays').lean());
+	return goalCapsOf(await HubSetting.findById('hub').select('nowCap activeGoalCap laterFlagDays goalCountAdvice').lean());
 }
 
 /** Write the caps a manager changed (the caller audits it; `updatedBy` stays the Spawn switch's). Returns the caps as stored, or null when a value is out of range. */
 export async function writeGoalCaps(patch: Partial<Record<keyof GoalCaps, unknown>>): Promise<GoalCaps | null> {
-	const field: Record<keyof GoalCaps, string> = { now: 'nowCap', activeGoals: 'activeGoalCap', laterFlagDays: 'laterFlagDays' };
+	const field: Record<keyof GoalCaps, string> = { now: 'nowCap', activeGoals: 'activeGoalCap', laterFlagDays: 'laterFlagDays', goalCountAdvice: 'goalCountAdvice' };
 	const $set: Record<string, unknown> = {};
 	for (const key of Object.keys(field) as (keyof GoalCaps)[]) {
 		const v = patch?.[key];

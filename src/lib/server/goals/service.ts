@@ -11,7 +11,7 @@
  */
 import { connectDB, Goal, KanbanTask, PlanningDocument, User, AuditLog, generateId, nextTrackingNumber } from '$lib/server/db';
 import { dateKey } from '$lib/server/cleaning/recurrence';
-import { actorIsManager, assignItem, getListItem, listPeople, type Actor, type ListItem } from '$lib/server/list/service';
+import { actorIsManager, assignItem, getListItem, goalOrdersFor, listPeople, type Actor, type ListItem } from '$lib/server/list/service';
 import { effectiveListStatus, isOpenStatus, ListError } from '$lib/server/list/logic';
 import { checkTask } from '$lib/server/list/task-standard';
 import { notifyAssigned } from '$lib/server/push/notify';
@@ -27,6 +27,10 @@ import {
 	closeEffects,
 	compareGoals,
 	countByStatus,
+	hasBeenNow,
+	sizeAccuracyOf,
+	type GoalPosition,
+	type SizeAccuracy,
 	isFlagged,
 	mergeOrder,
 	nowLoad,
@@ -39,10 +43,11 @@ import {
 } from './logic.js';
 import { buildNowPlan, loadNowPlanInputs, type NowPlanDetail } from './now-plan.js';
 
-export { GoalError, goalNeedsCheck, nowLoad, isFlagged, taskDistance } from './logic.js';
+export { GoalError, goalNeedsCheck, nowLoad, isFlagged, taskDistance, sizeAccuracyOf, actualDaysOf, doingIntervals, planDays } from './logic.js';
+export type { SizeAccuracy, GoalPosition } from './logic.js';
 export { goalRefsFor, goalRefsByGoalIds } from './refs.js';
 export { buildNowPlan, loadNowPlanInputs } from './now-plan.js';
-export type { NowPlanInputs, NowPlanDetail, NowSkip } from './now-plan.js';
+export type { NowPlanInputs, NowPlanDetail, NowSkip, NowDays } from './now-plan.js';
 export { goalCaps } from '$lib/server/hub/settings';
 export type { GoalCaps } from '$lib/server/hub/settings';
 
@@ -234,6 +239,37 @@ export async function goalPlanHistory(id: string): Promise<{ planId: string; tit
 		.reverse();
 }
 
+/** PRD 22 R22: how many open goals sit at each distance. */
+export async function openGoalCounts(): Promise<Record<Horizon, number>> {
+	await connectDB();
+	const docs = (await Goal.find({ status: 'open' }).select('horizon').lean()) as any[];
+	const out: Record<Horizon, number> = { now: 0, next: 0, later: 0 };
+	for (const g of docs) out[isHorizon(g.horizon) ? (g.horizon as Horizon) : 'next']++;
+	return out;
+}
+
+/** PRD 22 R20: every change to a goal's output since it was first in Now, newest first ("Output Changed"). */
+export async function goalOutputHistory(id: string): Promise<{ output: string; previous: string; changedAt: string | null; changedBy: string; reason: string }[]> {
+	await connectDB();
+	const goal = await goalDoc(String(id ?? ''));
+	return (Array.isArray(goal.outputHistory) ? goal.outputHistory : [])
+		.map((r: any) => ({ output: String(r.output ?? ''), previous: String(r.previous ?? ''), changedAt: r.changedAt ? new Date(r.changedAt).toISOString() : null, changedBy: String(r.changedBy ?? ''), reason: String(r.reason ?? '') }))
+		.reverse();
+}
+
+/**
+ * PRD 23 R20: how estimates have held up. The median of actual over estimate for
+ * the last 30 finished tasks that had both (one person's, or everyone's), and
+ * the count. Above 1 = work runs longer than estimated.
+ */
+export async function sizeAccuracy(userId?: string | null): Promise<SizeAccuracy> {
+	await connectDB();
+	const filter: Record<string, any> = { status: 'done', estimateDays: { $gt: 0 }, actualDays: { $gt: 0 } };
+	if (userId) filter['assignee._id'] = String(userId);
+	const tasks = (await KanbanTask.find(filter).select('estimateDays actualDays completedDate statusChangedAt').sort({ completedDate: -1 }).limit(200).lean()) as any[];
+	return sizeAccuracyOf(tasks.map((t) => ({ estimateDays: t.estimateDays, actualDays: t.actualDays, doneAt: t.completedDate ?? t.statusChangedAt })));
+}
+
 const LOOSE_SCAN = 2000;
 /** Holding tasks with no goal, by distance, and how many of the Later ones are flagged (PRD 23 R13). */
 export async function looseCounts(): Promise<{ next: number; later: number; flagged: number }> {
@@ -321,6 +357,7 @@ export async function createGoal(
 		horizon,
 		rank: (await lastRank(horizon)) + 1,
 		status: 'open',
+		...(horizon === 'now' ? { everNow: true } : {}),
 		...(planId ? { planId, planSince: now } : {}),
 		cycle: 1,
 		createdBy: { _id: actor._id, username: actor.username }
@@ -337,7 +374,7 @@ export async function createGoal(
  */
 export async function updateGoal(
 	id: string,
-	patch: Partial<{ title: string; output: string | null; ownerId: string; horizon: Horizon; planId: string | null; laterReviewed: boolean }>,
+	patch: Partial<{ title: string; output: string | null; outputReason: string | null; ownerId: string; horizon: Horizon; planId: string | null; laterReviewed: boolean }>,
 	actor: Actor
 ): Promise<GoalView> {
 	await connectDB();
@@ -362,6 +399,14 @@ export async function updateGoal(
 	if (patch?.output !== undefined) {
 		const next = cleanOutput(patch.output);
 		if (next !== output) {
+			// PRD 22 R20: the deliverable does not evolve, the path does. Once the goal has been in Now,
+			// changing what "done" means needs a reason, and the old wording is kept.
+			if (hasBeenNow(goal)) {
+				const reason = cleanNote(patch.outputReason);
+				if (!reason) throw new GoalError('OUTPUT_REASON_REQUIRED', 'This goal has been in Now. Say why its output is changing.');
+				$push.outputHistory = { output: next ?? '', previous: output ?? '', changedAt: now, changedBy: actor.username, reason };
+				changed.outputReason = reason;
+			}
 			old.output = output;
 			changed.output = next;
 			if (next) $set.output = next;
@@ -387,6 +432,7 @@ export async function updateGoal(
 			old.horizon = horizon;
 			changed.horizon = $set.horizon = patch.horizon;
 			$set.rank = (await lastRank(patch.horizon, String(goal._id))) + 1;
+			if (patch.horizon === 'now') $set.everNow = true;
 			horizon = patch.horizon;
 		}
 	}
@@ -517,7 +563,7 @@ export async function setGoalCaps(patch: Partial<Record<keyof GoalCaps, unknown>
 	await allow('caps', actor);
 	const before = await goalCaps();
 	const caps = await writeGoalCaps(patch);
-	if (!caps) throw new GoalError('INVALID_INPUT', 'Caps are whole numbers: Now 1–30, active goals 1–20, flag days 1–3650.');
+	if (!caps) throw new GoalError('INVALID_INPUT', 'Caps are whole numbers: Now 1–30, active goals 1–20, flag days 1–3650, goal count advice 1–200.');
 	await audit('hub_settings', 'hub', actor, { event: 'goal.caps', ...caps }, 'UPDATE', before);
 	return caps;
 }
@@ -526,8 +572,12 @@ export async function setGoalCaps(patch: Partial<Record<keyof GoalCaps, unknown>
 // Tasks under a goal (management, or the goal's owner)
 // ---------------------------------------------------------------------------
 
-/** PRD 22 R11: put tasks under a goal, after the ones already there. Does not move a task on or off anyone's list. */
-export async function attachTasks(goalId: string, taskIds: string[], actor: Actor): Promise<{ goal: GoalView; tasks: GoalTask[] }> {
+/**
+ * PRD 22 R11: put tasks under a goal. Does not move a task on or off anyone's list.
+ * R21: `position: 'end'` (default) follows the tasks already there; `'front'` puts
+ * them first in the goal's queue, in the order given, so they are pulled next.
+ */
+export async function attachTasks(goalId: string, taskIds: string[], actor: Actor, opts: { position?: GoalPosition | null } = {}): Promise<{ goal: GoalView; tasks: GoalTask[] }> {
 	await connectDB();
 	const goal = await goalDoc(goalId);
 	await allow('attach', actor, goal);
@@ -540,14 +590,17 @@ export async function attachTasks(goalId: string, taskIds: string[], actor: Acto
 	const byId = new Map(docs.map((t) => [String(t._id), t]));
 	const missing = ids.filter((x) => !byId.has(x));
 	if (missing.length) throw new GoalError('NOT_FOUND', `Task not found: ${missing.join(', ')}.`);
-	const last: any = await KanbanTask.findOne({ goalId: gid }).sort({ goalOrder: -1 }).select('goalOrder').lean();
-	let order = typeof last?.goalOrder === 'number' ? last.goalOrder : 0;
+	if (opts.position !== undefined && opts.position !== null && opts.position !== 'front' && opts.position !== 'end') throw new GoalError('INVALID_INPUT', "position must be 'front' or 'end'.");
+	const position: GoalPosition = opts.position === 'front' ? 'front' : 'end';
+	// At the end, a task already there is left alone (asking twice changes nothing). To the front, it is moved up.
+	const joining = ids.filter((id) => position === 'front' || String(byId.get(id).goalId ?? '') !== gid);
+	const orders = joining.length ? await goalOrdersFor(gid, position, joining.length) : [];
 	const now = new Date();
-	for (const id of ids) {
+	for (const [i, id] of joining.entries()) {
 		const t = byId.get(id);
-		if (String(t.goalId ?? '') === gid) continue; // already there: asking twice changes nothing
-		order += 1;
-		const details = { goalId: gid, number: goal.number ?? null, title: goal.title, from: t.goalId ?? null };
+		const order = orders[i];
+		if (String(t.goalId ?? '') === gid && t.goalOrder === order) continue;
+		const details = { goalId: gid, number: goal.number ?? null, title: goal.title, from: t.goalId ?? null, ...(position === 'front' ? { position } : {}) };
 		await KanbanTask.updateOne({ _id: id }, { $set: { goalId: gid, goalOrder: order }, $unset: { horizon: '' }, $push: { activityLog: activity('goal.attach', details, actor, now) } });
 		await audit('kanban_tasks', id, actor, { event: 'goal.attach', ...details }, 'UPDATE', { goalId: t.goalId ?? null });
 	}
