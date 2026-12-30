@@ -4,13 +4,13 @@ import { resolveSigner } from '$lib/server/services/rog-signer';
 import { PartDefinition } from '$lib/server/db';
 import { uploadToR2 } from '$lib/server/services/r2';
 import {
-	loadSession, addPurchaseOrder, updatePurchaseOrder, setPoBarcode, addLine, updateLine, setLinePart, confirmLine,
+	loadSession, addPurchaseOrder, updatePurchaseOrder, removePurchaseOrder, setPoBarcode, addLine, updateLine, setLinePart, confirmLine,
 	clearLineFlags, removeLine, addDocument, createPoFromExtraction, addSamplePo, scanLine,
 	closeSession, voidSession, partHints, rogCtx, RogError, criticalPartIds, partSpecs, addPartSpec, signLine,
 	type RogCtx, type PoDocumentInput
 } from '$lib/server/services/rog';
 import { extractPurchaseOrder, PO_READ_MODEL, type PoFile } from '$lib/server/services/rog-extract';
-import { lineVariance, lineFlags, closeBlockers, signoffState } from '$lib/rog/rules';
+import { lineVariance, lineFlags, closeBlockers, signoffState, unusedReadLines } from '$lib/rog/rules';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, params }) => {
@@ -24,7 +24,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 	// The pickers are only needed while the session can still be edited.
 	const [parts, suppliers] = isOpen
 		? await Promise.all([
-			PartDefinition.find({ isActive: { $ne: false } }).select('partNumber name').sort({ partNumber: 1 }).lean() as Promise<any[]>,
+			PartDefinition.find({ isActive: { $ne: false } }).select('partNumber name supplierPartNumber vendorPartNumber unitOfMeasure').sort({ partNumber: 1 }).lean() as Promise<any[]>,
 			ctx.Supplier.find({}).select('name').sort({ name: 1 }).lean() as Promise<any[]>
 		])
 		: [[], []];
@@ -50,6 +50,10 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			.filter((i: any) => i.outcome === 'Left Off The PO').map((i: any) => ({ position: i.position, reason: i.reason })),
 		readSeconds: po.documentReads?.length ? Math.round((po.documentReads[po.documentReads.length - 1].durationMs ?? 0) / 1000) : null,
 		unreadable: po.extractedRaw?.unreadable ?? '',
+		// Lines the reader found on the paper that the PO does not carry now: they fill the add-line form.
+		readNotOnPo: isOpen ? unusedReadLines(po.extractedRaw?.lines, po.lines ?? []) : [],
+		// A PO with a lot issued in this session stays; its lines are corrected instead.
+		canRemove: isOpen && !(po.lines ?? []).some((l: any) => l.lotId && lotById.has(String(l.lotId))),
 		documents: (po.documents ?? []).map((d: any) => ({
 			id: String(d._id), kind: d.kind, lineNo: d.lineNo ?? null, fileUrl: d.fileUrl, fileName: d.fileName
 		})),
@@ -103,7 +107,10 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 		})),
 		pos: JSON.parse(JSON.stringify(view)),
 		closeBlockers: isOpen ? closeBlockers(pos) : [],
-		parts: parts.map((p) => ({ partNumber: p.partNumber ?? '', name: p.name ?? '' })),
+		parts: parts.map((p) => ({
+			partNumber: p.partNumber ?? '', name: p.name ?? '',
+			supplierPartNumber: p.supplierPartNumber ?? '', vendorPartNumber: p.vendorPartNumber ?? '', uom: p.unitOfMeasure ?? ''
+		})),
 		suppliers: suppliers.map((s) => s.name as string)
 	};
 };
@@ -197,6 +204,13 @@ export const actions: Actions = {
 		const r = await run(() => updatePurchaseOrder(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'),
 			{ poNumber: text(form, 'poNumber'), supplierName: text(form, 'supplierName') }, locals.user as any));
 		return r.ok ? { message: 'PO Saved' } : r.failure;
+	},
+
+	removePo: async ({ request, locals, params }) => {
+		requirePermission(locals.user, 'inventory:write');
+		const form = await request.formData();
+		const r = await run(() => removePurchaseOrder(rogCtx(params.mode === 'test'), params.sessionId, text(form, 'poId'), locals.user as any));
+		return r.ok ? { message: `PO ${r.value.poNumber} Removed` } : r.failure;
 	},
 
 	poBarcode: async ({ request, locals, params }) => {

@@ -3,7 +3,7 @@ import {
 	nextSessionNumber, normalizeCode, supplierKey, supplierPartKey, lineVariance,
 	lotQuantity, lotIssueBlocker, poReceiptStatus, closeBlockers, unclearFlag, lineFlags
 } from './rules';
-import { isCriticalCategory, signoffState } from './rules';
+import { isCriticalCategory, signoffState, unusedReadLines } from './rules';
 
 describe('session numbers', () => {
 	it('starts each year at 0001', () => {
@@ -151,5 +151,27 @@ describe('a rejected line', () => {
 		const line = { lineNo: 3, partId: 'p1', status: 'rejected' as const };
 		expect(closeBlockers([{ poNumber: '4471', poBarcode: 'aa01', lines: [line] }])).toEqual(['PO 4471 line 3 was rejected and needs its lot barcode']);
 		expect(closeBlockers([{ poNumber: '4471', poBarcode: 'aa01', lines: [{ ...line, lotId: 'l9' }] }])).toEqual([]);
+	});
+});
+
+describe('read lines that are not on the PO', () => {
+	const read = [
+		{ supplierPartNumber: '36-8671-ND', buyerPartNumber: null, description: 'LENS CLR', quantity: 50, unit: null, unitsPerPack: null },
+		{ supplierPartNumber: '486-3615-ND', buyerPartNumber: null, description: 'FUSE', quantity: 55, unit: 'pack', unitsPerPack: 10 },
+		{ supplierPartNumber: null, buyerPartNumber: null, description: 'Freight', quantity: 1, unit: null, unitsPerPack: null }
+	];
+	it('offers every read line with a part number when the PO has none', () => {
+		expect(unusedReadLines(read, [])).toEqual([
+			{ supplierPartNumber: '36-8671-ND', buyerPartNumber: '', description: 'LENS CLR', qtyOrdered: 50, uom: 'ea', unitsPerPack: 1 },
+			{ supplierPartNumber: '486-3615-ND', buyerPartNumber: '', description: 'FUSE', qtyOrdered: 55, uom: 'pack', unitsPerPack: 10 }
+		]);
+	});
+	it('leaves out a line the PO already carries, however the number is spaced or cased', () => {
+		const left = unusedReadLines(read, [{ lineNo: 1, supplierPartNumber: ' 36-8671-nd ' }]);
+		expect(left.map((l) => l.supplierPartNumber)).toEqual(['486-3615-ND']);
+	});
+	it('offers a part the paper lists twice only once, and survives no read at all', () => {
+		expect(unusedReadLines([read[0], read[0]], [])).toHaveLength(1);
+		expect(unusedReadLines(undefined, [])).toEqual([]);
 	});
 });

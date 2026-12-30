@@ -226,6 +226,15 @@
 
 	let voidReason = $state('');
 
+	// Removing a PO takes two presses, so a slip of the thumb does not drop it.
+	let removingPo = $state('');
+	async function removePo(poId: string) {
+		if (await post('removePo', { poId })) {
+			removingPo = '';
+			readJobs = readJobs.filter((j) => j.poId !== poId);
+		}
+	}
+
 	const kindLabel: Record<string, string> = { po: 'PO', packing_slip: 'Packing Slip', coc: 'COC', other: 'Other' };
 	const statusLabel: Record<string, string> = {
 		expected: 'Expected', confirmed: 'Confirmed', lot_issued: 'Lot Issued', rejected: 'Rejected',
@@ -419,7 +428,17 @@
 						</div>
 					</form>
 				{:else}
-					<TronButton variant="ghost" class="mt-2 min-h-[44px] text-xs" onclick={() => (poEdit[po.id] = { poNumber: po.poNumber, supplierName: po.supplierName })}>Edit PO</TronButton>
+					<div class="mt-2 flex flex-wrap items-center gap-2">
+						<TronButton variant="ghost" class="min-h-[44px] text-xs" onclick={() => (poEdit[po.id] = { poNumber: po.poNumber, supplierName: po.supplierName })}>Edit PO</TronButton>
+						{#if po.canRemove}
+							{#if removingPo === po.id}
+								<TronButton variant="danger" class="min-h-[44px] text-xs" disabled={busy === 'removePo'} onclick={() => removePo(po.id)}>Confirm Remove PO {po.poNumber}</TronButton>
+								<TronButton class="min-h-[44px] text-xs" onclick={() => (removingPo = '')}>Cancel</TronButton>
+							{:else}
+								<TronButton size="sm" class="min-h-[44px] !border !border-red-400/70 !px-3 !text-red-300" onclick={() => (removingPo = po.id)}>Remove PO</TronButton>
+							{/if}
+						{/if}
+					</div>
 				{/if}
 			{/if}
 
@@ -640,8 +659,21 @@
 				{/each}
 			</div>
 
-			{#if isOpen}
-				<RogAddLineForm partsList="rog-parts" onAdd={(line) => post('addLine', { poId: po.id, ...line })} />
+			{#if isOpen && po.fromDocument}
+				<!-- A PO read from paperwork gets its lines from the read. A read line that is off the PO goes back on with one press. -->
+				{#if po.readNotOnPo.length}
+					<div class="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--color-tron-border)] pt-4">
+						<span class="text-xs font-semibold text-[var(--color-tron-text-secondary)]">Add Line Read From PO</span>
+						{#each po.readNotOnPo as s (s.supplierPartNumber + '|' + s.buyerPartNumber)}
+							<TronButton size="sm" class="min-h-[44px] !border !border-[var(--color-tron-cyan)]/70 font-mono" disabled={busy === 'addLine'} onclick={() => post('addLine', {
+								poId: po.id, supplierPartNumber: s.supplierPartNumber || s.buyerPartNumber, description: s.description,
+								partNumber: '', qtyOrdered: s.qtyOrdered, uom: s.uom, unitsPerPack: s.unitsPerPack
+							})}>{s.supplierPartNumber || s.buyerPartNumber}</TronButton>
+						{/each}
+					</div>
+				{/if}
+			{:else if isOpen}
+				<RogAddLineForm partsList="rog-parts" parts={data.parts} onAdd={(line) => post('addLine', { poId: po.id, ...line })} />
 			{/if}
 		</TronCard>
 	{:else}
