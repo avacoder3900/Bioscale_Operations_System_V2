@@ -32922,3 +32922,8 @@ of their own.
 
 Checks: npm run check:ci: 12 errors, the baseline allows 12, no new type errors, none in the
 changed files. Not tried in a browser or on a phone yet; that is what the preview is for.
+Deployment: preview — https://bioscale-operations-system-mongodb-ei9jv797s-brevitest.vercel.app
+Source: branch feat/phone-pairing @ commit 19a61ec13
+Retrieve this exact code: git checkout feat/phone-pairing at commit 19a61ec13
+  (or: git log feat/phone-pairing --oneline to find it if the branch has since moved on)
+What this deployment is for: Pair Phone QR code on Phone Scanner, for testing on a real phone
