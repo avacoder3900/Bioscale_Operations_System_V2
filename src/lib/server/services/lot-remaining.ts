@@ -55,6 +55,12 @@ export interface OpenLot {
 	remaining: number;
 	uom: string;
 	createdAt: Date | null;
+	/**
+	 * True for a lot received in a ROG session. Only these have a trustworthy
+	 * `remaining`: older lots were drawn down for months by withdrawals that named
+	 * no lot, so their figure reads high and nothing is refused on it.
+	 */
+	counted: boolean;
 }
 
 /**
@@ -66,7 +72,7 @@ export interface OpenLot {
 export async function openLots(filter: Record<string, unknown> = {}, opts: { includeEmpty?: boolean } = {}): Promise<OpenLot[]> {
 	await connectDB();
 	const lots = await ReceivingLot.find({ ...filter, status: 'accepted' })
-		.select('lotId lotNumber bagBarcode part quantity uom createdAt').sort({ createdAt: 1 }).lean() as any[];
+		.select('lotId lotNumber bagBarcode part quantity uom createdAt rogSessionId').sort({ createdAt: 1 }).lean() as any[];
 	if (lots.length === 0) return [];
 	const agg = await InventoryTransaction.aggregate([
 		{ $match: { lotId: { $in: lots.map(l => l.lotId) }, transactionType: { $in: ['consumption', 'scrap'] } } },
@@ -84,9 +90,11 @@ export async function openLots(filter: Record<string, unknown> = {}, opts: { inc
 			quantity: Number(l.quantity ?? 0),
 			remaining: Number(l.quantity ?? 0) - (consumed.get(l.lotId) ?? 0),
 			uom: String(l.uom ?? 'ea'),
-			createdAt: l.createdAt ? new Date(l.createdAt) : null
+			createdAt: l.createdAt ? new Date(l.createdAt) : null,
+			counted: !!l.rogSessionId
 		}))
-		.filter(l => opts.includeEmpty || l.remaining > 0);
+		// An older lot stays pickable at zero: its count is not reliable enough to hide it.
+		.filter(l => opts.includeEmpty || !l.counted || l.remaining > 0);
 }
 
 /** The oldest lot of `partNumber` that still has something left (FIFO), or null. */

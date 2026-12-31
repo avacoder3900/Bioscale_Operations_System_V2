@@ -7,7 +7,9 @@
  * A withdrawal may name the lot it comes out of (the lot's scanned barcode or
  * its lot number). Then the transaction carries that lot, so what is left on
  * the lot (lot-remaining.ts) goes down with the part's stock count, and the
- * withdrawal is refused when the lot does not hold that much.
+ * withdrawal is refused when the lot does not hold that much. That refusal is
+ * only for lots received in a ROG session; an older lot is recorded on the
+ * transaction and nothing more is asked of it.
  */
 import { PartDefinition, ReceivingLot, AuditLog, generateId } from '$lib/server/db';
 import { recordTransaction } from '$lib/server/services/inventory-transaction';
@@ -59,7 +61,8 @@ export async function withdrawPart(input: WithdrawInput, user: { _id: string; us
 	if (lot) {
 		const lotName = lot.lotNumber || lot.lotId;
 		if (partId && partId !== lot.partId) throw new WithdrawError(400, `Lot ${lotName} holds ${lot.partNumber}, not the selected part`);
-		if (quantity > lot.remaining) throw new WithdrawError(400, `Lot ${lotName} has ${Math.max(0, lot.remaining)} left, not ${quantity}`);
+		// Older lots are tracked, not policed: their remaining was never kept, so it cannot refuse anything.
+		if (lot.counted && quantity > lot.remaining) throw new WithdrawError(400, `Lot ${lotName} has ${Math.max(0, lot.remaining)} left, not ${quantity}`);
 		partId = lot.partId;
 	}
 	if (!partId) throw new WithdrawError(400, 'Select a part');
@@ -88,7 +91,7 @@ export async function withdrawPart(input: WithdrawInput, user: { _id: string; us
 			partName: part.name,
 			quantity,
 			reason,
-			...(lot ? { lotId: lot.lotId, lotNumber: lot.lotNumber, lotRemainingAfter: lot.remaining - quantity } : {})
+			...(lot ? { lotId: lot.lotId, lotNumber: lot.lotNumber, ...(lot.counted ? { lotRemainingAfter: lot.remaining - quantity } : {}) } : {})
 		},
 		changedAt: new Date(),
 		changedBy: user.username
@@ -102,8 +105,10 @@ export async function withdrawPart(input: WithdrawInput, user: { _id: string; us
 		name: part.name,
 		quantity,
 		newCount,
-		...(lot ? { lotNumber: lot.lotNumber || lot.lotId, lotRemaining: lot.remaining - quantity } : {}),
-		message: lot
+		...(lot ? { lotNumber: lot.lotNumber || lot.lotId, ...(lot.counted ? { lotRemaining: lot.remaining - quantity } : {}) } : {}),
+		message: lot && !lot.counted
+			? `Withdrew ${quantity} of ${part.partNumber} — ${part.name} from lot ${lot.lotNumber || lot.lotId}. New stock: ${newCount ?? '?'}`
+			: lot
 			? `Withdrew ${quantity} of ${part.partNumber} — ${part.name} from lot ${lot.lotNumber || lot.lotId}. Left on lot: ${lot.remaining - quantity}. New stock: ${newCount ?? '?'}`
 			: `Withdrew ${quantity} of ${part.partNumber} — ${part.name}. New stock: ${newCount ?? '?'}`
 	};

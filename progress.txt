@@ -32862,6 +32862,11 @@ Files: src/lib/rog/rules.ts, rules.test.ts, src/lib/server/services/rog.ts, inve
 lot-remaining.ts, src/lib/server/db/models/rog-session.ts, the session page and its server file,
 src/routes/parts/withdraw (both), src/routes/app/inventory (both).
 
+Older lots (Alejandro, same day: keep the lot tracked, do not press on the old lots). A lot that
+did not come through a ROG session is `counted: false`: a withdrawal still records it on the
+transaction, but its remaining is not shown, it is never refused for quantity, and it stays in the
+picker at zero. Its figure was never kept: months of withdrawals named no lot.
+
 Not changed: ROG_LIVE_ENABLED is still false, so sessions still run as ROG Test only and the real
 inventory write cannot happen through a session yet. Real lots today are the Quick Scan ones; those
 can be withdrawn from by lot now. No index added, no data changed.
@@ -32869,3 +32874,7 @@ can be withdrawn from by lot now. No index added, no data changed.
 Checks: vitest src/lib/rog + page-titles 39/39. npm run check:ci: no errors in the changed files;
 the only errors over the baseline are the packages missing from this worktree's node_modules
 (web-push, @simplewebauthn), as before. Not tried in a browser or on a phone.
+Deployment: preview — https://vercel.com/brevitest/bioscale-operations-system-mongodb/JAcxuwewToAU4NHtE4Yb6AuWGtop
+Source: branch feat/rog-inventory-link @ commit 5b7da441f
+Retrieve this exact code: git checkout feat/rog-inventory-link at commit 5b7da441f
+What this deployment is for: preview of the inventory-write confirmation and lot-linked withdrawals

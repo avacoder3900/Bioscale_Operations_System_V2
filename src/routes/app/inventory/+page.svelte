@@ -3,7 +3,7 @@
 
 	type Part = { _id: string; partNumber: string; name: string; category?: string | null; inventoryCount?: number | null; unitOfMeasure?: string | null };
 
-	type Lot = { lotId: string; lotNumber: string; partId: string; remaining: number };
+	type Lot = { lotId: string; lotNumber: string; partId: string; remaining: number; counted: boolean };
 
 	let { data, form }: { data: { parts: Part[]; lots: Lot[] }; form: any } = $props();
 
@@ -20,7 +20,7 @@
 	let lotId = $state('');
 	const lots = $derived(picked ? data.lots.filter((l) => l.partId === picked!._id) : []);
 	const lot = $derived(lots.find((l) => l.lotId === lotId));
-	const overLot = $derived(!!lot && Number(quantity) > lot.remaining);
+	const overLot = $derived(!!lot && lot.counted && Number(quantity) > lot.remaining);
 
 	const matches = $derived.by(() => {
 		const q = query.trim().toLowerCase();
@@ -122,7 +122,7 @@
 				<select class="app-input" aria-label="Lot" bind:value={lotId}>
 					<option value="">No Lot</option>
 					{#each lots as l (l.lotId)}
-						<option value={l.lotId}>{l.lotNumber || l.lotId} · {l.remaining} Left</option>
+						<option value={l.lotId}>{l.lotNumber || l.lotId}{l.counted ? ` · ${l.remaining} Left` : ''}</option>
 					{/each}
 				</select>
 			{/if}

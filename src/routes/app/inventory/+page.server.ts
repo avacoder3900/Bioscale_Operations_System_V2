@@ -38,7 +38,9 @@ export const actions: Actions = {
 				{ partId: form.get('partId')?.toString(), quantity: form.get('quantity')?.toString(), reason, lot: form.get('lot')?.toString() },
 				{ _id: locals.user!._id, username: locals.user!.username }
 			);
-			return { success: true, partId: form.get('partId')?.toString(), newCount: r.newCount, message: r.lotNumber
+			return { success: true, partId: form.get('partId')?.toString(), newCount: r.newCount, message: r.lotNumber && r.lotRemaining == null
+				? `Took ${r.quantity} of ${r.partNumber} from lot ${r.lotNumber}. On hand: ${r.newCount ?? '?'}`
+				: r.lotNumber
 				? `Took ${r.quantity} of ${r.partNumber} from lot ${r.lotNumber}. Left on lot: ${r.lotRemaining}. On hand: ${r.newCount ?? '?'}`
 				: `Took ${r.quantity} of ${r.partNumber}. On hand: ${r.newCount ?? '?'}` };
 		} catch (e) {

@@ -198,7 +198,7 @@
 									: 'border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)] hover:border-[var(--color-tron-cyan)]/50'}"
 								onclick={() => (selectedLotId = lot.lotId)}
 							>
-								{lot.lotNumber || lot.lotId} · {lot.remaining} Left
+								{lot.lotNumber || lot.lotId}{lot.counted ? ` · ${lot.remaining} Left` : ''}
 							</button>
 						{/each}
 					</div>
@@ -221,7 +221,7 @@
 				{#if selectedPart && quantity && Number(quantity) > (selectedPart.inventoryCount ?? 0)}
 					<p class="text-yellow-400 text-xs mt-1">Warning: withdrawing more than current stock ({selectedPart.inventoryCount ?? 0})</p>
 				{/if}
-				{#if selectedLot && quantity && Number(quantity) > selectedLot.remaining}
+				{#if selectedLot?.counted && quantity && Number(quantity) > selectedLot.remaining}
 					<p class="text-red-400 text-xs mt-1">⚠ Lot {selectedLot.lotNumber || selectedLot.lotId} Has {selectedLot.remaining} Left</p>
 				{/if}
 			</div>
