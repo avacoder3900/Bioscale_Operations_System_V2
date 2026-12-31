@@ -3,7 +3,9 @@
 
 	type Part = { _id: string; partNumber: string; name: string; category?: string | null; inventoryCount?: number | null; unitOfMeasure?: string | null };
 
-	let { data, form }: { data: { parts: Part[] }; form: any } = $props();
+	type Lot = { lotId: string; lotNumber: string; partId: string; remaining: number; counted: boolean };
+
+	let { data, form }: { data: { parts: Part[]; lots: Lot[] }; form: any } = $props();
 
 	const REASONS = ['Build', 'R&D', 'Damaged', 'Other'];
 	const SHOWN = 60;
@@ -15,6 +17,10 @@
 	let note = $state('');
 	let confirmBelowZero = $state(false);
 	let saving = $state(false);
+	let lotId = $state('');
+	const lots = $derived(picked ? data.lots.filter((l) => l.partId === picked!._id) : []);
+	const lot = $derived(lots.find((l) => l.lotId === lotId));
+	const overLot = $derived(!!lot && lot.counted && Number(quantity) > lot.remaining);
 
 	const matches = $derived.by(() => {
 		const q = query.trim().toLowerCase();
@@ -30,6 +36,7 @@
 		quantity = 1;
 		reason = 'Build';
 		note = '';
+		lotId = '';
 		confirmBelowZero = false;
 	}
 
@@ -92,6 +99,7 @@
 		>
 			<input type="hidden" name="partId" value={picked._id} />
 			<input type="hidden" name="reason" value={reason} />
+			<input type="hidden" name="lot" value={lotId} />
 
 			<div>
 				<h2 class="text-lg font-bold">{picked.name}</h2>
@@ -110,10 +118,22 @@
 				{/each}
 			</div>
 
+			{#if lots.length}
+				<select class="app-input" aria-label="Lot" bind:value={lotId}>
+					<option value="">No Lot</option>
+					{#each lots as l (l.lotId)}
+						<option value={l.lotId}>{l.lotNumber || l.lotId}{l.counted ? ` · ${l.remaining} Left` : ''}</option>
+					{/each}
+				</select>
+			{/if}
+
 			<input class="app-input" name="note" placeholder="Note" autocomplete="off" bind:value={note} />
 
 			{#if form?.error}
 				<p class="app-msg error" role="alert">{form.error}</p>
+			{/if}
+			{#if overLot && lot}
+				<p class="app-msg error" role="alert">⚠ Lot {lot.lotNumber || lot.lotId} Has {lot.remaining} Left</p>
 			{/if}
 			{#if belowZero && confirmBelowZero}
 				<p class="app-msg error" role="alert">⚠ This takes stock below zero</p>
@@ -121,7 +141,7 @@
 
 			<div class="grid grid-cols-2 gap-2">
 				<button type="button" class="app-btn" disabled={saving} onclick={() => (picked = null)}>Cancel</button>
-				<button type="submit" class="app-btn app-btn-primary" disabled={saving || !(Number(quantity) > 0)}>
+				<button type="submit" class="app-btn app-btn-primary" disabled={saving || overLot || !(Number(quantity) > 0)}>
 					{saving ? 'Saving' : belowZero && confirmBelowZero ? 'Deduct Anyway' : 'Deduct'}
 				</button>
 			</div>

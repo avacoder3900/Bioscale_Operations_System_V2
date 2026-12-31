@@ -153,3 +153,39 @@ describe('a rejected line', () => {
 		expect(closeBlockers([{ poNumber: '4471', poBarcode: 'aa01', lines: [{ ...line, lotId: 'l9' }] }])).toEqual([]);
 	});
 });
+
+describe('inventory write review', () => {
+	const pos = [{ _id: 'po1', poNumber: 'PO-7' }];
+	const lot = (over: Record<string, unknown>) => ({
+		_id: 'a', lotId: 'BAG-A', lotNumber: 'LOT-1', status: 'in_progress', quantity: 100, uom: 'ea',
+		part: { _id: 'p1', partNumber: 'PT-1', name: 'Screw' }, purchaseOrderId: 'po1', poLineNo: 1, ...over
+	});
+
+	it('adds each lot to the stock count, running across lots of one part', async () => {
+		const { inventoryWriteRows } = await import('./rules');
+		const { rows } = inventoryWriteRows(pos, [lot({}), lot({ _id: 'b', lotId: 'BAG-B', lotNumber: 'LOT-2', quantity: 50 })], new Map([['p1', 10]]));
+		expect(rows.map((r) => [r.stockBefore, r.stockAfter])).toEqual([[10, 110], [110, 160]]);
+		expect(rows[0].poNumber).toBe('PO-7');
+	});
+
+	it('lists a rejected lot but adds nothing for it', async () => {
+		const { inventoryWriteRows } = await import('./rules');
+		const { rows } = inventoryWriteRows(pos, [lot({ status: 'rejected' })], new Map([['p1', 10]]));
+		expect(rows[0].adds).toBe(false);
+		expect(rows[0].stockAfter).toBe(10);
+	});
+
+	it('leaves out lots already written', async () => {
+		const { inventoryWriteRows } = await import('./rules');
+		expect(inventoryWriteRows(pos, [lot({ status: 'accepted' })], new Map()).rows).toEqual([]);
+	});
+
+	it('changes its signature when a quantity or a lot changes', async () => {
+		const { inventoryWriteRows } = await import('./rules');
+		const stock = new Map([['p1', 10]]);
+		const base = inventoryWriteRows(pos, [lot({})], stock).signature;
+		expect(inventoryWriteRows(pos, [lot({})], new Map([['p1', 99]])).signature).toBe(base);
+		expect(inventoryWriteRows(pos, [lot({ quantity: 101 })], stock).signature).not.toBe(base);
+		expect(inventoryWriteRows(pos, [lot({}), lot({ _id: 'b', lotNumber: 'LOT-2' })], stock).signature).not.toBe(base);
+	});
+});

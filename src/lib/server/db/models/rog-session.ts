@@ -31,6 +31,31 @@ export const rogSessionSchema = new Schema({
 		}],
 		default: undefined
 	},
+	// What closing the session wrote to inventory, exactly as the receiver confirmed it.
+	// `posted` is false for a test session, where the rows are what would have been written.
+	inventoryWrite: {
+		type: new Schema({
+			at: Date,
+			by: userRef,
+			posted: Boolean,
+			rows: [{
+				_id: false,
+				lotNumber: String,
+				lotBarcode: String,
+				poNumber: String,
+				lineNo: Number,
+				partNumber: String,
+				partName: String,
+				quantity: Number,
+				uom: String,
+				adds: Boolean,
+				stockBefore: Number,
+				stockAfter: Number,
+				transactionId: String
+			}]
+		}, { _id: false }),
+		default: undefined
+	},
 	updatedBy: userRef
 }, { timestamps: true });
 
