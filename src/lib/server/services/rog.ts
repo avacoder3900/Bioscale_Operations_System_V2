@@ -51,12 +51,12 @@ const TEST: RogCtx = {
 	Session: RogTestSession, Po: RogTestPurchaseOrder, Supplier: RogTestSupplier, Lot: RogTestLot, Spec: RogTestPartSpec
 };
 /**
- * ROG sessions ship as "ROG Test" only. While this is false the live context is
- * refused everywhere (pages, actions, the resolve API), so nothing can reach
- * receiving_lots, inventory or the audit log through sessions. Set it true when
- * receiving sessions go live.
+ * Receiving sessions are live (turned on 2026-12-31 on Alejandro's word): closing
+ * a session writes its lots to receiving_lots, inventory and the audit log. ROG
+ * Test at /parts/accession/sessions/test stays as the sandbox. Set this false to
+ * send every session page back to test only.
  */
-export const ROG_LIVE_ENABLED = false;
+export const ROG_LIVE_ENABLED = true;
 
 export function rogCtx(test: boolean): RogCtx {
 	if (!test && !ROG_LIVE_ENABLED) throw error(403, 'ROG receiving sessions are in test only. Use ROG Test at /parts/accession/sessions/test');

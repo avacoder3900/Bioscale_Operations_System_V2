@@ -497,9 +497,9 @@ export const PAGE_TITLES: Record<string, TitleEntry> = {
 		id: (d) => tag('Lot', d.lot?.lotNumber || d.lot?.lotId)
 	},
 	'/parts/accession/replicate-print': { parts: ['Replicate Print', 'ROG'] },
-	'/parts/accession/sessions/[[mode=rogtest]]': { parts: ['Sessions', 'ROG Test'] },
-	'/parts/accession/sessions/[[mode=rogtest]]/session/[sessionId]': { parts: ['Session', 'ROG Test'] },
-	'/parts/accession/sessions/[[mode=rogtest]]/po/[poId]': { parts: ['PO', 'ROG Test'] },
+	'/parts/accession/sessions/[[mode=rogtest]]': { parts: ['Sessions', 'ROG'] },
+	'/parts/accession/sessions/[[mode=rogtest]]/session/[sessionId]': { parts: ['Session', 'ROG'] },
+	'/parts/accession/sessions/[[mode=rogtest]]/po/[poId]': { parts: ['PO', 'ROG'] },
 	'/parts/withdraw': { parts: ['Withdraw', 'Parts'] },
 	'/bom': { parts: ['BOM'] },
 	'/bom/[bomId]': { parts: ['BOM Item', 'BOM'], id: (d) => d.item?.partNumber },

@@ -32878,3 +32878,30 @@ Deployment: preview — https://vercel.com/brevitest/bioscale-operations-system-
 Source: branch feat/rog-inventory-link @ commit 5b7da441f
 Retrieve this exact code: git checkout feat/rog-inventory-link at commit 5b7da441f
 What this deployment is for: preview of the inventory-write confirmation and lot-linked withdrawals
+
+================================================================================
+2026-12-31 — feat/rog-inventory-link — Deployment: inventory-write confirmation and lot-linked withdrawals
+================================================================================
+PR #181 squash-merged to master on Alejandro's word.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/7TnNABFXwE8y2MyYnnzLtK9E5iZd
+Source: branch master @ commit 5483d987f
+Retrieve this exact code: git checkout master at commit 5483d987f
+What this deployment is for: Review Inventory Write then Confirm Inventory Write on a receiving session, and withdrawals that carry their lot
+
+================================================================================
+2026-12-31 — feat/rog-live — ROG receiving sessions turned live: closing a session writes real inventory
+================================================================================
+Asked by Alejandro: "change it to where it will change the values in the inventory". ROG_LIVE_ENABLED
+is now true in src/lib/server/services/rog.ts. /parts/accession/sessions is the real thing: a lot
+scanned there is a receiving_lots document, and Confirm Inventory Write posts a receipt transaction
+per lot, raises the part's inventoryCount, syncs the manufacturing material and writes the audit
+log. ROG Test at /parts/accession/sessions/test stays as the sandbox, reached by the Test Mode
+button on the sessions page. The button on /parts/accession now reads Receiving Sessions and opens
+the live list; the three page titles say ROG instead of ROG Test. The phone's receive capture
+(hub PRD 20, src/lib/server/receive/deps.ts) follows the same flag, so it now works on live
+sessions too. Live rules that test mode relaxed now apply: a critical part needs its manager
+sign-off from a different person than the operator, and so does a correction after close. Quick
+Scan is unchanged. No data changed by this commit; no index added by hand (ROG builds its own on
+the first session).
+Checks: vitest src/lib/rog + page-titles + src/lib/server/receive 55/55; npm run check:ci no errors
+in the changed files. Not tried in a browser: the first live session is the first real write.
