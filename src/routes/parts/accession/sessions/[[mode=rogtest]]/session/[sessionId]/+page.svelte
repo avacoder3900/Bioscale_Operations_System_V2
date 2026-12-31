@@ -241,6 +241,16 @@
 
 	let voidReason = $state('');
 
+	// The last step: the receiver reads exactly what will be written to inventory, then confirms it.
+	let reviewing = $state(false);
+	const write = $derived(data.inventoryWrite);
+	const writeAdds = $derived((write?.rows ?? []).filter((r: any) => r.adds));
+	const writeUnits = $derived(writeAdds.reduce((sum: number, r: any) => sum + Number(r.quantity ?? 0), 0));
+	async function confirmWrite() {
+		if (!write) return;
+		if (await post('close', { reviewed: write.signature })) reviewing = false;
+	}
+
 	const kindLabel: Record<string, string> = { po: 'PO', packing_slip: 'Packing Slip', coc: 'COC', other: 'Other' };
 	const statusLabel: Record<string, string> = {
 		expected: 'Expected', confirmed: 'Confirmed', lot_issued: 'Lot Issued', rejected: 'Rejected',
@@ -301,10 +311,10 @@
 			<TronButton
 				variant="primary"
 				class="min-h-[48px] px-6 text-base"
-				disabled={data.closeBlockers.length > 0 || busy === 'close'}
-				onclick={() => post('close', {})}
+				disabled={data.closeBlockers.length > 0 || busy === 'close' || reviewing}
+				onclick={() => { reviewing = true; message = ''; errorText = ''; }}
 			>
-				{data.test ? 'Close Test Session' : 'Close Session'}
+				Review Inventory Write
 			</TronButton>
 		{/if}
 	</div>
@@ -318,6 +328,70 @@
 		>
 			{errorText || message}
 		</div>
+	{/if}
+
+	{#if write && (write.done || (reviewing && isOpen && data.closeBlockers.length === 0))}
+		<TronCard>
+			<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+				<h2 class="text-sm font-semibold text-[var(--color-tron-text)]">
+					{write.posted ? 'Inventory Write' : 'Test Inventory Write'}
+				</h2>
+				{#if write.done}
+					<span class="inline-flex items-center gap-1.5 rounded-full border border-green-400/50 bg-green-400/10 px-3 py-1 text-xs font-semibold text-green-300">
+						<svg viewBox="0 0 20 20" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M4 10.5l4 4 8-9" stroke-linecap="round" stroke-linejoin="round" /></svg>
+						{write.posted ? 'Written To Inventory' : 'Test Confirmed, Nothing Written'} · {write.by} · {when(write.at)}
+					</span>
+				{:else}
+					<span class="text-xs font-semibold text-yellow-300">{write.posted ? 'Not Written Yet' : 'Test, Nothing Will Be Written'}</span>
+				{/if}
+			</div>
+			<div class="overflow-x-auto">
+				<table class="w-full text-left text-sm">
+					<thead class="text-xs text-[var(--color-tron-text-secondary)]">
+						<tr>
+							<th class="py-1 pr-3 font-semibold">Lot</th>
+							<th class="py-1 pr-3 font-semibold">PO Line</th>
+							<th class="py-1 pr-3 font-semibold">Part</th>
+							<th class="py-1 pr-3 text-right font-semibold">Quantity</th>
+							<th class="py-1 pr-3 text-right font-semibold">{write.done ? 'Stock Before' : 'Stock Now'}</th>
+							<th class="py-1 text-right font-semibold">Stock After</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each write.rows as row (row.lotNumber + row.lotBarcode)}
+							<tr class="border-t border-[var(--color-tron-border)]/40 {row.adds ? '' : 'text-red-300'}">
+								<td class="py-1.5 pr-3 font-mono text-xs">{row.lotNumber}</td>
+								<td class="py-1.5 pr-3 text-xs">{row.poNumber}{row.lineNo ? ` · ${row.lineNo}` : ''}</td>
+								<td class="py-1.5 pr-3">
+									<span class="font-mono text-[var(--color-tron-cyan)]">{row.partNumber}</span>
+									<span class="ml-1 text-xs text-[var(--color-tron-text-secondary)]">{row.partName}</span>
+								</td>
+								<td class="py-1.5 pr-3 text-right font-mono font-semibold">
+									{row.adds ? `+${row.quantity}` : 'Rejected, Not Added'}
+								</td>
+								<td class="py-1.5 pr-3 text-right font-mono">{row.stockBefore ?? ''}</td>
+								<td class="py-1.5 text-right font-mono font-semibold {row.adds ? 'text-green-300' : ''}">{row.stockAfter ?? ''}</td>
+							</tr>
+						{:else}
+							<tr><td colspan="6" class="py-2 text-[var(--color-tron-text-secondary)]">No Lots In This Session</td></tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+			<p class="mt-3 text-sm font-semibold text-[var(--color-tron-text)]">
+				{writeAdds.length} {writeAdds.length === 1 ? 'Lot' : 'Lots'} · {writeUnits} Units
+			</p>
+			{#if !write.done}
+				<div class="mt-3 flex flex-wrap gap-3">
+					<TronButton variant="primary" class="min-h-[48px] px-6 text-base" disabled={busy === 'close'} onclick={confirmWrite}>
+						{busy === 'close' ? 'Writing' : write.posted ? 'Confirm Inventory Write' : 'Confirm Test Inventory Write'}
+					</TronButton>
+					<TronButton variant="default" class="min-h-[48px] px-6 text-base" disabled={busy === 'close'} onclick={() => (reviewing = false)}>
+						Back To Session
+					</TronButton>
+				</div>
+			{/if}
+		</TronCard>
 	{/if}
 
 	{#if isOpen && data.closeBlockers.length && data.pos.length}

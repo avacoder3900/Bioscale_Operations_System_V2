@@ -17,7 +17,7 @@ import type { Model } from 'mongoose';
 import {
 	connectDB, RogSession, PurchaseOrder, Supplier, ReceivingLot, PartDefinition, AuditLog,
 	RogTestSession, RogTestPurchaseOrder, RogTestSupplier, RogTestLot, RogTestPartSpec, PartSpec, OperatorBadge, User,
-	ManufacturingMaterial, ManufacturingMaterialTransaction, generateId, generateLotNumber
+	ManufacturingMaterial, ManufacturingMaterialTransaction, InventoryTransaction, generateId, generateLotNumber
 } from '$lib/server/db';
 import { recordTransaction } from '$lib/server/services/inventory-transaction';
 import { RogError } from '$lib/server/services/rog-error';
@@ -25,7 +25,7 @@ import type { ExtractedPo, PartHint } from '$lib/server/services/rog-extract';
 import {
 	nextSessionNumber, normalizeCode, supplierKey, supplierPartKey, lotQuantity,
 	lotIssueBlocker, poReceiptStatus, closeBlockers, rogBase, unclearFlag, FLAG_UNCLEAR, FLAG_PART, FLAG_GUESS,
-	isCriticalCategory, signoffState
+	isCriticalCategory, signoffState, inventoryWriteRows
 } from '$lib/rog/rules';
 
 export { RogError };
@@ -871,15 +871,37 @@ async function syncManufacturingMaterial(partId: string, quantity: number, lotNu
 	});
 }
 
+async function inventoryWriteFor(loaded: { pos: any[]; lots: any[] }) {
+	const partIds = [...new Set(loaded.lots.map((l) => String(l.part?._id ?? '')).filter(Boolean))];
+	const parts = partIds.length
+		? await PartDefinition.find({ _id: { $in: partIds } }).select('inventoryCount').lean() as any[]
+		: [];
+	return inventoryWriteRows(loaded.pos, loaded.lots, new Map(parts.map((p) => [String(p._id), Number(p.inventoryCount ?? 0)])));
+}
+
+export async function inventoryWritePreview(ctx: RogCtx, sessionId: string) {
+	const loaded = await loadSession(ctx, sessionId);
+	if (!loaded) throw new RogError('Session not found');
+	return inventoryWriteFor(loaded);
+}
+
 /**
  * Post every lot of the session to inventory and lock the session. In test mode
  * the lots are only marked accepted: nothing is posted anywhere.
+ *
+ * `reviewed` is the signature of the inventory write the receiver confirmed on
+ * screen. A lot added, removed or changed since then refuses the close, so what
+ * is written is what was confirmed.
  */
-export async function closeSession(ctx: RogCtx, sessionId: string, user: RogUser) {
+export async function closeSession(ctx: RogCtx, sessionId: string, user: RogUser, reviewed: string) {
 	const session = await requireOpenSession(ctx, sessionId);
 	const loaded = await loadSession(ctx, sessionId);
 	const blockers = closeBlockers(loaded!.pos);
 	if (blockers.length) throw new RogError(blockers.join('. '));
+	const write = await inventoryWriteFor(loaded!);
+	if (!reviewed) throw new RogError('Review the inventory write and confirm it before the session closes');
+	if (reviewed !== write.signature) throw new RogError('The lots changed since the inventory write was reviewed. Review it again.');
+	const rowByLot = new Map(write.rows.map((r) => [r.lotDocId, r]));
 
 	let posted = 0;
 	for (const lot of loaded!.lots) {
@@ -893,11 +915,21 @@ export async function closeSession(ctx: RogCtx, sessionId: string, user: RogUser
 		posted++;
 		if (ctx.test) continue;
 		const partId = String(flipped.part?._id ?? '');
-		await recordTransaction({
+		const txId = await recordTransaction({
 			transactionType: 'receipt', partDefinitionId: partId || undefined, lotId: flipped.lotId,
 			quantity: Number(flipped.quantity ?? 0), operatorId: String(user._id), operatorUsername: user.username,
 			notes: `Received lot ${flipped.lotNumber} in ${session.sessionNumber}`
 		});
+		// The record keeps the counts the write really produced, not the previewed ones.
+		const row = rowByLot.get(String(flipped._id));
+		const tx = await InventoryTransaction.findById(txId).select('previousQuantity newQuantity').lean() as any;
+		if (row) {
+			row.transactionId = txId;
+			if (tx && partId) {
+				row.stockBefore = Number(tx.previousQuantity ?? 0);
+				row.stockAfter = Number(tx.newQuantity ?? 0);
+			}
+		}
 		if (partId) await syncManufacturingMaterial(partId, Number(flipped.quantity ?? 0), flipped.lotNumber, user);
 		await audit(ctx, 'receiving_lot', String(flipped._id), 'UPDATE', user, { status: 'accepted' },
 			`Posted to inventory on close of ${session.sessionNumber}`, { status: 'in_progress' });
@@ -907,10 +939,17 @@ export async function closeSession(ctx: RogCtx, sessionId: string, user: RogUser
 		const status = poReceiptStatus(po.lines ?? []);
 		if (status !== po.status) await ctx.Po.updateOne({ _id: po._id }, { $set: { status, updatedBy: who(user) } });
 	}
+	const closedAt = new Date();
+	const inventoryWrite = {
+		at: closedAt, by: who(user), posted: !ctx.test,
+		rows: write.rows.map(({ lotDocId: _lot, partId: _part, ...row }) => row)
+	};
 	await ctx.Session.updateOne({ _id: sessionId, status: 'open' },
-		{ $set: { status: 'closed', closedAt: new Date(), closedBy: who(user), updatedBy: who(user) } });
-	await audit(ctx, 'rog_sessions', sessionId, 'UPDATE', user, { status: 'closed', lotsPosted: posted }, undefined, { status: 'open' });
-	return { posted };
+		{ $set: { status: 'closed', closedAt, closedBy: who(user), updatedBy: who(user), inventoryWrite } });
+	const units = write.rows.filter((r) => r.adds).reduce((sum, r) => sum + r.quantity, 0);
+	await audit(ctx, 'rog_sessions', sessionId, 'UPDATE', user, { status: 'closed', lotsPosted: posted, unitsPosted: units },
+		'Inventory write confirmed by the receiver', { status: 'open' });
+	return { posted, units };
 }
 
 /** Abandon a session that issued no lots. */

@@ -32817,3 +32817,55 @@ Deployment: production — https://bioscale-operations-system-mongodb-kgddvjm5j-
 Source: branch master @ commit 3684d5e1
 Retrieve this exact code: git checkout master at commit 3684d5e1
 What this deployment is for: starting the morning review as a hub session from the Review screen
+
+================================================================================
+2026-12-31 — feat/rog-phone-photo-listen — Deployment: Photo From Phone button on the ROG session page
+================================================================================
+PR #179 squash-merged to master on Alejandro's word ("merge it"). Logged here late, with the next
+ROG change, instead of in a docs-only pull request.
+Deployment: production — https://vercel.com/brevitest/bioscale-operations-system-mongodb/6HLJvmf3ouhgWxQeY2HtANzEJw7i
+Source: branch master @ commit a672e0e2b
+Retrieve this exact code: git checkout master at commit a672e0e2b
+What this deployment is for: a Photo From Phone button on the ROG Test session page that listens for a PO photo taken in the phone app
+
+================================================================================
+2026-12-31 — feat/rog-inventory-link — ROG: final inventory-write confirmation, withdrawals linked to lots
+================================================================================
+Asked by Alejandro: link receiving to the inventory and withdraw systems, and put one more confirm
+in front of the Mongo write to inventory once every value is confirmed.
+
+Inventory write confirmation. Closing a session was one press of Close Session, which posted every
+lot straight away. It is now two steps. Review Inventory Write (same place, same blockers) opens a
+table of exactly what the close will write: each lot, its PO line, part, quantity, the stock count
+now and the count after, running across lots of the same part; a rejected lot is listed as
+Rejected, Not Added. Confirm Inventory Write then does the write. The server refuses the close
+unless it is given the signature of the write that was reviewed (lot, add or reject, part,
+quantity), so a lot added or a quantity changed on another tablet since the review sends the
+receiver back to review again. The closed session keeps the record (`inventoryWrite` on
+rog_sessions: who, when, each row, the stock before and after as the transaction really wrote
+them, and the transaction id) and shows it with a green Written To Inventory badge. In test mode
+the same panel shows what would be written, the record says posted false, and nothing is written.
+`inventoryWriteRows` is a pure function in src/lib/rog/rules.ts with four new tests.
+
+Withdrawals linked to lots. `withdrawPart` (the one function behind /parts/withdraw and the phone's
+/app/inventory) takes an optional lot: the lot's scanned barcode, bag barcode or lot number. The
+consumption transaction then carries the lotId, so lot-remaining goes down with the part's stock
+count; the audit row names the lot. Refused: a lot still open in a receiving session (not written
+to inventory yet), a rejected or returned lot, a lot that holds a different part, and more than
+the lot has left. Without a lot a withdrawal works as before. New `openLots` in lot-remaining.ts
+(accepted lots with something left, oldest first). /parts/withdraw has a Scan Lot Or Part Barcode
+box (takes the code and clears at once; a lot barcode picks part and lot, a part barcode picks the
+part), lot chips with what is left on each, and the Phone Scanner button so the phone can be the
+scanner there. /app/inventory has a lot picker in the deduct sheet.
+
+Files: src/lib/rog/rules.ts, rules.test.ts, src/lib/server/services/rog.ts, inventory-withdraw.ts,
+lot-remaining.ts, src/lib/server/db/models/rog-session.ts, the session page and its server file,
+src/routes/parts/withdraw (both), src/routes/app/inventory (both).
+
+Not changed: ROG_LIVE_ENABLED is still false, so sessions still run as ROG Test only and the real
+inventory write cannot happen through a session yet. Real lots today are the Quick Scan ones; those
+can be withdrawn from by lot now. No index added, no data changed.
+
+Checks: vitest src/lib/rog + page-titles 39/39. npm run check:ci: no errors in the changed files;
+the only errors over the baseline are the packages missing from this worktree's node_modules
+(web-push, @simplewebauthn), as before. Not tried in a browser or on a phone.

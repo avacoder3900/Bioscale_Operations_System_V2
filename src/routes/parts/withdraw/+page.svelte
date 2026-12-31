@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { TronCard, TronButton } from '$lib/components/ui';
+	import PhoneScanReceiver from '$lib/components/PhoneScanReceiver.svelte';
 
 	let { data, form } = $props();
 
@@ -9,6 +10,42 @@
 	let quantity = $state('');
 	let reason = $state('');
 	let submitting = $state(false);
+
+	// A lot barcode picks the part and the lot at once; a part barcode picks the part.
+	let scanCode = $state('');
+	let scanError = $state('');
+	let selectedLotId = $state('');
+	const partLots = $derived((data.lots ?? []).filter((l: any) => l.partId === selectedPartId));
+	const selectedLot = $derived((data.lots ?? []).find((l: any) => l.lotId === selectedLotId) as any);
+
+	function scan(event: KeyboardEvent) {
+		if (event.key !== 'Enter') return;
+		event.preventDefault();
+		// Take the code and clear the box at once, so the next scan never lands on top of this one.
+		const code = scanCode.trim();
+		scanCode = '';
+		if (!code) return;
+		const lc = code.toLowerCase();
+		const lot = (data.lots ?? []).find((l: any) =>
+			l.lotId?.toLowerCase() === lc || l.bagBarcode?.toLowerCase() === lc || l.lotNumber?.toLowerCase() === lc);
+		if (lot) {
+			const part = (data.parts ?? []).find((p: any) => p._id === lot.partId);
+			scanError = '';
+			selectedPartId = lot.partId;
+			selectedLotId = lot.lotId;
+			searchQuery = part ? `${part.partNumber} — ${part.name}` : lot.partNumber;
+			return;
+		}
+		const part = (data.parts ?? []).find((p: any) =>
+			p.barcode?.toLowerCase() === lc || (p.altBarcodes ?? []).includes(lc) || p.partNumber?.toLowerCase() === lc);
+		if (part) {
+			scanError = '';
+			selectedLotId = '';
+			selectPart(part);
+			return;
+		}
+		scanError = `No Lot Or Part In Stock With Barcode ${code}`;
+	}
 
 	const quickReasons = [
 		'Lab use',
@@ -36,11 +73,13 @@
 	);
 
 	function selectPart(part: any) {
+		if (part._id !== selectedPartId) selectedLotId = '';
 		selectedPartId = part._id;
 		searchQuery = `${part.partNumber} — ${part.name}`;
 	}
 
 	function clearSelection() {
+		selectedLotId = '';
 		selectedPartId = '';
 		searchQuery = '';
 		quantity = '';
@@ -80,6 +119,22 @@
 			};
 		}}>
 			<input type="hidden" name="partId" value={selectedPartId} />
+			<input type="hidden" name="lot" value={selectedLotId} />
+
+			<div class="mb-4">
+				<label class="block text-xs font-semibold text-[var(--color-tron-text-secondary)] mb-1" for="scan">Scan Lot Or Part Barcode</label>
+				<input
+					id="scan"
+					type="text"
+					autocomplete="off"
+					class="tron-input w-full text-sm font-mono"
+					bind:value={scanCode}
+					onkeydown={scan}
+				/>
+				{#if scanError}
+					<p class="text-red-400 text-xs mt-1">⚠ {scanError}</p>
+				{/if}
+			</div>
 
 			<!-- Part Lookup -->
 			<div class="mb-4">
@@ -122,6 +177,34 @@
 				{/if}
 			</div>
 
+			{#if selectedPart && partLots.length}
+				<div class="mb-4">
+					<span class="block text-xs font-semibold text-[var(--color-tron-text-secondary)] mb-1">Lot</span>
+					<div class="flex flex-wrap gap-2">
+						<button
+							type="button"
+							class="px-3 py-1 text-xs rounded border transition-colors {selectedLotId === ''
+								? 'bg-[var(--color-tron-cyan)]/20 border-[var(--color-tron-cyan)] text-[var(--color-tron-cyan)]'
+								: 'border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)] hover:border-[var(--color-tron-cyan)]/50'}"
+							onclick={() => (selectedLotId = '')}
+						>
+							No Lot
+						</button>
+						{#each partLots as lot (lot.lotId)}
+							<button
+								type="button"
+								class="px-3 py-1 text-xs rounded border font-mono transition-colors {selectedLotId === lot.lotId
+									? 'bg-[var(--color-tron-cyan)]/20 border-[var(--color-tron-cyan)] text-[var(--color-tron-cyan)]'
+									: 'border-[var(--color-tron-border)] text-[var(--color-tron-text-secondary)] hover:border-[var(--color-tron-cyan)]/50'}"
+								onclick={() => (selectedLotId = lot.lotId)}
+							>
+								{lot.lotNumber || lot.lotId} · {lot.remaining} Left
+							</button>
+						{/each}
+					</div>
+				</div>
+			{/if}
+
 			<!-- Quantity -->
 			<div class="mb-4">
 				<label class="block text-xs font-semibold text-[var(--color-tron-text-secondary)] mb-1" for="qty">Quantity</label>
@@ -137,6 +220,9 @@
 				/>
 				{#if selectedPart && quantity && Number(quantity) > (selectedPart.inventoryCount ?? 0)}
 					<p class="text-yellow-400 text-xs mt-1">Warning: withdrawing more than current stock ({selectedPart.inventoryCount ?? 0})</p>
+				{/if}
+				{#if selectedLot && quantity && Number(quantity) > selectedLot.remaining}
+					<p class="text-red-400 text-xs mt-1">⚠ Lot {selectedLot.lotNumber || selectedLot.lotId} Has {selectedLot.remaining} Left</p>
 				{/if}
 			</div>
 
@@ -175,3 +261,5 @@
 		</form>
 	</TronCard>
 </div>
+
+<PhoneScanReceiver />

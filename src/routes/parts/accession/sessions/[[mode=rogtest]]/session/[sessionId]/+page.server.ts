@@ -6,7 +6,7 @@ import { uploadToR2 } from '$lib/server/services/r2';
 import {
 	loadSession, addPurchaseOrder, updatePurchaseOrder, setPoBarcode, addLine, updateLine, setLinePart, confirmLine,
 	clearLineFlags, removeLine, addDocument, createPoFromExtraction, addSamplePo, scanLine,
-	closeSession, voidSession, partHints, rogCtx, RogError, criticalPartIds, partSpecs, addPartSpec, signLine,
+	closeSession, voidSession, partHints, rogCtx, RogError, criticalPartIds, partSpecs, addPartSpec, signLine, inventoryWritePreview,
 	type RogCtx, type PoDocumentInput
 } from '$lib/server/services/rog';
 import { extractPurchaseOrder, PO_READ_MODEL, type PoFile } from '$lib/server/services/rog-extract';
@@ -30,6 +30,8 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 		: [[], []];
 
 	const lotById = new Map(lots.map((l) => [String(l._id), l]));
+	// Open: what closing would write to inventory. Closed: what it did write.
+	const write = isOpen ? await inventoryWritePreview(ctx, params.sessionId) : null;
 	// Critical is read from the parts list on every load, so a part given the
 	// label tomorrow is treated as critical from then on with no other setup.
 	const partIds = pos.flatMap((po) => (po.lines ?? []).map((l: any) => String(l.partId ?? ''))).filter(Boolean);
@@ -103,6 +105,15 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 		})),
 		pos: JSON.parse(JSON.stringify(view)),
 		closeBlockers: isOpen ? closeBlockers(pos) : [],
+		inventoryWrite: JSON.parse(JSON.stringify(write
+			? { done: false, posted: !ctx.test, signature: write.signature, at: null, by: '', rows: write.rows }
+			: session.inventoryWrite
+				? {
+					done: true, posted: !!session.inventoryWrite.posted, signature: '',
+					at: session.inventoryWrite.at ?? null, by: session.inventoryWrite.by?.username ?? '',
+					rows: session.inventoryWrite.rows ?? []
+				}
+				: null)),
 		parts: parts.map((p) => ({ partNumber: p.partNumber ?? '', name: p.name ?? '' })),
 		suppliers: suppliers.map((s) => s.name as string)
 	};
@@ -351,12 +362,13 @@ export const actions: Actions = {
 		return { message: uploads.length === 1 ? 'Document Saved' : `${uploads.length} Documents Saved` };
 	},
 
-	close: async ({ locals, params }) => {
+	close: async ({ request, locals, params }) => {
 		requirePermission(locals.user, 'inventory:write');
 		const ctx = rogCtx(params.mode === 'test');
-		const r = await run(() => closeSession(ctx, params.sessionId, locals.user as any));
+		const reviewed = text(await request.formData(), 'reviewed');
+		const r = await run(() => closeSession(ctx, params.sessionId, locals.user as any, reviewed));
 		if (!r.ok) return r.failure;
-		return { message: ctx.test ? `Test Session Closed, ${r.value.posted} Test Lots Accepted, Nothing Posted` : `Session Closed, ${r.value.posted} Lots Posted To Inventory` };
+		return { message: ctx.test ? `Test Inventory Write Confirmed, ${r.value.posted} Test Lots Accepted, Nothing Posted` : `Inventory Write Confirmed, ${r.value.posted} Lots And ${r.value.units} Units Added To Inventory` };
 	},
 
 	void: async ({ request, locals, params }) => {

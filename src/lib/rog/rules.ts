@@ -162,3 +162,42 @@ export function closeBlockers(pos: { poNumber: string; poBarcode?: string | null
 	}
 	return out;
 }
+
+export interface InventoryWriteRow {
+	lotDocId: string; lotNumber: string; lotBarcode: string; poNumber: string; lineNo: number | null;
+	partId: string; partNumber: string; partName: string; quantity: number; uom: string;
+	/** False for a rejected lot: it is recorded but adds nothing to stock. */
+	adds: boolean;
+	stockBefore: number | null; stockAfter: number | null;
+	transactionId?: string;
+}
+
+/**
+ * Exactly what closing this session will write to inventory, lot by lot, with
+ * the stock count before and after. Read-only. `signature` names this exact set
+ * of lots and quantities, so the write can be refused when it no longer matches
+ * what the receiver reviewed.
+ */
+export function inventoryWriteRows(pos: any[], lots: any[], stock: Map<string, number>): { rows: InventoryWriteRow[]; signature: string } {
+	const poNumber = new Map(pos.map((po) => [String(po._id), String(po.poNumber ?? '')]));
+	const running = new Map(stock);
+	const rows = [...lots]
+		.filter((l) => l.status === 'in_progress' || l.status === 'rejected')
+		.sort((a, b) => String(a.lotNumber ?? '').localeCompare(String(b.lotNumber ?? '')))
+		.map((l): InventoryWriteRow => {
+			const partId = String(l.part?._id ?? '');
+			const quantity = Number(l.quantity ?? 0);
+			const adds = l.status === 'in_progress';
+			const before = running.has(partId) ? running.get(partId)! : null;
+			const after = before == null ? null : adds ? before + quantity : before;
+			if (after != null) running.set(partId, after);
+			return {
+				lotDocId: String(l._id), lotNumber: String(l.lotNumber ?? ''), lotBarcode: String(l.lotId ?? ''),
+				poNumber: poNumber.get(String(l.purchaseOrderId ?? '')) ?? '', lineNo: l.poLineNo ?? null,
+				partId, partNumber: String(l.part?.partNumber ?? ''), partName: String(l.part?.name ?? ''),
+				quantity, uom: String(l.uom ?? 'ea'), adds, stockBefore: before, stockAfter: after
+			};
+		});
+	const signature = rows.map((r) => `${r.lotDocId}:${r.adds ? 'add' : 'rej'}:${r.partId}:${r.quantity}`).join('|');
+	return { rows, signature };
+}

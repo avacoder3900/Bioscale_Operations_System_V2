@@ -45,6 +45,50 @@ export async function lotRemaining(partNumbers: string[]): Promise<LotRemaining[
 		}));
 }
 
+export interface OpenLot {
+	lotId: string;
+	lotNumber: string;
+	bagBarcode: string;
+	partId: string;
+	partNumber: string;
+	quantity: number;
+	remaining: number;
+	uom: string;
+	createdAt: Date | null;
+}
+
+/**
+ * Lots that are in stock: accepted into inventory and not used up. This is what
+ * a withdrawal may draw from, so a lot still open in a receiving session (not
+ * yet written to inventory) and a rejected lot are not here. Pass a filter to
+ * look at one lot or one part; with none it is every lot in stock, oldest first.
+ */
+export async function openLots(filter: Record<string, unknown> = {}, opts: { includeEmpty?: boolean } = {}): Promise<OpenLot[]> {
+	await connectDB();
+	const lots = await ReceivingLot.find({ ...filter, status: 'accepted' })
+		.select('lotId lotNumber bagBarcode part quantity uom createdAt').sort({ createdAt: 1 }).lean() as any[];
+	if (lots.length === 0) return [];
+	const agg = await InventoryTransaction.aggregate([
+		{ $match: { lotId: { $in: lots.map(l => l.lotId) }, transactionType: { $in: ['consumption', 'scrap'] } } },
+		{ $group: { _id: '$lotId', total: { $sum: '$quantity' } } }
+	]) as any[];
+	const consumed = new Map<string, number>(agg.map(r => [String(r._id), Math.abs(Number(r.total ?? 0))]));
+	return lots
+		.filter(l => typeof l.lotId === 'string' && l.part?._id)
+		.map(l => ({
+			lotId: l.lotId as string,
+			lotNumber: String(l.lotNumber ?? ''),
+			bagBarcode: String(l.bagBarcode ?? ''),
+			partId: String(l.part._id),
+			partNumber: String(l.part.partNumber ?? ''),
+			quantity: Number(l.quantity ?? 0),
+			remaining: Number(l.quantity ?? 0) - (consumed.get(l.lotId) ?? 0),
+			uom: String(l.uom ?? 'ea'),
+			createdAt: l.createdAt ? new Date(l.createdAt) : null
+		}))
+		.filter(l => opts.includeEmpty || l.remaining > 0);
+}
+
 /** The oldest lot of `partNumber` that still has something left (FIFO), or null. */
 export function fifoLot(rows: LotRemaining[], partNumber: string): { lotId: string; remaining: number } | null {
 	const hit = rows
