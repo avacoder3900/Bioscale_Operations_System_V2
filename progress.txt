@@ -32878,3 +32878,47 @@ Deployment: preview — https://vercel.com/brevitest/bioscale-operations-system-
 Source: branch feat/rog-inventory-link @ commit 5b7da441f
 Retrieve this exact code: git checkout feat/rog-inventory-link at commit 5b7da441f
 What this deployment is for: preview of the inventory-write confirmation and lot-linked withdrawals
+
+================================================================================
+2026-12-31 — feat/phone-pairing — Phone Scanner: pair a phone to one computer tab (Pair Phone QR code)
+================================================================================
+Before this, a phone's scans went to "the computer logged in as the same person": one listener row
+per user, rewritten by whichever tab polled last, and any listening tab could take a scan. With two
+tabs open (a ROG session and the SPU work instruction build page, or two computers on one login)
+the scan landed in whichever asked first. Now a phone can be tied to one tab.
+
+Computer: with Phone Scanner On there is a Pair Phone button beside it. It shows a QR code that
+holds a link, <site>/app/scan?pair=<tab id>. The tab id is now kept in sessionStorage, so it is
+the same after a reload and from one page to the next in that browser tab (it used to be a new id
+on every page load). When a phone pairs, the code closes and the button area shows Phone Paired.
+
+Phone (/app/scan): pointing the Scan tab's camera at that code pairs the phone instead of typing
+the link into a scan box. The phone's own camera app opening the link pairs too, and the ?pair=
+is then cleared from the address. The pairing is kept on the phone (localStorage) until Unpair or
+until another tab's code is scanned. The top row reads Paired With <page> and has an Unpair
+button; if the paired tab is not listening it reads Paired Computer Not Listening and the scan is
+not sent anywhere else. Pairing with a tab that is not listening is refused, so an old code on a
+screenshot pairs with nothing. PO photos and reload requests follow the pairing as scans do.
+
+Server: phone_scan_events has `forTab` and a new kind `pair`; a computer's poll takes the scans
+with no forTab or with its own. phone_scan_listeners now holds two rows per poll, `<userId>` (the
+tab that listened last, for a phone that is not paired) and `<userId>:<tabId>` (that one tab).
+Tab ids are checked as 6 to 64 letters and digits everywhere they come in. Pairing stays inside
+one login: a phone reaches only tabs logged in as the same person, as before. A phone that is not
+paired works exactly as it did. No new collection, no index change, no data changed; both
+collections are short-lived relay rows that expire on their own.
+
+Why this was built here and not applied: the task was to apply ~/Downloads/phone-pairing-phase1.patch
+(made against master at 6de7d6e). That file was not on this machine and no feat/phone-pairing
+branch was on GitHub, so the feature was written again from its description on a branch cut from
+origin/master. It may differ from the lost patch: that one also touched models/index.ts and
+scripts/hub/analysis-collections.mjs, which suggests it added a collection; this one does not.
+
+Files: src/lib/server/db/models/phone-scan.ts, src/lib/server/services/phone-scan.ts,
+src/routes/api/phone-scan/+server.ts, src/lib/components/PhoneScanReceiver.svelte,
+src/routes/app/scan/+page.svelte, src/routes/app/scan/+page.server.ts. The three pages that use
+the receiver (ROG session, /parts/withdraw, /spu/assembly-wi/build) get Pair Phone with no change
+of their own.
+
+Checks: npm run check:ci: 12 errors, the baseline allows 12, no new type errors, none in the
+changed files. Not tried in a browser or on a phone yet; that is what the preview is for.

@@ -4,15 +4,26 @@
 	 * computer this person has open with Phone Scanner on; the computer types it
 	 * into the scan box that has the cursor. On a ROG session it can also send a
 	 * photo of the order paperwork to be read into that session.
+	 *
+	 * Pairing: scanning the Pair Phone QR code a computer tab shows ties this
+	 * phone to that tab. Every scan then goes to that tab only, until Unpair or
+	 * until another tab's code is scanned. The pairing is kept on the phone.
 	 */
 	import { onMount } from 'svelte';
 	import { deserialize } from '$app/forms';
+	import { goto } from '$app/navigation';
 	import jsQR from 'jsqr';
 
 	type Listener = { path: string; title: string; field: string } | null;
-	let { data }: { data: { listener: Listener } } = $props();
+	let { data }: { data: { listener: Listener; pair: string } } = $props();
+
+	const PAIR_KEY = 'bims.phoneScanner.pairedTab';
+	// What a computer's Pair Phone QR code holds: a link to this page naming its tab.
+	const PAIR_LINK = /\/app\/scan\?pair=([A-Za-z0-9]{6,64})(?![A-Za-z0-9])/;
 
 	let listener = $state<Listener>(data.listener);
+	/** The computer tab this phone is paired with, or '' when it sends to whichever tab listens. */
+	let pairedTab = $state('');
 	let video: HTMLVideoElement | undefined = $state();
 	let cameraOn = $state(false);
 	let cameraError = $state('');
@@ -34,16 +45,53 @@
 
 	async function refreshListener() {
 		try {
-			const res = await fetch('/api/phone-scan?phone=1');
+			const res = await fetch(`/api/phone-scan?phone=1${pairedTab ? `&tab=${pairedTab}` : ''}`);
 			if (res.ok) listener = (await res.json()).listener;
 		} catch { /* offline for a moment */ }
+	}
+
+	const post = (body: Record<string, unknown>) =>
+		fetch('/api/phone-scan', {
+			method: 'POST', headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(pairedTab ? { ...body, tab: pairedTab } : body)
+		});
+
+	/** Tie this phone to one computer tab. The tab must be listening, so a stale code pairs with nothing. */
+	async function pairWith(tab: string) {
+		try {
+			const res = await fetch('/api/phone-scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'pair', tab }) });
+			const r = await res.json();
+			if (!r.sent) {
+				msg = { ok: false, text: '⚠ Not Paired. That Computer Is Not Listening. Turn On Phone Scanner There And Scan The Code Again.' };
+				navigator.vibrate?.([80, 60, 80]);
+				return;
+			}
+			pairedTab = tab;
+			listener = r.listener ?? null;
+			try {
+				localStorage.setItem(PAIR_KEY, tab);
+			} catch { /* private mode: paired until this page is closed */ }
+			msg = { ok: true, text: `Paired With ${listener?.title || listener?.path || 'The Computer'}` };
+			navigator.vibrate?.(60);
+		} catch {
+			msg = { ok: false, text: '⚠ Not Paired. No Connection.' };
+		}
+	}
+
+	function unpair() {
+		pairedTab = '';
+		try {
+			localStorage.removeItem(PAIR_KEY);
+		} catch { /* private mode */ }
+		msg = { ok: true, text: 'Unpaired' };
+		void refreshListener();
 	}
 
 	async function sendCode(raw: string) {
 		const code = raw.trim();
 		if (!code) return;
 		try {
-			const res = await fetch('/api/phone-scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
+			const res = await post({ code });
 			const r = await res.json();
 			listener = r.listener ?? null;
 			if (r.sent) {
@@ -51,7 +99,9 @@
 				msg = { ok: true, text: `Sent ${code}` };
 				navigator.vibrate?.(60);
 			} else {
-				msg = { ok: false, text: '⚠ No Computer Listening. Turn On Phone Scanner On The Computer.' };
+				msg = { ok: false, text: pairedTab
+					? '⚠ Paired Computer Not Listening. Turn On Phone Scanner There, Or Unpair.'
+					: '⚠ No Computer Listening. Turn On Phone Scanner On The Computer.' };
 				navigator.vibrate?.([80, 60, 80]);
 			}
 		} catch {
@@ -63,6 +113,9 @@
 		const now = Date.now();
 		if (now - (seenAt.get(code) ?? 0) < REPEAT_MS) return;
 		seenAt.set(code, now);
+		// A computer's Pair Phone code pairs this phone; it is never typed into a scan box.
+		const pair = PAIR_LINK.exec(code);
+		if (pair) return void pairWith(pair[1]);
 		void sendCode(code);
 	}
 
@@ -150,10 +203,7 @@
 		msg = { ok: true, text: 'Reading Paperwork' };
 		// The computer shows a progress bar from the start and the result at the end.
 		const tell = (note: 'start' | 'end', result?: { ok: boolean; text: string; poId?: string }) =>
-			fetch('/api/phone-scan', {
-				method: 'POST', headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ kind: 'photo', note, code: result ? JSON.stringify({ ...result, text: result.text.slice(0, 300) }) : '' })
-			}).catch(() => {});
+			post({ kind: 'photo', note, code: result ? JSON.stringify({ ...result, text: result.text.slice(0, 300) }) : '' }).catch(() => {});
 		let outcome = { ok: false, text: 'Not Sent. No Connection.' } as { ok: boolean; text: string; poId?: string };
 		void tell('start');
 		try {
@@ -177,6 +227,17 @@
 	}
 
 	onMount(() => {
+		try {
+			const kept = localStorage.getItem(PAIR_KEY) ?? '';
+			if (/^[A-Za-z0-9]{6,64}$/.test(kept)) pairedTab = kept;
+		} catch { /* private mode */ }
+		if (data.pair) {
+			// Opened from a Pair Phone code by the phone's own camera. The link is
+			// cleared so a later reload does not pair with that tab again.
+			void pairWith(data.pair).then(() => goto('/app/scan', { replaceState: true, keepFocus: true, noScroll: true }));
+		} else if (pairedTab) {
+			void refreshListener();
+		}
 		void startCamera();
 		const poll = setInterval(refreshListener, 2500);
 		return () => {
@@ -190,13 +251,19 @@
 	<div class="app-row" class:live={listener}>
 		{#if listener}
 			<span>
-				<span class="app-muted">Sending To</span><br />
+				<span class="app-muted">{pairedTab ? 'Paired With' : 'Sending To'}</span><br />
 				<strong>{listener.title || listener.path}</strong>{#if listener.field}<br /><span class="field">{listener.field}</span>{/if}
 			</span>
 		{:else}
-			<span class="none">⚠ No Computer Listening</span>
+			<span class="none">⚠ {pairedTab ? 'Paired Computer Not Listening' : 'No Computer Listening'}</span>
+		{/if}
+		{#if pairedTab}
+			<button type="button" class="app-btn unpair" onclick={unpair}>Unpair</button>
 		{/if}
 	</div>
+	{#if !pairedTab}
+		<div class="app-muted hint">To Send To One Computer Only, Press Pair Phone There And Scan Its Code.</div>
+	{/if}
 
 	<div class="camera">
 		<!-- svelte-ignore a11y_media_has_caption -->
@@ -245,6 +312,12 @@
 	.none {
 		color: var(--color-tron-yellow, #facc15);
 		font-weight: 700;
+	}
+	.unpair {
+		flex: none;
+	}
+	.hint {
+		font-size: 0.8rem;
 	}
 	.camera {
 		position: relative;
